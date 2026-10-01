@@ -48,61 +48,76 @@ export function createApi({
     if (!key) throw new UiError({ kind: 'auth', status: 401 });
     await budget.take(priority, signal);
     if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const combined = signal ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal) : timeout;
-    const requestId = newRequestId();
-    const sentAt = now();
-    const doFetch = fetchImpl ?? globalThis.fetch.bind(globalThis);
-    /** @type {Response} */
-    let res;
+    // A ref'd timer + our own controller instead of AbortSignal.timeout(): Node unrefs that
+    // signal's timer, so a pending request alone cannot keep the event loop (and tests) alive.
+    // The abort reason is the same TimeoutError DOMException, and the timer lives until the
+    // response body is read, exactly like the signal did. Cleared in `finally`.
+    const ctl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctl.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    }, timeoutMs);
+    const onViewAbort = () => ctl.abort(signal?.reason);
+    if (signal) signal.addEventListener('abort', onViewAbort, { once: true });
     try {
-      res = await doFetch(url, {
-        method: 'GET',
-        headers: { Authorization: 'Bearer ' + key, Accept: 'application/json', 'X-Request-Id': requestId },
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-        mode: 'same-origin',
-        signal: combined,
-      });
-    } catch (e) {
-      if (signal && signal.aborted) throw e;
-      throw fromException(e, { online: isOnline(), timedOut: timeout.aborted });
-    }
-    const receivedAt = now();
-    const date = res.headers.get('Date');
-    if (clockSkew) clockSkew.add({ date, sentAt, receivedAt });
-    const rid = res.headers.get('X-Request-Id') ?? requestId;
-    if (!res.ok) {
-      /** @type {any} */
-      let env = null;
+      const requestId = newRequestId();
+      const sentAt = now();
+      const doFetch = fetchImpl ?? globalThis.fetch.bind(globalThis);
+      /** @type {Response} */
+      let res;
       try {
-        env = await res.json();
-      } catch {
-        env = null;
+        res = await doFetch(url, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + key, Accept: 'application/json', 'X-Request-Id': requestId },
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+          mode: 'same-origin',
+          signal: ctl.signal,
+        });
+      } catch (e) {
+        if (signal && signal.aborted) throw e;
+        throw fromException(e, { online: isOnline(), timedOut });
       }
-      const err = fromHttp(res.status, env, res.headers.get('Retry-After'), { hadCursor: Boolean(query.cursor), nowMs: receivedAt });
-      if (!err.requestId) err.requestId = rid;
-      if (err.kind === 'auth') {
-        auth.clear();
-        onAuthLost();
-      } else if (err.kind === 'rate_limited') budget.blockFor(err.retryAfterMs ?? 30000);
-      throw err;
+      const receivedAt = now();
+      const date = res.headers.get('Date');
+      if (clockSkew) clockSkew.add({ date, sentAt, receivedAt });
+      const rid = res.headers.get('X-Request-Id') ?? requestId;
+      if (!res.ok) {
+        /** @type {any} */
+        let env = null;
+        try {
+          env = await res.json();
+        } catch {
+          env = null;
+        }
+        const err = fromHttp(res.status, env, res.headers.get('Retry-After'), { hadCursor: Boolean(query.cursor), nowMs: receivedAt });
+        if (!err.requestId) err.requestId = rid;
+        if (err.kind === 'auth') {
+          auth.clear();
+          onAuthLost();
+        } else if (err.kind === 'rate_limited') budget.blockFor(err.retryAfterMs ?? 30000);
+        throw err;
+      }
+      const ct = res.headers.get('Content-Type') ?? '';
+      if (!ct.includes('application/json')) throw Object.assign(parseError('parse', 'not json'), { requestId: rid });
+      /** @type {any} */
+      let body;
+      try {
+        body = await res.json();
+      } catch {
+        throw Object.assign(parseError('parse', 'bad json'), { requestId: rid });
+      }
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        throw Object.assign(parseError('parse', 'not an object'), { requestId: rid });
+      }
+      return { body, requestId: rid, date };
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onViewAbort);
     }
-    const ct = res.headers.get('Content-Type') ?? '';
-    if (!ct.includes('application/json')) throw Object.assign(parseError('parse', 'not json'), { requestId: rid });
-    /** @type {any} */
-    let body;
-    try {
-      body = await res.json();
-    } catch {
-      throw Object.assign(parseError('parse', 'bad json'), { requestId: rid });
-    }
-    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-      throw Object.assign(parseError('parse', 'not an object'), { requestId: rid });
-    }
-    return { body, requestId: rid, date };
   }
   return { get };
 }

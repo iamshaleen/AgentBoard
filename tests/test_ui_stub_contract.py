@@ -32,3 +32,13 @@ def test_stub_queue_matches_dto() -> None:
     q = scenarios.queue_objs(time.time())["q_sony"]
     q["latest_status"] = None
     schemas.QueueDetailOut.model_validate(q)
+
+
+def test_stub_goal_target_matches_dto() -> None:
+    schemas = _dtos()
+    from tests.test_ui_stub import server
+
+    memberships = server.me_payload("stub-r1", time.time())["memberships"]
+    goal = schemas.GoalOut.model_validate(memberships[0]["goal"])
+    assert goal.target is not None
+    assert (goal.target.amount, goal.target.amount_minor) == ("250.00", 25000)

@@ -210,6 +210,7 @@ def legacy(obj: dict[str, Any], kind: str) -> dict[str, Any]:
             "disputed_at",
             "observed_age_seconds",
             "untrusted_fields",
+            "price",
         ):
             o.pop(k, None)
         o["publisher"] = {
@@ -227,7 +228,8 @@ def decorate_status(s: dict[str, Any], token: str) -> dict[str, Any]:
         s["platform_ref"] = sc.hostile("long_unbroken")
         s["source_url"] = sc.hostile("fake_url_tool")
         s["publisher"]["display_name"] = sc.hostile("rlo")
-        s["price_minor"] = -5 if s["id"] == "s_92" else s["price_minor"]
+        if s["id"] == "s_92":  # hostile negative price (the real DTO never emits one)
+            s["price_minor"], s["price"] = -5, "-0.05"
         s["verification"] = "trusted" if s["id"] == "s_92" else s["verification"]
         if s["platform"] == "amazon":
             s["platform"] = sc.hostile("homoglyph")
@@ -308,7 +310,7 @@ def me_payload(token: str, now: float) -> dict[str, Any]:
         for i, m in enumerate(mem):
             m["goal"] = {
                 "goal_type": m.pop("goal_type"),
-                "target": {"amount_minor": 25000, "currency": "USD"}
+                "target": {"amount": "250.00", "amount_minor": 25000, "currency": "USD"}
                 if m["queue_id"] == "q_sony"
                 else None,
             }
