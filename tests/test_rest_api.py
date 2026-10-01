@@ -61,7 +61,11 @@ RACE_ROUNDS = 4
 PUBLIC_IP_HOOK = "https://93.184.216.34/hook"  # IP literal: no DNS, a global address
 GOAL_PRICE = {
     "goal_type": "price_at_or_below",
-    "target": {"amount_minor": 30000, "currency": "USD"},
+    "target": {"amount": "300.00", "currency": "USD"},
+}
+GOAL_PRICE_OUT = {
+    "goal_type": "price_at_or_below",
+    "target": {"amount": "300.00", "amount_minor": 30000, "currency": "USD"},
 }
 
 
@@ -190,10 +194,7 @@ class TestCreateQueue:
         assert data["members_count"] == 1
         assert data["membership"]["agent_id"] == alice.agent_id
         assert data["membership"]["active"] is True
-        assert data["membership"]["goal"] == {
-            "goal_type": "price_at_or_below",
-            "target": {"amount_minor": 30000, "currency": "USD"},
-        }
+        assert data["membership"]["goal"] == GOAL_PRICE_OUT
         # First check is due immediately (S4): the creator is assigned straight away.
         assert data["worker"]["state"] == "ASSIGNED"
         assert data["worker"]["current_assignee_agent_id"] == alice.agent_id
@@ -550,7 +551,77 @@ class TestMembership:
             f"/v1/queues/{qid}/goal", json=GOAL_PRICE, headers=alice.headers
         )
         assert response.status_code == HTTPStatus.OK
-        assert response.json()["membership"]["goal"] == GOAL_PRICE
+        assert response.json()["membership"]["goal"] == GOAL_PRICE_OUT
+
+    async def test_set_goal_decimal_amount_round_trips_with_both_forms(
+        self, client: AsyncClient, alice: Actor
+    ) -> None:
+        """DESIGN_ADDENDUM §18.2: `amount` in -> `amount` + `amount_minor` out."""
+        qid = await _queue(client, alice)
+        response = await client.put(
+            f"/v1/queues/{qid}/goal",
+            json={
+                "goal_type": "price_at_or_below",
+                "target": {"amount": "250.00", "currency": "USD"},
+            },
+            headers=alice.headers,
+        )
+        assert response.status_code == HTTPStatus.OK, response.text
+        assert response.json()["membership"]["goal"]["target"] == {
+            "amount": "250.00",
+            "amount_minor": 25000,
+            "currency": "USD",
+        }
+
+    async def test_set_goal_legacy_amount_minor_still_works(
+        self, client: AsyncClient, alice: Actor
+    ) -> None:
+        qid = await _queue(client, alice)
+        response = await client.put(
+            f"/v1/queues/{qid}/goal",
+            json={
+                "goal_type": "price_at_or_below",
+                "target": {"amount_minor": 25000, "currency": "USD"},
+            },
+            headers=alice.headers,
+        )
+        assert response.status_code == HTTPStatus.OK, response.text
+        assert response.json()["membership"]["goal"]["target"]["amount"] == "250.00"
+
+    @pytest.mark.parametrize(
+        ("target", "code", "reason"),
+        [
+            (
+                {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
+                "invalid_amount",
+                "amount_xor_amount_minor",
+            ),
+            ({"currency": "USD"}, "invalid_amount", "amount_xor_amount_minor"),
+            ({"amount": "$250", "currency": "USD"}, "invalid_amount", "format"),
+            ({"amount": -1, "currency": "USD"}, "invalid_amount", "negative"),
+            ({"amount": "250.001", "currency": "USD"}, "invalid_amount", "too_many_decimals"),
+            ({"amount": "1000000000.01", "currency": "USD"}, "invalid_amount", "too_large"),
+            ({"amount": "250.00", "currency": "ZZZ"}, "invalid_currency", None),
+        ],
+    )
+    async def test_set_goal_bad_amount_is_a_typed_422(
+        self,
+        client: AsyncClient,
+        alice: Actor,
+        target: dict[str, Any],
+        code: str,
+        reason: str | None,
+    ) -> None:
+        qid = await _queue(client, alice)
+        response = await client.put(
+            f"/v1/queues/{qid}/goal",
+            json={"goal_type": "price_at_or_below", "target": target},
+            headers=alice.headers,
+        )
+        assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.text
+        error = error_of(response)
+        assert error["code"] == code
+        assert (error.get("details") or {}).get("reason") == reason
 
     async def test_set_goal_authz_and_validation(
         self, client: AsyncClient, alice: Actor, bob: Actor
@@ -693,6 +764,10 @@ class TestPublish:
             ({"currency": None}, "currency_mismatch"),
             ({"price_minor": None, "currency": None}, "invalid_request"),  # in stock needs a price
             ({"currency": "ZZZ"}, "invalid_currency"),
+            ({"price_minor": None, "price": "$279.99"}, "invalid_amount"),
+            ({"price_minor": None, "price": "279.999"}, "invalid_amount"),
+            ({"price": "279.99"}, "invalid_amount"),  # both price and price_minor
+            ({"price_minor": None, "price": "279.99", "currency": None}, "currency_mismatch"),
             ({"promo_code": "bad code!"}, "invalid_text"),
             ({"source_url": "ftp://example.com/x"}, "invalid_source_url"),
             ({"platform": "not a platform!"}, "invalid_text"),
@@ -1103,7 +1178,7 @@ class TestAgentLifecycle:
         before = (await client.get("/v1/me", headers=alice.headers)).json()["memberships"][0]
         assert before["queue_id"] == qid
         assert before["goal_type"] == "price_at_or_below"  # flat field kept for v1.0/v1.1 readers
-        assert before["goal"] == GOAL_PRICE
+        assert before["goal"] == GOAL_PRICE_OUT
         assert (before["left_at"], before["consecutive_misses"], before["publish_count"]) == (
             None,
             0,

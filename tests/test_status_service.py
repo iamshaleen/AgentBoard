@@ -28,6 +28,7 @@ from agentboard.config import Settings
 from agentboard.errors import (
     CurrencyMismatch,
     IdempotencyKeyReused,
+    InvalidAmount,
     InvalidCurrency,
     InvalidCursor,
     InvalidRequest,
@@ -542,6 +543,33 @@ CASES: list[tuple[str, dict[str, Any], type[Exception], str | None]] = [
     ("currency_mismatch", {"currency": None}, CurrencyMismatch, None),
     ("currency_mismatch_2", {"price_minor": None}, CurrencyMismatch, None),
     ("invalid_currency", {"currency": "ZZZ"}, InvalidCurrency, None),
+    ("price_format", {"price_minor": None, "price": "$19.99"}, InvalidAmount, "format"),
+    ("price_negative", {"price_minor": None, "price": -1}, InvalidAmount, "negative"),
+    (
+        "price_decimals",
+        {"price_minor": None, "price": "19.999"},
+        InvalidAmount,
+        "too_many_decimals",
+    ),
+    (
+        "price_too_large",
+        {"price_minor": None, "price": "1000000000.01"},
+        InvalidAmount,
+        "too_large",
+    ),
+    ("price_xor", {"price": "19.99"}, InvalidAmount, "price_xor_price_minor"),
+    (
+        "price_unknown_currency",
+        {"price_minor": None, "price": "1", "currency": "ZZZ"},
+        InvalidCurrency,
+        None,
+    ),
+    (
+        "price_without_currency",
+        {"price_minor": None, "price": "19.99", "currency": None},
+        CurrencyMismatch,
+        None,
+    ),
     ("invalid_source_url", {"source_url": "javascript:alert(1)"}, InvalidSourceUrl, "scheme"),
     ("invalid_text_promo_code", {"promo_code": "not a code!"}, InvalidText, "charset"),
     ("invalid_text_platform", {"platform": "Not Valid!"}, InvalidText, "charset"),
@@ -657,6 +685,83 @@ class TestTypedRejections:
         row = await world.update(result.status_update.id)
         assert row.price_minor is None
         assert row.in_stock is False
+
+
+class TestDecimalPrice:
+    """DESIGN_ADDENDUM §18.2: `price` ("279.99") is converted in `_normalise`."""
+
+    async def test_price_is_stored_as_minor_units(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        result = await world.pub("a", at=T0, price_minor=None, price="279.99", currency="usd")
+        row = await world.update(result.status_update.id)
+        assert (row.price_minor, row.currency) == (27999, "USD")
+
+    @pytest.mark.parametrize(
+        ("price", "currency", "minor"),
+        [("30000", "JPY", 30000), ("1.5", "KWD", 1500), (280, "EUR", 28000), (279.5, "USD", 27950)],
+    )
+    async def test_exponents(
+        self,
+        file_sessionmaker: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        price: Any,
+        currency: str,
+        minor: int,
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        result = await world.pub("a", at=T0, price_minor=None, price=price, currency=currency)
+        assert result.status_update.price_minor == minor
+
+    def test_normalised_payload_is_identical_to_the_price_minor_form(self) -> None:
+        by_price = status_service._normalise(payload(price_minor=None, price="279.99"))
+        by_minor = status_service._normalise(payload(price_minor=27999))
+        assert by_price == by_minor
+        assert status_service._request_hash(by_price) == status_service._request_hash(by_minor)
+
+    async def test_price_and_price_minor_forms_replay_each_other(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """The idempotency hash is taken after conversion (§18.2.2): a retry that spells the
+        same price the other way is a replay, not `idempotency_key_reused`."""
+        world = await make_world(file_sessionmaker, settings, ["a", "b"])
+        first = await world.pub(
+            "a", at=T0, price_minor=None, price="279.99", idempotency_key="key-price"
+        )
+        assert first.replayed is False
+        replay = await world.publish_raw(
+            "a",
+            now=T0 + timedelta(minutes=5),
+            payload=StatusPublishInput(
+                platform="amazon",
+                in_stock=True,
+                price_minor=27999,
+                currency="USD",
+                observed_at=T0 + timedelta(seconds=5),
+                idempotency_key="key-price",
+            ),
+        )
+        assert replay.replayed is True
+        assert replay.status_update.id == first.status_update.id
+        assert await world.update_count() == 1
+
+    async def test_a_different_price_with_the_same_key_is_reused(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        await world.pub("a", at=T0, price_minor=None, price="279.99", idempotency_key="key-p2")
+        with pytest.raises(IdempotencyKeyReused):
+            await world.publish_raw(
+                "a",
+                now=T0 + timedelta(seconds=30),
+                payload=payload(
+                    price_minor=None,
+                    price="279.98",
+                    observed_at=T0 + timedelta(seconds=5),
+                    idempotency_key="key-p2",
+                ),
+            )
 
 
 # --- §3.7 idempotency (BL-17) -----------------------------------------------------

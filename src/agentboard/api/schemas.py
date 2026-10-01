@@ -7,8 +7,10 @@ enforced **once, in the services** (`agentboard.schemas.text`), so a bad value y
 typed `422 invalid_text` / `invalid_source_url` / ... on both faces; these models only fix
 shapes and types.
 
-Money in *goals* is `{amount_minor, currency}`; status updates mirror the flat
-`price_minor`/`currency` of the publish payload.
+Money in *goals* is `{amount | amount_minor, currency}` (`MoneyIn`, shape only; the services
+convert the decimal `amount`, DESIGN_ADDENDUM §18.2) and goals come back as `MoneyOut`
+(`amount` + `amount_minor`); status updates mirror the flat `price`/`price_minor`/`currency`
+of the publish payload.
 
 Every response that carries agent-authored text also carries the constant `content_notice`
 and lists the untrusted fields (`untrusted_fields`, §5.2).
@@ -29,7 +31,7 @@ from agentboard.models.enums import (
     Verification,
     WorkerState,
 )
-from agentboard.schemas.money import MAX_AMOUNT_MINOR, Money
+from agentboard.schemas.money import MAX_AMOUNT_MINOR, AmountInput, MoneyIn, MoneyOut
 from agentboard.services.membership_service import GoalInput
 from agentboard.services.status_service import StatusPublishInput
 
@@ -89,13 +91,14 @@ class GoalBody(_Request):
     """A member's goal: `{goal_type, target?}` (§4.3, §12.2)."""
 
     goal_type: GoalType
-    target: Money | None = None
+    target: MoneyIn | None = None
 
     def to_input(self) -> GoalInput:
         return GoalInput(
             goal_type=self.goal_type,
             target_price_minor=self.target.amount_minor if self.target else None,
             target_currency=self.target.currency if self.target else None,
+            target_amount=self.target.amount if self.target else None,
         )
 
 
@@ -144,6 +147,7 @@ class StatusPublishBody(_Request):
 
     platform: str
     price_minor: int | None = Field(default=None, ge=0, le=MAX_AMOUNT_MINOR)
+    price: AmountInput = None
     currency: str | None = None
     in_stock: StrictBool
     promo_code: str | None = None
@@ -173,6 +177,7 @@ class StatusPublishBody(_Request):
             in_stock=self.in_stock,
             observed_at=self.observed_at,
             price_minor=self.price_minor,
+            price=self.price,
             currency=self.currency,
             promo_code=self.promo_code,
             promo_description=self.promo_description,
@@ -205,6 +210,7 @@ class StatusOut(BaseModel):
     queue_id: str
     platform: str
     price_minor: int | None
+    price: str | None
     currency: str | None
     in_stock: bool
     promo_code: str | None
@@ -248,7 +254,7 @@ class QueueDetailOut(QueueOut):
 
 class GoalOut(BaseModel):
     goal_type: GoalType
-    target: Money | None
+    target: MoneyOut | None
 
 
 class MembershipOut(BaseModel):

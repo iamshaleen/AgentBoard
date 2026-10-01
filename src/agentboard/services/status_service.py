@@ -43,6 +43,7 @@ from agentboard.errors import (
     CurrencyMismatch,
     DomainError,
     IdempotencyKeyReused,
+    InvalidAmount,
     InvalidCurrency,
     InvalidRequest,
     InvalidText,
@@ -64,7 +65,7 @@ from agentboard.models import (
 )
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.rotation import state_machine
-from agentboard.schemas.money import MAX_AMOUNT_MINOR, is_known_currency
+from agentboard.schemas.money import MAX_AMOUNT_MINOR, is_known_currency, to_minor
 from agentboard.schemas.text import (
     validate_platform_ref,
     validate_promo_description,
@@ -101,6 +102,9 @@ class StatusPublishInput:
     observed_at: datetime
     price_minor: int | None = None
     currency: str | None = None
+    #: Decimal price (`"279.99"`, DESIGN_ADDENDUM §18.2); `_normalise` converts it into
+    #: `price_minor`, so exactly one of the two may be given.
+    price: object = None
     promo_code: str | None = None
     promo_description: str | None = None
     platform_ref: str | None = None
@@ -134,22 +138,30 @@ class GoalEvaluation:
 # --- ingress normalisation (pure) -----------------------------------------------------
 
 
-def _validate_price_currency(payload: StatusPublishInput) -> str | None:
-    """Price/currency coherence (§3.2). Returns the upper-cased currency (or `None`)."""
-    if (payload.price_minor is None) != (payload.currency is None):
+def _validate_price_currency(payload: StatusPublishInput) -> tuple[int | None, str | None]:
+    """Price/currency coherence (§3.2, §18.2). Returns `(price_minor, upper-cased currency)`,
+    converting a decimal `price` into minor units; `(None, None)` when there is no price."""
+    if payload.price is not None and payload.price_minor is not None:
+        raise InvalidAmount("price", "price_xor_price_minor")
+    has_price = payload.price is not None or payload.price_minor is not None
+    if has_price != (payload.currency is not None):
         raise CurrencyMismatch
-    if payload.price_minor is None and payload.in_stock:
+    if not has_price and payload.in_stock:
         raise InvalidRequest(
-            "price_minor is required unless in_stock is false", details={"field": "price_minor"}
+            "price (or price_minor) is required unless in_stock is false",
+            details={"field": "price_minor"},
         )
-    if payload.price_minor is None:
-        return None
-    if not (0 <= payload.price_minor <= MAX_AMOUNT_MINOR):
-        raise InvalidRequest("price_minor out of range", details={"field": "price_minor"})
+    if not has_price:
+        return None, None
     currency = (payload.currency or "").upper()
+    if payload.price is not None:
+        return to_minor(payload.price, currency, field="price"), currency
+    price_minor = payload.price_minor
+    if price_minor is None or not (0 <= price_minor <= MAX_AMOUNT_MINOR):
+        raise InvalidRequest("price_minor out of range", details={"field": "price_minor"})
     if not is_known_currency(currency):
         raise InvalidCurrency
-    return currency
+    return price_minor, currency
 
 
 def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
@@ -161,7 +173,7 @@ def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
         raise InvalidRequest("observed_at must be timezone-aware", details={"field": "observed_at"})
     if not _PLATFORM_RE.fullmatch(payload.platform):
         raise InvalidText("platform", "charset")
-    currency = _validate_price_currency(payload)
+    price_minor, currency = _validate_price_currency(payload)
     if payload.promo_code is not None and not _PROMO_CODE_RE.fullmatch(payload.promo_code):
         raise InvalidText("promo_code", "charset")
     key = payload.idempotency_key
@@ -170,6 +182,8 @@ def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
     return replace(
         payload,
         observed_at=to_aware_utc(payload.observed_at),
+        price_minor=price_minor,
+        price=None,
         currency=currency,
         promo_description=(
             None

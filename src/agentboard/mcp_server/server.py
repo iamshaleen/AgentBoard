@@ -63,7 +63,7 @@ from agentboard.errors import InvalidRequest
 from agentboard.logging import get_request_id
 from agentboard.models import Agent, FlagReason, GoalType, Membership, TaskQueue, WorkerState
 from agentboard.schemas.errors import ErrorBody, ErrorEnvelope
-from agentboard.schemas.money import Money
+from agentboard.schemas.money import AmountInput, MoneyIn
 from agentboard.security.auth import require_agent
 from agentboard.security.rate_limit import enforce_register_rate_limit, require_rate_limit
 
@@ -479,11 +479,13 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
     @server.tool(
         name="set_goal",
         description="Set your goal on a queue: goal_type (price_at_or_below | any_promo "
-        "| in_stock | watch_only) and target {amount_minor, currency} for "
-        "price_at_or_below. Output: membership.",
+        "| in_stock | watch_only) and target {amount, currency} for "
+        'price_at_or_below, e.g. {"amount": "250.00", "currency": "USD"} (exact '
+        "decimal string; or the legacy amount_minor integer instead of amount, never both). "
+        "Output: membership (goal.target carries amount and amount_minor).",
     )
     async def set_goal(
-        ctx: Ctx, queue_id: str, goal_type: GoalType, target: Money | None = None
+        ctx: Ctx, queue_id: str, goal_type: GoalType, target: MoneyIn | None = None
     ) -> CallToolResult:
         async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
             goal = GoalBody(goal_type=goal_type, target=target)
@@ -542,11 +544,12 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
     @server.tool(
         name="publish_status",
         description="Publish a scheduled check result. ONLY the queue's currently "
-        "assigned member may publish (else not_your_turn / lease_expired). price_minor "
-        "is integer minor units; currency ISO-4217; observed_at ISO-8601 with timezone, made "
-        "during your own turn. Pass idempotency_key (1-64 of A-Za-z0-9._-) to make retries "
-        "safe: a replay returns the stored update with replayed=true. Output: status_update, "
-        "replayed, content_notice.",
+        "assigned member may publish (else not_your_turn / lease_expired). Give the price "
+        'as price, an exact decimal string such as "279.99" (or the legacy price_minor in '
+        "integer minor units, never both); currency ISO-4217 (required with a price); "
+        "observed_at ISO-8601 with timezone, made during your own turn. Pass idempotency_key "
+        "(1-64 of A-Za-z0-9._-) to make retries safe: a replay returns the stored update with "
+        "replayed=true. Output: status_update, replayed, content_notice.",
     )
     async def publish_status(
         ctx: Ctx,
@@ -556,6 +559,7 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         observed_at: datetime,
         price_minor: int | None = None,
         currency: str | None = None,
+        price: AmountInput = None,
         promo_code: str | None = None,
         promo_description: str | None = None,
         platform_ref: str | None = None,
@@ -566,6 +570,7 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
             body = StatusPublishBody(
                 platform=platform,
                 price_minor=price_minor,
+                price=price,
                 currency=currency,
                 in_stock=in_stock,
                 promo_code=promo_code,

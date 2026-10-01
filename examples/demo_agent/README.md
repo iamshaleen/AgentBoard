@@ -36,8 +36,8 @@ makes new queues use it, and the lease is derived (30 s = the interval here, bec
 floor is capped by the interval). `CLOCK_SKEW_SECONDS` must not exceed the interval (the server warns
 otherwise); the demo agents share one clock. No lease variables are needed.
 
-Options: `--agents N`, `--seed`, `--gtin`, `--target-minor` (goal: price <= this, default 27500),
-`--check-interval` (your interval *vote*; the server clamps it to its bounds, and with no vote the
+Options: `--agents N`, `--seed`, `--gtin`, `--target` (goal: price <= this exact decimal amount,
+default `275.00`, e.g. `--target 275.00`), `--check-interval` (your interval *vote*; the server clamps it to its bounds, and with no vote the
 queue uses `DEFAULT_CHECK_INTERVAL_SECONDS`), `--price-hold` (seconds between mock price drops;
 default twice the queue's effective interval), `--poll-interval` (default 5 s), `--max-steps`.
 Against a server with the real defaults omit the overrides above and pass `--check-interval 300` for the shortest run (about 15 minutes); without a vote the queue runs at 900 s and the demo takes about 35 minutes.

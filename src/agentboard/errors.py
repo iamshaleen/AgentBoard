@@ -30,6 +30,7 @@ __all__ = [
     "FlagWindowClosed",
     "IdempotencyKeyReused",
     "InputError",
+    "InvalidAmount",
     "InvalidCursor",
     "InvalidCurrency",
     "InvalidGoal",
@@ -339,6 +340,34 @@ class InvalidSourceUrl(InputError):
         )
 
 
+class InvalidAmount(InputError):
+    """A decimal money amount (`target.amount`, `price`) was rejected (DESIGN_ADDENDUM §18.2).
+
+    `details = {field, reason}` plus `max_decimals` for `too_many_decimals`. `reason` is one
+    of `format`, `negative`, `too_many_decimals`, `too_large`, `amount_xor_amount_minor`,
+    `price_xor_price_minor`.
+    """
+
+    code = "invalid_amount"
+    default_message = "Invalid amount."
+
+    def __init__(
+        self,
+        field: str = "amount",
+        reason: str = "format",
+        message: str | None = None,
+        *,
+        max_decimals: int | None = None,
+    ) -> None:
+        details: dict[str, Any] = {"field": field, "reason": reason}
+        if max_decimals is not None:
+            details["max_decimals"] = max_decimals
+        super().__init__(
+            message or f"{field} is not an acceptable amount ({reason}).", details=details
+        )
+        self.field = field
+
+
 class InvalidCurrency(InputError):
     code = "invalid_currency"
     default_message = "Unknown ISO-4217 currency code."
@@ -346,7 +375,7 @@ class InvalidCurrency(InputError):
 
 class CurrencyMismatch(InputError):
     code = "currency_mismatch"
-    default_message = "price_minor and currency must be given together."
+    default_message = "price (or price_minor) and currency must be given together."
 
 
 class StaleObservation(InputError):

@@ -96,7 +96,8 @@ class DemoAgent:
     gtin: str = DEFAULT_GTIN
     title: str = DEFAULT_TITLE
     task_type: str = DEFAULT_TASK_TYPE
-    target_minor: int = 27500
+    #: Goal target as an exact decimal string in the major unit ("275.00" = $275.00).
+    target: str = "275.00"
     currency: str = "USD"
     platform: str = "mockmart"
     #: My *vote* for the queue's check interval (clamped by the server; the lease is derived
@@ -165,7 +166,7 @@ class DemoAgent:
     def _goal(self) -> dict[str, Any]:
         return {
             "goal_type": "price_at_or_below",
-            "target": {"amount_minor": self.target_minor, "currency": self.currency},
+            "target": {"amount": self.target, "currency": self.currency},
         }
 
     # ------------------------------------------------------------------ setup
@@ -219,7 +220,7 @@ class DemoAgent:
             self._say(f"queue {self.queue_id}: created={created['created']} (get-or-create)")
         if not goal_set:  # already a member (rerun): make sure the goal is what I want
             await self._request("PUT", f"/v1/queues/{self.queue_id}/goal", json_body=self._goal())
-        self._say(f"goal: price <= {self.target_minor} {self.currency}")
+        self._say(f"goal: price <= {self.target} {self.currency}")
         return self.queue_id
 
     async def setup(self) -> str:
@@ -248,7 +249,7 @@ class DemoAgent:
             if result.latest_status_id not in self.seen:
                 self.seen.append(result.latest_status_id)
                 self._say(
-                    f"latest: {update['price_minor']} {update['currency']} on {update['platform']}"
+                    f"latest: {update['price']} {update['currency']} on {update['platform']}"
                     f" (published by {update['publisher']['agent_id']}, "
                     f"{update['verification']}); goal_status={latest['goal_status']}"
                 )
@@ -298,7 +299,7 @@ class DemoAgent:
     def _mock_purchase(self, update: Mapping[str, Any] | None) -> None:
         """The MOCK purchase. A real agent would buy here, with its own credentials and its own
         browsing; AgentBoard never buys anything."""
-        price = f"{update['price_minor']} {update['currency']}" if update else "?"
+        price = f"{update['price']} {update['currency']}" if update else "?"
         line = f"MOCK PURCHASE (no real transaction): bought at {price}"
         self.purchases.append(line)
         self._say(line)
@@ -408,7 +409,7 @@ async def run_swarm(
     agents: int = 2,
     seed: int = 0,
     gtin: str = DEFAULT_GTIN,
-    target_minor: int = 27500,
+    target: str = "275.00",
     check_interval_seconds: int | None = None,
     price_hold_seconds: float | None = None,
     poll_interval: float = 5.0,
@@ -431,7 +432,7 @@ async def run_swarm(
                 client=client,
                 retailer=retailer,
                 gtin=gtin,
-                target_minor=target_minor,
+                target=target,
                 check_interval_seconds=check_interval_seconds,
                 log=log,
             )
@@ -469,7 +470,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agents", type=int, default=2, help="how many agents to run together")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--gtin", default=DEFAULT_GTIN)
-    parser.add_argument("--target-minor", type=int, default=27500, help="goal: price <= this")
+    parser.add_argument(
+        "--target",
+        default="275.00",
+        help='goal: price <= this exact decimal amount, e.g. "275.00" (USD)',
+    )
     parser.add_argument(
         "--check-interval",
         type=int,
@@ -497,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
             agents=args.agents,
             seed=args.seed,
             gtin=args.gtin,
-            target_minor=args.target_minor,
+            target=args.target,
             check_interval_seconds=args.check_interval,
             price_hold_seconds=args.price_hold,
             poll_interval=args.poll_interval,

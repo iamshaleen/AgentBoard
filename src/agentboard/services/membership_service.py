@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import sqlalchemy as sa
@@ -38,7 +38,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentboard import policy
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.errors import InvalidGoal, MembershipLimitReached, NotAMember, RejoinCooldown
+from agentboard.errors import (
+    InvalidAmount,
+    InvalidCurrency,
+    InvalidGoal,
+    MembershipLimitReached,
+    NotAMember,
+    RejoinCooldown,
+)
 from agentboard.models import (
     Agent,
     GoalType,
@@ -53,6 +60,7 @@ from agentboard.rotation.state_machine import (
     count_other_eligible,
     guarded_queue_update,
 )
+from agentboard.schemas.money import is_known_currency, to_minor
 
 logger = logging.getLogger("agentboard.membership")
 
@@ -61,24 +69,50 @@ logger = logging.getLogger("agentboard.membership")
 class GoalInput:
     """A member's success-condition update (ARCHITECTURE §4.3/§8). Plain dataclass rather
     than a pydantic model — services are transport-agnostic; the transport's pydantic
-    request schema converts into this before calling `join`/`set_goal`."""
+    request schema converts into this before calling `join`/`set_goal`.
+
+    The target is given either as integer minor units (`target_price_minor`) or as a decimal
+    amount (`target_amount`, DESIGN_ADDENDUM §18.2; string/int/float, converted by
+    `validate_goal`); exactly one of the two."""
 
     goal_type: GoalType
     target_price_minor: int | None = None
     target_currency: str | None = None
+    target_amount: object = None
 
 
-def validate_goal(goal: GoalInput) -> None:
-    if goal.goal_type == GoalType.PRICE_AT_OR_BELOW:
-        if goal.target_price_minor is None or goal.target_currency is None:
-            msg = "goal_type=price_at_or_below requires target_price_minor and target_currency"
+def validate_goal(goal: GoalInput) -> GoalInput:
+    """Check `goal` and return it normalised: currency upper-cased and the decimal
+    `target_amount` (if any) converted into `target_price_minor`.
+
+    Raises `InvalidGoal` (inconsistent shape) or the typed money errors `InvalidCurrency` /
+    `InvalidAmount` (§18.2.2)."""
+    has_target = (
+        goal.target_price_minor is not None
+        or goal.target_amount is not None
+        or goal.target_currency is not None
+    )
+    if goal.goal_type != GoalType.PRICE_AT_OR_BELOW:
+        if has_target:
+            msg = "target is only valid with goal_type=price_at_or_below"
             raise InvalidGoal(msg)
-        if goal.target_price_minor < 0:
-            msg = "target_price_minor must be >= 0"
-            raise InvalidGoal(msg)
-    elif goal.target_price_minor is not None or goal.target_currency is not None:
-        msg = "target_price_minor/target_currency are only valid with goal_type=price_at_or_below"
+        return goal
+    if goal.target_currency is None:
+        msg = "goal_type=price_at_or_below requires a target (amount and currency)"
         raise InvalidGoal(msg)
+    if (goal.target_price_minor is None) == (goal.target_amount is None):
+        raise InvalidAmount("target", "amount_xor_amount_minor")
+    if goal.target_amount is None:
+        # Legacy integer minor units: validated, stored as given (transports upper-case).
+        if not is_known_currency(goal.target_currency):
+            raise InvalidCurrency
+        if goal.target_price_minor is not None and goal.target_price_minor < 0:
+            msg = "target amount_minor must be >= 0"
+            raise InvalidGoal(msg)
+        return goal
+    currency = goal.target_currency.strip().upper()
+    minor = to_minor(goal.target_amount, currency, field="target")
+    return replace(goal, target_price_minor=minor, target_currency=currency, target_amount=None)
 
 
 async def get_membership(
@@ -213,7 +247,7 @@ async def join_within_transaction(
     """
     settings = settings or get_settings()
     if goal is not None:
-        validate_goal(goal)
+        goal = validate_goal(goal)
     # Capture plain values before any statement that could expire caller-owned objects.
     queue_id = queue.id
     agent_id = agent.id
@@ -374,7 +408,7 @@ async def set_goal(session: AsyncSession, *, membership: Membership, goal: GoalI
     """Set/update the caller's goal on their own membership (`PUT /queues/{id}/goal`).
     Raises `InvalidGoal` if internally inconsistent (§4.3's CHECK constraints mirror this
     at the DB layer as defence in depth)."""
-    validate_goal(goal)
+    goal = validate_goal(goal)
     membership.goal_type = goal.goal_type
     membership.target_price_minor = goal.target_price_minor
     membership.target_currency = goal.target_currency

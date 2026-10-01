@@ -54,7 +54,11 @@ pytestmark = pytest.mark.asyncio
 PUBLIC_IP_HOOK = "https://93.184.216.34/hook"  # IP literal: no DNS, guard sees a global address
 GOAL_PRICE = {
     "goal_type": "price_at_or_below",
-    "target": {"amount_minor": 30000, "currency": "USD"},
+    "target": {"amount": "300.00", "currency": "USD"},
+}
+GOAL_PRICE_OUT = {
+    "goal_type": "price_at_or_below",
+    "target": {"amount": "300.00", "amount_minor": 30000, "currency": "USD"},
 }
 TWO = 2
 
@@ -313,6 +317,60 @@ class TestAuthPerCall:
 
 
 # --------------------------------------------------------------------- core tool flows
+class TestDecimalMoneySchema:
+    """DESIGN_ADDENDUM §18.2: the tool schemas expose the decimal forms."""
+
+    async def test_publish_status_has_a_price_argument_and_set_goal_documents_amount(
+        self, mcp: Mcp
+    ) -> None:
+        tools = {
+            tool["name"]: tool
+            for tool in (await mcp.rpc("tools/list", {})).json()["result"]["tools"]
+        }
+        publish = tools["publish_status"]
+        assert "price" in publish["inputSchema"]["properties"]
+        assert "price_minor" in publish["inputSchema"]["properties"]
+        assert '"279.99"' in publish["description"]
+        set_goal = tools["set_goal"]
+        assert '"amount": "250.00"' in set_goal["description"]
+        money = set_goal["inputSchema"]["$defs"]["MoneyIn"]
+        assert {"amount", "amount_minor", "currency"} == set(money["properties"])
+        assert money["required"] == ["currency"]
+
+    async def test_legacy_forms_still_work_and_both_forms_are_refused(
+        self, mcp: Mcp, alice: Actor
+    ) -> None:
+        qid = await _mcp_queue(mcp, alice)
+        legacy = await mcp.ok(
+            "set_goal",
+            {
+                "queue_id": qid,
+                "goal_type": "price_at_or_below",
+                "target": {"amount_minor": 25000, "currency": "USD"},
+            },
+            alice,
+        )
+        assert legacy["membership"]["goal"]["target"]["amount"] == "250.00"
+        both = await mcp.call(
+            "set_goal",
+            {
+                "queue_id": qid,
+                "goal_type": "price_at_or_below",
+                "target": {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
+            },
+            alice,
+        )
+        assert both.error["code"] == "invalid_amount"
+        assert both.error["details"] == {"field": "target", "reason": "amount_xor_amount_minor"}
+        published = await mcp.ok(
+            "publish_status",
+            _publish_args(qid, price="279.99", price_minor=None),
+            alice,
+        )
+        assert published["status_update"]["price"] == "279.99"
+        assert published["status_update"]["price_minor"] == PRICE_MINOR
+
+
 class TestCreateSearchJoin:
     async def test_create_is_idempotent_and_auto_joins(
         self, mcp: Mcp, alice: Actor, bob: Actor
@@ -330,7 +388,7 @@ class TestCreateSearchJoin:
         assert first["created"] is True
         assert first["membership_created"] is True
         assert first["members_count"] == 1
-        assert first["membership"]["goal"] == GOAL_PRICE
+        assert first["membership"]["goal"] == GOAL_PRICE_OUT
         assert first["worker"]["current_assignee_agent_id"] == alice.agent_id
 
         again = await mcp.ok(
@@ -379,7 +437,7 @@ class TestCreateSearchJoin:
         qid = await _mcp_queue(mcp, alice)
         joined = await mcp.ok("join_queue", {"queue_id": qid, "goal": GOAL_PRICE}, bob)
         assert joined["joined"] is True
-        assert joined["membership"]["goal"] == GOAL_PRICE
+        assert joined["membership"]["goal"] == GOAL_PRICE_OUT
         assert (await mcp.ok("join_queue", {"queue_id": qid}, bob))["joined"] is False
 
         goal = await mcp.ok("set_goal", {"queue_id": qid, "goal_type": "in_stock"}, bob)
@@ -393,7 +451,11 @@ class TestCreateSearchJoin:
             },
             bob,
         )
-        assert priced["membership"]["goal"]["target"] == {"amount_minor": 100, "currency": "EUR"}
+        assert priced["membership"]["goal"]["target"] == {
+            "amount": "1.00",
+            "amount_minor": 100,
+            "currency": "EUR",
+        }
         bad = await mcp.call("set_goal", {"queue_id": qid, "goal_type": "price_at_or_below"}, bob)
         assert bad.error["code"] == "invalid_request"
 

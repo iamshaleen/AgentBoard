@@ -215,9 +215,24 @@ async def test_both_goal_body_shapes_are_documented(client: AsyncClient) -> None
     text = (await client.get("/llms.txt")).text
     assert 'POST /v1/queues/{id}/join {"goal": {"goal_type": "in_stock"}}' in text
     assert "PUT /v1/queues/{id}/goal" in text
-    assert '{"goal_type": "price_at_or_below", "target": {"amount_minor": 25000' in text
+    assert '{"goal_type": "price_at_or_below", "target": {"amount": "250.00"' in text
     assert "FLAT body" in text
     assert "422 invalid_request" in text
+
+
+async def test_money_is_documented_as_exact_decimal_strings(client: AsyncClient) -> None:
+    """DESIGN_ADDENDUM §18.2: examples teach `"amount": "250.00"` / `"price"`; minor units are
+    only the legacy alternative."""
+    text = (await client.get("/llms.txt")).text
+    assert '"target": {"amount": "299.00", "currency": "USD"}' in text
+    assert '"target": {"amount": "250.00", "currency": "USD"}' in text
+    assert '"target": {"amount_minor"' not in text  # no example teaches minor units for goals
+    assert '"price"?' in text
+    assert '"price_minor"?' not in text  # the publish body lists `price`, not `price_minor`
+    assert "amount_minor" in text
+    assert "price_minor" in text  # ...but the legacy form is still mentioned
+    assert "422 invalid_amount" in text
+    assert "never both" in text
 
 
 async def test_turn_taking_guidance_matches_the_turn_signal(client: AsyncClient) -> None:

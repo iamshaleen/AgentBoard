@@ -62,6 +62,7 @@ from agentboard.models import (
     WebhookSubscription,
 )
 from agentboard.pagination import decode_cursor, encode_cursor
+from agentboard.schemas.money import format_amount
 from agentboard.webhooks.signer import (
     SIGNATURE_HEADER,
     SecretDecryptionError,
@@ -211,6 +212,11 @@ def build_event(
             "publisher_agent_id": status_update.agent_id,
             "platform": status_update.platform,
             "price_minor": status_update.price_minor,
+            "price": (
+                format_amount(status_update.price_minor, status_update.currency)
+                if status_update.price_minor is not None and status_update.currency is not None
+                else None
+            ),
             "currency": status_update.currency,
             "in_stock": status_update.in_stock,
             "promo_code": status_update.promo_code,

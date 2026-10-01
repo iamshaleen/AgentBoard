@@ -443,6 +443,7 @@ def _hostile_status(text: dict[str, str], **overrides: Any) -> StatusOut:
         "queue_id": "q-1",
         "platform": text["platform"],
         "price_minor": 100,
+        "price": "1.00",
         "currency": "USD",
         "in_stock": True,
         "promo_code": text["promo_code"],

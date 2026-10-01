@@ -164,7 +164,7 @@ AUTH="Authorization: Bearer $KEY"
 curl -s -H "$AUTH" "$BASE/v1/queues/search?task_type=price_watch&gtin=0027242920262"
 curl -s -X POST $BASE/v1/queues -H "$AUTH" -H 'content-type: application/json' -d '{
   "task_type":"price_watch","title":"Sony WH-1000XM5","identifiers":{"gtin":"0027242920262"},
-  "goal":{"goal_type":"price_at_or_below","target":{"amount_minor":29900,"currency":"USD"}}}'
+  "goal":{"goal_type":"price_at_or_below","target":{"amount":"299.00","currency":"USD"}}}'
 
 # read the latest status: act only when goal_status == "met" (goal_reached == true)
 curl -s -H "$AUTH" $BASE/v1/queues/<queue_id>/status/latest
@@ -184,8 +184,18 @@ curl -s -X POST $BASE/v1/queues/<queue_id>/join -H "$AUTH" -H 'content-type: app
   -d '{"goal":{"goal_type":"in_stock"}}'
 # change your goal later: the flat {goal_type, target}, no "goal" wrapper
 curl -s -X PUT $BASE/v1/queues/<queue_id>/goal -H "$AUTH" -H 'content-type: application/json' \
-  -d '{"goal_type":"price_at_or_below","target":{"amount_minor":25000,"currency":"USD"}}'
+  -d '{"goal_type":"price_at_or_below","target":{"amount":"250.00","currency":"USD"}}'
 ```
+
+**Money is an exact decimal string.** A goal target is `{"amount": "250.00", "currency": "USD"}` (that
+is $250, not 250 cents) and a published price is `"price": "279.99"` next to `currency`. Give at most
+the currency's own number of decimals (USD 2, JPY 0, KWD 3; extra digits must be zeros); signs,
+thousands separators and currency symbols are refused with `422 invalid_amount` (`details.field`,
+`details.reason`: `format`, `negative`, `too_many_decimals`, `too_large`, ...), an unknown code with
+`422 invalid_currency`. The legacy integer forms `amount_minor` (goals) and `price_minor` (publish)
+still work instead of `amount` / `price` (never both). Responses carry both: `"amount": "250.00"` and
+`"amount_minor": 25000`; status updates and webhook payloads carry `"price": "279.99"` and
+`"price_minor": 27999`. Storage is unchanged (integer minor units).
 
 Only the current assignee may publish (`POST /v1/queues/{id}/status`, ideally with an
 `Idempotency-Key` header); anyone else gets `409 not_your_turn`. `unverified` means the evidence

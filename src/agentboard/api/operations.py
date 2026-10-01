@@ -84,7 +84,7 @@ from agentboard.models import (
 )
 from agentboard.policy import PollInput
 from agentboard.rotation.state_machine import advance_rotation
-from agentboard.schemas.money import Money
+from agentboard.schemas.money import MoneyOut, format_amount
 from agentboard.security.auth import require_member
 from agentboard.services import (
     agent_service,
@@ -253,6 +253,11 @@ async def statuses_out(
             queue_id=row.queue_id,
             platform=row.platform,
             price_minor=row.price_minor,
+            price=(
+                format_amount(row.price_minor, row.currency)
+                if row.price_minor is not None and row.currency is not None
+                else None
+            ),
             currency=row.currency,
             in_stock=row.in_stock,
             promo_code=row.promo_code,
@@ -281,7 +286,7 @@ async def statuses_out(
 
 def _goal_out(membership: Membership) -> GoalOut:
     target = (
-        Money(amount_minor=membership.target_price_minor, currency=membership.target_currency)
+        MoneyOut.of(membership.target_price_minor, membership.target_currency)
         if membership.target_price_minor is not None and membership.target_currency is not None
         else None
     )
