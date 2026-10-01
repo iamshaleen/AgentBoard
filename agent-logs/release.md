@@ -10,3 +10,5 @@
 ## Later releases (2026-10-01)
 - 4ac1f60: orchestrator.md + tasks.md only (cancelled launches note). Tree had ~100 other modified files at the time, left uncommitted then.
 - WIP release: committed interrupted coder-ui (T-148) and coder-accounts (T-152) work as UNVERIFIED WIP in two commits, then orchestrator correction + this log. `uv run ruff check .` -> All checks passed. Nothing run beyond ruff. docs/reviews/ui-18/ (71 PNGs, ~20 MB total, one >1 MB) left out of git (over the 10 MB limit) and remains untracked. graphify-out untouched; graph is stale. Model: claude-sonnet-5-5.
+
+- gate-q release: committed finished T-152 (29cd811) and T-148 (4e99fd4) (gate-q PASSED), then gate-q review + logs. Screenshots checked: docs/reviews/ui-18 20 files 4.76 MB, gate-q 8 files 1.08 MB, none > 1 MB. No secrets/.env/db files. graphify-out untouched; graph stale. Model: claude-sonnet-5-5.
