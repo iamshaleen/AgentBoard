@@ -1,0 +1,120 @@
+"""`memberships` table (ARCHITECTURE §4.3, amended by DESIGN_ADDENDUM §1.1/§9): an
+agent's join to a queue plus that member's rotation state.
+
+`UNIQUE(queue_id, agent_id)` is the second critical constraint (an agent joins a
+queue at most once). Re-joining after leaving reactivates the same row
+(`active=true`, new `joined_at`) rather than inserting a duplicate — enforced by
+`membership_service`, not by this model.
+
+Rotation state (§1): `rotation_key` is the member's **immutable** position in the
+queue's circular order (set once by the `before_insert` hook below); the miss,
+publish and quarantine counters live here so they survive leave/rejoin.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Mapped, Mapper, mapped_column, relationship
+
+from agentboard.db import Base, UTCDateTime, utcnow
+from agentboard.models.agent import Agent
+from agentboard.models.enums import GoalType, enum_type
+from agentboard.models.queue import TaskQueue
+
+
+class Membership(Base):
+    """Agent <-> queue link. Holds that member's goal + rotation state."""
+
+    __tablename__ = "memberships"
+    __table_args__ = (
+        sa.UniqueConstraint("queue_id", "agent_id", name="uq_memberships_queue_id_agent_id"),
+        sa.CheckConstraint(
+            "target_currency IS NULL OR (target_price_minor IS NOT NULL)",
+            name="ck_memberships_target_currency_requires_price",
+        ),
+        sa.CheckConstraint(
+            "target_price_minor IS NULL OR (target_currency IS NOT NULL)",
+            name="ck_memberships_target_price_requires_currency",
+        ),
+        sa.CheckConstraint(
+            "requested_interval_seconds IS NULL "
+            "OR (requested_interval_seconds >= 30 AND requested_interval_seconds <= 86400)",
+            name="ck_memberships_requested_interval_range",
+        ),
+        sa.Index("ix_memberships_queue_id_joined_at_id", "queue_id", "joined_at", "id"),
+        # Rotation pick: next eligible member after the cursor (§1.2), indexed SQL.
+        sa.Index(
+            "ix_memberships_queue_id_active_rotation_key_id",
+            "queue_id",
+            "active",
+            "rotation_key",
+            "id",
+        ),
+        sa.Index("ix_memberships_agent_id_active", "agent_id", "active"),
+    )
+
+    id: Mapped[str] = mapped_column(sa.String(36), primary_key=True, default=lambda: str(uuid4()))
+    queue_id: Mapped[str] = mapped_column(
+        sa.String(36),
+        sa.ForeignKey("task_queues.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    agent_id: Mapped[str] = mapped_column(
+        sa.String(36),
+        sa.ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    active: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    #: "Last (re)joined at" — used for flag eligibility only, never for rotation order.
+    joined_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    left_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    goal_type: Mapped[GoalType] = mapped_column(
+        enum_type(GoalType, length=32),
+        nullable=False,
+        default=GoalType.WATCH_ONLY,
+        server_default=GoalType.WATCH_ONLY.value,
+    )
+    target_price_minor: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    target_currency: Mapped[str | None] = mapped_column(sa.String(3), nullable=True)
+    #: Immutable circular-order position (§1.1); see `policy.rotation_key`.
+    rotation_key: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    #: This member's vote for the queue's check interval (§2); NULL = no preference.
+    requested_interval_seconds: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    consecutive_misses: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    publish_count: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    quarantine_level: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    quarantined_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_worked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+    queue: Mapped[TaskQueue] = relationship(foreign_keys=[queue_id])
+    agent: Mapped[Agent] = relationship(back_populates="memberships", foreign_keys=[agent_id])
+
+
+@sa.event.listens_for(Membership, "before_insert")
+def _set_rotation_key(_mapper: Mapper[Any], _connection: sa.Connection, target: Membership) -> None:
+    """Set `rotation_key` once, at insert, if the caller did not supply one (§9).
+
+    Column defaults run *after* this hook, so the id is generated here when absent.
+    `policy` is imported lazily: it imports the models for its SQL filters.
+    """
+    if target.rotation_key is not None:
+        return
+    from agentboard.policy import rotation_key  # policy imports models
+
+    if target.id is None:
+        target.id = str(uuid4())
+    target.rotation_key = rotation_key(target.queue_id, target.id)

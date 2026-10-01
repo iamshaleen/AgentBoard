@@ -1,0 +1,77 @@
+# Plan Reviewer Log
+
+- **Agent:** plan-reviewer
+- **Model (assigned):** Opus 5.5, fallback Sonnet 5.5
+- **Model (actually ran):** `claude-opus-4-8` (T2, pre-directive; session was on Opus 4.8)
+- **Role:** Critically review `docs/ARCHITECTURE.md` + `docs/PLAN.md` (against
+  `docs/REQUIREMENTS.md`, `docs/CODING_STANDARDS.md` and the orchestrator's fixed
+  decisions). Produce findings + concrete fixes. Does NOT rewrite the docs — the
+  architect revises in T2b.
+
+## Session 2026-09-29 — T2 review
+
+### Task received
+- Review correctness of: FR-4 concurrency story, worker rotation state machine,
+  canonical identity, status integrity/trust, webhook safety, plan quality (WP sizing/
+  ownership/sequencing, wiring single-owner, acceptance/tests), OWASP coverage, and any
+  uncovered requirement.
+- Check docs are consistent with 6 fixed orchestrator decisions (idempotent create;
+  in-process rate limit; Alembic optional; **auth required for ALL ops incl HTML**; HTML
+  read-only; assignee-only publish, no member-advisory posts).
+- Output: verdict + numbered required (blocking) and suggested (non-blocking) changes,
+  each pinned to a doc + section with a concrete fix.
+
+### Thought process (key findings + reasoning)
+- **Decision #4 not yet applied** (orchestrator log confirms architect must apply in
+  T2b): ARCHITECTURE §10.3, §11, §12.1 (auth "optional" on all GET reads) and PLAN WP-B
+  ("optional-auth variant") still ship the anonymous read path. Multiple sections need
+  the edit; HTML routes must require Bearer and there must be a test.
+- **Rotation state machine has a real correctness hole**: §7.2 `advance_rotation`
+  ASSIGNED branch only reassigns on lease *expiry*. "On leave, immediately advance" then
+  cannot reassign a still-valid lease held by a now-inactive assignee → queue is stuck
+  ASSIGNED to an absent member until the lease expires. Needs an explicit
+  "assignee-no-longer-active → reassign now" path.
+- **Membership writes not covered by the `rotation_version` guard**: the version-guarded
+  UPDATE (§7.4) protects only the queue row; `consecutive_misses += 1` and
+  `last_worked_at` are membership-row writes. Under a tick-vs-request race the loser can
+  still have incremented misses → double-penalty / false skip. Miss increment + reset
+  must be atomic with (and rolled back alongside) the guarded queue UPDATE.
+- **Publish not atomic with rotation**: assignee-check (§9) then insert (§8) then
+  transition-to-IDLE (§7.2) is a read-check-act across three steps; a concurrent tick can
+  reassign/expire between check and insert. Publish must verify assignee + transition
+  under the same `rotation_version` guard, else a stale assignee's publish is accepted
+  while the tick also reassigns.
+- **All-members-skipped / recovery deadlock**: §9 skips members past
+  MAX_CONSECUTIVE_MISSES "until they publish again or re-join," but a skipped member is
+  never assigned so can never publish → only re-join recovers; and if every active member
+  is skipped the queue silently stops checking. Undefined fallback.
+- **Canonical identity is per-identifier-tier, not per-product**: two agents supplying
+  different tiers (GTIN vs brand+model) for the same physical product get different
+  `product_key` → duplicate queues, defeating "same product across platforms → one
+  queue." Design limitation; must be documented + mitigated (prefer-GTIN guidance).
+- **MPN/text normalisation splits on separators**: `norm()` drops punctuation but keeps
+  spaces, so "ABC-123" → "abc123" but "ABC 123" → "abc 123" → different keys for the same
+  MPN. MPN needs separator-insensitive normalisation.
+- **SSRF guard gaps**: enumerated CIDR list omits IPv4-mapped IPv6 (`::ffff:a.b.c.d`),
+  NAT64 `64:ff9b::/96`, and CGNAT `100.64.0.0/10`. Prefer `ipaddress.is_global` gate.
+- **Plan/wiring conflict**: `wiring.py` is single-owner (WP-D, Wave 3) but must also mount
+  WP-F's HTML router (Wave 4, built after D) — F cannot edit wiring and D cannot import a
+  module that does not yet exist. Also WP-B (Wave 2) exposes REST routes but the mounting
+  file is owned by D (Wave 3) → B cannot integration-test its routes without a mechanism.
+- **create membership semantics ambiguous**: create payload carries goal+webhook (implies
+  auto-join) but demo flow treats create/join as alternatives, and duplicate-create's
+  effect on the caller's membership/goal/webhook is undefined.
+- FR/NFR coverage otherwise complete; MCP tool set missing remove_webhook + delivery-log
+  parity (minor).
+
+### Actions
+- Read REQUIREMENTS.md, ARCHITECTURE.md, PLAN.md, CODING_STANDARDS.md, architect.md,
+  orchestrator.md.
+- Wrote this log; delivered verdict + numbered required/suggested changes to the
+  orchestrator via handback.
+
+### Verdict: REVISE
+Blocking correctness + consistency issues (decision-#4 drift, rotation reassign-on-leave
+hole, publish/rotation atomicity, membership writes outside the version guard, MPN split,
+SSRF mapped-v6, wiring/Wave-F conflict). All fixes specified concretely for T2b; no
+architectural redesign required.

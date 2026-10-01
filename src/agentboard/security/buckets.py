@@ -1,0 +1,320 @@
+"""Token-bucket mechanics, per-action limits and client-IP resolution (ARCHITECTURE §11;
+DESIGN_ADDENDUM §7.3).
+
+Pure, dependency-free building blocks shared by `security.auth` (failed-auth metering)
+and `security.rate_limit` (the FastAPI dependencies). Importing this module never pulls
+in FastAPI dependencies or the auth layer, which is what keeps `auth` <-> `rate_limit`
+free of an import cycle. Public names are re-exported from `security.rate_limit`.
+
+**Single-process v1 (S2)**: `InMemoryBucketStore` holds bucket state in plain process
+memory and assumes exactly one uvicorn worker (`UVICORN_WORKERS=1`); it sits behind the
+small `BucketStore` protocol so a shared store (e.g. Redis) can replace it later.
+
+Memory is bounded (CR-10, SEC-13 c): every bucket remembers when it was last consumed;
+`prune(now)` evicts buckets that are full and idle for at least their period (an
+evicted key restarts full, exactly what a brand-new key gets), an opportunistic sweep
+runs every `_SWEEP_EVERY` consumes, and a hard cap (`RATE_LIMIT_MAX_BUCKETS`) evicts the
+least-recently-used bucket. `peek` reports whether a token is available *without*
+consuming one or creating a bucket.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import math
+import time
+from collections import OrderedDict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from fastapi import Request
+
+from agentboard.config import Settings, get_settings
+
+#: The action classes ARCHITECTURE §11 / `Settings.RATE_LIMIT_*` define. `register`
+#: is per-IP (S9); `auth_failure` is per-IP (SEC-13 b); every other action is per-agent.
+RateLimitAction = str
+
+REGISTER_ACTION = "register"
+AUTH_FAILURE_ACTION = "auth_failure"
+
+#: Run an opportunistic idle-bucket sweep every this many `consume` calls.
+_SWEEP_EVERY = 1024
+
+
+class RateLimitExceeded(Exception):
+    """Raised when a bucket has no tokens left. Carries the number of seconds the
+    caller should wait before retrying (surfaced as the `Retry-After` header)."""
+
+    def __init__(self, retry_after_seconds: float) -> None:
+        self.retry_after_seconds = max(retry_after_seconds, 0.0)
+        super().__init__(f"rate limited; retry after {self.retry_after_seconds:.1f}s")
+
+
+@dataclass
+class _Bucket:
+    capacity: float
+    tokens: float
+    refill_per_second: float
+    updated_at: float  # monotonic time of the last `consume` (== "last seen")
+
+    def projected_tokens(self, now: float) -> float:
+        """Tokens available at `now` without mutating the bucket."""
+        elapsed = max(0.0, now - self.updated_at)
+        if math.isinf(self.refill_per_second):
+            return self.capacity
+        return min(self.capacity, self.tokens + elapsed * self.refill_per_second)
+
+    def wait_for_token(self, tokens: float) -> float | None:
+        """`None` if `tokens >= 1`, else the seconds until one token is available."""
+        if tokens >= 1.0:
+            return None
+        if self.refill_per_second <= 0:
+            return math.inf
+        return (1.0 - tokens) / self.refill_per_second
+
+    def consume(self, now: float) -> float | None:
+        """Refill for elapsed time, then try to take one token.
+
+        Returns `None` if a token was available (and consumed), else the number of
+        seconds until the next token will be available.
+        """
+        self.tokens = self.projected_tokens(now)
+        self.updated_at = max(now, self.updated_at)
+        if self.tokens >= 1.0:
+            self.tokens -= 1.0
+            return None
+        return self.wait_for_token(self.tokens)
+
+    def period_seconds(self) -> float:
+        """Time a fully drained bucket needs to refill completely."""
+        if math.isinf(self.refill_per_second):
+            return 0.0
+        if self.refill_per_second <= 0:
+            return math.inf
+        return self.capacity / self.refill_per_second
+
+
+class BucketStore(Protocol):
+    """Interface a rate-limit bucket store must satisfy (ARCHITECTURE §11 S2): kept
+    behind this so the in-process implementation can later be swapped for a shared
+    store without changing call sites."""
+
+    def consume(
+        self, key: str, *, capacity: int, refill_per_second: float, now: float
+    ) -> float | None:
+        """Consume one token from `key`'s bucket (creating it with `capacity` tokens
+        if it doesn't exist yet). Returns `None` if allowed, else the number of
+        seconds until a token will next be available."""
+        ...
+
+    def peek(
+        self, key: str, *, capacity: int, refill_per_second: float, now: float
+    ) -> float | None:
+        """Like `consume` but read-only: nothing is consumed and no bucket is created.
+        Returns `None` if a token is available, else the seconds until one is."""
+        ...
+
+
+class InMemoryBucketStore:
+    """Single-process token-bucket store (ARCHITECTURE §11 S2). Not shared across
+    processes — v1 requires `UVICORN_WORKERS=1` precisely so this is safe."""
+
+    def __init__(self, max_buckets: int = 100_000) -> None:
+        self.max_buckets = max_buckets
+        # Insertion/recency ordered: the first item is the least recently consumed.
+        self._buckets: OrderedDict[str, _Bucket] = OrderedDict()
+        self._consumes = 0
+
+    def __len__(self) -> int:
+        return len(self._buckets)
+
+    def consume(
+        self, key: str, *, capacity: int, refill_per_second: float, now: float
+    ) -> float | None:
+        self._consumes += 1
+        if self._consumes % _SWEEP_EVERY == 0:
+            self.prune(now)
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            while len(self._buckets) >= self.max_buckets:
+                self._buckets.popitem(last=False)  # LRU eviction (hard cap)
+            bucket = _Bucket(
+                capacity=float(capacity),
+                tokens=float(capacity),
+                refill_per_second=refill_per_second,
+                updated_at=now,
+            )
+            self._buckets[key] = bucket
+        else:
+            self._buckets.move_to_end(key)
+        return bucket.consume(now)
+
+    def peek(
+        self, key: str, *, capacity: int, refill_per_second: float, now: float
+    ) -> float | None:
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            return None  # a new bucket starts full
+        return bucket.wait_for_token(bucket.projected_tokens(now))
+
+    def prune(self, now: float | None = None) -> int:
+        """Evict buckets that are full and have been idle for at least their period.
+
+        Returns the number of buckets evicted. Safe to call at any time (the hourly
+        maintenance task and the opportunistic sweep both do).
+        """
+        now = now if now is not None else time.monotonic()
+        stale = [
+            key
+            for key, bucket in self._buckets.items()
+            if now - bucket.updated_at >= bucket.period_seconds()
+            and bucket.projected_tokens(now) >= bucket.capacity
+        ]
+        for key in stale:
+            del self._buckets[key]
+        return len(stale)
+
+    def reset(self) -> None:
+        """Test helper: clear all bucket state (a fresh process would start empty)."""
+        self._buckets.clear()
+        self._consumes = 0
+
+
+_default_store: InMemoryBucketStore | None = None
+
+
+def get_default_store() -> InMemoryBucketStore:
+    """The process-wide bucket store singleton used by the FastAPI dependencies.
+
+    Created lazily so `RATE_LIMIT_MAX_BUCKETS` is read from the settings once. Tests
+    that need isolation call `.reset()` on it (or construct their own
+    `InMemoryBucketStore` and use `check_rate_limit()` directly)."""
+    global _default_store  # noqa: PLW0603  # the explicit process-wide registry (standards §3)
+    if _default_store is None:
+        _default_store = InMemoryBucketStore(max_buckets=get_settings().rate_limit_max_buckets)
+    return _default_store
+
+
+def _refill_per_second(capacity: int, period_seconds: float) -> float:
+    return capacity / period_seconds if period_seconds > 0 else math.inf
+
+
+def check_rate_limit(
+    store: BucketStore,
+    key: str,
+    *,
+    capacity: int,
+    period_seconds: float,
+    now: float | None = None,
+) -> None:
+    """Consume one token from `key`'s bucket (allowing `capacity` actions per
+    `period_seconds`) or raise `RateLimitExceeded`."""
+    now = now if now is not None else time.monotonic()
+    wait = store.consume(
+        key,
+        capacity=capacity,
+        refill_per_second=_refill_per_second(capacity, period_seconds),
+        now=now,
+    )
+    if wait is not None:
+        raise RateLimitExceeded(wait)
+
+
+def peek_rate_limit(
+    store: BucketStore,
+    key: str,
+    *,
+    capacity: int,
+    period_seconds: float,
+    now: float | None = None,
+) -> None:
+    """Raise `RateLimitExceeded` if `key`'s bucket is empty; never consumes a token."""
+    now = now if now is not None else time.monotonic()
+    wait = store.peek(
+        key,
+        capacity=capacity,
+        refill_per_second=_refill_per_second(capacity, period_seconds),
+        now=now,
+    )
+    if wait is not None:
+        raise RateLimitExceeded(wait)
+
+
+@dataclass(frozen=True, slots=True)
+class ActionLimit:
+    """A resolved `(capacity, period_seconds)` pair for one action class."""
+
+    capacity: int
+    period_seconds: float
+
+
+def action_limit(settings: Settings, action: RateLimitAction) -> ActionLimit:
+    """Resolve the configured bucket size for `action` (ARCHITECTURE §11, DESIGN_ADDENDUM
+    §7.3/§7.4) from `Settings.RATE_LIMIT_*`."""
+    mapping: dict[str, ActionLimit] = {
+        REGISTER_ACTION: ActionLimit(settings.rate_limit_register_per_hour, 3600.0),
+        "create_queue": ActionLimit(settings.rate_limit_create_queue_per_hour, 3600.0),
+        "publish": ActionLimit(settings.rate_limit_publish_per_minute, 60.0),
+        "flag": ActionLimit(settings.rate_limit_flag_per_minute, 60.0),
+        "membership": ActionLimit(settings.rate_limit_membership_per_minute, 60.0),
+        "general_read": ActionLimit(settings.rate_limit_general_read_per_minute, 60.0),
+        "key_rotation": ActionLimit(settings.rate_limit_key_rotation_per_hour, 3600.0),
+        AUTH_FAILURE_ACTION: ActionLimit(settings.rate_limit_auth_failures_per_minute, 60.0),
+    }
+    try:
+        return mapping[action]
+    except KeyError as exc:
+        msg = f"unknown rate limit action: {action!r}"
+        raise ValueError(msg) from exc
+
+
+def resolve_client_ip(request: Request, *, trusted_proxy_cidrs: Sequence[str]) -> str:
+    """Resolve the caller's IP for the per-IP limits (ARCHITECTURE §11 S9).
+
+    Uses the socket peer by default. `X-Forwarded-For` is honoured **only** when the
+    immediate peer is inside `trusted_proxy_cidrs`, in which case the right-most
+    *untrusted* hop is used (walk the comma-separated list from the right, skipping
+    hops that are themselves trusted proxies, and return the first one that isn't).
+    A spoofed `X-Forwarded-For` presented by an untrusted peer is ignored entirely —
+    the socket peer is used instead — which is what prevents limit evasion.
+
+    `TRUSTED_PROXY_CIDRS` is the **only** source of truth for this decision: the process
+    entry point starts uvicorn with `proxy_headers=False` (`main.build_uvicorn_config`),
+    so `request.client` is always the real socket peer here (SEC-3).
+    """
+    peer_ip = request.client.host if request.client is not None else "unknown"
+
+    networks = []
+    for cidr in trusted_proxy_cidrs:
+        try:
+            networks.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            continue
+
+    def _is_trusted(ip_str: str) -> bool:
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        return any(ip in net for net in networks)
+
+    if not networks or not _is_trusted(peer_ip):
+        return peer_ip
+
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if not forwarded_for:
+        return peer_ip
+
+    hops = [hop.strip() for hop in forwarded_for.split(",") if hop.strip()]
+    if not hops:
+        return peer_ip
+
+    for hop in reversed(hops):
+        if not _is_trusted(hop):
+            return hop
+
+    # Every hop was itself a trusted proxy (a fully trusted internal chain): fall
+    # back to the left-most (originating) hop rather than the trusted peer.
+    return hops[0]

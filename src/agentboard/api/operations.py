@@ -1,0 +1,819 @@
+"""Transport-neutral operations shared by the REST routers and the MCP tools
+(DESIGN_ADDENDUM §13: "each MCP tool wraps the same service as its REST twin").
+
+Each function takes an `AsyncSession` plus already-authenticated inputs (agent / queue /
+membership), calls the domain services in `services/` and `rotation/`, and returns a pydantic
+response model. Authentication, rate limiting and membership resolution are the caller's job
+(REST: the dependencies in `api/deps.py`; MCP: the same `security` callables invoked
+directly), so behaviour cannot drift between the two faces.
+
+Errors are the typed `agentboard.errors.DomainError` family and propagate unchanged: REST's
+edge handler and MCP's envelope renderer both map them **by type** (`api/errors.py`).
+
+This module also owns the two rules that must be identical on both faces: `check_limit`
+(every paginated list, 1..100) and the `task_type` allow-list on browse/search/create.
+Publishing and disputing wake the webhook worker *after* the commit (`webhook_bridge.wake`);
+there is no inline fan-out.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
+from typing import Final
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agentboard import policy
+from agentboard.api import webhook_bridge
+from agentboard.api.errors import WebhookNotFound
+from agentboard.api.schemas import (
+    CreateQueueBody,
+    CreateQueueOut,
+    DeactivateBody,
+    DeliveriesOut,
+    DeliveryOut,
+    EffectiveParamsOut,
+    FlagBody,
+    FlagOut,
+    GoalBody,
+    GoalOut,
+    HistoryOut,
+    JoinBody,
+    JoinOut,
+    LatestStatusOut,
+    MembershipEnvelope,
+    MembershipOut,
+    MembershipSummary,
+    MembershipWorkerOut,
+    MeResponse,
+    OkOut,
+    PreferencesBody,
+    PreferencesOut,
+    PublisherOut,
+    PublishOut,
+    QueueDetailOut,
+    QueueListOut,
+    QueueOut,
+    QueueSummaryOut,
+    RegisterBody,
+    RegisterOut,
+    RotateKeyOut,
+    SearchOut,
+    StatusOut,
+    StatusPublishBody,
+    WebhookErrorOut,
+    WebhookSecretOut,
+    WebhookSummaryOut,
+    WorkerOut,
+)
+from agentboard.canonical import validate_task_type
+from agentboard.config import Settings, get_settings
+from agentboard.db import to_aware_utc, utcnow
+from agentboard.errors import DomainError, InvalidRequest, QueueNotFound, StatusNotFound
+from agentboard.models import (
+    Agent,
+    Membership,
+    StatusUpdate,
+    TaskQueue,
+    WebhookDelivery,
+    WebhookSubscription,
+    WorkerState,
+)
+from agentboard.policy import PollInput
+from agentboard.rotation.state_machine import advance_rotation
+from agentboard.schemas.money import Money
+from agentboard.security.auth import require_member
+from agentboard.services import (
+    agent_service,
+    flag_service,
+    membership_service,
+    queue_service,
+    status_service,
+)
+
+MAX_PAGE_LIMIT: Final = 100
+MAX_TEXT_QUERY_LENGTH: Final = 200
+
+
+# ------------------------------------------------------------------ shared rules
+def check_limit(limit: int) -> int:
+    """Pagination bound shared by every paginated list on both faces (CR-9)."""
+    if not 1 <= limit <= MAX_PAGE_LIMIT:
+        raise InvalidRequest(
+            f"limit must be between 1 and {MAX_PAGE_LIMIT}.", details={"field": "limit"}
+        )
+    return limit
+
+
+def queue_links(queue_id: str) -> dict[str, str]:
+    return {
+        "self": f"/v1/queues/{queue_id}",
+        "json": f"/v1/queues/{queue_id}",
+        "html": f"/queues/{queue_id}",
+        "status_latest": f"/v1/queues/{queue_id}/status/latest",
+    }
+
+
+# ---------------------------------------------------------------- queue lookup / authz
+async def load_queue(session: AsyncSession, queue_id: str, *, advance: bool = True) -> TaskQueue:
+    """Fetch a queue (`404 queue_not_found` if absent) and, by default, lazily run
+    `advance_rotation` so callers always observe current rotation state. Commits the advance.
+
+    Concurrent requests race to advance the same due queue; the `rotation_version` guard makes
+    the loser a no-op and the engine's `BEGIN IMMEDIATE` (see `agentboard.db`) makes SQLite
+    queue writers on the busy timeout instead of refusing a read->write upgrade, so no retry
+    is needed here (`TestConcurrentAdvance`).
+    """
+    queue = await session.get(TaskQueue, queue_id, populate_existing=True)
+    if queue is None:
+        raise QueueNotFound(details={"queue_id": queue_id})
+    if not advance:
+        return queue
+    queue = await advance_rotation(session, queue)
+    await session.commit()
+    return queue
+
+
+async def require_membership(session: AsyncSession, queue_id: str, agent: Agent) -> Membership:
+    """MCP twin of REST's `require_member` dependency: literally the same function, so the
+    denial (`403 not_a_member`) and its `authz.denied` event are identical."""
+    return await require_member(queue_id, agent, session)
+
+
+# ------------------------------------------------------------------ output builders
+async def queues_out(session: AsyncSession, queues: Sequence[TaskQueue]) -> list[QueueOut]:
+    """Batch-build `QueueOut`s: a fixed number of aggregate queries regardless of list length."""
+    if not queues:
+        return []
+    ids = [queue.id for queue in queues]
+    count_rows = (
+        await session.execute(
+            sa.select(Membership.queue_id, sa.func.count())
+            .where(Membership.queue_id.in_(ids), Membership.active.is_(True))
+            .group_by(Membership.queue_id)
+        )
+    ).all()
+    counts = {row[0]: int(row[1]) for row in count_rows}
+
+    assignee_ids = {q.current_assignee_id for q in queues if q.current_assignee_id}
+    assignee_agents: dict[str, str] = {}
+    if assignee_ids:
+        rows = (
+            await session.execute(
+                sa.select(Membership.id, Membership.agent_id).where(Membership.id.in_(assignee_ids))
+            )
+        ).all()
+        assignee_agents = {row[0]: row[1] for row in rows}
+
+    verify_ids = {
+        q.pending_verification_status_id for q in queues if q.pending_verification_status_id
+    }
+    verify_platforms: dict[str, str] = {}
+    if verify_ids:
+        rows = (
+            await session.execute(
+                sa.select(StatusUpdate.id, StatusUpdate.platform).where(
+                    StatusUpdate.id.in_(verify_ids)
+                )
+            )
+        ).all()
+        verify_platforms = {row[0]: row[1] for row in rows}
+
+    publishers = await status_service.publishers_24h(session, ids)
+
+    return [
+        QueueOut(
+            id=queue.id,
+            task_type=queue.task_type,
+            product_key=queue.product_key,
+            title=queue.title,
+            identity_source=queue.identity_source,
+            check_interval_seconds=queue.check_interval_seconds,
+            lease_seconds=queue.lease_seconds,
+            created_at=queue.created_at,
+            archived=queue.archived_at is not None,
+            publishers_24h=publishers.get(queue.id, 0),
+            members_count=counts.get(queue.id, 0),
+            worker=WorkerOut(
+                state=queue.worker_state,
+                current_assignee_agent_id=assignee_agents.get(queue.current_assignee_id or ""),
+                assigned_at=queue.assigned_at,
+                lease_expires_at=queue.lease_expires_at,
+                next_check_due_at=queue.next_check_due_at,
+                verify_platform=verify_platforms.get(queue.pending_verification_status_id or ""),
+                verify_status_id=queue.pending_verification_status_id,
+            ),
+            links=queue_links(queue.id),
+        )
+        for queue in queues
+    ]
+
+
+async def queue_out(session: AsyncSession, queue: TaskQueue) -> QueueOut:
+    return (await queues_out(session, [queue]))[0]
+
+
+async def statuses_out(
+    session: AsyncSession, updates: Iterable[StatusUpdate], *, now: datetime | None = None
+) -> list[StatusOut]:
+    """Batch-build `StatusOut`s (publisher name / registration date / per-queue publish
+    count in two queries). `observed_age_seconds` is computed server-side at `now`."""
+    rows = list(updates)
+    if not rows:
+        return []
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    agent_ids = {row.agent_id for row in rows}
+    agents = {
+        row[0]: (row[1], row[2])
+        for row in (
+            await session.execute(
+                sa.select(Agent.id, Agent.display_name, Agent.created_at).where(
+                    Agent.id.in_(agent_ids)
+                )
+            )
+        ).all()
+    }
+    counts = {
+        (row[0], row[1]): int(row[2])
+        for row in (
+            await session.execute(
+                sa.select(Membership.queue_id, Membership.agent_id, Membership.publish_count).where(
+                    Membership.queue_id.in_({row.queue_id for row in rows}),
+                    Membership.agent_id.in_(agent_ids),
+                )
+            )
+        ).all()
+    }
+    return [
+        StatusOut(
+            id=row.id,
+            queue_id=row.queue_id,
+            platform=row.platform,
+            price_minor=row.price_minor,
+            currency=row.currency,
+            in_stock=row.in_stock,
+            promo_code=row.promo_code,
+            promo_description=row.promo_description,
+            platform_ref=row.platform_ref,
+            source_url=row.source_url,
+            observed_at=row.observed_at,
+            created_at=row.created_at,
+            observed_age_seconds=status_service.observed_age_seconds(row, moment),
+            is_scheduled=row.is_scheduled,
+            flags_count=row.flags_count,
+            disputed=row.disputed_at is not None,
+            disputed_at=row.disputed_at,
+            verification=row.verification,
+            corroborated_by=row.corroborated_by_status_id,
+            publisher=PublisherOut(
+                agent_id=row.agent_id,
+                display_name=agents[row.agent_id][0] if row.agent_id in agents else None,
+                registered_at=agents[row.agent_id][1] if row.agent_id in agents else None,
+                queue_publish_count=counts.get((row.queue_id, row.agent_id)),
+            ),
+        )
+        for row in rows
+    ]
+
+
+def _goal_out(membership: Membership) -> GoalOut:
+    target = (
+        Money(amount_minor=membership.target_price_minor, currency=membership.target_currency)
+        if membership.target_price_minor is not None and membership.target_currency is not None
+        else None
+    )
+    return GoalOut(goal_type=membership.goal_type, target=target)
+
+
+def membership_out(membership: Membership) -> MembershipOut:
+    return MembershipOut(
+        id=membership.id,
+        queue_id=membership.queue_id,
+        agent_id=membership.agent_id,
+        active=membership.active,
+        joined_at=membership.joined_at,
+        left_at=membership.left_at,
+        goal=_goal_out(membership),
+        consecutive_misses=membership.consecutive_misses,
+        publish_count=membership.publish_count,
+        quarantined_until=membership.quarantined_until,
+        requested_interval_seconds=membership.requested_interval_seconds,
+    )
+
+
+# ------------------------------------------------------------------ agents / me
+async def register_agent(session: AsyncSession, body: RegisterBody) -> RegisterOut:
+    """The only unauthenticated operation (per-IP rate limited by the caller)."""
+    agent, api_key = await agent_service.register(
+        session, display_name=body.display_name, contact=body.contact
+    )
+    return RegisterOut(agent_id=agent.id, key_prefix=agent.key_prefix, api_key=api_key)
+
+
+async def _webhook_summaries(
+    session: AsyncSession, membership_ids: Sequence[str]
+) -> dict[str, WebhookSummaryOut]:
+    """The callers' own webhook state per membership (R-2): no URL, no secret."""
+    if not membership_ids:
+        return {}
+    subs = (
+        (
+            await session.execute(
+                sa.select(WebhookSubscription).where(
+                    WebhookSubscription.membership_id.in_(membership_ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not subs:
+        return {}
+    newest = (
+        sa.select(
+            WebhookDelivery.subscription_id.label("sid"),
+            sa.func.max(WebhookDelivery.created_at).label("newest"),
+        )
+        .where(WebhookDelivery.subscription_id.in_([sub.id for sub in subs]))
+        .group_by(WebhookDelivery.subscription_id)
+        .subquery()
+    )
+    last: dict[str, tuple[str, datetime]] = {}
+    for delivery in (
+        (
+            await session.execute(
+                sa.select(WebhookDelivery).join(
+                    newest,
+                    sa.and_(
+                        WebhookDelivery.subscription_id == newest.c.sid,
+                        WebhookDelivery.created_at == newest.c.newest,
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ):
+        last[delivery.subscription_id] = (
+            delivery.state.value,
+            delivery.last_attempt_at or delivery.created_at,
+        )
+    return {
+        sub.membership_id: WebhookSummaryOut(
+            active=sub.active,
+            destination_host=sub.destination_host,
+            consecutive_failures=sub.consecutive_failures,
+            disabled_reason=sub.disabled_reason,
+            created_at=sub.created_at,
+            last_delivery_state=last[sub.id][0] if sub.id in last else None,
+            last_delivery_at=last[sub.id][1] if sub.id in last else None,
+        )
+        for sub in subs
+    }
+
+
+def _membership_worker(
+    membership: Membership,
+    queue: TaskQueue,
+    verify_platforms: Mapping[str, str],
+    now: datetime,
+) -> MembershipWorkerOut:
+    """The turn signal of one active membership (DR-1); pure over already-loaded rows.
+
+    `is_my_turn` needs a lease that is still running: an expired but not yet processed lease
+    is not your turn (a publish would get `409 lease_expired`)."""
+    lease_expires_at = queue.lease_expires_at
+    is_my_turn = (
+        queue.worker_state == WorkerState.ASSIGNED
+        and queue.current_assignee_id == membership.id
+        and lease_expires_at is not None
+        and to_aware_utc(lease_expires_at) > now
+    )
+    verify_id = queue.pending_verification_status_id
+    verify_platform = verify_platforms.get(verify_id or "")
+    verification = is_my_turn and verify_platform is not None
+    due = queue.next_check_due_at
+    idle = queue.worker_state == WorkerState.IDLE
+    remaining: int | None = None
+    if is_my_turn and lease_expires_at is not None:
+        remaining = max(1, int((to_aware_utc(lease_expires_at) - now).total_seconds()))
+    return MembershipWorkerOut(
+        state=queue.worker_state,
+        is_my_turn=is_my_turn,
+        turn_kind=("verification" if verification else "regular") if is_my_turn else None,
+        assigned_at=queue.assigned_at if is_my_turn else None,
+        lease_expires_at=lease_expires_at if is_my_turn else None,
+        lease_remaining_seconds=remaining,
+        verify_platform=verify_platform if verification else None,
+        verify_status_id=verify_id if verification else None,
+        next_check_due_at=due if idle else None,
+        next_check_in_seconds=(
+            max(0, math.ceil((to_aware_utc(due) - now).total_seconds()))
+            if idle and due is not None
+            else None
+        ),
+        check_interval_seconds=queue.check_interval_seconds,
+        lease_seconds=queue.lease_seconds,
+    )
+
+
+async def get_me(
+    session: AsyncSession,
+    agent: Agent,
+    *,
+    limit: int = MAX_PAGE_LIMIT,
+    cursor: str | None = None,
+    active_only: bool = False,
+    now: datetime | None = None,
+    settings: Settings | None = None,
+) -> MeResponse:
+    """The caller and one page of its memberships (own data only: goal, misses, quarantine,
+    interval vote, webhook state, embedded queue summary) plus the turn signal (DR-1): a
+    `worker` block per active membership, `server_time` and `poll_after_seconds`.
+
+    Read-only: it does **not** advance rotation, so `worker` is the stored state, which the
+    rotation tick refreshes every `ROTATION_TICK_SECONDS` (at most one tick late). A constant
+    number of queries whatever the page size. `now` is injectable for tests; the same
+    function serves REST `GET /v1/me` and MCP `whoami`."""
+    check_limit(limit)
+    settings = settings or get_settings()
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    page = await agent_service.memberships_page(
+        session, agent=agent, limit=limit, cursor=cursor, active_only=active_only
+    )
+    memberships = page.items
+    queue_ids = {m.queue_id for m in memberships}
+    queues: dict[str, TaskQueue] = {}
+    if queue_ids:
+        rows = (
+            (await session.execute(sa.select(TaskQueue).where(TaskQueue.id.in_(queue_ids))))
+            .scalars()
+            .all()
+        )
+        queues = {row.id: row for row in rows}
+    my_turn_verify_ids: set[str] = set()
+    for m in memberships:
+        held = queues.get(m.queue_id)
+        if (
+            m.active
+            and held is not None
+            and held.current_assignee_id == m.id
+            and held.pending_verification_status_id is not None
+        ):
+            my_turn_verify_ids.add(held.pending_verification_status_id)
+    verify_platforms: dict[str, str] = {}
+    if my_turn_verify_ids:
+        verify_rows = (
+            await session.execute(
+                sa.select(StatusUpdate.id, StatusUpdate.platform).where(
+                    StatusUpdate.id.in_(my_turn_verify_ids)
+                )
+            )
+        ).all()
+        verify_platforms = {row[0]: row[1] for row in verify_rows}
+    webhooks = await _webhook_summaries(session, [m.id for m in memberships])
+    summaries: list[MembershipSummary] = []
+    poll_inputs: list[PollInput] = []
+    for m in memberships:
+        queue = queues.get(m.queue_id)
+        worker = (
+            _membership_worker(m, queue, verify_platforms, moment)
+            if m.active and queue is not None
+            else None
+        )
+        if m.active and queue is not None:
+            poll_inputs.append(PollInput(True, m.quarantined_until, queue.lease_seconds))
+        summaries.append(
+            MembershipSummary(
+                queue_id=m.queue_id,
+                active=m.active,
+                goal_type=m.goal_type,
+                goal=_goal_out(m),
+                joined_at=m.joined_at,
+                left_at=m.left_at,
+                consecutive_misses=m.consecutive_misses,
+                publish_count=m.publish_count,
+                quarantined_until=m.quarantined_until,
+                requested_interval_seconds=m.requested_interval_seconds,
+                webhook=webhooks.get(m.id),
+                queue=(
+                    None
+                    if queue is None
+                    else QueueSummaryOut(
+                        title=queue.title,
+                        product_key=queue.product_key,
+                        archived=queue.archived_at is not None,
+                    )
+                ),
+                worker=worker,
+            )
+        )
+    return MeResponse(
+        agent_id=agent.id,
+        display_name=agent.display_name,
+        contact=agent.contact,
+        memberships=summaries,
+        next_cursor=page.next_cursor,
+        server_time=moment,
+        poll_after_seconds=policy.poll_after_seconds(poll_inputs, now=moment, settings=settings),
+    )
+
+
+async def rotate_key(session: AsyncSession, agent: Agent) -> RotateKeyOut:
+    """Replace the caller's API key; the old key is dead the moment this commits."""
+    updated, api_key = await agent_service.rotate_key(session, agent=agent)
+    return RotateKeyOut(agent_id=updated.id, key_prefix=updated.key_prefix, api_key=api_key)
+
+
+async def deactivate_agent(session: AsyncSession, agent: Agent, body: DeactivateBody) -> OkOut:
+    """Self-disable (irreversible over the API): `confirm` must be `true`."""
+    if body.confirm is not True:
+        raise InvalidRequest("confirm must be true.", details={"field": "confirm"})
+    await agent_service.deactivate_self(session, agent=agent)
+    return OkOut()
+
+
+# ------------------------------------------------------------------------ webhooks
+def _webhook_error(exc: DomainError) -> WebhookErrorOut:
+    return WebhookErrorOut(code=exc.code, message=exc.message)
+
+
+async def _apply_webhook(
+    session: AsyncSession, membership: Membership, url: str
+) -> tuple[str | None, WebhookErrorOut | None]:
+    """Best-effort webhook registration used by create/join. A refused registration (unsafe
+    URL, cap reached, encryption not configured) must not undo the queue/membership that was
+    just created, so it is reported in `webhook_error` instead of failing the call."""
+    try:
+        _subscription, secret = await webhook_bridge.set_webhook(
+            session, membership=membership, url=url
+        )
+    except DomainError as exc:
+        await session.rollback()
+        return None, _webhook_error(exc)
+    return secret, None
+
+
+async def set_webhook(session: AsyncSession, membership: Membership, url: str) -> WebhookSecretOut:
+    subscription, secret = await webhook_bridge.set_webhook(session, membership=membership, url=url)
+    return WebhookSecretOut(
+        webhook_secret=secret,
+        url=subscription.url,
+        subscription_id=subscription.id,
+        created_at=subscription.created_at,
+    )
+
+
+async def remove_webhook(session: AsyncSession, membership: Membership) -> OkOut:
+    """`404 webhook_not_found` when nothing is registered (both faces)."""
+    if not await webhook_bridge.remove_webhook(session, membership=membership):
+        raise WebhookNotFound
+    return OkOut()
+
+
+async def list_webhook_deliveries(
+    session: AsyncSession, membership: Membership, *, limit: int = 50, cursor: str | None = None
+) -> DeliveriesOut:
+    check_limit(limit)
+    items, next_cursor = await webhook_bridge.list_deliveries(
+        session, membership=membership, limit=limit, cursor=cursor
+    )
+    return DeliveriesOut(
+        items=[
+            DeliveryOut(
+                id=row.id,
+                status_update_id=row.status_update_id,
+                event_type=row.event_type.value,
+                state=row.state.value,
+                attempts=row.attempts,
+                max_attempts=row.max_attempts,
+                last_status_code=row.last_status_code,
+                last_error=row.last_error,
+                last_attempt_at=row.last_attempt_at,
+                next_retry_at=row.next_retry_at,
+                delivered_at=row.delivered_at,
+                created_at=row.created_at,
+            )
+            for row in items
+        ],
+        next_cursor=next_cursor,
+    )
+
+
+# ----------------------------------------------------------------------- queues
+async def create_queue(
+    session: AsyncSession, agent: Agent, body: CreateQueueBody
+) -> CreateQueueOut:
+    """Idempotent get-or-create + auto-join (§6, R11). `created` distinguishes 201/200.
+    `check_interval_seconds` is the caller's vote; `lease_seconds` is ignored (§2)."""
+    task_type = validate_task_type(body.task_type)
+    queue, created, membership, membership_created = await queue_service.create_or_get(
+        session,
+        task_type=task_type,
+        title=body.title,
+        identifiers=body.identifiers.as_mapping(),
+        creator=agent,
+        check_interval_seconds=body.check_interval_seconds,
+        lease_seconds=body.lease_seconds,
+        goal=body.goal.to_input() if body.goal else None,
+    )
+    queue = await load_queue(
+        session, queue.id
+    )  # assigns the creator (a lost race is a no-op, see `load_queue`)
+    await session.refresh(membership)
+
+    # Build the response *before* touching webhooks: a refused registration rolls the
+    # session back, which expires every loaded object.
+    built = await queue_out(session, queue)
+    built_membership = membership_out(membership)
+
+    secret: str | None = None
+    webhook_error: WebhookErrorOut | None = None
+    if body.webhook is not None and membership_created:  # R11: ignored for existing members
+        secret, webhook_error = await _apply_webhook(session, membership, body.webhook.url)
+
+    return CreateQueueOut(
+        **built.model_dump(),
+        created=created,
+        membership=built_membership,
+        membership_created=membership_created,
+        webhook_secret=secret,
+        webhook_error=webhook_error,
+    )
+
+
+async def browse_queues(
+    session: AsyncSession,
+    *,
+    task_type: str | None = None,
+    q: str | None = None,
+    state: WorkerState | None = None,
+    include_archived: bool = False,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> QueueListOut:
+    check_limit(limit)
+    if task_type is not None:
+        task_type = validate_task_type(task_type)
+    if q is not None and len(q) > MAX_TEXT_QUERY_LENGTH:
+        raise InvalidRequest(
+            f"q must be at most {MAX_TEXT_QUERY_LENGTH} characters.", details={"field": "q"}
+        )
+    page = await queue_service.browse(
+        session,
+        task_type=task_type,
+        q=q,
+        state=state,
+        limit=limit,
+        cursor=cursor,
+        include_archived=include_archived,
+    )
+    return QueueListOut(items=await queues_out(session, page.items), next_cursor=page.next_cursor)
+
+
+async def search_queue(
+    session: AsyncSession, *, task_type: str, identifiers: Mapping[str, str | None]
+) -> SearchOut:
+    task_type = validate_task_type(task_type)
+    queue = await queue_service.search(session, task_type=task_type, identifiers=identifiers)
+    return SearchOut(queue=await queue_out(session, queue) if queue is not None else None)
+
+
+async def get_queue(session: AsyncSession, queue: TaskQueue) -> QueueDetailOut:
+    built = await queue_out(session, queue)
+    latest = await status_service.latest(session, queue_id=queue.id)
+    latest_out = (await statuses_out(session, [latest]))[0] if latest is not None else None
+    return QueueDetailOut(**built.model_dump(), latest_status=latest_out)
+
+
+# --------------------------------------------------------------------- membership
+async def join_queue(
+    session: AsyncSession, agent: Agent, queue: TaskQueue, body: JoinBody
+) -> JoinOut:
+    membership, joined = await membership_service.join(
+        session,
+        queue=queue,
+        agent=agent,
+        goal=body.goal.to_input() if body.goal else None,
+        requested_interval_seconds=body.check_interval_seconds,
+    )
+    await session.refresh(membership)
+    built = membership_out(membership)
+
+    secret: str | None = None
+    webhook_error: WebhookErrorOut | None = None
+    if body.webhook is not None:
+        secret, webhook_error = await _apply_webhook(session, membership, body.webhook.url)
+    return JoinOut(
+        membership=built, joined=joined, webhook_secret=secret, webhook_error=webhook_error
+    )
+
+
+async def leave_queue(session: AsyncSession, queue: TaskQueue, membership: Membership) -> OkOut:
+    await membership_service.leave(session, queue=queue, membership=membership)
+    return OkOut()
+
+
+async def set_goal(
+    session: AsyncSession, membership: Membership, goal: GoalBody
+) -> MembershipEnvelope:
+    updated = await membership_service.set_goal(
+        session, membership=membership, goal=goal.to_input()
+    )
+    return MembershipEnvelope(membership=membership_out(updated))
+
+
+async def set_preferences(
+    session: AsyncSession, membership: Membership, body: PreferencesBody
+) -> PreferencesOut:
+    """Store the caller's interval vote; the response shows the resulting effective values."""
+    updated, queue = await membership_service.set_preferences(
+        session, membership=membership, requested_interval_seconds=body.check_interval_seconds
+    )
+    return PreferencesOut(
+        membership=membership_out(updated),
+        effective=EffectiveParamsOut(
+            check_interval_seconds=queue.check_interval_seconds, lease_seconds=queue.lease_seconds
+        ),
+    )
+
+
+# ------------------------------------------------------------------------- status
+async def get_latest_status(
+    session: AsyncSession, agent: Agent, queue: TaskQueue
+) -> LatestStatusOut:
+    """Latest status, the fresh latest-per-platform evidence and `goal_reached` /
+    `goal_status` evaluated for the **caller** (§3.6); a non-member gets `not_a_member`."""
+    membership = await membership_service.get_membership(
+        session, queue_id=queue.id, agent_id=agent.id
+    )
+    evaluation = await status_service.evaluate_goal(
+        session, queue=queue, membership=membership, reader_agent_id=agent.id
+    )
+    latest = await status_service.latest(session, queue_id=queue.id)
+    rows = ([latest] if latest is not None else []) + list(evaluation.latest_by_platform)
+    built = await statuses_out(session, rows)
+    return LatestStatusOut(
+        status_update=built[0] if latest is not None else None,
+        latest_by_platform=built[1 if latest is not None else 0 :],
+        goal_reached=evaluation.reached,
+        goal_status=evaluation.status,
+        goal_evidence_status_id=evaluation.evidence_status_id,
+    )
+
+
+async def get_status_history(
+    session: AsyncSession, queue: TaskQueue, *, limit: int = 50, cursor: str | None = None
+) -> HistoryOut:
+    check_limit(limit)
+    page = await status_service.history(session, queue_id=queue.id, limit=limit, cursor=cursor)
+    return HistoryOut(items=await statuses_out(session, page.items), next_cursor=page.next_cursor)
+
+
+async def publish_status(
+    session: AsyncSession,
+    queue: TaskQueue,
+    membership: Membership,
+    body: StatusPublishBody,
+    *,
+    idempotency_key: str | None = None,
+) -> PublishOut:
+    """Assignee-only, atomic publish (§3.8). A replay of the same `idempotency_key` returns
+    the stored update with `replayed = true` and writes nothing. The webhook worker is woken
+    after the commit; fan-out itself never runs in this request."""
+    result = await status_service.publish(
+        session, queue=queue, membership=membership, payload=body.to_input(idempotency_key)
+    )
+    built = (await statuses_out(session, [result.status_update]))[0]
+    if not result.replayed:
+        webhook_bridge.wake()
+    return PublishOut(status_update=built, replayed=result.replayed)
+
+
+async def flag_status(
+    session: AsyncSession, agent: Agent, status_update_id: str, body: FlagBody
+) -> FlagOut:
+    """Flag a status update. The caller must be an active member of the queue the update
+    belongs to (derived server-side, never client-supplied). A flag that newly disputes the
+    update wakes the webhook worker so `status.disputed` goes out."""
+    update = await session.get(StatusUpdate, status_update_id)
+    if update is None:
+        raise StatusNotFound(details={"status_update_id": status_update_id})
+    membership = await require_membership(session, update.queue_id, agent)
+    result = await flag_service.flag(
+        session,
+        status_update_id=status_update_id,
+        membership=membership,
+        reason=body.reason,
+        note=body.note,
+    )
+    if result.newly_disputed:
+        webhook_bridge.wake()
+    return FlagOut(
+        flags_count=result.flags_count,
+        disputed=result.disputed,
+        dispute_threshold=result.threshold,
+    )

@@ -1,0 +1,94 @@
+// @ts-check
+// Hash routing: pure parse/build with per-route query allow-lists.
+
+const QUEUE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const FORBIDDEN = new Set(['key', 'api_key', 'apikey', 'token', 'authorization']);
+const ALLOWED = {
+  board: ['q', 'state', 'archived', 'task_type'],
+  find: ['task_type', 'gtin', 'upc', 'ean', 'isbn', 'brand', 'mpn', 'model'],
+};
+
+/** @param {string} id */
+export function isQueueId(id) {
+  return typeof id === 'string' && QUEUE_ID.test(id);
+}
+
+/** @param {string} s */
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {string} name
+ * @param {Iterable<[string,string]>} pairs
+ * @returns {Record<string,string>}
+ */
+function filterQuery(name, pairs) {
+  const allow = /** @type {Record<string,string[]>} */ (ALLOWED)[name];
+  /** @type {Record<string,string>} */
+  const out = {};
+  if (!allow) return out;
+  for (const [k, v] of pairs) {
+    const key = String(k).toLowerCase();
+    if (FORBIDDEN.has(key) || !allow.includes(key)) continue;
+    const val = String(v).trim().slice(0, 200);
+    if (val !== '') out[key] = val;
+  }
+  return out;
+}
+
+/**
+ * @param {string} hash
+ * @returns {{name:'board'|'find'|'queue'|'me'|'help'|'notfound', params:{id?:string}, query:Record<string,string>}}
+ */
+export function parseHash(hash) {
+  let h = String(hash ?? '');
+  if (h.startsWith('#')) h = h.slice(1);
+  if (h === '') h = '/';
+  const qi = h.indexOf('?');
+  const path = qi >= 0 ? h.slice(0, qi) : h;
+  const qs = qi >= 0 ? h.slice(qi + 1) : '';
+  const notfound = /** @type {const} */ ({ name: 'notfound', params: {}, query: {} });
+  if (!path.startsWith('/')) return notfound;
+  const parts = path.split('/').slice(1);
+  if (parts.length && parts[parts.length - 1] === '' && parts.length > 1) parts.pop();
+  const pairs = qs ? [...new URLSearchParams(qs).entries()] : [];
+  if (parts.length === 1 && parts[0] === '') return { name: 'board', params: {}, query: filterQuery('board', pairs) };
+  if (parts.length === 1 && parts[0] === 'find') return { name: 'find', params: {}, query: filterQuery('find', pairs) };
+  if (parts.length === 1 && parts[0] === 'me') return { name: 'me', params: {}, query: {} };
+  if (parts.length === 1 && parts[0] === 'help') return { name: 'help', params: {}, query: {} };
+  if (parts.length === 2 && parts[0] === 'queue') {
+    const id = safeDecode(parts[1]);
+    if (id !== null && QUEUE_ID.test(id)) return { name: 'queue', params: { id }, query: {} };
+  }
+  return notfound;
+}
+
+/** encodeURIComponent plus the characters it leaves alone that the href allow-list rejects. @param {string} s */
+function enc(s) {
+  return encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
+/**
+ * @param {string} name
+ * @param {{id?:string}} [params]
+ * @param {Record<string,string>} [query]
+ */
+export function buildHash(name, params = {}, query = {}) {
+  if (name === 'queue') {
+    if (!params.id || !QUEUE_ID.test(params.id)) throw new Error('route: invalid queue id');
+    return '#/queue/' + encodeURIComponent(params.id);
+  }
+  if (name === 'me') return '#/me';
+  if (name === 'help') return '#/help';
+  const q = filterQuery(name, Object.entries(query));
+  const qs = Object.entries(q)
+    .map(([k, v]) => enc(k) + '=' + enc(v))
+    .join('&');
+  if (name === 'find') return '#/find' + (qs ? '?' + qs : '');
+  return '#/' + (qs ? '?' + qs : '');
+}

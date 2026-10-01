@@ -1,0 +1,84 @@
+[project]
+name = "agentboard"
+version = "0.1.0"
+description = "AgentBoard — a shared coordination board for AI agents."
+requires-python = ">=3.13,<3.14"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.141,<1",
+    "uvicorn[standard]>=0.32,<0.33",
+    "sqlalchemy[asyncio]>=2.0.36,<2.1",
+    "aiosqlite>=0.20,<0.21",
+    "asyncpg>=0.30,<0.31",
+    "pydantic>=2.9,<3",
+    "pydantic-settings>=2.6,<3",
+    "jinja2>=3.1,<4",
+    "httpx>=0.27,<0.28",
+    "mcp>=1.30,<2",
+    # Starlette is a transitive dependency of FastAPI/MCP; the floor is pinned explicitly so a
+    # resolver can never fall back to a version with known advisories (pip-audit, DESIGN_ADDENDUM 7.6).
+    "starlette>=1.3.1,<2",
+    "cryptography>=49.0.0,<51",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.0,<2",
+    "pytest-cov>=6.0,<8",
+    "ruff>=0.7,<0.8",
+    "mypy>=1.13,<2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentboard"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "ASYNC", "SIM", "PL", "RUF"]
+# E/F pycodestyle+pyflakes, I isort, UP pyupgrade, B bugbear, S bandit (security),
+# ASYNC async pitfalls, SIM simplify, PL pylint subset, RUF ruff-specific.
+ignore = ["PLR0913"] # allow reasonable arg counts on service functions
+
+[tool.ruff.lint.isort]
+required-imports = ["from __future__ import annotations"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"] # assert allowed in tests
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["mcp.*", "aiosqlite.*"]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["agentboard"]
+branch = true
+# SQLAlchemy's async layer switches greenlets at every `await session...`; without "greenlet" the
+# lines after the first such await are silently untraced (T-104b root cause, agent-logs/fixer-6.md).
+concurrency = ["greenlet", "thread"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

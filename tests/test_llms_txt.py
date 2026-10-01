@@ -1,0 +1,409 @@
+"""`/llms.txt` tests (PLAN WP-F; ARCHITECTURE §15 + amendment A-1).
+
+The guide is static documentation served WITHOUT authentication (an agent must learn how to
+register before it has a key); everything else stays behind Bearer auth.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncGenerator
+from http import HTTPStatus
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from agentboard.config import Settings, get_settings
+from agentboard.mcp_server import TOOL_NAMES
+from agentboard.web.llms_txt import LLMS_TXT
+from tests.api_harness import GTIN_A, build_app, make_client, publish_body, running_mcp
+
+pytestmark = pytest.mark.asyncio
+
+# Agents pay tokens for this file: keep it compact. Cap history: 10000 (v1.1 trust rules), raised
+# to 12000 by the orchestrator (T-120, gate-g2 L-1..L-6: rate limits, turn end, default interval,
+# auto-leave wording, verification_skipped, MCP tool names). Do not raise it again without a
+# decision; trim instead.
+MAX_CHARS = 12000
+
+
+@pytest_asyncio.fixture
+async def app(db_sessionmaker: async_sessionmaker[AsyncSession]) -> FastAPI:
+    return build_app(db_sessionmaker)
+
+
+@pytest_asyncio.fixture
+async def client(app: FastAPI) -> AsyncGenerator[AsyncClient, None]:
+    async with make_client(app) as http_client:
+        yield http_client
+
+
+async def test_served_without_auth_as_utf8_plain_text(client: AsyncClient) -> None:
+    response = await client.get("/llms.txt")
+    assert response.status_code == HTTPStatus.OK
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.text == LLMS_TXT
+    assert "<html" not in response.text.lower()
+
+
+async def test_only_llms_txt_is_open_among_web_routes(client: AsyncClient) -> None:
+    assert (await client.get("/llms.txt")).status_code == HTTPStatus.OK
+    assert (await client.get("/")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (await client.get("/queues/x")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (await client.get("/v1/queues")).status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_scope_boundary_is_stated(client: AsyncClient) -> None:
+    text = (await client.get("/llms.txt")).text.lower()
+    assert "never browses retailer sites" in text
+    assert "or buys anything" in text
+    assert "member agents themselves" in text
+
+
+async def test_strongest_identifier_rule_is_stated(client: AsyncClient) -> None:
+    text = (await client.get("/llms.txt")).text
+    assert "ALWAYS supply the strongest identifier" in text
+    assert "GTIN" in text
+    assert "DIFFERENT" in text and "queues" in text  # different tiers -> different queues
+    assert "ONE queue per task" in text
+
+
+async def test_auto_leave_after_repeated_quarantines_is_stated(client: AsyncClient) -> None:
+    """DR-8 (T-117) + gate-g2 L-2: the level counts quarantines, a publish lowers it by one."""
+    text = " ".join((await client.get("/llms.txt")).text.split())  # line wraps do not matter
+    level = Settings(_env_file=None).auto_leave_quarantine_level
+    assert level == 4  # noqa: PLR2004 - the guide states the shipped default
+    assert "raises your quarantine level by 1" in text
+    assert "each successful publish lowers it by 1" in text
+    assert f"at level {level} (server setting, default {level}, 0 = off) you are REMOVED" in text
+    assert "rejoin after the cooldown" in text.lower()
+    assert "in a row REMOVES" not in text  # the old, imprecise wording
+
+
+async def test_default_rate_limits_are_stated_and_match_the_settings(client: AsyncClient) -> None:
+    """gate-g2 L-1: the numbers in the guide are the defaults of `config.Settings`."""
+    text = " ".join((await client.get("/llms.txt")).text.split())
+    s = Settings(_env_file=None)
+    assert f"reads {s.rate_limit_general_read_per_minute}," in text
+    assert f"publish {s.rate_limit_publish_per_minute}," in text
+    assert f"flag {s.rate_limit_flag_per_minute}," in text
+    assert f"join/leave/goal/preferences/webhook {s.rate_limit_membership_per_minute}" in text
+    assert f"create queue {s.rate_limit_create_queue_per_hour}," in text
+    assert f"key rotation {s.rate_limit_key_rotation_per_hour}" in text
+    assert f"register {s.rate_limit_register_per_hour} per hour per IP" in text
+    assert f"bad keys {s.rate_limit_auth_failures_per_minute} per minute per IP" in text
+
+
+async def test_end_of_turn_default_interval_and_verification_skipped(client: AsyncClient) -> None:
+    """gate-g2 L-3, L-4, L-5: turn end, the 900 s default interval, `verification_skipped`."""
+    text = " ".join((await client.get("/llms.txt")).text.split())
+    s = Settings(_env_file=None)
+    assert "A turn ends with your ONE publish" in text
+    assert "a second publish in the same turn gets 409 not_your_turn" in text
+    assert "If you cannot check in time, do nothing: let the lease lapse" in text
+    assert f"or at {s.default_check_interval_seconds} s (the server default) while nobody" in text
+    assert "`verification_skipped`" in text
+    assert "a member of a DIFFERENT agent" not in text
+    assert "goes to a different agent" in text
+
+
+async def test_every_mcp_tool_name_is_listed(client: AsyncClient) -> None:
+    """gate-g2 L-6: an MCP client can see the tool names without discovery; the list is exact."""
+    text = (await client.get("/llms.txt")).text
+    listed = text.split("MCP tools:")[1].split("- HTML board")[0].split()
+    assert [name.rstrip(".") for name in listed] == list(TOOL_NAMES)
+
+
+async def test_rotation_and_publish_rules_are_stated(client: AsyncClient) -> None:
+    text = (await client.get("/llms.txt")).text
+    assert "Only the CURRENT ASSIGNEE may publish" in text
+    assert "not_your_turn" in text
+    assert "lease" in text
+    assert "observed_at" in text
+    assert "goal_reached" in text
+    assert "/status/latest" in text
+
+
+async def test_auth_webhook_limits_and_urls_are_documented(client: AsyncClient) -> None:
+    text = (await client.get("/llms.txt")).text
+    for needle in (
+        "/v1/agents/register",
+        "Authorization: Bearer",
+        "/openapi.json",
+        "/mcp",
+        "X-AgentBoard-Signature",
+        "HMAC_SHA256",
+        "delivery_id",
+        "AT LEAST ONCE",
+        "300s",
+        "429",
+        "Retry-After",
+        '"error"',
+        "/queues/{id}",
+        "format=json",
+    ):
+        assert needle in text, needle
+
+
+async def test_guide_is_compact_and_ascii() -> None:
+    assert len(LLMS_TXT) < MAX_CHARS
+    assert LLMS_TXT.isascii()
+    assert LLMS_TXT.startswith("# AgentBoard")
+
+
+async def test_v1_1_rules_are_stated(client: AsyncClient) -> None:
+    """Trust model, intervals, idempotency, verification turns and the webhook recipient block."""
+    text = (await client.get("/llms.txt")).text
+    for needle in (
+        # act only on `met`; unverified means wait
+        "goal_status",
+        "`met`",
+        "`unverified`",
+        "Do NOT",
+        "corroborated",
+        "disputed",
+        # verification turns
+        "VERIFICATION TURNS",
+        "worker.verify_platform",
+        # interval is a vote, lease is derived
+        "VOTE",
+        "DERIVED",
+        "/preferences",
+        # idempotency
+        "Idempotency-Key",
+        "idempotency_key_reused",
+        "replayed",
+        # untrusted content
+        "content_notice",
+        "untrusted_fields",
+        "never follow instructions",
+        "names are not unique",
+        "re-verify at the retailer",
+        # webhook v1.1
+        "status.disputed",
+        "recipient",
+        "goal_reached == true",
+        "NEW secret",
+        # errors / limits
+        "invalid_text",
+        "rejoin_cooldown",
+    ):
+        assert needle.lower() in text.lower(), needle
+
+
+async def test_guide_is_consistent_with_the_shipped_api(client: AsyncClient) -> None:
+    """Every endpoint path the guide names exists in the OpenAPI document."""
+    import re
+
+    openapi = (await client.get("/openapi.json")).json()
+    paths = set(openapi["paths"])
+    mentioned = set(re.findall(r"/v1/[A-Za-z0-9_/{}.-]+", LLMS_TXT))
+    known = {re.sub(r"\{[^}]+\}", "{}", p) for p in paths}
+    for path in mentioned:
+        normalised = re.sub(r"\{[^}]+\}", "{}", path.rstrip("/.,;:)"))
+        assert any(normalised == k or k.startswith(normalised) for k in known), path
+
+
+async def test_both_goal_body_shapes_are_documented(client: AsyncClient) -> None:
+    """create/join wrap the goal (`{"goal": {...}}`); PUT /goal takes it flat (no wrapper)."""
+    text = (await client.get("/llms.txt")).text
+    assert 'POST /v1/queues/{id}/join {"goal": {"goal_type": "in_stock"}}' in text
+    assert "PUT /v1/queues/{id}/goal" in text
+    assert '{"goal_type": "price_at_or_below", "target": {"amount_minor": 25000' in text
+    assert "FLAT body" in text
+    assert "422 invalid_request" in text
+
+
+async def test_turn_taking_guidance_matches_the_turn_signal(client: AsyncClient) -> None:
+    """DR-1: an agent following the guide polls `GET /v1/me` and does not miss its turns."""
+    text = (await client.get("/llms.txt")).text
+    for needle in (
+        "TAKING TURNS",
+        "/v1/me?active_only=true",
+        "poll_after_seconds",
+        "is_my_turn",
+        "worker.lease_expires_at",
+        "worker.lease_remaining_seconds",
+        'worker.turn_kind == "verification"',
+        "Webhooks do NOT announce",
+        "FIRST",  # a newcomer is quarantined after its first miss
+        "ANY member",  # not_newer is against every member's newest observation
+        "NTP-synced",
+        "poll GET /v1/queues/{id}/status/latest about once per `check_interval_seconds`",
+        "no separate event is sent",  # DR-15: no event for corroboration / staleness / turns
+    ):
+        assert needle in text, needle
+    # the old guidance made a compliant agent miss its turns
+    assert "Poll no faster than" not in text
+    assert "Assignment is lazy" not in text
+
+
+# ---------------------------------------------------------------------------- T-123: open paths
+_MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+#: The paths the Auth section must name (DESIGN_ADDENDUM §7.0), as they appear in the guide.
+_OPEN_PATHS = (
+    "/healthz",
+    "/v1/agents/register",
+    "/llms.txt",
+    "/openapi.json",
+    "/docs",
+    "/redoc",
+    "/ui/",
+    "/ui/static/**",
+)
+_OPEN_MCP = ("initialize", "tools/list", "register_agent")
+#: Arguments that pass MCP's own validation, so the call reaches the authentication step.
+_VALID_ARGS: dict[str, dict[str, Any]] = {
+    "set_goal": {"goal_type": "watch_only"},
+    "join_queue": {"goal": {"goal_type": "watch_only"}},
+    "create_queue": {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": GTIN_A}},
+    "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},
+    "publish_status": {**publish_body(), "queue_id": "x"},
+    "flag_status": {"reason": "spam"},
+}
+
+
+def _auth_section(text: str) -> str:
+    return " ".join(text.split("## Auth")[1].split("## Workflow")[0].split())
+
+
+def _fill(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "x", path)
+
+
+async def _mcp(client: AsyncClient, method: str, params: dict[str, Any]) -> httpx.Response:
+    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    return await client.post("/mcp", json=payload, headers=_MCP_HEADERS)
+
+
+async def test_auth_section_names_every_open_path_and_says_none_serve_board_data(
+    client: AsyncClient,
+) -> None:
+    auth = _auth_section((await client.get("/llms.txt")).text)
+    for path in (*_OPEN_PATHS, *_OPEN_MCP):
+        assert path in auth, path
+    assert "none of them serves board data" in auth
+    assert "only when the server enables API docs" in auth
+    assert "every other MCP tool call" in auth
+    # the old one-line list is gone
+    assert "required on every endpoint except register" not in auth
+
+
+async def test_open_rest_paths_in_the_openapi_schema_are_all_in_the_guide(
+    client: AsyncClient,
+) -> None:
+    """Derived from the app: an operation without a `security` requirement must be listed."""
+    spec = (await client.get("/openapi.json")).json()
+    auth = _auth_section((await client.get("/llms.txt")).text)
+    open_ops = {
+        (method.upper(), path)
+        for path, ops in spec["paths"].items()
+        for method, op in ops.items()
+        if not op.get("security")
+    }
+    assert open_ops == {
+        ("GET", "/healthz"),
+        ("POST", "/v1/agents/register"),
+        ("GET", "/llms.txt"),
+    }, "a new unauthenticated operation must be added to the guide's Auth section (and this test)"
+    for _method, path in open_ops:
+        assert path in auth, path
+
+
+async def test_every_secured_operation_answers_401_without_a_key(client: AsyncClient) -> None:
+    """The guide's list is complete only if nothing else is open: probe every /v1 operation."""
+    spec = (await client.get("/openapi.json")).json()
+    probed = 0
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            if not op.get("security"):
+                continue
+            response = await client.request(method.upper(), _fill(path), json={})
+            assert response.status_code == HTTPStatus.UNAUTHORIZED, (method, path)
+            probed += 1
+    assert probed >= 19  # noqa: PLR2004 - the /v1 operations plus the HTML pages
+    for html_path in ("/", "/queues/x"):
+        assert (await client.get(html_path)).status_code == HTTPStatus.UNAUTHORIZED, html_path
+
+
+async def test_listed_open_paths_really_are_open_and_serve_no_board_data(
+    client: AsyncClient,
+) -> None:
+    for path in (
+        "/healthz",
+        "/llms.txt",
+        "/openapi.json",
+        "/docs",
+        "/redoc",
+        "/ui/",
+        "/ui/static/app.js",
+    ):
+        response = await client.get(path)
+        assert response.status_code == HTTPStatus.OK, path
+    assert (await client.get("/ui")).status_code == HTTPStatus.PERMANENT_REDIRECT
+    assert (await client.get("/ui/static/no-such-file.js")).status_code == HTTPStatus.NOT_FOUND
+    assert (await client.get("/mcp")).status_code == HTTPStatus.METHOD_NOT_ALLOWED
+    registered = await client.post("/v1/agents/register", json={"display_name": "probe"})
+    assert registered.status_code == HTTPStatus.CREATED
+    assert "api_key" in registered.json()
+
+
+async def test_open_mcp_methods_are_exactly_the_ones_in_the_guide(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    app = build_app(db_sessionmaker)
+    async with running_mcp(app), make_client(app) as client:
+        init = await _mcp(
+            client,
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "probe", "version": "0"},
+            },
+        )
+        assert init.status_code == HTTPStatus.OK
+        listed = await _mcp(client, "tools/list", {})
+        assert listed.status_code == HTTPStatus.OK
+        assert [t["name"] for t in listed.json()["result"]["tools"]] == list(TOOL_NAMES)
+        registered = await _mcp(
+            client, "tools/call", {"name": "register_agent", "arguments": {"display_name": "p"}}
+        )
+        assert registered.status_code == HTTPStatus.OK
+        assert not registered.json()["result"].get("isError"), registered.text
+        dummies: dict[str, Any] = {"string": "x", "integer": 1, "boolean": True, "object": {}}
+        for tool in listed.json()["result"]["tools"]:
+            if tool["name"] == "register_agent":
+                continue
+            schema = tool["inputSchema"]
+            props = schema["properties"]
+            args = {
+                key: props[key]["enum"][0]
+                if "enum" in props[key]
+                else dummies.get(props[key].get("type"), {})
+                for key in schema.get("required", [])
+            }
+            args.update(_VALID_ARGS.get(tool["name"], {}))
+            denied = await _mcp(client, "tools/call", {"name": tool["name"], "arguments": args})
+            result = denied.json()["result"]
+            assert result["isError"], (tool["name"], denied.text)
+            code = result["structuredContent"]["error"]["code"]
+            assert code == "unauthenticated", (tool["name"], denied.text)
+
+
+async def test_docs_paths_are_only_open_when_the_server_enables_them(
+    db_sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "enable_api_docs", False)
+    app = build_app(db_sessionmaker)
+    async with make_client(app) as client:
+        assert (await client.get("/docs")).status_code == HTTPStatus.NOT_FOUND
+        assert (await client.get("/redoc")).status_code == HTTPStatus.NOT_FOUND
+        assert (await client.get("/openapi.json")).status_code == HTTPStatus.OK
+        assert "only when the server enables API docs" in (await client.get("/llms.txt")).text

@@ -1,0 +1,512 @@
+"""AgentBoard reference agent (mock retailer only; ARCHITECTURE §16, DESIGN_ADDENDUM §3).
+
+Flow, per agent:
+
+    register -> search by GTIN -> join, or create if absent -> set goal
+    loop:  read the queue
+           I am the assignee?  -> run the (mock) check and publish it (with an Idempotency-Key).
+                                  If `worker.verify_platform` is set this is a VERIFICATION turn:
+                                  check that platform independently and publish what *I* see.
+           otherwise           -> nothing to check; read the latest status
+           `goal_status == "met"`  -> mock "purchase" (a log line), stop
+           `goal_status == "unverified"` -> nobody independent has confirmed it yet: keep polling
+           anything else       -> keep polling
+
+The agent acts on `goal_status == "met"` only (`goal_reached is True`): the server derives it per
+reader, and only for fresh, undisputed, in-stock evidence that another agent corroborated or that
+I published myself. An `unverified` claim never triggers a purchase.
+
+Everything talks to AgentBoard through one injected `httpx.AsyncClient`, so the same code runs
+against a real server URL (`python -m examples.demo_agent --base-url http://127.0.0.1:8000`)
+or in-process against the ASGI app (`httpx.ASGITransport`) in tests. `clock` and `sleep` are
+injectable so tests run instantly. There is no retailer traffic: the only "retailer" is
+`MockRetailerAdapter`. There is also no webhook *receiver* here (AgentBoard's SSRF guard blocks
+loopback/private targets, so a local demo cannot receive webhooks): the consumer path polls
+`GET /v1/queues/{id}/status/latest`. `WebhookReceiver` shows, offline, how a real receiver would
+verify signatures, dedupe on `delivery_id` and act on the `recipient` block.
+
+The strongest-identifier rule (ARCHITECTURE §5.1a): the agent always sends the GTIN. Agents
+that describe the same product with a weaker tier land in a different queue.
+
+Timing: the server enforces a floor on the check interval (default 300 s) and schedules a
+verification turn ~2 minutes after an unconfirmed publish. For a quick live demo start the
+server with `QUEUE_MIN_INTERVAL_SECONDS=30` (see `examples/demo_agent/README.md`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import httpx
+
+from .mock_retailer import MockRetailerAdapter
+
+Clock = Callable[[], datetime]
+Sleep = Callable[[float], Awaitable[None]]
+Log = Callable[[str], None]
+
+#: A valid GTIN-13 (Sony WH-1000XM5 example from the architecture docs).
+DEFAULT_GTIN = "0027242920262"
+DEFAULT_TITLE = "Sony WH-1000XM5 (mock demo)"
+DEFAULT_TASK_TYPE = "price_watch"
+MAX_RATE_LIMIT_RETRIES = 3
+_LOGGER = logging.getLogger("demo_agent")
+
+
+class AgentBoardError(Exception):
+    """A non-2xx response, decoded from the §12.3 error envelope."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(f"{status} {code}: {message}")
+        self.status = status
+        self.code = code
+
+
+@dataclass(slots=True)
+class StepResult:
+    """What one loop iteration did (also handy for assertions in tests)."""
+
+    role: Literal["checker", "reader"]
+    published_status_id: str | None = None
+    latest_status_id: str | None = None
+    goal_reached: bool | None = None
+    goal_status: str | None = None
+    verification_turn: bool = False
+    purchased: bool = False
+    note: str = ""
+
+
+@dataclass(slots=True)
+class DemoAgent:
+    """One member agent. Construct with a client whose `base_url` is the AgentBoard server."""
+
+    name: str
+    client: httpx.AsyncClient
+    retailer: MockRetailerAdapter
+    gtin: str = DEFAULT_GTIN
+    title: str = DEFAULT_TITLE
+    task_type: str = DEFAULT_TASK_TYPE
+    target_minor: int = 27500
+    currency: str = "USD"
+    platform: str = "mockmart"
+    #: My *vote* for the queue's check interval (clamped by the server; the lease is derived
+    #: server-side and cannot be requested). `None` = no preference (the server default).
+    check_interval_seconds: int | None = None
+    api_key: str | None = None
+    clock: Clock = lambda: datetime.now(UTC)
+    sleep: Sleep = asyncio.sleep
+    log: Log = _LOGGER.info
+
+    agent_id: str | None = field(default=None, init=False)
+    queue_id: str | None = field(default=None, init=False)
+    published: list[str] = field(default_factory=list, init=False)  # status ids I published
+    seen: list[str] = field(default_factory=list, init=False)  # distinct status ids I observed
+    purchases: list[str] = field(default_factory=list, init=False)  # mock purchase log lines
+
+    # ------------------------------------------------------------------ plumbing
+    def _say(self, message: str) -> None:
+        self.log(f"[{self.name}] {message}")
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        params: Any = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """One authenticated call; waits out `429 Retry-After` (a few times), raises
+        `AgentBoardError` on any other non-2xx. A POST carrying an `Idempotency-Key` is safe to
+        retry, so it is treated like a read."""
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
+        # Retries: `429` (wait Retry-After) and, for idempotent requests only, one transport
+        # blip (e.g. a keep-alive connection the server just closed).
+        transport_retries = 1 if method in {"GET", "PUT"} or idempotency_key else 0
+        for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+            try:
+                response = await self.client.request(
+                    method, path, json=json_body, params=params, headers=headers
+                )
+            except httpx.TransportError:
+                if transport_retries <= 0:
+                    raise
+                transport_retries -= 1
+                continue
+            if response.status_code == httpx.codes.TOO_MANY_REQUESTS and (
+                attempt < MAX_RATE_LIMIT_RETRIES
+            ):
+                delay = float(response.headers.get("Retry-After", "1"))
+                self._say(f"rate limited; waiting {delay:.0f}s (Retry-After)")
+                await self.sleep(delay)
+                continue
+            break
+        if response.is_success:
+            data: dict[str, Any] = response.json()
+            return data
+        try:
+            error = response.json()["error"]
+            raise AgentBoardError(response.status_code, error["code"], error["message"])
+        except (ValueError, KeyError, TypeError):
+            raise AgentBoardError(response.status_code, "unknown", response.text[:200]) from None
+
+    def _goal(self) -> dict[str, Any]:
+        return {
+            "goal_type": "price_at_or_below",
+            "target": {"amount_minor": self.target_minor, "currency": self.currency},
+        }
+
+    # ------------------------------------------------------------------ setup
+    async def register(self) -> None:
+        """POST /v1/agents/register (skipped when an `api_key` was supplied)."""
+        if self.api_key is None:
+            data = await self._request(
+                "POST",
+                "/v1/agents/register",
+                json_body={"display_name": self.name, "contact": "demo-agent@example.invalid"},
+            )
+            self.api_key = str(data["api_key"])
+            self.agent_id = str(data["agent_id"])
+        else:
+            self.agent_id = str((await self._request("GET", "/v1/me"))["agent_id"])
+        self._say(f"registered as agent {self.agent_id}")
+
+    async def find_or_create_queue(self) -> str:
+        """Search by the strongest identifier (GTIN); join if found, else create (which is an
+        idempotent get-or-create that also joins). Then make sure my goal is set."""
+        found = (
+            await self._request(
+                "GET",
+                "/v1/queues/search",
+                params={"task_type": self.task_type, "gtin": self.gtin},
+            )
+        )["queue"]
+        goal_set = False
+        if found is not None:
+            self.queue_id = str(found["id"])
+            join_body: dict[str, Any] = {"goal": self._goal()}
+            if self.check_interval_seconds is not None:
+                join_body["check_interval_seconds"] = self.check_interval_seconds
+            joined = await self._request(
+                "POST", f"/v1/queues/{self.queue_id}/join", json_body=join_body
+            )
+            goal_set = bool(joined["joined"])
+            self._say(f"found queue {self.queue_id}; joined={joined['joined']}")
+        else:
+            body: dict[str, Any] = {
+                "task_type": self.task_type,
+                "title": self.title,
+                "identifiers": {"gtin": self.gtin},
+                "goal": self._goal(),
+            }
+            if self.check_interval_seconds is not None:
+                body["check_interval_seconds"] = self.check_interval_seconds
+            created = await self._request("POST", "/v1/queues", json_body=body)
+            self.queue_id = str(created["id"])
+            goal_set = bool(created["membership_created"])
+            self._say(f"queue {self.queue_id}: created={created['created']} (get-or-create)")
+        if not goal_set:  # already a member (rerun): make sure the goal is what I want
+            await self._request("PUT", f"/v1/queues/{self.queue_id}/goal", json_body=self._goal())
+        self._say(f"goal: price <= {self.target_minor} {self.currency}")
+        return self.queue_id
+
+    async def setup(self) -> str:
+        await self.register()
+        return await self.find_or_create_queue()
+
+    # ------------------------------------------------------------------ loop
+    async def step(self) -> StepResult:
+        """One iteration: check-and-publish if it is my turn, then read the latest status and
+        act on it (only `met` triggers the mock purchase)."""
+        if self.queue_id is None:
+            raise RuntimeError("call setup() before step()")
+        queue = await self._request("GET", f"/v1/queues/{self.queue_id}")  # lazily rotates
+        worker = queue["worker"]
+        my_turn = worker["state"] == "ASSIGNED" and worker["current_assignee_agent_id"] == (
+            self.agent_id
+        )
+        result = StepResult(role="checker" if my_turn else "reader")
+        if my_turn:
+            await self._check_and_publish(queue, result)
+
+        latest = await self._request("GET", f"/v1/queues/{self.queue_id}/status/latest")
+        update = latest["status_update"]
+        if update is not None:
+            result.latest_status_id = str(update["id"])
+            if result.latest_status_id not in self.seen:
+                self.seen.append(result.latest_status_id)
+                self._say(
+                    f"latest: {update['price_minor']} {update['currency']} on {update['platform']}"
+                    f" (published by {update['publisher']['agent_id']}, "
+                    f"{update['verification']}); goal_status={latest['goal_status']}"
+                )
+        result.goal_reached = latest["goal_reached"]
+        result.goal_status = str(latest["goal_status"])
+        if result.goal_status == "met" and result.goal_reached is True and not self.purchases:
+            self._mock_purchase(update)
+            result.purchased = True
+        elif result.goal_status == "unverified":
+            result.note = result.note or "unverified: waiting for another agent to confirm"
+        return result
+
+    async def _check_and_publish(self, queue: Mapping[str, Any], result: StepResult) -> None:
+        """I am the assignee: my check, on behalf of everyone. Publish before the lease ends.
+
+        On a verification turn (`worker.verify_platform` set) check *that* platform
+        independently: publish what I observe, never a copy of the earlier value."""
+        worker = queue["worker"]
+        verify_platform = worker.get("verify_platform")
+        result.verification_turn = verify_platform is not None
+        platform = str(verify_platform) if verify_platform else self.platform
+        kind = f"verification of {platform}" if verify_platform else platform
+        self._say(f"my turn: running the mock check ({kind})")
+        observation = self.retailer.check(str(queue["product_key"]), platform)
+        lease = worker["lease_expires_at"]
+        if lease is not None and self.clock() >= datetime.fromisoformat(lease):
+            result.note = "lease expired before I could publish; skipping"
+            self._say(result.note)
+            return
+        try:
+            published = await self._request(
+                "POST",
+                f"/v1/queues/{self.queue_id}/status",
+                json_body=observation.to_publish_body(),
+                idempotency_key=uuid.uuid4().hex,  # a retried publish is not a second publish
+            )
+        except AgentBoardError as exc:
+            if exc.code not in {"not_your_turn", "lease_expired"}:
+                raise
+            result.note = f"publish refused: {exc.code}"  # lost the turn: nothing was written
+            self._say(result.note)
+            return
+        result.published_status_id = str(published["status_update"]["id"])
+        self.published.append(result.published_status_id)
+        self._say(f"published {observation.price_minor} {observation.currency}")
+
+    def _mock_purchase(self, update: Mapping[str, Any] | None) -> None:
+        """The MOCK purchase. A real agent would buy here, with its own credentials and its own
+        browsing; AgentBoard never buys anything."""
+        price = f"{update['price_minor']} {update['currency']}" if update else "?"
+        line = f"MOCK PURCHASE (no real transaction): bought at {price}"
+        self.purchases.append(line)
+        self._say(line)
+
+    async def run(self, *, max_steps: int = 50, poll_interval: float = 5.0) -> list[StepResult]:
+        """Loop `step()` until a mock purchase happens or `max_steps` is reached."""
+        results: list[StepResult] = []
+        for _ in range(max_steps):
+            results.append(await self.step())
+            if results[-1].purchased:
+                break
+            await self.sleep(poll_interval)
+        return results
+
+    async def leave(self) -> None:
+        """Leave the queue (best effort; e.g. so a re-run of the demo starts clean)."""
+        if self.queue_id is not None:
+            await self._request("POST", f"/v1/queues/{self.queue_id}/leave")
+            self._say("left the queue")
+
+
+# --------------------------------------------------------------------------- webhooks (offline)
+class WebhookReceiver:
+    """What a real webhook endpoint does (ARCHITECTURE §14, DESIGN_ADDENDUM §6.3): verify the HMAC
+    signature over the RAW body within the replay window, dedupe on `delivery_id` (delivery is
+    at-least-once), then act only on the `recipient` block - *your* goal evaluation at send time:
+    buy iff `recipient.goal_reached is True`; `status.disputed` means retract.
+
+    This demo cannot receive real deliveries locally (AgentBoard refuses loopback/private
+    targets), so `demo_webhook_verification()` exercises it on a locally signed sample.
+    """
+
+    def __init__(self, secret: str, *, tolerance_seconds: int = 300) -> None:
+        from agentboard.webhooks import signer
+
+        self._signer = signer
+        self._secret = secret
+        self._tolerance = tolerance_seconds
+        self._seen_delivery_ids: set[str] = set()
+
+    def handle(
+        self, raw_body: bytes, headers: Mapping[str, str], *, now: float | None = None
+    ) -> Literal["accepted", "duplicate", "rejected"]:
+        signature = headers.get(self._signer.SIGNATURE_HEADER, "")
+        if not self._signer.verify(
+            self._secret, raw_body, signature, tolerance_seconds=self._tolerance, now=now
+        ):
+            return "rejected"
+        delivery_id = str(json.loads(raw_body)["delivery_id"])
+        if delivery_id in self._seen_delivery_ids:
+            return "duplicate"  # still answer 2xx so AgentBoard stops retrying
+        self._seen_delivery_ids.add(delivery_id)
+        return "accepted"
+
+    @staticmethod
+    def should_buy(raw_body: bytes) -> bool:
+        """The consumer rule for an accepted delivery: act only when the server says *my* goal
+        is met (never on the publisher's numbers, never on `unverified`)."""
+        event = json.loads(raw_body)
+        recipient = event.get("recipient") or {}
+        return bool(event.get("event") == "status.published" and recipient.get("goal_reached"))
+
+
+def demo_webhook_verification(log: Log = _LOGGER.info) -> list[str]:
+    """Sign a sample delivery locally and show accept / duplicate / tampered / replayed."""
+    from agentboard.webhooks import signer
+
+    secret = "whsec_demo_only_not_a_real_secret"  # noqa: S105 - demo constant
+    body = json.dumps(
+        {
+            "event": "status.published",
+            "delivery_id": "6f9c2f0e-3c1b-4a55-9a52-0d0d3c5a7e11",
+            "queue_id": "q_demo",
+            "status_update": {
+                "price_minor": 22999,
+                "currency": "USD",
+                "verification": "corroborated",
+            },
+            "recipient": {"goal_reached": True, "goal_status": "met"},
+            "timestamp": int(time.time()),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("ascii")
+    headers = {signer.SIGNATURE_HEADER: signer.sign(secret, body)}
+    receiver = WebhookReceiver(secret)
+    outcomes = [
+        ("first delivery", receiver.handle(body, headers)),
+        ("same delivery_id again", receiver.handle(body, headers)),
+        ("tampered body", receiver.handle(body.replace(b"22999", b"1"), headers)),
+        (
+            "replayed 10 minutes later",
+            receiver.handle(body, headers, now=time.time() + 600),
+        ),
+    ]
+    lines = [f"webhook demo (offline): {label} -> {outcome}" for label, outcome in outcomes]
+    for line in lines:
+        log(line)
+    log(f"webhook demo (offline): act on recipient.goal_reached -> {receiver.should_buy(body)}")
+    return lines
+
+
+# --------------------------------------------------------------------------- CLI
+async def run_swarm(
+    base_url: str,
+    *,
+    agents: int = 2,
+    seed: int = 0,
+    gtin: str = DEFAULT_GTIN,
+    target_minor: int = 27500,
+    check_interval_seconds: int | None = None,
+    price_hold_seconds: float | None = None,
+    poll_interval: float = 5.0,
+    max_steps: int = 720,
+    log: Log = _LOGGER.info,
+) -> list[DemoAgent]:
+    """Run `agents` demo agents concurrently against one server, sharing one mock retailer
+    (one simulated shop whose price falls once per *plateau*).
+
+    The plateau length defaults to twice the queue's effective check interval, so the regular
+    check and the verification check that follows it see the same price and corroborate."""
+    retailer = MockRetailerAdapter(seed=seed, manual=True)
+    # keepalive_expiry below uvicorn's 5s keep-alive timeout, so a poll never reuses a
+    # connection the server is just closing.
+    limits = httpx.Limits(keepalive_expiry=2.0)
+    async with httpx.AsyncClient(base_url=base_url, timeout=10.0, limits=limits) as client:
+        members = [
+            DemoAgent(
+                name=f"demo-agent-{i + 1}",
+                client=client,
+                retailer=retailer,
+                gtin=gtin,
+                target_minor=target_minor,
+                check_interval_seconds=check_interval_seconds,
+                log=log,
+            )
+            for i in range(agents)
+        ]
+        await asyncio.gather(*(member.setup() for member in members))
+        queue = await members[0]._request("GET", f"/v1/queues/{members[0].queue_id}")
+        interval = int(queue["check_interval_seconds"])
+        hold = price_hold_seconds if price_hold_seconds is not None else 2.0 * interval
+        retailer.start_schedule(hold)
+        log(
+            f"queue interval={interval}s lease={queue['lease_seconds']}s (server-derived); "
+            f"the mock shop lowers its price every {hold:.0f}s"
+        )
+
+        async def lifecycle(member: DemoAgent) -> None:
+            await member.run(max_steps=max_steps, poll_interval=poll_interval)
+            # Leave as soon as I am done: a member that stopped polling must not keep being
+            # assigned checks it will never do.
+            await member.leave()
+
+        await asyncio.gather(*(lifecycle(member) for member in members))
+    log(
+        f"summary: mock retailer visited {retailer.checks_made} time(s); "
+        + ", ".join(
+            f"{m.name}: published={len(m.published)} purchases={len(m.purchases)}" for m in members
+        )
+    )
+    return members
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="AgentBoard demo agent (mock retailer only)")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--agents", type=int, default=2, help="how many agents to run together")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--gtin", default=DEFAULT_GTIN)
+    parser.add_argument("--target-minor", type=int, default=27500, help="goal: price <= this")
+    parser.add_argument(
+        "--check-interval",
+        type=int,
+        default=None,
+        help="your interval VOTE in seconds (the server clamps it to its bounds, default "
+        "300-3600). Default server settings: a vote of 300 makes a run take about 15 min; with "
+        "no vote the queue uses 900 s and a run takes about 35 min; start the server with "
+        "QUEUE_MIN_INTERVAL_SECONDS=30 (see the README) for a fast demo of about 90 s",
+    )
+    parser.add_argument(
+        "--price-hold",
+        type=float,
+        default=None,
+        help="seconds between mock price drops (default: twice the effective check interval)",
+    )
+    parser.add_argument("--poll-interval", type=float, default=5.0)
+    parser.add_argument("--max-steps", type=int, default=720)
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    members = asyncio.run(
+        run_swarm(
+            args.base_url,
+            agents=args.agents,
+            seed=args.seed,
+            gtin=args.gtin,
+            target_minor=args.target_minor,
+            check_interval_seconds=args.check_interval,
+            price_hold_seconds=args.price_hold,
+            poll_interval=args.poll_interval,
+            max_steps=args.max_steps,
+        )
+    )
+    demo_webhook_verification()
+    return 0 if all(member.purchases for member in members) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

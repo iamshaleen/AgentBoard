@@ -1,0 +1,163 @@
+"""Structured (JSON) logging with a per-request id and secret redaction.
+
+CODING_STANDARDS.md §5: never log API keys/tokens, `Authorization` headers, webhook
+signing secrets, HMAC signatures, or full key hashes. This module owns the **single**
+list of redaction patterns (`REDACTION_RULES`, exposed via `redact()`); the webhook
+sender reuses it. Redaction is applied to the message, to every structured `extra`
+field (values, and any value stored under a secret-looking key name), and to formatted
+tracebacks — callers should still avoid putting secrets in log calls in the first place
+(defence in depth, not a substitute for care).
+
+`JsonFormatter` merges non-standard `LogRecord` attributes (i.e. everything passed via
+`extra={...}`) into the JSON line, so domain events such as `rotation.assigned` keep
+their `queue_id`, `membership_id`, ... fields (CR-6).
+"""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from typing import Any, Final
+
+__all__ = [
+    "REDACTED",
+    "REDACTION_RULES",
+    "JsonFormatter",
+    "RedactingFilter",
+    "RequestIdFilter",
+    "configure_logging",
+    "get_request_id",
+    "redact",
+    "set_request_id",
+]
+
+_REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "agentboard_request_id", default=None
+)
+
+REDACTED: Final = "[REDACTED]"
+
+#: (pattern, replacement) pairs for values that must never reach the logs or the
+#: delivery log, even if a caller accidentally interpolates them into a message.
+REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    # scheme://user:pass@host  ->  scheme://[REDACTED]@host
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@]*@"), r"\1" + REDACTED + "@"),
+    (re.compile(r"whsec_[A-Za-z0-9_-]+"), REDACTED),  # webhook signing secrets
+    (re.compile(r"(?i)\bv1=[0-9a-f]{16,}"), "v1=" + REDACTED),  # HMAC signatures
+    (re.compile(r"ab_[A-Za-z0-9_-]{6,}_[A-Za-z0-9_-]{20,}"), REDACTED),  # full API keys
+    (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer " + REDACTED),  # auth tokens
+    (
+        re.compile(
+            r"(?i)([?&](?:token|key|secret|password|passwd|sig|signature|api_key|apikey"
+            r"|access_token|auth)=)[^&\s]+"
+        ),
+        r"\1" + REDACTED,
+    ),
+)
+
+#: Structured-field names whose value is replaced wholesale, whatever it contains.
+_SENSITIVE_KEY = re.compile(
+    r"(?i)(secret|token|password|passwd|authorization|api_?key|key_hash|signature|pepper)"
+)
+
+_RESERVED_PAYLOAD_KEYS: Final = frozenset(
+    {"timestamp", "level", "logger", "message", "request_id", "exc_info", "stack_info"}
+)
+#: Attributes every `LogRecord` has; anything else on a record came from `extra=`.
+_STANDARD_RECORD_ATTRS: Final = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__
+) | {"message", "asctime", "taskName", "request_id"}
+
+
+def set_request_id(request_id: str | None) -> None:
+    """Bind the current request id for this async context (used by app middleware)."""
+    _REQUEST_ID.set(request_id)
+
+
+def get_request_id() -> str | None:
+    """Return the request id bound to the current async context, if any."""
+    return _REQUEST_ID.get()
+
+
+def redact(text: str) -> str:
+    """Replace every known secret/credential pattern in `text` with a fixed marker."""
+    for pattern, replacement in REDACTION_RULES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _redact_value(value: object, *, depth: int = 0) -> object:
+    """Recursively redact strings inside a structured log field (JSON-safe output)."""
+    if isinstance(value, str):
+        return redact(value)
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if depth >= 6:  # noqa: PLR2004  # bound recursion on pathological structures
+        return REDACTED
+    if isinstance(value, dict):
+        return {
+            str(k): REDACTED if _SENSITIVE_KEY.search(str(k)) else _redact_value(v, depth=depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, list | tuple | set | frozenset):
+        return [_redact_value(item, depth=depth + 1) for item in value]
+    return redact(str(value))
+
+
+class RedactingFilter(logging.Filter):
+    """Scrubs known secret patterns from log messages before formatting."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact(str(record.getMessage()))
+        record.args = ()
+        return True
+
+
+class RequestIdFilter(logging.Filter):
+    """Attaches the current request id (if any) to each log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = get_request_id()
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    """Renders log records as single-line JSON objects, extras and tracebacks included."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": redact(record.getMessage()),
+            "request_id": getattr(record, "request_id", None),
+        }
+        for key, value in record.__dict__.items():
+            if key in _STANDARD_RECORD_ATTRS:
+                continue
+            name = f"extra_{key}" if key in _RESERVED_PAYLOAD_KEYS else key
+            payload[name] = REDACTED if _SENSITIVE_KEY.search(key) else _redact_value(value)
+        if record.exc_info:
+            payload["exc_info"] = redact(self.formatException(record.exc_info))
+        if record.stack_info:
+            payload["stack_info"] = redact(self.formatStack(record.stack_info))
+        return json.dumps(payload, default=str)
+
+
+def configure_logging(level: str = "INFO") -> None:
+    """Configure the root logger for structured JSON output. Idempotent."""
+    root = logging.getLogger()
+    root.setLevel(level.upper())
+
+    # Avoid duplicate handlers if called more than once (e.g. across tests).
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(RequestIdFilter())
+    handler.addFilter(RedactingFilter())
+    root.addHandler(handler)

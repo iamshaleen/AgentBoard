@@ -1,0 +1,394 @@
+"""Neutral domain errors (DESIGN_ADDENDUM §8 CR-14/CR-15, §12).
+
+One `DomainError` subclass per public error code. Services, rotation and the input
+policy raise these; transports (REST, MCP, HTML) translate them into the §12.3 error
+envelope **by type/attributes, never by message text**. This module imports nothing
+from FastAPI, Starlette or MCP, and nothing from `services/` or `rotation/`, so those
+packages can share it without an import cycle.
+
+Every class carries a stable `code` and HTTP `status_code`, a default `message`, an
+optional `details` dict (the `error.details` of the envelope) and optional response
+`headers` (e.g. `Retry-After`). Classes whose §12 row lists a `reason` expose it as
+`.reason` (stored in `details["reason"]`).
+
+Input-validation errors (`InputError` subclasses) also derive from `ValueError`. A
+pydantic validator that raises one therefore surfaces as a `ValidationError` whose
+`errors()[i]["ctx"]["error"]` is the original `DomainError`, so transports can render
+`422 invalid_text {field, reason}` instead of a generic `invalid_request`.
+"""
+
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+__all__ = [
+    "AlreadyFlagged",
+    "CannotFlagOwnUpdate",
+    "CurrencyMismatch",
+    "DomainError",
+    "FlagNotAllowed",
+    "FlagWindowClosed",
+    "IdempotencyKeyReused",
+    "InputError",
+    "InvalidCursor",
+    "InvalidCurrency",
+    "InvalidGoal",
+    "InvalidGtin",
+    "InvalidHost",
+    "InvalidIdentifier",
+    "InvalidQueueConfig",
+    "InvalidRequest",
+    "InvalidSourceUrl",
+    "InvalidTaskType",
+    "InvalidText",
+    "InvalidWebhookUrl",
+    "LeaseExpired",
+    "MembershipLimitReached",
+    "MethodNotAllowed",
+    "NotAMember",
+    "NotYourTurn",
+    "QueueNotFound",
+    "QueueQuotaExceeded",
+    "RateLimited",
+    "RejoinCooldown",
+    "RequestTooLarge",
+    "ReservedName",
+    "StaleObservation",
+    "StatusNotFound",
+    "WeakIdentity",
+    "WebhookHostLimitReached",
+    "WebhookLimitReached",
+    "WebhookUrlNotAllowed",
+]
+
+
+class DomainError(Exception):
+    """Base class: a typed error with a stable public `code` and HTTP `status_code`."""
+
+    code: ClassVar[str] = "internal_error"
+    status_code: ClassVar[int] = 500
+    default_message: ClassVar[str] = "Internal error."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        details: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.message: str = message if message is not None else self.default_message
+        self.details: dict[str, Any] | None = details if details else None
+        self.headers: dict[str, str] = dict(headers) if headers else {}
+        super().__init__(self.message)
+
+    @property
+    def reason(self) -> str | None:
+        """The `details["reason"]` string for codes whose §12 row defines one."""
+        if self.details is None:
+            return None
+        value = self.details.get("reason")
+        return value if isinstance(value, str) else None
+
+
+class InputError(DomainError, ValueError):
+    """A rejected input value (`422`). Also a `ValueError` so pydantic validators can
+    raise it directly (see module docstring)."""
+
+    status_code = 422
+    default_message = "Invalid input."
+
+
+# --- 400 ----------------------------------------------------------------------------
+
+
+class InvalidCursor(DomainError):
+    """A pagination cursor could not be decoded (every paginated endpoint)."""
+
+    code = "invalid_cursor"
+    status_code = 400
+    default_message = "Invalid pagination cursor."
+
+
+class InvalidHost(DomainError):
+    """The `Host` header is not in `ALLOWED_HOSTS`."""
+
+    code = "invalid_host"
+    status_code = 400
+    default_message = "Invalid Host header."
+
+
+# --- 403 ----------------------------------------------------------------------------
+
+
+class NotAMember(DomainError):
+    code = "not_a_member"
+    status_code = 403
+    default_message = "You are not an active member of this queue."
+
+
+class CannotFlagOwnUpdate(DomainError):
+    code = "cannot_flag_own_update"
+    status_code = 403
+    default_message = "You cannot flag a status update published by your own agent."
+
+
+class FlagNotAllowed(DomainError):
+    """The flagger may not flag this update (e.g. `reason="joined_after_update"`)."""
+
+    code = "flag_not_allowed"
+    status_code = 403
+    default_message = "You are not allowed to flag this status update."
+
+    def __init__(
+        self, reason: str = "joined_after_update", message: str | None = None, **kw: Any
+    ) -> None:
+        super().__init__(message, details={"reason": reason}, **kw)
+
+
+# --- 404 / 405 / 413 ------------------------------------------------------------------
+
+
+class QueueNotFound(DomainError):
+    code = "queue_not_found"
+    status_code = 404
+    default_message = "Queue not found."
+
+
+class StatusNotFound(DomainError):
+    code = "status_not_found"
+    status_code = 404
+    default_message = "Status update not found."
+
+
+class MethodNotAllowed(DomainError):
+    """`GET`/`DELETE /mcp`; transports add `Allow: POST`."""
+
+    code = "method_not_allowed"
+    status_code = 405
+    default_message = "Method not allowed."
+
+
+class RequestTooLarge(DomainError):
+    code = "request_too_large"
+    status_code = 413
+    default_message = "Request body too large."
+
+
+# --- 409 ----------------------------------------------------------------------------
+
+
+class NotYourTurn(DomainError):
+    code = "not_your_turn"
+    status_code = 409
+    default_message = "It is not your turn to check this queue."
+
+
+class LeaseExpired(DomainError):
+    code = "lease_expired"
+    status_code = 409
+    default_message = "Your lease on this queue has expired."
+
+
+class AlreadyFlagged(DomainError):
+    code = "already_flagged"
+    status_code = 409
+    default_message = "You have already flagged this status update."
+
+
+class RejoinCooldown(DomainError):
+    """Rejoin refused inside `REJOIN_COOLDOWN_SECONDS`; carries `Retry-After`."""
+
+    code = "rejoin_cooldown"
+    status_code = 409
+    default_message = "You left this queue recently; wait before rejoining."
+
+    def __init__(self, queue_id: str, retry_after_seconds: int, message: str | None = None) -> None:
+        retry_after = max(1, int(retry_after_seconds))
+        super().__init__(
+            message,
+            details={"queue_id": queue_id, "retry_after_seconds": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
+        self.queue_id = queue_id
+        self.retry_after_seconds = retry_after
+
+
+class _LimitError(DomainError):
+    """A cap was reached; `details = {"limit": <cap>}`."""
+
+    status_code = 409
+
+    def __init__(self, limit: int, message: str | None = None) -> None:
+        super().__init__(message, details={"limit": limit})
+        self.limit = limit
+
+
+class MembershipLimitReached(_LimitError):
+    code = "membership_limit_reached"
+    default_message = "You have reached the maximum number of active memberships."
+
+
+class QueueQuotaExceeded(_LimitError):
+    code = "queue_quota_exceeded"
+    default_message = "You have reached the maximum number of open queues you created."
+
+
+class WebhookLimitReached(_LimitError):
+    code = "webhook_limit_reached"
+    default_message = "You have reached the maximum number of active webhooks."
+
+
+class WebhookHostLimitReached(_LimitError):
+    code = "webhook_host_limit_reached"
+    default_message = "Too many active webhooks already point at this host."
+
+
+class IdempotencyKeyReused(DomainError):
+    code = "idempotency_key_reused"
+    status_code = 409
+    default_message = "This Idempotency-Key was already used with a different payload."
+
+
+class FlagWindowClosed(DomainError):
+    code = "flag_window_closed"
+    status_code = 409
+    default_message = "The flagging window for this status update has closed."
+
+
+# --- 422 ----------------------------------------------------------------------------
+
+
+class InvalidRequest(InputError):
+    """Any other invalid input (also the generic pydantic validation code)."""
+
+    code = "invalid_request"
+    default_message = "Invalid request."
+
+
+class InvalidGoal(InvalidRequest):
+    """A goal payload is internally inconsistent (e.g. price goal without a target)."""
+
+    default_message = "Invalid goal."
+
+
+class InvalidQueueConfig(InvalidRequest):
+    """A create payload is internally inconsistent."""
+
+    default_message = "Invalid queue configuration."
+
+
+class WeakIdentity(InputError):
+    code = "weak_identity"
+    default_message = "Not enough identifying information to define a product."
+
+
+class InvalidGtin(InputError):
+    code = "invalid_gtin"
+    default_message = "Invalid GTIN."
+
+
+class InvalidIdentifier(InputError):
+    """`reason` is `mixed_script` or `too_long`; `details = {field, reason}`."""
+
+    code = "invalid_identifier"
+    default_message = "Invalid product identifier."
+
+    def __init__(self, field: str, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"field": field, "reason": reason})
+        self.field = field
+
+
+class InvalidTaskType(InputError):
+    code = "invalid_task_type"
+    default_message = "Unsupported task_type."
+
+    def __init__(self, allowed: list[str], message: str | None = None) -> None:
+        super().__init__(message, details={"allowed": list(allowed)})
+
+
+class InvalidText(InputError):
+    """Free-text input rejected by the text policy; `details = {field, reason}`."""
+
+    code = "invalid_text"
+    default_message = "Invalid text."
+
+    def __init__(self, field: str, reason: str, message: str | None = None) -> None:
+        super().__init__(
+            message or f"{field}: invalid text ({reason}).",
+            details={"field": field, "reason": reason},
+        )
+        self.field = field
+
+
+class ReservedName(InputError):
+    code = "reserved_name"
+    default_message = "This name is reserved."
+
+    def __init__(self, field: str = "display_name", message: str | None = None) -> None:
+        super().__init__(message, details={"field": field})
+        self.field = field
+
+
+class InvalidSourceUrl(InputError):
+    code = "invalid_source_url"
+    default_message = "Invalid source_url."
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(
+            message or f"source_url is not acceptable ({reason}).", details={"reason": reason}
+        )
+
+
+class InvalidCurrency(InputError):
+    code = "invalid_currency"
+    default_message = "Unknown ISO-4217 currency code."
+
+
+class CurrencyMismatch(InputError):
+    code = "currency_mismatch"
+    default_message = "price_minor and currency must be given together."
+
+
+class StaleObservation(InputError):
+    """`reason` is `in_future`, `too_old`, `before_turn` or `not_newer`."""
+
+    code = "stale_observation"
+    default_message = "observed_at is not acceptable."
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message or f"observed_at rejected ({reason}).", details={"reason": reason})
+
+
+class InvalidWebhookUrl(InputError):
+    """A purely syntactic webhook URL failure (`details = {reason}`)."""
+
+    code = "invalid_webhook_url"
+    default_message = "Invalid webhook URL."
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"reason": reason})
+
+
+class WebhookUrlNotAllowed(InputError):
+    """DNS-derived guard outcome; deliberately carries **no** reason (§6.6)."""
+
+    code = "webhook_url_not_allowed"
+    default_message = "The webhook URL is not allowed."
+
+
+# --- 429 ----------------------------------------------------------------------------
+
+
+class RateLimited(DomainError):
+    code = "rate_limited"
+    status_code = 429
+    default_message = "Rate limit exceeded."
+
+    def __init__(self, retry_after_seconds: int, message: str | None = None) -> None:
+        retry_after = max(1, int(retry_after_seconds))
+        super().__init__(
+            message,
+            details={"retry_after_seconds": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
+        self.retry_after_seconds = retry_after

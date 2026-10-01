@@ -1,0 +1,109 @@
+"""Enum members shared by SQLAlchemy models and pydantic schemas (ARCHITECTURE §4.8, S8).
+
+Each enum is defined exactly once here. Model columns are built with `enum_type()`,
+which wraps the class in `sqlalchemy.Enum(..., native_enum=False,
+create_constraint=True, values_callable=...)` so `create_all` emits a portable `CHECK`
+constraint (SQLite and Postgres both reject out-of-range values at the DB layer, not
+only via pydantic) and the **stored values are the spec values** (`price_at_or_below`,
+not the member name `PRICE_AT_OR_BELOW`) — DESIGN_ADDENDUM §8 CR-1. pydantic schemas
+import the same classes so REST/MCP validation and DB constraints never drift apart.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+
+import sqlalchemy as sa
+
+
+def enum_type[E: Enum](enum_cls: type[E], *, length: int) -> sa.Enum:
+    """Build the DB-enforced `sa.Enum` column type for `enum_cls` (CR-1).
+
+    `native_enum=False` keeps the type portable (VARCHAR + CHECK on SQLite and
+    Postgres); `create_constraint=True` makes `create_all` actually emit the CHECK
+    (SQLAlchemy's default is off); `values_callable` stores member *values*.
+    """
+    return sa.Enum(
+        enum_cls,
+        native_enum=False,
+        create_constraint=True,
+        validate_strings=True,
+        length=length,
+        values_callable=lambda members: [member.value for member in members],
+    )
+
+
+class IdentitySource(str, Enum):
+    """Which identifier tier (ARCHITECTURE §5.1) produced a queue's `product_key`."""
+
+    GTIN = "gtin"
+    BRAND_MPN = "brand_mpn"
+    BRAND_MODEL = "brand_model"
+
+
+class WorkerState(str, Enum):
+    """Rotation state machine state for a `TaskQueue` (ARCHITECTURE §7.1)."""
+
+    IDLE = "IDLE"
+    ASSIGNED = "ASSIGNED"
+
+
+class GoalType(str, Enum):
+    """A member's success condition for a queue (ARCHITECTURE §4.3, §8)."""
+
+    PRICE_AT_OR_BELOW = "price_at_or_below"
+    ANY_PROMO = "any_promo"
+    IN_STOCK = "in_stock"
+    WATCH_ONLY = "watch_only"
+
+
+class FlagReason(str, Enum):
+    """Why a member flagged a published status update (ARCHITECTURE §4.6, §9)."""
+
+    WRONG_PRICE = "wrong_price"
+    NOT_IN_STOCK = "not_in_stock"
+    EXPIRED_PROMO = "expired_promo"
+    SPAM = "spam"
+    OTHER = "other"
+
+
+class WebhookDeliveryState(str, Enum):
+    """Lifecycle state of a single webhook delivery attempt row (ARCHITECTURE §4.7)."""
+
+    PENDING = "PENDING"
+    DELIVERING = "DELIVERING"
+    DELIVERED = "DELIVERED"
+    FAILED = "FAILED"
+
+
+class Verification(str, Enum):
+    """Corroboration state of a status update (DESIGN_ADDENDUM §3.3). Monotonic: only
+    `unverified -> corroborated`."""
+
+    UNVERIFIED = "unverified"
+    CORROBORATED = "corroborated"
+
+
+class WebhookEventType(str, Enum):
+    """Webhook event kinds (DESIGN_ADDENDUM §6.3)."""
+
+    STATUS_PUBLISHED = "status.published"
+    STATUS_DISPUTED = "status.disputed"
+
+
+class GoalStatus(str, Enum):
+    """Result classes of the per-reader goal evaluation (DESIGN_ADDENDUM §3.6).
+
+    Not a DB column; shared by `policy.evaluate_goal` and the REST/MCP/webhook DTOs.
+    """
+
+    MET = "met"
+    UNVERIFIED = "unverified"
+    NOT_MET = "not_met"
+    OUT_OF_STOCK = "out_of_stock"
+    DISPUTED = "disputed"
+    CURRENCY_MISMATCH = "currency_mismatch"
+    STALE = "stale"
+    NO_STATUS = "no_status"
+    WATCH_ONLY = "watch_only"
+    NOT_A_MEMBER = "not_a_member"
