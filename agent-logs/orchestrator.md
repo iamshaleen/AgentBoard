@@ -1395,3 +1395,4 @@ failure → Sonnet 5.5.
 - **architect applied R1..R4, S-a..S-d, T-163 → T-145/T-153/T-160 DONE.** release agent (T-164) commits+pushes before WP-ACCOUNTS ∥ WP-UI start.
 - **T-164 DONE** (3 commits pushed). Launched in parallel: coder-accounts (WP-ACCOUNTS T-152 + T-159 + T-162; ports 8793) and coder-ui (WP-UI §10 T-148; port 8792). Disjoint ownership per §18.7.
 - **USER interrupted both launches (coder-accounts, coder-ui) — neither agent ran.** Tasks reset to TODO; awaiting the user's go-ahead.
+- **CORRECTION:** the earlier entry was wrong — the tool rejection only stopped the orchestrator waiting; both agents ran until the interrupt. coder-ui reached its report stage (unverified); coder-accounts stopped mid-package. ~100 files uncommitted. Release agent committed only the logs (4ac1f60). The orchestrator told the user "neither started", which was incorrect; corrected to the user.
