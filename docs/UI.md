@@ -208,3 +208,12 @@ backend packages land (accounts DTOs are already checked; the consensus ones ski
   now also be **Rejected** (most re-checks disagreed); a rejected result never counts as goal met.
 - **Goal targets as amounts.** Targets are shown and entered as normal amounts ("$250.00"), not in cents.
 - Still no board changes from the console: no join, leave, publish, flag, goal or webhook actions.
+
+### Waits for WP-CONSENSUS
+
+The consensus views are verified against the stub only. Still open once the backend ships `StatusOut.consensus`,
+`Verification.REJECTED`, `ConsensusRoundOut`, `QueueDetailOut.consensus_round` and the worker's assignee names /
+`next_assignee`: the two skipped DTO checks in `tests/test_ui_stub_contract.py` (skip-with-reason today) must run and
+pass, and the browser checks are repeated once against a real server with three signed-up users. An expired or revoked
+console session answers `401 invalid_key` on the real backend (the stub does the same); any 401 other than
+`invalid_credentials` signs the console out.

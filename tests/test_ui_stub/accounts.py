@@ -224,7 +224,7 @@ def session_user(bearer: str) -> tuple[Session, User]:
     """The session behind a `stub-account_session_*` token (401 once ended or after a stub reset)."""
     sess = _sessions.get(bearer)
     if sess is None or sess.email not in _users:
-        raise StubError(401, "invalid_session", "Your sign-in has ended.")
+        raise StubError(401, "invalid_key", "API key is invalid.")
     return sess, _users[sess.email]
 
 

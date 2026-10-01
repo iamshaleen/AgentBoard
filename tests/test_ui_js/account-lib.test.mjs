@@ -69,7 +69,7 @@ test('errors: bucket is kept in details; wrong password is a 401 invalid_credent
   assert.equal(e.details.secret, undefined);
   assert.equal(e.retryAfterMs, 30000);
   assert.equal(isWrongPassword(fromHttp(401, { error: { code: 'invalid_credentials' } }, null)), true);
-  assert.equal(isWrongPassword(fromHttp(401, { error: { code: 'invalid_session' } }, null)), false);
+  assert.equal(isWrongPassword(fromHttp(401, { error: { code: 'invalid_key' } }, null)), false);
   assert.equal(isWrongPassword(new UiError({ kind: 'server', code: 'invalid_credentials' })), false);
   assert.equal(fromHttp(409, { error: { code: 'email_taken' } }, null).code, 'email_taken');
 });

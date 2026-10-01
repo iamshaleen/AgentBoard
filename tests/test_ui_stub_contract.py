@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from types import ModuleType
 
 import pytest
@@ -69,7 +70,7 @@ def _fresh_accounts() -> ModuleType:
     from tests.test_ui_stub import accounts
 
     accounts.reset()
-    return accounts  # type: ignore[return-value]
+    return accounts
 
 
 def test_stub_account_responses_match_dtos() -> None:
@@ -120,7 +121,7 @@ def test_stub_account_error_envelopes_use_the_documented_codes() -> None:
     from tests.test_ui_stub.errors import StubError
 
     accounts = _fresh_accounts()
-    cases = [
+    cases: list[tuple[Callable[[], object], int, str, str | None]] = [
         (lambda: accounts.login("ok@example.test", "wrong"), 401, "invalid_credentials", None),
         (
             lambda: accounts.login("ratelimit@example.test", "x"),

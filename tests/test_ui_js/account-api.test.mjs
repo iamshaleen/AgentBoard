@@ -55,7 +55,7 @@ test('signup, createKey, revealKey, changePassword send the documented bodies wi
 });
 
 test('logout: 5 s timeout path, does not wait for the read budget, a 401 is not an auth loss', async () => {
-  const t = setup(() => env('invalid_session', 401));
+  const t = setup(() => env('invalid_key', 401));
   await assert.rejects(() => t.api.logout(true), { kind: 'auth' });
   assert.deepEqual(JSON.parse(t.calls[0].init.body), { all: true });
   assert.deepEqual(t.budget.taken, []);
@@ -75,7 +75,7 @@ test('a 401 invalid_credentials (wrong password) keeps the sign-in; any other 40
   await assert.rejects(() => t.api.revealKey('nope'), (e) => e.kind === 'auth' && e.code === 'invalid_credentials');
   assert.equal(t.auth.cleared, undefined);
   assert.equal(t.lost(), 0);
-  t = setup(() => env('invalid_session', 401));
+  t = setup(() => env('invalid_key', 401));
   await assert.rejects(() => t.api.createKey(PASSWORD), { kind: 'auth' });
   assert.equal(t.auth.cleared, true);
   assert.equal(t.lost(), 1);

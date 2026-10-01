@@ -104,7 +104,7 @@ async def gate(request: Request, route: str) -> str:
         await asyncio.sleep(2.5)
     if token == "stub-timeout" and route == "/v1/queues/q_sony":
         await asyncio.sleep(30)
-    return token
+    return str(token)
 
 
 def limit_of(request: Request) -> int:
@@ -538,7 +538,7 @@ def history_for(qid: str, token: str, now: float) -> list[dict[str, Any]]:
     if qid == "q_big":
         return big_history(now, qid)
     if token == "stub-consensus" and qid in cons.world(now)["latest"]:
-        fresh = cons.world(now)["latest"][qid]
+        fresh: list[dict[str, Any]] = cons.world(now)["latest"][qid]
         older = [
             sc.status_obj(
                 f"{fresh[0]['id']}_o{i}",
