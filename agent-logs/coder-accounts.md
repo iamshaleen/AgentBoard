@@ -45,3 +45,32 @@ meaning: one agent == one user unless a test says otherwise) -> 9. README, .env.
   on rotation), `key_revealed_at` reset to NULL on rotation; key_rotation / key_reveal buckets are consumed only after a
   CORRECT password (wrong passwords touch only the password_reentry buckets) so a stolen session cannot exhaust the
   owner's rotation allowance.
+
+---
+
+## 2026-10-01 - coder-accounts-2 (session 2, finishing T-152 + T-159 + T-162)
+- **Model (assigned):** Sonnet 5.5; **actually ran:** claude-sonnet-5-5.
+- Started from WIP `e3ff3c4`. No git stash/checkout/reset/commit used. Servers only on 8793 with a scratchpad DB.
+- Note: session 1's log had no "Decisions" section (it was interrupted); decisions below are the ones in force in the code.
+
+### Audit of the WIP against §18.7 WP-ACCOUNTS acceptance and §18.1.10 (gap list)
+| # | Criterion / test item | State at start | Closed by |
+|---|---|---|---|
+| G1 | New test files (accounts, accounts_auth, admin_users, membership_accounts, passwords) | present and complete (181 tests, green) | audited only |
+| G2 | T-159 `invalid_amount` in EXPECTED_CODES; T-162 currency > 16 chars -> `invalid_currency` | already done (tests/test_errors.py, tests/test_money.py cases `U*17`, `USD*100`) | verified |
+| G3 | `/llms.txt` cap 12000 -> 13500 | done (`MAX_CHARS = 13500`; live text 13106 chars) | verified |
+| G4 | Log-capture test: no `abs_`, key, ciphertext, password, email in any record; `email_hash` HMAC form; redaction patterns | only partial (reveal event) | NEW `tests/test_account_logging.py` |
+| G5 | README (quickstart, accounts, MCP 17 tools, config, operator CLI, security model), demo README | still pre-§18 text | rewritten (README.md, examples/demo_agent/README.md) |
+| G6 | `.env.example`, demo agent (`--credentials-file`, S12) | already done in WIP | verified live (reuse: 0 new sign-ups) |
+| G7 | Live smoke 8793, demo with 2 and 3 users, pre-§18 refusal + `db-reset-dev --force`, README quickstart on scratch copy | not done | done, results in the final report |
+| G8 | Final gates | not run | run, see report |
+- Lint/format/types: ruff clean; `ruff format` fixed only my new test file; mypy: only 4 errors, all in `tests/test_ui_stub/**` and
+  `tests/test_ui_stub_contract.py` (coder-ui's files, not touched). I found no stray `ruff --fix` damage in my test files.
+
+### Ambiguity decisions (carried from session 1, restated)
+- `key_created_at` = first creation (not reset by rotation); `key_revealed_at` reset to NULL on rotation.
+- `key_rotation` / `key_reveal` buckets are consumed only after a CORRECT password (wrong passwords touch only the password_reentry buckets).
+- `POST /v1/queues/{id}/join` with body `{}` is accepted (no goal), as before.
+
+### Graph note
+graphify-out/ is STALE after this package (many modules/models/tests/docs changed); not touched, no `graphify update` run. A graphify-runner must refresh it.
