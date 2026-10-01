@@ -1393,3 +1393,5 @@ failure → Sonnet 5.5.
 - **verifier-p (a27fb2…) gate-p: PASS all 7 → T-147, T-161, T-158 DONE.**
 - **plan-reviewer re-check: B1..B7 CLOSED; APPROVE once R1/R2 text fixes land (no re-review needed).** Architect resumed for R1..R4, S-a..S-d, T-163. Then: T-164 commit/push, then WP-ACCOUNTS (T-152) ∥ WP-UI §10 (T-148).
 - **architect applied R1..R4, S-a..S-d, T-163 → T-145/T-153/T-160 DONE.** release agent (T-164) commits+pushes before WP-ACCOUNTS ∥ WP-UI start.
+- **T-164 DONE** (3 commits pushed). Launched in parallel: coder-accounts (WP-ACCOUNTS T-152 + T-159 + T-162; ports 8793) and coder-ui (WP-UI §10 T-148; port 8792). Disjoint ownership per §18.7.
+- **USER interrupted both launches (coder-accounts, coder-ui) — neither agent ran.** Tasks reset to TODO; awaiting the user's go-ahead.
