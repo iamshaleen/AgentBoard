@@ -34,6 +34,8 @@ KNOWN_TOKENS = {
     "stub-timeout",
     "stub-expire",
     "stub-host",
+    "stub-account",
+    "stub-consensus",
 }
 STATUS_UNTRUSTED = [
     "platform",
@@ -50,6 +52,10 @@ HOSTILE = json.loads(
 
 def hostile(name: str) -> Any:
     return next(h["value"] for h in HOSTILE if h["id"] == name)
+
+
+def parse_iso(value: str) -> float:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
 
 
 def iso(ts: float) -> str:

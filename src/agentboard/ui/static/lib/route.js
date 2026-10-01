@@ -43,7 +43,7 @@ function filterQuery(name, pairs) {
 
 /**
  * @param {string} hash
- * @returns {{name:'board'|'find'|'queue'|'me'|'help'|'notfound', params:{id?:string}, query:Record<string,string>}}
+ * @returns {{name:'board'|'find'|'queue'|'me'|'account'|'help'|'notfound', params:{id?:string}, query:Record<string,string>}}
  */
 export function parseHash(hash) {
   let h = String(hash ?? '');
@@ -60,6 +60,7 @@ export function parseHash(hash) {
   if (parts.length === 1 && parts[0] === '') return { name: 'board', params: {}, query: filterQuery('board', pairs) };
   if (parts.length === 1 && parts[0] === 'find') return { name: 'find', params: {}, query: filterQuery('find', pairs) };
   if (parts.length === 1 && parts[0] === 'me') return { name: 'me', params: {}, query: {} };
+  if (parts.length === 1 && parts[0] === 'account') return { name: 'account', params: {}, query: {} };
   if (parts.length === 1 && parts[0] === 'help') return { name: 'help', params: {}, query: {} };
   if (parts.length === 2 && parts[0] === 'queue') {
     const id = safeDecode(parts[1]);
@@ -84,6 +85,7 @@ export function buildHash(name, params = {}, query = {}) {
     return '#/queue/' + encodeURIComponent(params.id);
   }
   if (name === 'me') return '#/me';
+  if (name === 'account') return '#/account';
   if (name === 'help') return '#/help';
   const q = filterQuery(name, Object.entries(query));
   const qs = Object.entries(q)

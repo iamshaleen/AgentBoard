@@ -48,8 +48,6 @@ BANNED = [
     "EventSource",
     "http://",
     "https://",
-    "'POST'",
-    '"POST"',
     "'PUT'",
     '"PUT"',
     "'PATCH'",
@@ -57,6 +55,16 @@ BANNED = [
     "'DELETE'",
     '"DELETE"',
 ]
+# POST is allowed in api.js only (UI_SPEC 10.1, the six account routes): test_only_account_mutations
+POST_TOKENS = ["'POST'", '"POST"']
+ACCOUNT_POSTS = {
+    "/v1/auth/signup",
+    "/v1/auth/login",
+    "/v1/auth/logout",
+    "/v1/account/key",
+    "/v1/account/key/reveal",
+    "/v1/account/password",
+}
 SVG_NS = "http://www.w3.org/2000/svg"
 STRING_TIMER = re.compile(r"set(?:Timeout|Interval)\(\s*['\"`]")
 STYLE_ACCESS = re.compile(r"\.style\b")
@@ -80,6 +88,39 @@ def test_banned_sinks(token: str) -> None:
         if token == "http://":
             body = body.replace(SVG_NS, "") if path.name == "dom.js" else body
         assert token not in body, f"{token!r} found in {path.relative_to(STATIC)}"
+
+
+@pytest.mark.parametrize("token", POST_TOKENS)
+def test_post_method_only_in_api_js(token: str) -> None:
+    for path in JS_FILES:
+        if path != STATIC / "api.js":
+            assert token not in _text(path), f"{token!r} found in {path.relative_to(STATIC)}"
+
+
+METHOD_RE = re.compile(r"""\bmethod\s*[:=]|\bmethod\s*,""")
+POST_CALL_RE = re.compile(r"""\bpost\(\s*['"](/v1/[^'"]*)['"]""")
+LITERAL_PATH_RE = re.compile(r"""['"`](/v1/(?:auth|account)[^'"`]*)['"`]""")
+
+
+def test_only_account_mutations() -> None:
+    """UI_SPEC 10.1: a non-GET request exists only in api.js and only for the six account paths."""
+    for path in JS_FILES:
+        if path.name == "api.js":
+            continue
+        body = _text(path)
+        assert not METHOD_RE.search(body), f"{path.relative_to(STATIC)} sets a request method"
+        assert "fetch(" not in body, f"{path.relative_to(STATIC)} calls fetch"
+    api = _text(STATIC / "api.js")
+    declared = re.search(r"const POST_PATHS = new Set\(\[(.*?)\]\)", api, re.DOTALL)
+    assert declared is not None
+    assert set(re.findall(r"'([^']+)'", declared.group(1))) == ACCOUNT_POSTS
+    assert set(POST_CALL_RE.findall(api)) <= ACCOUNT_POSTS
+    # every account path literal anywhere in the console is one of the six or the GET /v1/account
+    for path in JS_FILES:
+        for literal in LITERAL_PATH_RE.findall(_text(path)):
+            assert literal in ACCOUNT_POSTS | {"/v1/account"}, f"{path.name}: {literal}"
+    # the only request methods in api.js are GET and the guarded POST
+    assert set(re.findall(r"method:\s*'([A-Z]+)'", api)) <= {"GET", "POST"}
 
 
 def test_banned_patterns() -> None:
@@ -184,18 +225,23 @@ def test_only_allowed_suffixes() -> None:
             ), path
 
 
+# Raised for the account and consensus views (UI_SPEC 10.9, T-148); see docs/UI.md.
+BUNDLE_BUDGET = 325 * 1024
+
+
 def test_size_budget() -> None:
     files = [p for p in STATIC.rglob("*") if p.is_file()]
     total = sum(p.stat().st_size for p in files)
     # The spec says 160 KB; the MVP has no build/minify step. Measured 242,911 bytes after T-140
     # (README "Console bundle size", register D9): raising this budget is a deliberate decision.
-    assert total <= 240 * 1024, f"total {total}"
+    assert total <= BUNDLE_BUDGET, f"total {total}"
     for p in files:
         assert p.stat().st_size <= 40 * 1024, p
 
 
 GOAL_STATUSES = [
     "met",
+    "rejected",
     "unverified",
     "not_met",
     "out_of_stock",
@@ -227,6 +273,65 @@ ERROR_KINDS = [
     "timeout",
     "parse",
 ]
+
+
+ACCOUNT_COPY_KEYS = {
+    "consensus": [
+        "pendingNow",
+        "pendingNext",
+        "pendingClosed",
+        "corroborated",
+        "rejected",
+        "expired",
+        "agreed",
+        "disagreed",
+        "checking",
+        "missed",
+        "waiting",
+        "howBody",
+        "lineQuorum",
+        "lineAttestation",
+        "lineInheritance",
+        "lineRootDisputed",
+        "lineRejected",
+        "lineExpired",
+        "lineNone",
+        "verifying",
+    ],
+    "acct": [
+        "invalidCredentials",
+        "loginRate",
+        "emailTaken",
+        "signupDisabled",
+        "signupRate",
+        "tooShort",
+        "tooLong",
+        "equalsEmail",
+        "mismatch",
+        "wrongPassword",
+        "revealRate",
+        "reentryRate",
+        "rotationRate",
+        "otherRate",
+        "notViewable",
+        "needSession",
+        "passwordChanged",
+        "rotateToo",
+        "currentWrong",
+        "signedOutEverywhere",
+        "sessionEnded",
+    ],
+}
+
+
+@pytest.mark.parametrize("section", sorted(ACCOUNT_COPY_KEYS))
+def test_account_and_consensus_copy_complete(section: str) -> None:
+    """UI_SPEC 10.8: every copy line of section 10 exists (merged into `S` by strings.js)."""
+    strings = _text(STATIC / "lib" / "strings.js")
+    assert "...ACCOUNT_COPY" in strings
+    body = _section(_text(STATIC / "lib" / "accountcopy.js"), section)
+    for key in ACCOUNT_COPY_KEYS[section]:
+        assert re.search(rf"^\s+{key}:", body, re.MULTILINE), f"{section}.{key}"
 
 
 def _section(body: str, name: str) -> str:

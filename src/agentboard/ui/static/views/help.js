@@ -7,10 +7,10 @@ import { GOAL_STATUSES } from '../lib/model.js';
 import { themeSelect } from './shell.js';
 
 const TRUST = [
-  ['corroborated', 'ok', 'check'], ['unverified', 'warn', 'clock'], ['disputed', 'bad', 'alert'], ['stale', 'neutral', 'hourglass'], ['newAgent', 'warn', 'clock'],
+  ['corroborated', 'ok', 'check'], ['unverified', 'warn', 'clock'], ['rejected', 'bad', 'x'], ['disputed', 'bad', 'alert'], ['stale', 'neutral', 'hourglass'], ['newAgent', 'warn', 'clock'],
 ];
 const HEALTH = [['none', 'neutral', 'dash'], ['turned_off', 'bad', 'x'], ['failing', 'bad', 'x'], ['retrying', 'warn', 'clock'], ['recovered', 'warn', 'alert'], ['healthy', 'ok', 'check'], ['delivering', 'info', 'clock']];
-const GOAL_ICONS = { met: ['ok', 'check'], unverified: ['warn', 'clock'], not_met: ['neutral', 'dash'], out_of_stock: ['neutral', 'box-x'], disputed: ['bad', 'alert'], currency_mismatch: ['info', 'info'], stale: ['warn', 'hourglass'], no_status: ['neutral', 'dash'], watch_only: ['neutral', 'eye'], not_a_member: ['neutral', 'info'] };
+const GOAL_ICONS = { met: ['ok', 'check'], unverified: ['warn', 'clock'], not_met: ['neutral', 'dash'], out_of_stock: ['neutral', 'box-x'], disputed: ['bad', 'alert'], currency_mismatch: ['info', 'info'], stale: ['warn', 'hourglass'], no_status: ['neutral', 'dash'], watch_only: ['neutral', 'eye'], not_a_member: ['neutral', 'info'], rejected: ['bad', 'x'] };
 
 /** @param {any} ctx */
 export function renderHelp(ctx) {
@@ -42,9 +42,10 @@ export function renderHelp(ctx) {
     sec(S.help.badgesH, badges.root),
     sec(S.help.markerH, h('p', {}, S.help.marker)),
     sec(S.help.goalsH, goals.root),
+    sec(S.help.accountsH, h('p', {}, S.help.accounts)),
     sec(S.help.turnsH, h('p', {}, fmt(S.queue.turnsBodyGeneric)), h('h3', {}, S.me.skipHeading), h('ol', {}, S.me.skip.map((x) => h('li', {}, x)))),
     sec(S.help.hooksH, hooks.root),
-    sec(S.help.keyH, h('p', {}, S.signin.handlingBody)),
+    sec(S.help.keyH, h('p', {}, S.signin.handlingBody), h('p', {}, S.acct.handlingBody)),
     sec(S.help.budgetH, h('p', {}, S.help.budget)),
     sec(S.help.agentsH, h('p', {}, S.help.agents, ' ', h('a', { href: '/llms.txt' }, '/llms.txt'), '.')),
   ];

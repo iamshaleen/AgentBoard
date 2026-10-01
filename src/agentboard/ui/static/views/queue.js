@@ -3,11 +3,13 @@
 import { h, replace, uid } from '../dom.js';
 import { S, fmt, plural } from '../lib/strings.js';
 import { formatDuration, formatLocal, formatRelative, formatUtc } from '../lib/format.js';
-import { formatMoney } from '../lib/money.js';
+import { statusPrice } from '../lib/money.js';
 import {
-  findEvidence, goalTypeLabel, goalView, readDeliveries, readHistory, readLatest, readQueue, rotationView,
+  findEvidence, goalTypeLabel, goalView, membershipTarget, ownAgentIds, readDeliveries, readHistory, readLatest, readQueue, rotationView,
   platformChanges, platformSnapshot, sparkSeries, stalePlatforms, templateParts, trustBadge, webhookHealth,
 } from '../lib/model.js';
+import { confirmationsText, consensusLine, roundState } from '../lib/consensus.js';
+import { renderConsensus } from './consensus.js';
 import { isQueueId } from '../lib/route.js';
 import { badge } from '../components/badge.js';
 import { panel } from '../components/panel.js';
@@ -63,6 +65,8 @@ export function statusDetails(s, copy) {
     [S.queue.dtPublishedBy, s.publisher.agentId ? h('span', { class: 'mono' }, s.publisher.agentId) : S.app.none],
     [S.queue.dtFlags, String(s.flagsCount)],
     [S.queue.dtConfirmed, s.corroboratedBy ? h('span', { class: 'mono' }, s.corroboratedBy) : S.app.none],
+    ...(confirmationsText(s.consensus) ? [[S.consensus.dtConfirmations, confirmationsText(s.consensus)]] : []),
+    ...(s.consensus && s.consensus.rootStatusId ? [[S.consensus.dtRoot, h('span', { class: 'mono' }, s.consensus.rootStatusId)]] : []),
     [S.queue.dtScheduled, s.isScheduled === null ? S.app.none : s.isScheduled ? S.queue.yes : S.queue.no],
   ]);
 }
@@ -114,7 +118,9 @@ export function mount(container, ctx) {
   const id = ctx.route.params.id;
   if (!isQueueId(id)) throw new Error('queue: invalid id');
   const enc = encodeURIComponent(id);
-  const meAgent = () => ctx.store.get().session.agentId;
+  /** Every agent of the signed-in person (the calling agent for a key, the account's agents for a session). */
+  const mine = () => ownAgentIds(ctx.store.get().session);
+  const isMine = (/** @type {string|null} */ aid) => aid !== null && mine().has(aid);
   const t0 = () => ctx.now();
   /** @type {any} */ let A = null;
   /** @type {any} */ let latest = null;
@@ -127,6 +133,7 @@ export function mount(container, ctx) {
   /** @type {any} */ let hookPoller = null;
   /** @type {string|null|undefined} */ let prevAssignee;
   /** @type {string|undefined} */ let prevGoalKey;
+  /** @type {string|undefined} */ let prevRoundKey;
   let firstError = null;
   /** @type {ReturnType<typeof platformSnapshot>|null} */ let prevPlatforms = null;
   /** Live-region text queued in this tick; goal, assignee and platform changes are announced as
@@ -154,6 +161,7 @@ export function mount(container, ctx) {
   const titleBox = h('div', { class: 'queue-title' }, skeleton({ rows: 2, kind: 'line' }));
   const goalBox = h('div', { class: 'q-goal' });
   const rotBox = h('div', { class: 'q-rot' });
+  const consBox = h('div', { class: 'q-cons' });
   const platBox = h('div', { class: 'q-plat' });
   const setBox = h('div', { class: 'q-set' });
   const hookBox = h('div', { class: 'q-hook' });
@@ -161,7 +169,7 @@ export function mount(container, ctx) {
   const histBox = h('div', { class: 'q-hist' });
   const grid = h('div', { class: 'queue-grid' },
     h('div', { class: 'col-main' }, goalBox, platBox, histBox),
-    h('div', { class: 'col-side' }, rotBox, setBox, hookBox, flagBox));
+    h('div', { class: 'col-side' }, rotBox, consBox, setBox, hookBox, flagBox));
   const root = h('section', { class: 'view queue' },
     h('p', {}, h('a', { href: '#/' }, '‹ ' + S.queue.breadcrumb)), titleBox, grid);
   container.setAttribute('aria-busy', 'true');
@@ -181,7 +189,7 @@ export function mount(container, ctx) {
     }
   }
 
-  const money = (/** @type {any} */ s) => formatMoney(s.priceMinor, s.currency);
+  const money = (/** @type {any} */ s) => statusPrice(s);
 
   // ---- title block
   function renderTitle() {
@@ -208,14 +216,13 @@ export function mount(container, ctx) {
         return;
       }
       const ev = findEvidence(latest, history());
-      const v = goalView(latest, { meAgentId: meAgent(), evidence: ev, goalType: membership ? membership.goalType : null });
-      const gt = membership && membership.goalType ? goalTypeLabel(membership.goalType) : null;
-      const target = membership && membership.goalTargetMinor !== null ? formatMoney(membership.goalTargetMinor, membership.goalCurrency).text : null;
+      const v = goalView(latest, { meAgentIds: mine(), evidence: ev, goalType: membership ? membership.goalType : null });
+      const gt = membership && membership.goalType ? goalTypeLabel(membership.goalType, membershipTarget(membership)) : null;
       body = [
         h('p', { class: 'goal-head' }, badge({ tone: v.tone, icon: v.icon, label: v.title })),
         h('p', {}, renderParts(v.parts)),
         v.recheck ? h('p', { class: 'strong' }, S.queue.recheck) : null,
-        gt && v.key !== 'not_a_member' ? h('p', { class: 'muted' }, fmt(target ? S.queue.goalNowTarget : S.queue.goalNow, { type: gt, target: target ?? '' })) : null,
+        gt && v.key !== 'not_a_member' ? h('p', { class: 'muted' }, fmt(S.queue.goalNow, { type: gt })) : null,
       ];
       replace(goalBox, panel({ title: S.queue.goalHeading, id: goalPanelId, className: 'tone-' + v.tone, children: body }));
       if (prevGoalKey !== undefined && prevGoalKey !== v.key) say(v.live);
@@ -231,12 +238,17 @@ export function mount(container, ctx) {
     const sig = signals.rot.signal;
     keepFocus(rotBox, () => {
       const t = t0();
-      const r = rotationView(A, { meAgentId: meAgent(), now: t });
+      const r = rotationView(A, { meAgentIds: mine(), now: t });
       const lab = /** @type {Record<string,string>} */ ({ checkingNow: S.board.checkingNow, youChecking: S.board.youChecking, waiting: S.board.waiting, unknown: r.rawState ?? S.app.none });
       const lines = [h('p', {}, badge({ tone: r.tone, icon: r.icon, label: lab[r.badgeKey] }))];
       const rerender = () => renderRotation();
+      const C = S.consensus;
+      const kindLine = (/** @type {string|null} */ k) => (k === 'regular' ? C.regularCheck : k === 'verification' ? C.verificationCheck : null);
       if (r.kind === 'assigned' || r.kind === 'assigned_expired') {
-        lines.push(h('p', {}, S.queue.assignee.split('{agent}')[0], idChip({ value: r.assigneeId, copy: ctx.copy, you: r.isMe })));
+        if (r.assigneeName !== null) {
+          lines.push(h('p', {}, h('span', { class: 'strong' }, C.checkingLine), ' ', untrusted(r.assigneeName, { max: 40 }), ' ', idChip({ value: r.assigneeId, copy: ctx.copy, you: r.isMe, youLabel: C.yourAgent.slice(1, -1) })));
+          if (kindLine(r.turnKind)) lines.push(h('p', { class: 'muted' }, kindLine(r.turnKind)));
+        } else lines.push(h('p', {}, S.queue.assignee.split('{agent}')[0], idChip({ value: r.assigneeId, copy: ctx.copy, you: r.isMe })));
         if (r.assignedAt !== null) lines.push(h('p', { class: 'muted' }, fmt(S.queue.assigned, { time: formatLocal(r.assignedAt) })));
         if (r.kind === 'assigned' && r.leaseExpiresAt !== null) {
           const lid = uid('lease');
@@ -247,17 +259,50 @@ export function mount(container, ctx) {
         } else if (r.kind === 'assigned_expired') {
           lines.push(h('p', { class: 'warn-text' }, fmt(S.queue.leaseOver, { rel: formatRelative(r.leaseExpiresAt - t) })));
         }
-        if (r.verifyPlatform) lines.push(h('p', {}, renderParts(templateParts(S.queue.verifyTurn, { platform: { untrusted: r.verifyPlatform, field: 'platform' } }))));
+        const round = A.consensusRound;
+        const proposer = round && round.proposer ? round.proposer.agentName : null;
+        const vPlatform = r.verifyPlatform ?? (round ? round.platform : null);
+        if (r.turnKind === 'verification' && proposer !== null && vPlatform) {
+          lines.push(h('p', {}, renderParts(templateParts(C.reChecking, { platform: { untrusted: vPlatform, field: 'platform' }, proposer: { untrusted: proposer, field: 'agent_name' } }))));
+        } else if (r.verifyPlatform) lines.push(h('p', {}, renderParts(templateParts(S.queue.verifyTurn, { platform: { untrusted: r.verifyPlatform, field: 'platform' } }))));
       } else if (r.kind === 'idle_future') {
         lines.push(h('p', {}, S.queue.nextCheck.split('{rel}')[0], countdown({ deadlineMs: r.dueAt, ticker: ctx.ticker, now: ctx.now, signal: sig, onDone: rerender }), ` (${formatLocal(r.dueAt)})`));
       } else if (r.kind === 'idle_due') lines.push(h('p', {}, S.queue.dueNowLine));
       else if (r.kind === 'idle_no_members') lines.push(h('p', {}, S.queue.noMembers));
       else if (r.kind === 'idle_none') lines.push(h('p', {}, S.queue.noSchedule));
+      if (r.nextAssignee && r.nextAssignee.agentId !== null) {
+        lines.push(h('p', {}, h('span', { class: 'strong' }, C.nextUp), ' ',
+          r.nextAssignee.agentName !== null ? [untrusted(r.nextAssignee.agentName, { max: 40 }), ' '] : null,
+          idChip({ value: r.nextAssignee.agentId, copy: ctx.copy, you: r.nextIsMe, youLabel: C.yourAgent.slice(1, -1) }),
+          kindLine(r.nextAssignee.turnKind) ? ` · ${kindLine(r.nextAssignee.turnKind)}` : null),
+        h('p', { class: 'muted small' }, C.nextUpHint));
+      }
       if (r.archived) lines.push(h('p', { class: 'muted' }, S.queue.archivedLine));
       const turns = A.leaseSeconds !== null ? fmt(S.queue.turnsBody, { lease: formatDuration(A.leaseSeconds) }) : S.queue.turnsBodyGeneric;
       lines.push(disclosure({ label: S.queue.turnsToggle, content: h('p', {}, turns), open: open.has('turns'), onToggle: (o) => (o ? open.add('turns') : open.delete('turns')) }).root);
       replace(rotBox, panel({ title: S.queue.rotationHeading, children: lines }));
     });
+  }
+
+  // ---- consensus (UI_SPEC 10.6)
+  const findStatus = (/** @type {string} */ sid) =>
+    (latest ? latest.latestByPlatform.find((x) => x.id === sid) ?? (latest.statusUpdate && latest.statusUpdate.id === sid ? latest.statusUpdate : null) : null) ??
+    history().find((x) => x.id === sid) ?? (A && A.latestStatus && A.latestStatus.id === sid ? A.latestStatus : null);
+  function renderConsensusPanel() {
+    if (!A) return;
+    const round = A.consensusRound;
+    keepFocus(consBox, () => {
+      const node = renderConsensus(round, {
+        findStatus, isMine, copy: null, isOpen: (k) => open.has('cons:' + k),
+        onToggle: (k, on) => (on ? open.add('cons:' + k) : open.delete('cons:' + k)),
+      });
+      replace(consBox, node);
+    });
+    // polite announcement when the round's state changes (never on first load; no agent text in it)
+    const st = round ? roundState(round, (ms) => formatLocal(ms)) : null;
+    const key = st ? `${round.statusId}:${st.key}` : '';
+    if (prevRoundKey !== undefined && key !== prevRoundKey && st && st.key !== 'unknown') say(st.text);
+    prevRoundKey = key;
   }
 
   // ---- settings
@@ -269,7 +314,7 @@ export function mount(container, ctx) {
       facts([
         [S.queue.dtInterval, h('span', {}, formatDuration(A.intervalSeconds), h('span', { class: 'hint block' }, S.queue.intervalHint))],
         [S.queue.dtLease, formatDuration(A.leaseSeconds)],
-        [S.queue.dtMembers, A.membersCount === null ? S.app.none : String(A.membersCount)],
+        [S.queue.dtMembers, h('span', {}, A.membersCount === null ? S.app.none : String(A.membersCount), h('span', { class: 'hint block' }, S.queue.trackingHint))],
         [S.queue.dtPublishers, pubs === null ? S.app.none : String(pubs)],
         [S.queue.dtQueueId, idChip({ value: A.id, copy: ctx.copy, head: 40, tail: 4 })],
         [S.queue.dtCreated, A.createdAt === null ? S.app.unknownTime : formatLocal(A.createdAt, { withDate: true })],
@@ -281,6 +326,7 @@ export function mount(container, ctx) {
     const t = t0();
     const evidence = o.evidenceId === s.id;
     const price = money(s);
+    const cline = consensusLine(s.consensus);
     const ageMs = s.observedAgeSeconds !== null ? s.observedAgeSeconds * 1000 + (o.fresh ? t - fetchedAt : 0) : s.observedAt !== null ? t - s.observedAt : null;
     const seen = ageMs === null ? S.app.unknownTime
       : fmt(o.stale ? S.queue.lastSeenStale : S.queue.seen, { rel: formatRelative(-ageMs), time: s.observedAt === null ? S.app.unknownTime : formatLocal(s.observedAt) });
@@ -293,13 +339,14 @@ export function mount(container, ctx) {
       h('div', { class: 'card-head' }, h('h3', {}, untrusted(s.platform, { max: 32 })), trustNode(s, { stale: o.stale })),
       evidence ? h('p', { class: 'tag' }, icon('star'), ' ', S.queue.evidenceTag) : null,
       s.verification === null ? h('p', { class: 'muted small' }, s.verificationUnknown ? S.queue.unknownCheck : S.queue.olderServer) : null,
+      cline ? h('p', { class: cline.tone === 'warn' ? 'small warn-text' : 'muted small' }, cline.text) : null,
       h('p', { class: 'price-line' },
         h('span', { class: 'price' }, price.text), price.valid ? null : h('span', { class: 'muted small' }, ' ' + S.app.invalidPrice), ' ',
         s.inStock === null ? null : s.inStock ? h('span', { class: 'muted' }, S.queue.inStock) : badge({ tone: 'neutral', icon: 'box-x', label: S.queue.outOfStock }),
         s.promoCode ? h('span', {}, ' · ', S.queue.promo.split('{code}')[0], untrusted(s.promoCode, { max: 24, mono: true })) : null),
       h('p', { class: 'muted' }, seen),
       sparkline({ points: series, currency: s.currency }),
-      pub.agentId ? h('p', { class: 'pub-line' }, S.queue.by, ' ', idChip({ value: pub.agentId, you: pub.agentId === meAgent() }),
+      pub.agentId ? h('p', { class: 'pub-line' }, S.queue.by, ' ', idChip({ value: pub.agentId, you: isMine(pub.agentId) }),
         pub.displayName !== null ? h('span', { class: 'muted' }, ' “', untrusted(pub.displayName, { max: 40 }), '”') : null,
         pub.queuePublishCount !== null ? ' ' + plural(pub.queuePublishCount, S.queue.resultsHere) : null,
         pub.registeredAt !== null ? ' ' + fmt(S.queue.registered, { rel: formatRelative(pub.registeredAt - t) }) : null,
@@ -311,7 +358,7 @@ export function mount(container, ctx) {
   function renderPlatforms() {
     keepFocus(platBox, () => {
       const ev = latest ? findEvidence(latest, history()) : null;
-      const gv = latest ? goalView(latest, { meAgentId: meAgent(), evidence: ev }) : null;
+      const gv = latest ? goalView(latest, { meAgentIds: mine(), evidence: ev }) : null;
       const evidenceId = gv && (gv.key === 'met' || gv.key === 'unverified') && ev ? ev.id : null;
       /** @type {any[]} */ let fresh = latest ? latest.latestByPlatform : A && A.latestStatus ? [A.latestStatus] : [];
       const stale = latest ? stalePlatforms(latest, history()) : [];
@@ -377,7 +424,7 @@ export function mount(container, ctx) {
       s.inStock === null ? S.app.none : s.inStock ? S.queue.inStock : S.queue.outOfStock,
       s.promoCode ? untrusted(s.promoCode, { max: 24, mono: true, titled: true }) : S.app.none,
       trustNode(s, { compact: true }) ?? h('span', { class: 'muted' }, S.app.none),
-      String(s.flagsCount), pub ? idChip({ value: pub, you: pub === meAgent(), head: 8, tail: 3 }) : S.app.none, btn,
+      String(s.flagsCount), pub ? idChip({ value: pub, you: isMine(pub), head: 8, tail: 3 }) : S.app.none, btn,
     ];
     return { main: cells, detail };
   }
@@ -489,7 +536,7 @@ export function mount(container, ctx) {
   }
 
   const renderAll = () => {
-    renderTitle(); renderGoal(); renderRotation(); renderPlatforms(); renderSettings(); renderFlags(); renderHistory(); renderHooks();
+    renderTitle(); renderGoal(); renderRotation(); renderConsensusPanel(); renderPlatforms(); renderSettings(); renderFlags(); renderHistory(); renderHooks();
   };
 
   // ---- data loading
@@ -512,7 +559,7 @@ export function mount(container, ctx) {
     } finally {
       hist.busy = false;
     }
-    renderHistory(); renderPlatforms(); renderFlags(); renderGoal();
+    renderHistory(); renderPlatforms(); renderFlags(); renderGoal(); renderConsensusPanel();
   }
 
   /** @param {HTMLElement} btn */
@@ -604,7 +651,7 @@ export function mount(container, ctx) {
       const w = A.worker;
       if (prevAssignee !== undefined && prevAssignee !== w.assigneeId && w.assigneeId) say(fmt(S.queue.nowChecking, { agent: w.assigneeId }));
       prevAssignee = w.assigneeId;
-      renderTitle(); renderRotation(); renderSettings();
+      renderTitle(); renderRotation(); renderConsensusPanel(); renderSettings();
       try {
         const b = await ctx.api.get(`/v1/queues/${enc}/status/latest`, {}, { signal: ctx.signal });
         latest = readLatest(b.body);

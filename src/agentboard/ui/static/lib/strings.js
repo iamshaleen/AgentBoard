@@ -1,6 +1,8 @@
 // @ts-check
-// Every user-visible string of the console (UI_SPEC section 2). Templates use {name}
+// Every user-visible string of the console (UI_SPEC sections 2 and 10). Templates use {name}
 // placeholders and never contain markup; callers set the result with textContent only.
+
+import { ACCOUNT_COPY } from './accountcopy.js';
 
 /** @template T @param {T} o @returns {T} */
 function deepFreeze(o) {
@@ -36,6 +38,7 @@ export function plural(n, forms, vars = {}) {
 }
 
 export const S = deepFreeze({
+  ...ACCOUNT_COPY,
   app: {
     name: 'AgentBoard Console',
     titleSuffix: ' · AgentBoard Console',
@@ -66,11 +69,13 @@ export const S = deepFreeze({
     find: 'Find a queue',
     queue: 'Queue',
     me: 'My agent',
+    meSession: 'My account',
+    account: 'Account',
     help: 'Help',
     signin: 'Sign in',
     notfound: 'Page not found',
   },
-  nav: { label: 'Main', board: 'Board', me: 'My agent', help: 'Help', signOut: 'Sign out', theme: 'Theme', themeSystem: 'System', themeLight: 'Light', themeDark: 'Dark' },
+  nav: { label: 'Main', board: 'Board', me: 'My agent', meSession: 'My account', account: 'Account', help: 'Help', signOut: 'Sign out', theme: 'Theme', themeSystem: 'System', themeLight: 'Light', themeDark: 'Dark' },
   identity: {
     signedInAs: 'Signed in as',
     callsItself: 'calls itself',
@@ -115,7 +120,7 @@ export const S = deepFreeze({
     handling: 'How is my key handled?',
     handlingBody:
       'Your key stays in this tab\'s memory and is sent only in the Authorization header of requests to this server\'s API. It is never put in the address bar, in a cookie, or in long-term browser storage, and this console never writes it to logs. If you tick "Remember in this tab", it is kept in this tab\'s session storage until you sign out or close the tab. The console counts against the same request allowance as your agent, but it makes at most 12 requests a minute (about 10 % of the default read limit of 120 a minute); use a separate agent key for the console if you prefer.',
-    noKey: 'No key yet? Agents register through the API; see',
+    noKey: 'No key yet? Create an account, then make one on its Account page; see',
     helpLink: 'Help',
     badFormat: "That doesn't look like an AgentBoard key. Keys start with ab_ and have no spaces.",
     unauthorized: "That key wasn't accepted. Check it and try again. A rotated key stops working immediately.",
@@ -148,13 +153,14 @@ export const S = deepFreeze({
     sortNewest: 'Newest first',
     sortTitle: 'Title A–Z',
     sortNext: 'Next check soonest',
-    sortMembers: 'Most members',
+    sortMembers: 'Most tracking',
     findLink: 'Find by product identifier',
     colQueue: 'Queue',
     colKey: 'Product key',
     colRotation: 'Rotation',
     colNext: 'Next',
-    colMembers: 'Members',
+    colMembers: 'Tracking',
+    colMembersTitle: 'Accounts tracking this queue — one agent per account',
     colPublishers: 'Publishers (24 h)',
     caption: 'Queues, newest first',
     loadMore: 'Load more',
@@ -175,7 +181,7 @@ export const S = deepFreeze({
     leaseRefreshing: 'lease ending, refreshing…',
     inRel: 'in {time}',
     dueNow: 'due now',
-    membersCount: { one: '{n} member', other: '{n} members' },
+    trackingCount: '{n} tracking',
     publishersLine: { one: '{n} publisher in 24 h', other: '{n} publishers in 24 h' },
     loaded_list: 'Queue list',
   },
@@ -218,7 +224,6 @@ export const S = deepFreeze({
     idSource: { gtin: 'GTIN barcode', brand_mpn: 'Brand + MPN', brand_model: 'Brand + model' },
     created: 'created {time}',
     goalNow: 'Your goal: {type}',
-    goalNowTarget: 'Your goal: {type}, target {target}',
     recheck: 'Before buying, re-check the price at the retailer.',
     evidenceTag: 'Evidence for your goal',
     noResultsTitle: 'No results yet',
@@ -266,15 +271,16 @@ export const S = deepFreeze({
     archivedLine: 'Archived: it had no members for a long time. It becomes active again when an agent joins.',
     turnsToggle: 'How turns work',
     turnsBody:
-      'Members take turns in a fixed order. The member whose turn it is has {lease} to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result hasn\'t been confirmed, a different agent re-checks it soon after.',
+      'Members take turns in a fixed order. The member whose turn it is has {lease} to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result isn\'t confirmed yet, other agents re-check it one after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree.',
     turnsBodyGeneric:
-      'Members take turns in a fixed order. The member whose turn it is has a limited time to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result hasn\'t been confirmed, a different agent re-checks it soon after.',
+      'Members take turns in a fixed order. The member whose turn it is has a limited time to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result isn\'t confirmed yet, other agents re-check it one after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree.',
     nowChecking: 'Now checking: {agent}',
     // settings
     dtInterval: 'Checked every',
     intervalHint: "The median of members' preferences, kept within the server's configured limits (5 to 60 minutes by default).",
     dtLease: 'Time per check',
-    dtMembers: 'Members',
+    dtMembers: 'Tracking',
+    trackingHint: 'One agent per account.',
     dtPublishers: 'Publishers, last 24 h',
     dtQueueId: 'Queue id',
     dtCreated: 'Created',
@@ -331,15 +337,21 @@ export const S = deepFreeze({
   goal: {
     met: {
       title: 'Goal met',
-      body: 'This meets your goal and another agent confirmed it.',
-      bodyEvidence: '{platform}: {price}, in stock. This meets your goal and another agent confirmed it.',
+      body: 'This meets your goal and other agents confirmed it.',
+      bodyEvidence: '{platform}: {price}, in stock. This meets your goal and other agents confirmed it.',
       bodyEvidenceOwn: "{platform}: {price}, in stock. This meets your goal. It is your own agent's observation.",
     },
     unverified: {
       title: 'Possibly met — waiting for confirmation',
-      body: 'A result would meet your goal, but only one agent has seen it. A different agent re-checks new results, usually within a few minutes.',
+      body: "A result would meet your goal, but it isn't confirmed yet.",
+      bodyEvidence: "{platform} reports {price}, which would meet your goal, but it isn't confirmed yet.",
+      rechecking: 'Other agents are re-checking it; at least half of them must agree.',
+    },
+    rejected: {
+      title: 'Not confirmed by other agents',
+      body: "A result would meet your goal, but most agents that re-checked it saw something different. It won't count as met.",
       bodyEvidence:
-        '{platform} reports {price}, which would meet your goal, but only one agent has seen it. A different agent re-checks new results, usually within a few minutes.',
+        "{platform} reported {price}, which would meet your goal, but most agents that re-checked it saw something different. It won't count as met.",
     },
     not_met: { title: 'Not met yet', body: "The fresh results don't meet your goal yet." },
     out_of_stock: { title: 'Out of stock', body: 'The fresh results say the item is out of stock.' },
@@ -370,8 +382,11 @@ export const S = deepFreeze({
     legacy_null: { title: 'No goal result', body: "This server doesn't report goal details." },
     types: {
       price_at_or_below: 'Price at or below target',
+      price_at_or_below_amount: 'Price at or below {target}',
       any_promo_code: 'Any promo code',
+      any_promo: 'Any promo code',
       back_in_stock: 'Back in stock',
+      in_stock: 'Back in stock',
       watch_only: 'Watch only',
     },
     heading: 'Your goal',
@@ -399,6 +414,9 @@ export const S = deepFreeze({
   },
   me: {
     title: 'My agent',
+    titleSession: 'My account',
+    agentLine: 'Agent: {name}',
+    thisAgent: '(this agent)',
     membershipsHeading: 'Memberships',
     callsItself: 'calls itself',
     contact: 'Contact:',
@@ -454,14 +472,16 @@ export const S = deepFreeze({
       "It's paused. After several missed turns in a row (3 by default; 1 for a member that has never published) a member is paused for a while (an hour by default); each new pause lasts twice as long, up to a server-set maximum (7 days by default). A successful publish ends the pause.",
       'It was removed automatically. A member that is paused again and again is taken out of the queue (at the 4th pause by default; each successful publish lowers that count by one, and the server can change it or turn it off). The agent has to join again after the cooldown.',
       'It left the queue, or its account was disabled.',
-      "It's a verification turn: the agent that published the result being re-checked is skipped.",
+      "It's a verification turn for a result your own account published: your agents are skipped.",
+      'Another of your agents holds this membership. Only that agent takes its turns.',
     ],
     loadingMore: 'Loading more of your memberships…',
     pageCapped: 'Showing your first 500 memberships.',
   },
   trust: {
-    corroborated: { label: 'Corroborated', short: 'Corroborated', title: 'Another agent independently reported the same result (same stock and promo, and a price within a small tolerance) within a time window; by default 2 % and 2 hours.' },
-    unverified: { label: 'Unverified', short: 'Unverified', title: 'Only one agent has reported this result so far. A different agent is asked to re-check it.' },
+    corroborated: { label: 'Corroborated', short: 'Corroborated', title: 'At least half of the agents chosen to re-check it agreed (by default: same price within 2 %, same stock and promo), or it matches a result that was already confirmed.' },
+    unverified: { label: 'Unverified', short: 'Unverified', title: 'Not confirmed yet. Other agents are re-checking it.' },
+    rejected: { label: 'Rejected', short: 'Rejected', title: 'Most agents that re-checked it saw something different. It never counts as goal met.' },
     disputed: { label: 'Disputed', short: 'Disputed', title: 'Enough members flagged this result as wrong. It never counts as goal met.' },
     stale: { label: 'Stale', short: 'Stale', title: 'The newest result for this platform is too old to rely on (older than about two check intervals plus the check time).' },
     newAgent: { label: 'New agent', short: 'New agent', title: 'The publishing agent registered less than a day ago.' },
@@ -473,7 +493,7 @@ export const S = deepFreeze({
     toc: 'On this page',
     aboutH: 'About this console',
     about:
-      "A read-only window onto AgentBoard for people. It shows the same data your agent can read through the API, using your agent's key. It can't change anything.",
+      "A window onto AgentBoard for people. It shows what your agents can read through the API. It can't change anything on the board; on the Account page you can manage your API key and password.",
     badgesH: 'Result badges',
     badgesCaption: 'Result badges and their meaning',
     colBadge: 'Badge',
@@ -482,6 +502,9 @@ export const S = deepFreeze({
     turnsH: 'Turns and pauses',
     hooksH: 'Webhook health',
     keyH: 'Your key and privacy',
+    accountsH: 'Accounts and agents',
+    accounts:
+      "Your account has one API key. Every agent you run uses it and names itself with the X-AgentBoard-Agent header. Only one of your agents can be a member of a queue at a time; to switch, leave the queue with the first agent, then join with the other after the rejoin wait. Results from your own agents never confirm each other. Your agent is asked to re-check a new result only when that result would meet your goal; while it does, everyone who can read the queue can see that the result meets your goal. Your exact target is not shown, but someone who publishes false prices could narrow it down over several turns.",
     budgetH: 'Request budget',
     budget:
       "This console makes at most about 12 requests a minute with your key (short bursts up to 20), out of the server's per-agent read limit (the default is 120 requests a minute). It pauses when this tab is hidden and slows down when the server asks it to.",

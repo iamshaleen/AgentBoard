@@ -1,10 +1,14 @@
 // @ts-check
-// The console's only network access: same-origin GET /v1/** with a Bearer key. No retries here;
-// retry policy belongs to the pollers. The key exists only in the `headers` object given to fetch.
+// The console's only network access: same-origin GET /v1/** with a Bearer credential, plus the six
+// account POSTs of UI_SPEC 10.1 (and nothing else). No retries here; retry policy belongs to the
+// pollers. The credential exists only in the `headers` object given to fetch; passwords and keys
+// travel only in JSON bodies and responses and are never put on errors, URLs or logs.
 
 import { UiError, fromException, fromHttp, parseError } from './lib/errors.js';
 
 const PATH_OK = /^\/v1\/[A-Za-z0-9/_.-]*$/;
+/** The only non-GET requests the console may make (U-2 as amended by addendum 18.1.8). */
+const POST_PATHS = new Set(['/v1/auth/signup', '/v1/auth/login', '/v1/auth/logout', '/v1/account/key', '/v1/account/key/reveal', '/v1/account/password']);
 
 /** @param {string} path */
 function checkPath(path) {
@@ -30,12 +34,11 @@ export function createApi({
   newRequestId = newId, now = () => Date.now(), isOnline = () => globalThis.navigator?.onLine !== false,
 }) {
   /**
-   * @param {string} path
-   * @param {Record<string, unknown>} [query]
-   * @param {{signal?:AbortSignal, priority?:'interactive'|'background'}} [opts]
+   * @param {{method:string, path:string, query?:Record<string, unknown>, body?:Record<string, unknown>|null,
+   *          signal?:AbortSignal, priority?:'interactive'|'background', useAuth?:boolean, timeoutMs?:number, quiet401?:boolean, skipBudget?:boolean}} o
    * @returns {Promise<{body:Record<string, any>, requestId:string, date:string|null}>}
    */
-  async function get(path, query = {}, { signal, priority = 'background' } = {}) {
+  async function call({ method, path, query = {}, body: payload = null, signal, priority = 'background', useAuth = true, timeoutMs: limitMs = timeoutMs, quiet401 = false, skipBudget = false }) {
     checkPath(path);
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) {
@@ -44,9 +47,9 @@ export function createApi({
     }
     const qs = params.toString();
     const url = qs ? `${path}?${qs}` : path;
-    const key = auth.get();
-    if (!key) throw new UiError({ kind: 'auth', status: 401 });
-    await budget.take(priority, signal);
+    const key = useAuth ? auth.get() : null;
+    if (useAuth && !key) throw new UiError({ kind: 'auth', status: 401 });
+    if (!skipBudget) await budget.take(priority, signal);
     if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
     // A ref'd timer + our own controller instead of AbortSignal.timeout(): Node unrefs that
     // signal's timer, so a pending request alone cannot keep the event loop (and tests) alive.
@@ -57,7 +60,7 @@ export function createApi({
     const timer = setTimeout(() => {
       timedOut = true;
       ctl.abort(new DOMException('The operation timed out.', 'TimeoutError'));
-    }, timeoutMs);
+    }, limitMs);
     const onViewAbort = () => ctl.abort(signal?.reason);
     if (signal) signal.addEventListener('abort', onViewAbort, { once: true });
     try {
@@ -67,9 +70,14 @@ export function createApi({
       /** @type {Response} */
       let res;
       try {
+        /** @type {Record<string,string>} */
+        const headers = { Accept: 'application/json', 'X-Request-Id': requestId };
+        if (key) headers.Authorization = 'Bearer ' + key;
+        if (payload !== null) headers['Content-Type'] = 'application/json';
         res = await doFetch(url, {
-          method: 'GET',
-          headers: { Authorization: 'Bearer ' + key, Accept: 'application/json', 'X-Request-Id': requestId },
+          method,
+          headers,
+          ...(payload !== null ? { body: JSON.stringify(payload) } : {}),
           credentials: 'omit',
           cache: 'no-store',
           redirect: 'error',
@@ -96,9 +104,12 @@ export function createApi({
         const err = fromHttp(res.status, env, res.headers.get('Retry-After'), { hadCursor: Boolean(query.cursor), nowMs: receivedAt });
         if (!err.requestId) err.requestId = rid;
         if (err.kind === 'auth') {
-          auth.clear();
-          onAuthLost();
-        } else if (err.kind === 'rate_limited') budget.blockFor(err.retryAfterMs ?? 30000);
+          // `invalid_credentials` = a wrong password typed into a form: the sign-in itself is fine.
+          if (useAuth && !quiet401 && err.code !== 'invalid_credentials') {
+            auth.clear();
+            onAuthLost();
+          }
+        } else if (err.kind === 'rate_limited' && method === 'GET') budget.blockFor(err.retryAfterMs ?? 30000);
         throw err;
       }
       const ct = res.headers.get('Content-Type') ?? '';
@@ -119,5 +130,38 @@ export function createApi({
       if (signal) signal.removeEventListener('abort', onViewAbort);
     }
   }
-  return { get };
+
+  /**
+   * @param {string} path
+   * @param {Record<string, unknown>} [query]
+   * @param {{signal?:AbortSignal, priority?:'interactive'|'background'}} [opts]
+   * @returns {Promise<{body:Record<string, any>, requestId:string, date:string|null}>}
+   */
+  const get = (path, query = {}, { signal, priority = 'background' } = {}) => call({ method: 'GET', path, query, signal, priority });
+
+  /**
+   * One of the six account POSTs. A 429 here does NOT block the shared read budget: these routes have
+   * their own server buckets (addendum 18.1.6).
+   * @param {string} path @param {Record<string, unknown>} body
+   * @param {{signal?:AbortSignal, useAuth?:boolean, timeoutMs?:number, quiet401?:boolean, skipBudget?:boolean}} [opts]
+   */
+  function post(path, body, opts = {}) {
+    if (!POST_PATHS.has(path)) throw new Error('api: invalid path');
+    return call({ method: 'POST', path, body, priority: 'interactive', ...opts });
+  }
+
+  return {
+    get,
+    login: (email, password, signal) => post('/v1/auth/login', { email, password }, { useAuth: false, signal }),
+    signup: (email, password, createApiKey, signal) =>
+      post('/v1/auth/signup', { email, password, create_api_key: createApiKey }, { useAuth: false, signal }),
+    /** Fire-and-forget by callers: 5 s timeout, a 401 (already ended) is not an error to act on. It does not wait for the
+     * read budget: sign-out resets the budget at once, and a session left alive on the server would be worse than one extra request. */
+    logout: (all = false) => post('/v1/auth/logout', { all }, { timeoutMs: 5000, quiet401: true, skipBudget: true }),
+    getAccount: (signal) => get('/v1/account', {}, { signal, priority: 'interactive' }),
+    createKey: (/** @type {string} */ password, signal) => post('/v1/account/key', { password }, { signal }),
+    revealKey: (/** @type {string} */ password, signal) => post('/v1/account/key/reveal', { password }, { signal }),
+    changePassword: (current, next, signal) =>
+      post('/v1/account/password', { current_password: current, new_password: next }, { signal }),
+  };
 }

@@ -3,8 +3,7 @@
 import { h, replace, uid } from '../dom.js';
 import { S, fmt, plural } from '../lib/strings.js';
 import { formatDuration, formatLocal, formatRelative } from '../lib/format.js';
-import { formatMoney } from '../lib/money.js';
-import { goalTypeLabel, goalView, readDeliveries, readLatest, readMe, readQueue, rotationView, webhookHealth } from '../lib/model.js';
+import { goalTypeLabel, goalView, membershipTarget, ownAgentIds, readDeliveries, readLatest, readMe, readQueue, rotationView, webhookHealth } from '../lib/model.js';
 import { badge } from '../components/badge.js';
 import { table } from '../components/table.js';
 import { untrusted } from '../components/untrusted.js';
@@ -23,7 +22,9 @@ const DROP_RETRY_MAX_MS = 30000;
 
 /** @param {HTMLElement} container @param {any} ctx */
 export function mount(container, ctx) {
-  ctx.setTitle(S.views.me);
+  const isSession = ctx.store.get().session.kind === 'session';
+  ctx.setTitle(isSession ? S.views.meSession : S.views.me);
+  const mineIds = () => ownAgentIds(ctx.store.get().session);
   /** @type {any} */ let me = null;
   /** @type {any} */ let firstError = null;
   let filter = 'active';
@@ -39,7 +40,7 @@ export function mount(container, ctx) {
   const listBox = h('div', { class: 'me-list' });
   const pager = h('div', { class: 'pager' });
   const skipPanel = panel({ title: S.me.skipHeading, children: [h('ol', {}, S.me.skip.map((x) => h('li', {}, x)))] });
-  replace(container, h('section', { class: 'view me' }, h('h1', { tabindex: -1 }, S.me.title), head, h('h2', {}, S.me.membershipsHeading), controls, listBox, pager, skipPanel));
+  replace(container, h('section', { class: 'view me' }, h('h1', { tabindex: -1 }, isSession ? S.me.titleSession : S.me.title), head, h('h2', {}, S.me.membershipsHeading), controls, listBox, pager, skipPanel));
   replace(head, skeleton({ rows: 2, kind: 'line' }));
   replace(listBox, skeleton({ rows: 5 }));
 
@@ -48,10 +49,9 @@ export function mount(container, ctx) {
   const visible = () => filtered().slice(page * PAGE, page * PAGE + PAGE);
 
   function goalText(m) {
-    const lbl = goalTypeLabel(m.goalType);
+    const lbl = goalTypeLabel(m.goalType, membershipTarget(m));
     if (lbl === null) return S.app.none;
-    const tgt = m.goalTargetMinor !== null ? formatMoney(m.goalTargetMinor, m.goalCurrency).text : null;
-    return tgt && tgt !== '—' ? lbl + fmt(S.me.goalTargetSuffix, { target: tgt }) : lbl;
+    return m.goalType !== 'price_at_or_below' && membershipTarget(m) ? lbl + fmt(S.me.goalTargetSuffix, { target: membershipTarget(m) }) : lbl;
   }
 
   /** @param {any} m */
@@ -63,17 +63,23 @@ export function mount(container, ctx) {
     if (sm && sm.error && !q) queueCell = h('span', {}, h('a', { href: '#/queue/' + encodeURIComponent(m.queueId), class: 'mono' }, m.queueId), h('span', { class: 'muted small block' }, S.me.rowFail));
     else if (rTitle === null && !q) queueCell = m.active ? h('span', { class: 'skel skel--inline', 'aria-hidden': 'true' }) : h('a', { href: '#/queue/' + encodeURIComponent(m.queueId), class: 'mono' }, m.queueId);
     else queueCell = h('a', { href: '#/queue/' + encodeURIComponent(m.queueId), class: 'queue-link' }, rTitle && rTitle.trim() !== '' ? untrusted(rTitle, { max: 120 }) : h('span', { class: 'muted italic' }, S.app.untitled));
+    if (m.active && m.holderAgentName !== null) {
+      queueCell = h('span', {}, queueCell, h('span', { class: 'muted small block' }, fmt(S.me.agentLine, { name: '' }), untrusted(m.holderAgentName, { max: 40 }),
+        !isSession && m.heldByMe === true ? ' ' + S.me.thisAgent : null));
+    }
     /** @type {any} */ let status = S.app.none;
     /** @type {any} */ let rot = S.app.none;
     if (m.active) {
       if (sm && sm.latest) {
-        const v = goalView(sm.latest, { meAgentId: me.agentId });
+        const v = goalView(sm.latest, { meAgentIds: mineIds() });
         status = badge({ tone: v.tone, icon: v.icon, label: v.title, compact: true });
       } else if (sm && sm.error) status = h('span', { class: 'muted small' }, S.me.rowFailShort);
       else status = h('span', { class: 'skel skel--inline', 'aria-hidden': 'true' });
       if (q) {
-        const r = rotationView(q, { meAgentId: me.agentId, now: ctx.now() });
-        if (r.isMe && r.kind.startsWith('assigned')) rot = S.me.rotYou;
+        const r = rotationView(q, { meAgentIds: mineIds(), now: ctx.now() });
+        // `worker.is_my_turn` (addendum 18.1.5) already accounts for the holder rule; fall back to the agent ids for older servers
+        const myTurn = m.worker && m.worker.state !== null ? m.worker.isMyTurn : r.isMe;
+        if (myTurn && r.kind.startsWith('assigned')) rot = S.me.rotYou;
         else if (r.kind.startsWith('assigned')) rot = S.me.rotChecking;
         else if (r.kind === 'idle_future') rot = fmt(S.me.rotWaiting, { rel: formatRelative(r.dueAt - ctx.now()).replace(/^in /, '') });
         else if (r.kind === 'idle_no_members') rot = S.me.rotNoMembers;
@@ -129,7 +135,9 @@ export function mount(container, ctx) {
 
   function renderHead() {
     replace(head,
-      h('p', {}, idChip({ value: me.agentId, copy: ctx.copy, head: 12, tail: 4 }),
+      isSession
+        ? h('p', {}, me.email !== null ? h('strong', {}, me.email) : null, me.userId ? h('span', { class: 'muted' }, ' · ', S.acct.accountId, ' ', idChip({ value: me.userId, copy: ctx.copy, head: 8, tail: 4 })) : null)
+        : h('p', {}, idChip({ value: me.agentId, copy: ctx.copy, head: 12, tail: 4 }),
         me.displayName !== null ? h('span', {}, ' ', S.me.callsItself, ' “', untrusted(me.displayName, { max: 40 }), '”') : null,
         me.contact ? h('span', {}, ' · ', S.me.contact, ' ', untrusted(me.contact, { max: 255 })) : null),
       h('p', { class: 'muted' }, fmt(S.me.counts, { active: plural(all().filter((m) => m.active).length, S.me.activeCount), past: fmt(S.me.pastCount, { n: all().filter((m) => !m.active).length }) })));
