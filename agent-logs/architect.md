@@ -246,3 +246,127 @@
 - `docs/SPECS_T115.md` created (specs §1-§4 for fixer-7 + memos §5 T-116, §6 T-117).
 - Not verified by execution (design/doc only): the §1.9 "< 60 s" budget; real-scale SQLite throughput (T-118); the new specs themselves (to be proven by T-115 tests). No code, README, llms.txt or UI docs edited.
 - Follow-ups for the orchestrator: ADDENDUM §1.11/§17 need a row when T-115 lands; `docs/UI.md:124` "while it is being refactored" note is stale (not in my edit scope); `api/operations.py:519` stale comment "retried on a lost race" (DR-16, T-104 scope). Many docs changed -> graph stale (T-108).
+
+## Session 2026-10-01 — T-145 design: decimal goal amounts, consensus verification, console display (Opus 5.5)
+
+- Model assigned: Opus 5.5
+- Model actually ran: claude-opus-5-5
+
+### Task received
+- From orchestrator (T-145): design addendum section for (A) decimal goal target, (B) console shows tracking count /
+  whose turn / evaluator + consensus progress, (C) consensus re-verification (>= 50% of available validators whose
+  goal is met). Deliverables: DESIGN_ADDENDUM new section, UI_SPEC/UI.md updates, WP-CONSENSUS/WP-MONEY/WP-UI with
+  non-overlapping owned files, INDEX entry. Docs only; no code, no tests, no commit; graph read-only.
+
+### Progress (written incrementally)
+- Scope extended by the orchestrator to T-152 (D, B2C accounts) in the same brief; D is designed in the same section.
+- Read: CLAUDE.md, tasks.md (T-145..T-152), DESIGN_ADDENDUM (all), UI_SPEC §1-§2, §4.8, §8-§9, UI.md, INDEX.md;
+  source: models (agent, membership, queue, status_update, enums, webhook_subscription, status_flag), schemas/money.py,
+  ui/static/lib/money.js, api/schemas.py, api/operations.py (queues_out, get_me), security/auth.py, api_keys.py,
+  buckets.py, rate_limit.py, services/agent_service.py, membership_service.py, status_service.py, flag_service.py,
+  rotation/state_machine.py, policy.py (§3 part), config.py (trust validators), admin.py (parser), web/llms_txt.py,
+  mcp_server/server.py (tool list), webhooks/sender.py (payload), tests/factories.py, examples/demo_agent/agent.py.
+- graphify CLI not usable in this container (`.graphify_python` points at a macOS path) -> fell back to Read/Grep as
+  CLAUDE.md allows. Nothing written into graphify-out/.
+- Key findings that change the orchestrator defaults: (1) validators = "members whose goal the claim meets" leaks
+  other members' goals (who is asked to verify is public via worker.current_assignee_agent_id) and contradicts §0
+  per-reader goal isolation and the user's own "show the evaluator" ask -> goal-agnostic validator set recommended;
+  (2) every vote necessarily comes from a NEWER update on the same platform, so a rejected/pending claim is rarely the
+  latest-by-platform -> GoalStatus `rejected` is a rare edge, finalisation always rides on a new update's
+  status.published event (no new webhook event needed); (3) a shared key cannot cryptographically separate a user's
+  agents -> "one agent per user per task" is enforced strongly as one membership per (queue, user), the per-agent
+  holder check is advisory; (4) bearer session tokens instead of cookies keep §0 "no cookies" and Amendment U's
+  "no CSRF surface".
+
+### Deliverables (2026-10-01)
+- `docs/DESIGN_ADDENDUM.md` **§18** (new, before Amendment U): 18.0 decision table (deviations marked ★), 18.1 (D)
+  accounts, 18.2 (A) decimal money, 18.3 (C) consensus, 18.4 (B) display fields, 18.5 consolidated config / error codes
+  / contract K-23..K-36 / supersession, 18.6 rollout + schema drift, 18.7 work packages, 18.8 open questions. "Amended by
+  §18" pointers added to the header, §1.4, §1.6, §3.3, §3.4, §3.6, §7.0, §7.4, §13 and Amendment U.
+- `docs/UI_SPEC.md` **§10** (new, before Appendix A) + status line: sign-in with account, sign-up, Account view,
+  shell, Board "Tracking"/"Verifying", Queue rotation names + "Next up", Consensus panel, Rejected badge/goal status,
+  decimal goal targets, Help copy, client/model/stub/test/acceptance for WP-UI.
+- `docs/UI.md`: marked "Coming next … NOT built yet" section (coder-ui folds it in when T-148 ships).
+- `docs/INDEX.md`: rows 4 and 6 mention §18 / UI_SPEC §10.
+
+### Decisions vs the orchestrator's defaults
+- Adopted: decimal `amount` (string recommended, number accepted) + `amount_minor` back-compat, both in responses;
+  exponent table re-introduced and pinned to money.js; quorum `max(1, ceil(v*PCT/100))`, PCT 50; snapshot at publish;
+  attestation unique per (claim, principal); agree/reject counters; `rejected` terminal; only snapshotted validators
+  vote; verification turns one at a time; verification-turn publish never opens a round; deterministic cap (10);
+  principal = user; consensus/flags count users; `db-reset-dev` as the migration path.
+- Amended / rejected (with reasons in §18.0): validators goal-agnostic (goal-met basis leaks goals, contradicts §0 and
+  "show the evaluator") -> user Q1; votes also from validators' later regular turns; inheritance (root-bounded)
+  replaces "agree with an already-corroborated update" fast path (laundering bound); no "old single-agent rule"
+  fallback (no legacy rows can exist); no new webhook event (deciding vote is always a new update); `price` decimal on
+  publish too (not goals only); bearer session tokens instead of cookies (no CSRF, §0 intact); key shown once + password
+  re-auth; agent register and key rotate over REST/MCP removed (410); join by a second agent of a user = typed 409
+  (user wording "refused"), holder check advisory, (queue,user) UNIQUE is the real guarantee.
+- Feasibility verdict on D: doable and sensible; caveats: shared key cannot distinguish agents cryptographically;
+  sybil resistance unchanged until sign-up has a cost (no email sending in v1).
+
+### Verification status
+- Docs only. Nothing executed: no tests, no code, no server. All design claims about current behaviour were checked
+  against source read in this session (files listed above); quorum table and examples computed by hand (re-checked:
+  v-q+1 reject thresholds 1/2/3/5/6; 67 % column 1/2/3/7/7).
+- graphify not run (CLI path invalid here); nothing written to graphify-out/. Docs changed -> **graph stale** (T-151).
+
+### Follow-ups for the orchestrator (not in my edit scope)
+- tasks.md: T-145 -> IN-VERIFICATION (plan review); T-152 design part done (implementation = WP-ACCOUNTS); add tasks:
+  user DB reset after WP-CONSENSUS (like T-129); follow-up email verification / OAuth sign-up (Q4); optional
+  `status.verified` webhook event; optional instant membership hand-over between a user's agents (Q8); UI size budget
+  check when WP-UI adds views.
+- Package order: WP-MONEY -> WP-ACCOUNTS -> WP-CONSENSUS (serial), WP-UI parallel; T-149 gate, T-150 reviews, T-151 graph.
+
+### Revision 2026-10-01 (same session, claude-opus-5-5) — user answers to §18.8 relayed by the orchestrator
+- Q1 overrides C-1: validators = available members of other users **whose goal the claim meets**. Added to §18.3.2
+  step 3 the per-goal-type "met" table (price_at_or_below: in stock, priced, same currency, price <= target;
+  any_promo: in stock + promo; in_stock: in stock; watch_only: never) as `policy.goal_met_filter` with a SQL/Python
+  parity test; `v = 0` -> `no_validators`, no round, stays unverified (publisher's own-claim trust unchanged;
+  unavailable/capped goal-met members read unverified; never an inheritance prev); snapshot wins over later goal
+  changes. Rewrote §18.3.3 table header + worked examples (one-goal-met, no-validators, goal change); abuse table
+  gains goal leak (accepted), lie meeting only sybil goals, deal hiding (no recheck when nobody else's goal is met —
+  behaviour change from §3.4), seat shopping. §0 amendment 1 recorded in §18.5 + pointer at §0.
+- Q6 overrides D-5: API key viewable again. New §18.1.11: `users.key_enc` (Fernet via dedicated `API_KEY_ENC_KEY`,
+  MultiFernet list, new `security/key_cipher.py`; not reusing WEBHOOK_SECRET_ENC_KEY or the pepper — reasons given),
+  `key_revealed_at`, `POST /v1/account/key/reveal {password}` (session only, `RATE_LIMIT_KEY_REVEAL_PER_HOUR` 10,
+  `409 key_not_viewable {no_key|not_stored|undecryptable}`), prod fail-fast, dev without the setting -> not viewable
+  + warning, `admin reencrypt-api-keys`, auth never decrypts. Accepted risk (DB + enc key leak) and §0 amendment 2.
+- Q2/Q3/Q4/Q5/Q7/Q8/Q9: defaults confirmed; §18.8 turned into a decisions table; ◆ marks user decisions in §18.0.
+- UI_SPEC §10: six allowed POST paths, Show key flow (password, 60 s auto-hide, "Last shown", not-viewable copy),
+  consensus copy (goal-met checkers, privacy sentence, `no_validators` line), Help privacy sentence, stub + B-ACC-5.
+  UI.md planned section updated.
+- Package order/ownership unchanged; WP-MONEY scope untouched. WP-ACCOUNTS adds `security/key_cipher.py`, two
+  columns, one route, one CLI command (all inside its existing file set); WP-CONSENSUS adds `goal_met_filter`.
+- Not executed (docs only); graph still stale (T-151).
+
+### Revision T-160 (2026-10-01, claude-opus-5-5) — plan review REVISE (`docs/reviews/design-review-18.md`) + gate-o D-4/D-5
+- Read the review in full and gate-o. All seven blocking items resolved in §18 / UI_SPEC §10; the record is the new
+  **§18.9** (B-table with § locations, S1..S16 decisions, gate-o decisions).
+- B1 `policy.round_continues` at 3 call sites, assignment-time end with `verification_skipped {reason}`, no miss after a
+  round ends, INV-4 restated, INV-11 (§18.3.5). B2 `task_queues.last_round_status_id`, `consensus_round` semantics
+  (`active`, `state`, `current_evaluator`, `next_evaluator`, `round_ends_at`, `votes_until`) + UI state table (§18.3.7,
+  UI §10.6). B3 scrypt `maxmem=64 MiB`, `PASSWORD_HASH_CONCURRENCY` semaphore, commit before hashing (§18.1.4).
+  B4 failure buckets by (email_hash, IP) + per-email ceiling, per-user re-entry bucket on session routes (§18.1.6).
+  B5 undisputed root for inheritance + S2 disputed-root updates `unverified` for goals, `root_disputed` (§18.3.2/6/7).
+  B6 + orchestrator decisions: both backend packages own `tests/**` except `tests/test_ui*`, never `ui/**`;
+  WP-CONSENSUS owns `examples/demo_agent/**` with `--dissent N`; DTO handoff rule; T-149 needs contract guard green
+  (§18.7). B7 simulation must call the real `status_service.publish`; S9 specified (§18.3.11).
+- Suggestions: all 16 adopted (S6 decided: verification-turn misses count as misses/quarantine but never auto-leave;
+  S9 UI-only; S15 assigned to WP-CONSENSUS so WP-MONEY's scope is untouched). Pointers added at §1.3 auto-leave and
+  §1.8 INV-4.
+- Gate-o: D-4 keep (currency code trimmed, amount number never trimmed; §18.2.2). D-5: WP-ACCOUNTS raises
+  `MAX_CHARS` once to 13500; WP-CONSENSUS trims to fit, no further raise (§18.7).
+- Package order unchanged (WP-MONEY done → WP-ACCOUNTS → WP-CONSENSUS; WP-UI §10 parallel after this revision).
+- Docs only; no git stash/checkout/reset used; graph still stale (T-151).
+
+### Re-check text fixes (2026-10-01, claude-opus-5-5) — plan-reviewer APPROVE conditional on R1/R2
+- R1 §18.1.10 reveal test line + §18.5 `invalid_credentials` row; R2 §18.3.5 lease-expiry-only exemption, vacate
+  always a miss (INV-6 unchanged); R3 §18.3.7 `active` + `expired` window; R4 §18.3.5 auto-leave test =
+  `pending_verification_status_id IS NULL` at expiry, levels from verification misses still count.
+- S-a §18.1.6 "block" wording (accepted risk); S-b §18.1.6 + §18.5 re-entry per session 10/h + per user 30/h; S-c
+  §18.1.6 `details.bucket` on 429s + UI_SPEC §10.4 per-bucket copy; S-d §18.1.4 `GET /v1/account` `session.created_at`
+  + UI_SPEC §10.4 emphasis rule.
+- T-163: UI_SPEC §4.1 (~L785) and §4.5 (~L908) now describe the ref'd setTimeout + own AbortController with
+  `DOMException('The operation timed out.', 'TimeoutError')` (checked against `ui/static/api.js:51-61`).
+- §18.9 gains a "Re-check text fixes" paragraph. Docs only; no stash/checkout/reset.

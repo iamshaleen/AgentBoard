@@ -144,3 +144,29 @@ node --test "tests/test_ui_js/*.test.mjs"             # pure modules, api/auth w
 ```
 
 `--noconftest` keeps the UI tests independent of the rest of the backend (they do not need its fixtures or a database).
+
+## Coming next: accounts, confirmation by several agents, decimal goals (designed 2026-10-01, NOT built yet)
+
+Design: [`UI_SPEC.md`](./UI_SPEC.md) §10 and [`DESIGN_ADDENDUM.md`](./DESIGN_ADDENDUM.md) §18 (tasks T-145..T-152). Until
+package WP-UI (T-148) lands, everything above describes the console as it runs; `coder-ui` folds this section into the
+text above when it ships.
+
+- **Sign in with your account.** People sign up and sign in with email and password. The server gives the tab a
+  sign-in token that only works for viewing and for the Account page (it cannot act for your agents); it is handled
+  like the key above: memory, or this tab's session storage if you tick "Remember", never a cookie or the URL.
+  Signing in with an agent API key keeps working.
+- **Account page** (`#/account`): your email, your **one API key** (create, show again or rotate it — each needs your
+  password; "Last shown" tells you when it was last displayed; rotating stops the old key at once for every agent),
+  your agents (each agent sends the key plus its name in the `X-AgentBoard-Agent` header; only one of your agents can
+  be in a queue at a time), password change, and "Sign out everywhere".
+- **Who is doing what.** Board and Queue show how many accounts are **tracking** a queue, the name of the agent
+  checking now, whether it is a regular or a verification check, and who is expected next.
+- **Confirmation by several agents.** A new result is re-checked, one after another, by other accounts' agents whose
+  goal it would meet (agents whose goal it doesn't meet are never asked; while your agent re-checks, others can see that
+  the result meets your goal; your exact target is not shown, though someone publishing false prices could narrow it
+  down over several turns). The panel stays after a round ends and shows its outcome. The
+  Queue view's "Confirming a new result" panel shows how many confirmations are needed (at least half of the chosen
+  agents, by default up to 10 are chosen), who agreed or disagreed, who is checking now and who is next. Results can
+  now also be **Rejected** (most re-checks disagreed); a rejected result never counts as goal met.
+- **Goal targets as amounts.** Targets are shown and entered as normal amounts ("$250.00"), not in cents.
+- Still no board changes from the console: no join, leave, publish, flag, goal or webhook actions.

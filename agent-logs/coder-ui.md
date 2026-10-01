@@ -89,3 +89,10 @@
 
 ## Final verification
 See the final report (ruff check, ruff format --check, mypy, pytest x3 = 108 passed each, node --test 87/87, static lint 64 passed).
+
+## Session 2026-10-01 - T-161 (stub vs money DTOs) and T-158 (Node 22 timeout)
+- Model: claude-sonnet-5-5 (Sonnet 5.5). Node v22.22.0. No servers started; nothing committed.
+- T-161: `tests/test_ui_stub/scenarios.py` `status_obj` now emits `price` (`format_amount(price, currency)` from `agentboard.schemas.money`, null when `price_minor` is null) next to `price_minor`; `server.py`: r1 goal target now `{amount: "250.00", amount_minor: 25000, currency}`, hostile `s_92` sets `price_minor=-5, price="-0.05"`, `legacy(...,"status")` also strips `price` (older server). Added `test_stub_goal_target_matches_dto` (GoalOut validation) to `tests/test_ui_stub_contract.py`; `test_stub_status_matches_dto` not loosened. Console still formats from minor units (`lib/money.js` untouched).
+- T-158: root cause = `AbortSignal.timeout()` timers are unref'd in Node (>= 22), so a request pending only on that timer lets the event loop drain and `node --test` cancels the subtest. Fix in `src/agentboard/ui/static/api.js`: ref'd `setTimeout` + own `AbortController` aborting with `DOMException('The operation timed out.','TimeoutError')`, view signal forwarded via listener (`ctl.abort(signal.reason)`), timer and listener cleared in `finally` (timer spans body read, as before). Same error mapping (`timedOut` flag -> `timeout` kind; view abort rethrown as AbortError). Also drops the reliance on `AbortSignal.any` (old fallback dropped the timeout). Tests unchanged.
+- Commands: `node --test tests/test_ui_js/*.test.mjs` -> 132 pass / 0 fail / 0 cancelled (x4 runs); `uv run pytest -q tests/test_ui_*.py` -> 121 passed; `uv run pytest -q` -> 2266 passed, 17 skipped, 0 failed; `uv run ruff check .` -> all passed; `uv run ruff format --check .` -> 137 files formatted.
+- Not touched (not mine): docs/UI_SPEC.md lines 785 and 908 mention `AbortSignal.timeout`/`AbortSignal.any` - architect may reword. Graph (graphify-out) is stale w.r.t. api.js and the stub; not refreshed.
