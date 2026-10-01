@@ -1,17 +1,30 @@
-"""Operator CLI (DESIGN_ADDENDUM §1.7, §7.4): `python -m agentboard.admin <command>`.
+"""Operator CLI (DESIGN_ADDENDUM §1.7, §7.4, §18.1.7): `python -m agentboard.admin <command>`.
 
 There is no admin role on the HTTP surface; operators have shell/DB access instead. The CLI
 uses `DATABASE_URL` and the same services as the API, so its effects (memberships and
 webhooks deactivated, rotation advanced, misses applied) are identical to a self-deactivation.
 Every mutating command is audited: an `admin.*` event at WARNING carrying the OS user as
-`operator`, the agent id and the reason — never a key.
+`operator`, the user / agent id and the reason — never a key, password or email.
 
 Commands:
-    list-agents [--limit N]                 id, name, state, key prefix (no secrets)
+    create-user EMAIL (--password-stdin | --no-password) [--print-key]
+                                            create an account (+ its agent `default`); the password
+                                            is read from stdin; `--no-password` makes a key-only
+                                            user (no console login); `--print-key` also creates the
+                                            API key and prints it once
+    list-users [--limit N]                  id, state, key prefix, email (no secrets)
+    show-user ID|EMAIL                      one account's state, key facts, agents, sessions
+    disable-user ID --reason TEXT           disable the account: every agent off, sessions revoked
+    enable-user ID --reason TEXT            re-enable it (agents it disabled come back; memberships
+                                            stay inactive)
+    rotate-user-key ID                      create/replace the account's API key; printed once
+    set-password ID --password-stdin        set the password (revokes every session)
+    reencrypt-api-keys                      move every stored key ciphertext to the first
+                                            API_KEY_ENC_KEY entry; prints counts, never keys
+    list-agents [--limit N]                 id, state, user id, name
     show-agent ID                           one agent's state and active memberships
     disable-agent ID --reason TEXT          disable + leave every queue + drop webhooks
     enable-agent ID --reason TEXT           clear the flag (memberships stay inactive)
-    rotate-key ID                           issue a new key; printed once
     db-check                                read-only: compare the database schema with the
                                             models; exit 0 "schema OK", 1 drift, 2 unreachable
     db-reset-dev [--force]                  DEV ONLY (SQLite): move the database (+ -wal/-shm) to
@@ -26,8 +39,8 @@ table; the running server's rotation tick recomputes them with ITS settings (wit
 
 `db-check` and `db-reset-dev` (T-131) act on the database file itself, not through the API:
 `db-reset-dev` refuses `ENV=prod`, a non-SQLite or in-memory database, a database that holds
-agents or queues (without `--force`) and a database another process has open ("stop the server
-first"); it MOVES files (never deletes) and then creates the current schema.
+users, agents or queues (without `--force`) and a database another process has open ("stop the
+server first"); it MOVES files (never deletes) and then creates the current schema.
 
 An invalid configuration (`Settings` fails validation, e.g. `ENV=prod` without a pepper, enc key
 or allowed hosts) is one `error: invalid configuration: <setting messages, no values>` line on
@@ -65,11 +78,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import build_engine, get_engine, get_sessionmaker, init_models
+from agentboard.errors import DomainError
 from agentboard.logging import configure_logging
-from agentboard.models import Agent, Membership
+from agentboard.models import Agent, Membership, User
 from agentboard.schema_check import Drift, find_drift
 from agentboard.security.events import log_event
-from agentboard.services import agent_service
+from agentboard.services import account_service, agent_service
 
 __all__ = ["main", "run"]
 
@@ -82,7 +96,9 @@ DEFAULT_LIST_LIMIT = 50
 
 
 #: Settings whose values must never reach the terminal, even inside a validation message.
-_SECRET_SETTINGS = frozenset({"api_key_pepper", "webhook_secret_enc_key", "database_url"})
+_SECRET_SETTINGS = frozenset(
+    {"api_key_pepper", "webhook_secret_enc_key", "api_key_enc_key", "database_url"}
+)
 _PROD_REFUSAL = "refusing to reset the database with ENV=prod"
 
 
@@ -160,6 +176,51 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m agentboard.admin", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
+    create = commands.add_parser("create-user", help="create an account (+ agent `default`)")
+    create.add_argument("email")
+    password_mode = create.add_mutually_exclusive_group(required=True)
+    password_mode.add_argument(
+        "--password-stdin", action="store_true", help="read the password from stdin"
+    )
+    password_mode.add_argument(
+        "--no-password", action="store_true", help="key-only user: no console login"
+    )
+    create.add_argument(
+        "--print-key", action="store_true", help="also create the API key and print it once"
+    )
+
+    users = commands.add_parser("list-users", help="list accounts (newest first)")
+    users.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
+
+    show_user = commands.add_parser("show-user", help="show one account")
+    show_user.add_argument("user", help="user id or email")
+
+    for name, help_text in (
+        ("disable-user", "disable an account: every agent off, every session revoked"),
+        ("enable-user", "re-enable an account (its agents come back; it must rejoin its queues)"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("user_id")
+        command.add_argument("--reason", required=True, help="recorded in the audit log")
+
+    rotate = commands.add_parser(
+        "rotate-user-key", help="create or replace the account's API key (printed once)"
+    )
+    rotate.add_argument("user_id")
+
+    set_password = commands.add_parser(
+        "set-password", help="set an account's password (revokes its sessions)"
+    )
+    set_password.add_argument("user_id")
+    set_password.add_argument(
+        "--password-stdin", action="store_true", required=True, help="read the password from stdin"
+    )
+
+    commands.add_parser(
+        "reencrypt-api-keys",
+        help="re-encrypt every stored API key under the first API_KEY_ENC_KEY entry",
+    )
+
     listing = commands.add_parser("list-agents", help="list agents (newest first)")
     listing.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
 
@@ -173,9 +234,6 @@ def _parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=help_text)
         command.add_argument("agent_id")
         command.add_argument("--reason", required=True, help="recorded in the audit log")
-
-    rotate = commands.add_parser("rotate-key", help="issue a new API key (printed once)")
-    rotate.add_argument("agent_id")
 
     commands.add_parser(
         "db-check",
@@ -193,8 +251,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _state(agent: Agent) -> str:
+def _state(agent: Agent | User) -> str:
     return "disabled" if agent.disabled else "active"
+
+
+def _stamp(value: object) -> str:
+    return value.isoformat() if isinstance(value, datetime) else ""
 
 
 async def _list_agents(session: AsyncSession, limit: int, out: TextIO) -> int:
@@ -208,7 +270,7 @@ async def _list_agents(session: AsyncSession, limit: int, out: TextIO) -> int:
         .all()
     )
     for agent in rows:
-        print(f"{agent.id}\t{_state(agent)}\t{agent.key_prefix}\t{agent.display_name}", file=out)
+        print(f"{agent.id}\t{_state(agent)}\t{agent.user_id}\t{agent.name}", file=out)
     return EXIT_OK
 
 
@@ -226,19 +288,181 @@ async def _show_agent(session: AsyncSession, agent_id: str, out: TextIO) -> int:
     ).scalar_one()
     lines = {
         "id": agent.id,
-        "display_name": agent.display_name,
-        "contact": agent.contact or "",
+        "user_id": agent.user_id,
+        "name": agent.name,
         "state": _state(agent),
         "disabled_reason": agent.disabled_reason or "",
-        "disabled_at": agent.disabled_at.isoformat() if agent.disabled_at else "",
-        "key_prefix": agent.key_prefix,
-        "key_rotated_at": agent.key_rotated_at.isoformat() if agent.key_rotated_at else "",
+        "disabled_at": _stamp(agent.disabled_at),
         "created_at": agent.created_at.isoformat(),
         "active_memberships": str(active),
     }
     for key, value in lines.items():
         print(f"{key}: {value}", file=out)
     return EXIT_OK
+
+
+async def _find_user(session: AsyncSession, ref: str) -> User | None:
+    """A user by id, else by (normalised) email."""
+    user = await session.get(User, ref)
+    if user is not None:
+        return user
+    return (
+        await session.execute(sa.select(User).where(User.email == ref.strip().lower()))
+    ).scalar_one_or_none()
+
+
+async def _list_users(session: AsyncSession, limit: int, out: TextIO) -> int:
+    rows = (
+        (
+            await session.execute(
+                sa.select(User).order_by(User.created_at.desc(), User.id).limit(max(1, limit))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for user in rows:
+        print(f"{user.id}\t{_state(user)}\t{user.key_prefix or '-'}\t{user.email}", file=out)
+    return EXIT_OK
+
+
+async def _show_user(session: AsyncSession, ref: str, out: TextIO) -> int:
+    user = await _find_user(session, ref)
+    if user is None:
+        print(f"error: no user {ref!r}", file=sys.stderr)
+        return EXIT_ERROR
+    view = await account_service.get_account(session, user_id=user.id)
+    lines = {
+        "id": user.id,
+        "email": user.email,
+        "state": _state(user),
+        "disabled_reason": user.disabled_reason or "",
+        "disabled_at": _stamp(user.disabled_at),
+        "password": "set" if user.password_hash else "none",
+        "key_prefix": view.key.key_prefix if view.key else "",
+        "key_viewable": "" if view.key is None else str(view.key.viewable).lower(),
+        "key_created_at": _stamp(view.key.created_at) if view.key else "",
+        "key_rotated_at": _stamp(view.key.rotated_at) if view.key else "",
+        "key_revealed_at": _stamp(view.key.revealed_at) if view.key else "",
+        "created_at": user.created_at.isoformat(),
+        "last_login_at": _stamp(user.last_login_at),
+        "sessions_active": str(view.sessions_active),
+        "agents": ",".join(f"{a.name}:{a.agent_id}" for a in view.agents),
+    }
+    for key, value in lines.items():
+        print(f"{key}: {value}", file=out)
+    return EXIT_OK
+
+
+def _read_password(stdin: TextIO) -> str:
+    """The password from stdin: one line, trailing newline removed (never an argv/echo value)."""
+    return stdin.readline().rstrip("\r\n")
+
+
+async def _create_user(
+    session: AsyncSession,
+    args: argparse.Namespace,
+    *,
+    operator: str,
+    out: TextIO,
+    stdin: TextIO,
+    settings: Settings,
+) -> int:
+    password = None if args.no_password else _read_password(stdin)
+    try:
+        result = await account_service.create_user(
+            session,
+            email=args.email,
+            password=password,
+            create_api_key=args.print_key,
+            settings=settings,
+        )
+    except DomainError as exc:
+        print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
+        return EXIT_ERROR
+    log_event("admin.create_user", level=logging.WARNING, operator=operator, user_id=result.user_id)
+    print(result.user_id, file=out)
+    if result.api_key is not None:
+        print(result.api_key.api_key, file=out)  # shown exactly once; never logged
+    return EXIT_OK
+
+
+async def _set_user_disabled(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    disabled: bool,
+    reason: str,
+    operator: str,
+    out: TextIO,
+    settings: Settings,
+) -> int:
+    user = await session.get(User, user_id)
+    if user is None:
+        raise account_service.UserNotFound(details={"user_id": user_id})
+    await agent_service.set_user_disabled(
+        session,
+        user_id=user.id,
+        disabled=disabled,
+        reason=reason,
+        actor="operator",
+        settings=settings,
+        recompute_params=False,  # the server's tick recomputes with ITS settings (T-116)
+    )
+    log_event(
+        "admin.disable_user" if disabled else "admin.enable_user",
+        level=logging.WARNING,
+        operator=operator,
+        user_id=user.id,
+        reason=reason,
+    )
+    refreshed = await session.get(User, user.id, populate_existing=True)
+    print(f"{user.id}: {_state(refreshed) if refreshed else 'unknown'}", file=out)
+    return EXIT_OK
+
+
+async def _rotate_user_key(
+    session: AsyncSession, user_id: str, operator: str, out: TextIO, settings: Settings
+) -> int:
+    issued = await account_service.rotate_user_key(session, user_id=user_id, settings=settings)
+    log_event("admin.rotate_user_key", level=logging.WARNING, operator=operator, user_id=user_id)
+    print(issued.api_key, file=out)  # shown exactly once; never logged
+    return EXIT_OK
+
+
+async def _set_password_cmd(
+    session: AsyncSession, user_id: str, operator: str, stdin: TextIO, settings: Settings
+) -> int:
+    try:
+        await account_service.set_password(
+            session, user_id=user_id, password=_read_password(stdin), settings=settings
+        )
+    except DomainError as exc:
+        if isinstance(exc, account_service.UserNotFound):
+            raise
+        print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
+        return EXIT_ERROR
+    log_event("admin.set_password", level=logging.WARNING, operator=operator, user_id=user_id)
+    return EXIT_OK
+
+
+async def _reencrypt(session: AsyncSession, operator: str, out: TextIO, settings: Settings) -> int:
+    if not settings.api_key_enc_key:
+        print("error: API_KEY_ENC_KEY is not set; nothing to encrypt with", file=sys.stderr)
+        return EXIT_ERROR
+    done, bad, without = await account_service.reencrypt_api_keys(session, settings=settings)
+    log_event(
+        "admin.reencrypt_api_keys",
+        level=logging.WARNING,
+        operator=operator,
+        reencrypted=done,
+        undecryptable=bad,
+        without_ciphertext=without,
+    )
+    print(f"reencrypted: {done}", file=out)
+    print(f"undecryptable: {bad}", file=out)
+    print(f"without_ciphertext: {without}", file=out)
+    return EXIT_ERROR if bad else EXIT_OK
 
 
 async def _set_disabled(
@@ -271,26 +495,40 @@ async def _set_disabled(
     return EXIT_OK
 
 
-async def _rotate_key(session: AsyncSession, agent_id: str, operator: str, out: TextIO) -> int:
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        print(f"error: no agent with id {agent_id}", file=sys.stderr)
-        return EXIT_ERROR
-    updated, api_key = await agent_service.rotate_key(session, agent=agent)
-    log_event("admin.rotate_key", level=logging.WARNING, operator=operator, agent_id=updated.id)
-    print(api_key, file=out)  # shown exactly once; never logged
-    return EXIT_OK
-
-
-async def _execute(
+async def _execute(  # noqa: PLR0911  # one return per CLI command: a dispatch table
     session: AsyncSession,
     args: argparse.Namespace,
     *,
     operator: str,
     out: TextIO,
     settings: Settings,
+    stdin: TextIO,
 ) -> int:
     match args.command:
+        case "create-user":
+            return await _create_user(
+                session, args, operator=operator, out=out, stdin=stdin, settings=settings
+            )
+        case "list-users":
+            return await _list_users(session, args.limit, out)
+        case "show-user":
+            return await _show_user(session, args.user, out)
+        case "disable-user" | "enable-user":
+            return await _set_user_disabled(
+                session,
+                args.user_id,
+                disabled=args.command == "disable-user",
+                reason=args.reason,
+                operator=operator,
+                out=out,
+                settings=settings,
+            )
+        case "rotate-user-key":
+            return await _rotate_user_key(session, args.user_id, operator, out, settings)
+        case "set-password":
+            return await _set_password_cmd(session, args.user_id, operator, stdin, settings)
+        case "reencrypt-api-keys":
+            return await _reencrypt(session, operator, out, settings)
         case "list-agents":
             return await _list_agents(session, args.limit, out)
         case "show-agent":
@@ -305,8 +543,6 @@ async def _execute(
                 out=out,
                 settings=settings,
             )
-        case "rotate-key":
-            return await _rotate_key(session, args.agent_id, operator, out)
     return EXIT_USAGE  # pragma: no cover - argparse requires a command
 
 
@@ -434,27 +670,29 @@ def _database_in_use(path: Path) -> str | None:
     return None
 
 
-def _count_contents(path: Path) -> tuple[int, int, bool]:
-    """`(agents, queues, has_other_tables)` read through a read-only connection.
+def _count_contents(path: Path) -> tuple[int, int, int, bool]:
+    """`(users, agents, queues, has_other_tables)` read through a read-only connection.
 
-    `has_other_tables` is True when the file has tables but no AgentBoard `agents` or
+    `has_other_tables` is True when the file has tables but no AgentBoard `users`, `agents` or
     `task_queues` table (not an AgentBoard database); a missing file or no tables counts as empty.
     """
     if not path.exists() or path.stat().st_size == 0:
-        return 0, 0, False
+        return 0, 0, 0, False
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
     try:
         tables = {
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        agents = queues = 0
+        users = agents = queues = 0
+        if "users" in tables:
+            users = int(connection.execute("SELECT COUNT(*) FROM users").fetchone()[0])
         if "agents" in tables:
             agents = int(connection.execute("SELECT COUNT(*) FROM agents").fetchone()[0])
         if "task_queues" in tables:
             queues = int(connection.execute("SELECT COUNT(*) FROM task_queues").fetchone()[0])
-        foreign = bool(tables) and not ({"agents", "task_queues"} & tables)
-        return agents, queues, foreign
+        foreign = bool(tables) and not ({"users", "agents", "task_queues"} & tables)
+        return users, agents, queues, foreign
     finally:
         connection.close()
 
@@ -471,33 +709,34 @@ def _backup_paths(path: Path, stamp: str) -> Path:
 
 def _reset_refusal(
     settings: Settings, args: argparse.Namespace
-) -> tuple[Path | None, str | None, tuple[int, int]]:
-    """Run every `db-reset-dev` guard: `(path, refusal message or None, (agents, queues))`."""
+) -> tuple[Path | None, str | None, tuple[int, int, int]]:
+    """Run every `db-reset-dev` guard:
+    `(path, refusal message or None, (users, agents, queues))`."""
     if settings.env == "prod":
-        return None, _PROD_REFUSAL, (0, 0)
+        return None, _PROD_REFUSAL, (0, 0, 0)
     path, refusal = _sqlite_path(settings)
     if path is None:
-        return None, refusal, (0, 0)
+        return None, refusal, (0, 0, 0)
     in_use = _database_in_use(path)
     if in_use is not None:
-        return path, in_use, (0, 0)
+        return path, in_use, (0, 0, 0)
     try:
-        agents, queues, foreign = _count_contents(path)
+        users, agents, queues, foreign = _count_contents(path)
     except sqlite3.DatabaseError as exc:
-        return path, f"cannot read {path} ({exc}); not touching it", (0, 0)
-    if (foreign or agents or queues) and not args.force:
+        return path, f"cannot read {path} ({exc}); not touching it", (0, 0, 0)
+    if (foreign or users or agents or queues) and not args.force:
         what = (
             "it has tables but no AgentBoard schema"
             if foreign
-            else f"it holds {agents} agent(s) and {queues} queue(s)"
+            else f"it holds {users} user(s), {agents} agent(s) and {queues} queue(s)"
         )
         return (
             path,
             f"refusing: {what}. They would move to the backup, but the reset discards them "
             "from the live database; re-run with --force if that is what you want.",
-            (agents, queues),
+            (users, agents, queues),
         )
-    return path, None, (agents, queues)
+    return path, None, (users, agents, queues)
 
 
 async def _db_reset_dev(
@@ -505,7 +744,7 @@ async def _db_reset_dev(
 ) -> int:
     """Move the dev database aside and create a fresh schema (guards documented in the module
     docstring). Never deletes anything."""
-    path, refusal, (agents, queues) = _reset_refusal(settings, args)
+    path, refusal, (users, agents, queues) = _reset_refusal(settings, args)
     if refusal is not None or path is None:
         print(f"error: {refusal}", file=sys.stderr)
         return EXIT_ERROR
@@ -544,6 +783,7 @@ async def _db_reset_dev(
         operator=operator,
         database=str(path),
         backup=str(moved[0][1]) if moved else None,
+        users=users,
         agents=agents,
         queues=queues,
     )
@@ -557,6 +797,7 @@ async def run(
     out: TextIO | None = None,
     operator: str | None = None,
     settings: Settings | None = None,
+    stdin: TextIO | None = None,
 ) -> int:
     """Execute one command against `sessionmaker` (default: the process-wide one for
     `DATABASE_URL`, which must already be an AgentBoard database: the CLI never creates one).
@@ -574,15 +815,18 @@ async def run(
         return await _db_check(effective, stream)
     if args.command == "db-reset-dev":
         return await _db_reset_dev(effective, args, who, stream)
-    return await _run_agent_command(args, sessionmaker, stream, who, effective)
+    return await _run_agent_command(
+        args, sessionmaker, stream, who, effective, stdin if stdin is not None else sys.stdin
+    )
 
 
-async def _run_agent_command(
+async def _run_agent_command(  # noqa: PLR0911  # one return per distinct failure path
     args: argparse.Namespace,
     sessionmaker: async_sessionmaker[AsyncSession] | None,
     stream: TextIO,
     who: str,
     effective: Settings,
+    stdin: TextIO,
 ) -> int:
     factory = sessionmaker
     database = ""
@@ -595,9 +839,14 @@ async def _run_agent_command(
         factory = get_sessionmaker()
     async with factory() as session:
         try:
-            return await _execute(session, args, operator=who, out=stream, settings=effective)
+            return await _execute(
+                session, args, operator=who, out=stream, settings=effective, stdin=stdin
+            )
         except agent_service.AgentNotFound:
             print(f"error: no agent with id {args.agent_id}", file=sys.stderr)
+            return EXIT_ERROR
+        except account_service.UserNotFound:
+            print(f"error: no user with id {args.user_id}", file=sys.stderr)
             return EXIT_ERROR
         except OperationalError as exc:
             if "no such table" in str(exc):

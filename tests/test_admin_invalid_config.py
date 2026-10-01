@@ -29,7 +29,14 @@ _AGENT_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("show-agent", "some-agent-id"),
     ("disable-agent", "some-agent-id", "--reason", "x"),
     ("enable-agent", "some-agent-id", "--reason", "x"),
-    ("rotate-key", "some-agent-id"),
+    ("rotate-user-key", "some-user-id"),
+    ("list-users",),
+    ("show-user", "someone@example.test"),
+    ("disable-user", "some-user-id", "--reason", "x"),
+    ("enable-user", "some-user-id", "--reason", "x"),
+    ("set-password", "some-user-id", "--password-stdin"),
+    ("create-user", "someone@example.test", "--no-password"),
+    ("reencrypt-api-keys",),
     ("db-check",),
 )
 
@@ -80,6 +87,7 @@ class TestInvalidProdConfigIsACleanLine:
         line = _assert_clean_config_error(_admin(tmp_path, env, *argv))
         assert "API_KEY_PEPPER must be set to at least 32 characters" in line
         assert "WEBHOOK_SECRET_ENC_KEY must be set" in line
+        assert "API_KEY_ENC_KEY must be set" in line
         assert "ALLOWED_HOSTS must not contain '*'" in line
         assert not (tmp_path / "never-created.db").exists()
 

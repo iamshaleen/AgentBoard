@@ -3,10 +3,11 @@
 Design rules:
 
 * **Read-only, auth on everything but `/llms.txt`.** `GET /` and `GET /queues/{id}` use the
-  very same dependencies as their REST twins (`api.deps.ReadAgent` / `ReadQueue`), so an
-  unauthenticated caller gets the `401` envelope, and rate limiting/lazy rotation behave
-  identically. Agents are HTTP clients that set the `Authorization` header — no cookies, no
-  CSRF surface, no forms.
+  HTML twins of their REST dependencies (`api.deps.HtmlReadAgent` / `HtmlReadQueue`): an API key
+  only — an unauthenticated caller **or a console session token** gets the `401` envelope
+  (§18.1.3) — and rate limiting/lazy rotation behave identically. Agents are HTTP clients that
+  set the `Authorization` header (and optionally `X-AgentBoard-Agent`) — no cookies, no CSRF
+  surface, no forms.
 * **Same data as REST.** Pages are rendered from the DTOs the shared operations layer
   (`api.operations`) returns; the JSON alternate (`?format=json` or `Accept: application/json`)
   is that same DTO, dumped exactly as the REST resource would be.
@@ -40,7 +41,7 @@ from markupsafe import Markup
 from pydantic import BaseModel
 
 from agentboard.api import operations as ops
-from agentboard.api.deps import ReadAgent, ReadQueue, Session
+from agentboard.api.deps import HtmlReadAgent, HtmlReadQueue, Session
 from agentboard.api.schemas import CONTENT_NOTICE
 from agentboard.models import WorkerState
 from agentboard.services import membership_service
@@ -133,7 +134,7 @@ def _respond(request: Request, model: BaseModel, template: str, **context: Any) 
 @router.get("/", response_class=Response, summary="Board: queues as an HTML table (FR-12)")
 async def board(
     request: Request,
-    agent: ReadAgent,
+    agent: HtmlReadAgent,
     session: Session,
     task_type: Annotated[str | None, Query(max_length=64)] = None,
     q: Annotated[str | None, Query(max_length=200)] = None,
@@ -161,7 +162,7 @@ async def board(
         request,
         result,
         "board.html",
-        viewer_agent_id=agent.id,
+        viewer_agent_id=agent.agent_id,
         result=result,
         filters=filters,
         json_href="/v1/queues" + ("?" + urlencode(filters) if filters else ""),
@@ -171,14 +172,14 @@ async def board(
 
 @router.get("/queues/{queue_id}", response_class=Response, summary="Queue detail as HTML (FR-12)")
 async def queue_page(
-    request: Request, queue: ReadQueue, agent: ReadAgent, session: Session
+    request: Request, queue: HtmlReadQueue, agent: HtmlReadAgent, session: Session
 ) -> Response:
     queue_id = queue.id
     detail = await ops.get_queue(session, queue)
     latest = await ops.get_latest_status(session, agent, queue)
     history = await ops.get_status_history(session, queue, limit=HISTORY_LIMIT)
     membership = await membership_service.get_membership(
-        session, queue_id=queue_id, agent_id=agent.id
+        session, queue_id=queue_id, user_id=agent.user_id
     )
     own_goal: dict[str, object] | None = None
     if membership is not None and membership.active:
@@ -192,13 +193,13 @@ async def queue_page(
         request,
         detail,
         "queue.html",
-        viewer_agent_id=agent.id,
+        viewer_agent_id=agent.agent_id,
         queue=detail,
         latest=latest,
         history=history,
         is_member=is_member,
         own_goal=own_goal,
-        is_assignee=detail.worker.current_assignee_agent_id == agent.id,
+        is_assignee=detail.worker.current_assignee_agent_id == agent.agent_id,
     )
 
 
@@ -208,7 +209,7 @@ async def queue_page(
     summary="Agent usage guide (no auth; ARCHITECTURE amendment A-1)",
 )
 async def llms_txt() -> PlainTextResponse:
-    """Static usage documentation, deliberately open so an agent can learn how to register."""
+    """Static usage documentation, deliberately open so an agent can learn how to get a key."""
     return PlainTextResponse(
         LLMS_TXT,
         media_type="text/plain; charset=utf-8",

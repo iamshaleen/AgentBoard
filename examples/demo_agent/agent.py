@@ -1,8 +1,9 @@
 """AgentBoard reference agent (mock retailer only; ARCHITECTURE §16, DESIGN_ADDENDUM §3).
 
-Flow, per agent:
+Flow, per agent (each simulated bot is its own **account**, DESIGN_ADDENDUM §18.1):
 
-    register -> search by GTIN -> join, or create if absent -> set goal
+    sign up (POST /v1/auth/signup, creates the account and its API key) or reuse a key
+    -> search by GTIN -> join, or create if absent -> set goal
     loop:  read the queue
            I am the assignee?  -> run the (mock) check and publish it (with an Idempotency-Key).
                                   If `worker.verify_platform` is set this is a VERIFICATION turn:
@@ -13,8 +14,8 @@ Flow, per agent:
            anything else       -> keep polling
 
 The agent acts on `goal_status == "met"` only (`goal_reached is True`): the server derives it per
-reader, and only for fresh, undisputed, in-stock evidence that another agent corroborated or that
-I published myself. An `unverified` claim never triggers a purchase.
+reader, and only for fresh, undisputed, in-stock evidence that another account corroborated or that
+my own account published. An `unverified` claim never triggers a purchase.
 
 Everything talks to AgentBoard through one injected `httpx.AsyncClient`, so the same code runs
 against a real server URL (`python -m examples.demo_agent --base-url http://127.0.0.1:8000`)
@@ -39,12 +40,15 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import secrets
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -60,6 +64,8 @@ DEFAULT_GTIN = "0027242920262"
 DEFAULT_TITLE = "Sony WH-1000XM5 (mock demo)"
 DEFAULT_TASK_TYPE = "price_watch"
 MAX_RATE_LIMIT_RETRIES = 3
+#: Every simulated bot names itself with this `X-AgentBoard-Agent` header (§18.1.3).
+DEMO_AGENT_NAME = "demo"
 _LOGGER = logging.getLogger("demo_agent")
 
 
@@ -103,7 +109,13 @@ class DemoAgent:
     #: My *vote* for the queue's check interval (clamped by the server; the lease is derived
     #: server-side and cannot be requested). `None` = no preference (the server default).
     check_interval_seconds: int | None = None
+    #: The account's API key. `None`: `register()` signs a new account up and fills it in.
     api_key: str | None = None
+    #: Sign-up credentials of an account this run created (`None` for a reused key). Never logged.
+    email: str | None = None
+    password: str | None = None
+    #: `X-AgentBoard-Agent` header value (the agent's name within the account).
+    agent_name: str = DEMO_AGENT_NAME
     clock: Clock = lambda: datetime.now(UTC)
     sleep: Sleep = asyncio.sleep
     log: Log = _LOGGER.info
@@ -131,6 +143,7 @@ class DemoAgent:
         `AgentBoardError` on any other non-2xx. A POST carrying an `Idempotency-Key` is safe to
         retry, so it is treated like a read."""
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        headers["X-AgentBoard-Agent"] = self.agent_name
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
         # Retries: `429` (wait Retry-After) and, for idempotent requests only, one transport
@@ -170,19 +183,43 @@ class DemoAgent:
         }
 
     # ------------------------------------------------------------------ setup
-    async def register(self) -> None:
-        """POST /v1/agents/register (skipped when an `api_key` was supplied)."""
+    async def register(self, *, seed: int = 0, index: int = 0) -> None:
+        """Get an account and its API key: a new sign-up (`POST /v1/auth/signup` with
+        `create_api_key`) unless an `api_key` was supplied, then learn my agent id from
+        `GET /v1/me` (the account's agent named by `X-AgentBoard-Agent`)."""
         if self.api_key is None:
-            data = await self._request(
-                "POST",
-                "/v1/agents/register",
-                json_body={"display_name": self.name, "contact": "demo-agent@example.invalid"},
+            self.email = f"demo-{seed}-{index}-{secrets.token_hex(4)}@example.invalid"
+            self.password = secrets.token_urlsafe(24)
+            data = await self._signup()
+            self.api_key = str(data["api_key"]["api_key"])
+        me = await self._request("GET", "/v1/me")
+        self.agent_id = str(me["agent_id"])
+        self._say(f"signed in as agent {self.agent_id} (account key, agent name {self.agent_name})")
+
+    async def _signup(self) -> dict[str, Any]:
+        """`POST /v1/auth/signup` (open; per-IP limited, `RATE_LIMIT_SIGNUP_PER_HOUR`). Waits out a
+        `429 Retry-After` like every other call."""
+        for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+            response = await self.client.post(
+                "/v1/auth/signup",
+                json={"email": self.email, "password": self.password, "create_api_key": True},
             )
-            self.api_key = str(data["api_key"])
-            self.agent_id = str(data["agent_id"])
-        else:
-            self.agent_id = str((await self._request("GET", "/v1/me"))["agent_id"])
-        self._say(f"registered as agent {self.agent_id}")
+            if response.status_code == httpx.codes.TOO_MANY_REQUESTS and (
+                attempt < MAX_RATE_LIMIT_RETRIES
+            ):
+                delay = float(response.headers.get("Retry-After", "1"))
+                self._say(f"sign-up rate limited; waiting {delay:.0f}s (Retry-After)")
+                await self.sleep(delay)
+                continue
+            break
+        if response.is_success:
+            data: dict[str, Any] = response.json()
+            return data
+        try:
+            error = response.json()["error"]
+            raise AgentBoardError(response.status_code, error["code"], error["message"])
+        except (ValueError, KeyError, TypeError):
+            raise AgentBoardError(response.status_code, "unknown", response.text[:200]) from None
 
     async def find_or_create_queue(self) -> str:
         """Search by the strongest identifier (GTIN); join if found, else create (which is an
@@ -223,8 +260,8 @@ class DemoAgent:
         self._say(f"goal: price <= {self.target} {self.currency}")
         return self.queue_id
 
-    async def setup(self) -> str:
-        await self.register()
+    async def setup(self, *, seed: int = 0, index: int = 0) -> str:
+        await self.register(seed=seed, index=index)
         return await self.find_or_create_queue()
 
     # ------------------------------------------------------------------ loop
@@ -402,6 +439,37 @@ def demo_webhook_verification(log: Log = _LOGGER.info) -> list[str]:
     return lines
 
 
+# --------------------------------------------------------------------------- credentials cache
+def load_credentials(path: Path, base_url: str) -> list[dict[str, str]]:
+    """The cached `{email, password, api_key}` of each bot created by an earlier run against the
+    same server (`--credentials-file`, S12); `[]` when the file is missing, unreadable or was
+    written for another `base_url`."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, dict) or raw.get("base_url") != base_url:
+        return []
+    bots = raw.get("bots")
+    if not isinstance(bots, list):
+        return []
+    return [
+        {k: str(bot[k]) for k in ("email", "password", "api_key")}
+        for bot in bots
+        if isinstance(bot, dict)
+        and all(isinstance(bot.get(k), str) for k in ("email", "password", "api_key"))
+    ]
+
+
+def save_credentials(path: Path, base_url: str, bots: list[dict[str, str]]) -> None:
+    """Write the cache with mode `0600` (it holds passwords and API keys: never world-readable)."""
+    payload = json.dumps({"base_url": base_url, "bots": bots}, indent=2)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+    path.chmod(0o600)  # also tighten a file an earlier tool created with a looser mode
+
+
 # --------------------------------------------------------------------------- CLI
 async def run_swarm(
     base_url: str,
@@ -415,9 +483,17 @@ async def run_swarm(
     poll_interval: float = 5.0,
     max_steps: int = 720,
     log: Log = _LOGGER.info,
+    api_keys: Sequence[str] = (),
+    credentials_file: Path | None = None,
 ) -> list[DemoAgent]:
     """Run `agents` demo agents concurrently against one server, sharing one mock retailer
     (one simulated shop whose price falls once per *plateau*).
+
+    Each bot is its **own account** (one membership per account per queue, and an account never
+    confirms its own result): it signs up (`POST /v1/auth/signup`, 10 per hour per IP by default),
+    unless `api_keys` supplies keys to reuse (bot `i` takes `api_keys[i]`) or `credentials_file`
+    holds the credentials an earlier run created against the same server (S12; the file is `0600`
+    and refreshed after setup).
 
     The plateau length defaults to twice the queue's effective check interval, so the regular
     check and the verification check that follows it see the same price and corroborate."""
@@ -426,8 +502,10 @@ async def run_swarm(
     # connection the server is just closing.
     limits = httpx.Limits(keepalive_expiry=2.0)
     async with httpx.AsyncClient(base_url=base_url, timeout=10.0, limits=limits) as client:
-        members = [
-            DemoAgent(
+        cached = load_credentials(credentials_file, base_url) if credentials_file else []
+        members = []
+        for i in range(agents):
+            member = DemoAgent(
                 name=f"demo-agent-{i + 1}",
                 client=client,
                 retailer=retailer,
@@ -436,9 +514,34 @@ async def run_swarm(
                 check_interval_seconds=check_interval_seconds,
                 log=log,
             )
-            for i in range(agents)
-        ]
-        await asyncio.gather(*(member.setup() for member in members))
+            if i < len(api_keys):
+                member.api_key = api_keys[i]
+            elif i < len(cached):
+                member.api_key = cached[i]["api_key"]
+                member.email, member.password = cached[i]["email"], cached[i]["password"]
+            members.append(member)
+
+        async def setup(index: int, member: DemoAgent) -> None:
+            try:
+                await member.setup(seed=seed, index=index)
+            except AgentBoardError as exc:
+                if member.email is None or exc.status != httpx.codes.UNAUTHORIZED:
+                    raise
+                # A cached key this server does not know (fresh database): sign up again.
+                member.api_key = member.email = member.password = None
+                await member.setup(seed=seed, index=index)
+
+        await asyncio.gather(*(setup(i, member) for i, member in enumerate(members)))
+        if credentials_file is not None:
+            save_credentials(
+                credentials_file,
+                base_url,
+                [
+                    {"email": m.email, "password": m.password, "api_key": m.api_key}
+                    for m in members
+                    if m.email is not None and m.password is not None and m.api_key is not None
+                ],
+            )
         queue = await members[0]._request("GET", f"/v1/queues/{members[0].queue_id}")
         interval = int(queue["check_interval_seconds"])
         hold = price_hold_seconds if price_hold_seconds is not None else 2.0 * interval
@@ -492,6 +595,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--poll-interval", type=float, default=5.0)
     parser.add_argument("--max-steps", type=int, default=720)
+    parser.add_argument(
+        "--api-key",
+        action="append",
+        default=[],
+        dest="api_keys",
+        help="reuse an existing account's API key instead of signing up (repeatable: the i-th "
+        "bot takes the i-th key). Sign-up is limited to 10 per hour per IP by default",
+    )
+    parser.add_argument(
+        "--credentials-file",
+        type=Path,
+        default=None,
+        help="cache the email/password/API key of each bot this run creates in a 0600 JSON file "
+        "and reuse them on the next run against the same server, so repeated runs do not use up "
+        "sign-ups (for more accounts than the limit allows, start the scratch server with a "
+        "higher RATE_LIMIT_SIGNUP_PER_HOUR)",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
@@ -507,6 +627,8 @@ def main(argv: list[str] | None = None) -> int:
             price_hold_seconds=args.price_hold,
             poll_interval=args.poll_interval,
             max_steps=args.max_steps,
+            api_keys=args.api_keys,
+            credentials_file=args.credentials_file,
         )
     )
     demo_webhook_verification()

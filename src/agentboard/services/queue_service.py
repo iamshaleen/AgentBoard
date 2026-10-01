@@ -7,8 +7,8 @@ creator. `check_interval_seconds` is the caller's clamped *vote*; `lease_seconds
 for backward compatibility and **ignored** (deprecated). A duplicate create by a new member
 stores that caller's vote; by an existing member everything is ignored (R11). The title is
 the first creator's label, immutable and sanitised by the text policy. A *new* queue is
-refused with `QueueQuotaExceeded` once the creator already owns `MAX_OPEN_QUEUES_PER_CREATOR`
-non-archived queues (BL-13).
+refused with `QueueQuotaExceeded` once the creator's **account** already owns
+`MAX_OPEN_QUEUES_PER_USER` non-archived queues (BL-13, §18.1.6).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentboard.canonical import canonical_key
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.errors import QueueQuotaExceeded
+from agentboard.errors import MembershipHeldByOtherAgent, QueueQuotaExceeded
 from agentboard.models import Agent, Membership, StatusUpdate, TaskQueue, WorkerState
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.queue_params import initial_params
@@ -55,14 +55,14 @@ async def _get_by_identity(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
-async def _ensure_creator_quota(session: AsyncSession, agent_id: str, settings: Settings) -> None:
-    """A new queue is refused when the agent already created `MAX_OPEN_QUEUES_PER_CREATOR`
+async def _ensure_creator_quota(session: AsyncSession, user_id: str, settings: Settings) -> None:
+    """A new queue is refused when the user already created `MAX_OPEN_QUEUES_PER_USER`
     non-archived queues (soft under concurrency)."""
-    limit = settings.max_open_queues_per_creator
+    limit = settings.max_open_queues_per_user
     stmt = (
         sa.select(sa.func.count())
         .select_from(TaskQueue)
-        .where(TaskQueue.created_by_agent_id == agent_id, TaskQueue.archived_at.is_(None))
+        .where(TaskQueue.created_by_user_id == user_id, TaskQueue.archived_at.is_(None))
     )
     if int((await session.execute(stmt)).scalar_one()) >= limit:
         raise QueueQuotaExceeded(limit)
@@ -86,7 +86,8 @@ async def create_or_get(
     row instead — so concurrent callers racing for the same identity converge on exactly one
     row. Raises `WeakIdentity`/`InvalidGtin` (from `canonical.canonical_key`), `InvalidText`
     (title), `InvalidGoal`, `QueueQuotaExceeded` (new queue, quota reached),
-    `MembershipLimitReached` or `RejoinCooldown` *before* anything is written.
+    `MembershipLimitReached`, `RejoinCooldown` or `MembershipHeldByOtherAgent` (another agent of
+    the creator's account holds the membership, §18.1.5) *before* anything is written.
 
     `check_interval_seconds` is the caller's interval **vote** (clamped, §2); `lease_seconds`
     is deprecated and ignored (the lease is derived from the interval). The creator is
@@ -107,13 +108,14 @@ async def create_or_get(
     if goal is not None:
         validate_goal(goal)
     creator_id = creator.id  # captured: a rollback below expires caller-owned objects
+    creator_user_id = creator.user_id
 
     identity = canonical_key(task_type, identifiers, allowed_task_types=settings.task_types_allowed)
     queue = await _get_by_identity(session, task_type=task_type, product_key=identity.product_key)
     created = False
     if queue is None:
-        await _ensure_creator_quota(session, creator_id, settings)
-        await ensure_membership_capacity(session, creator_id, settings)
+        await _ensure_creator_quota(session, creator_user_id, settings)
+        await ensure_membership_capacity(session, creator_user_id, settings)
         interval, lease = initial_params(check_interval_seconds, settings)
         queue = TaskQueue(
             task_type=task_type,
@@ -129,6 +131,7 @@ async def create_or_get(
             next_check_due_at=moment,  # S4: due immediately
             last_assigned_membership_id=None,
             rotation_version=0,
+            created_by_user_id=creator_user_id,
             created_by_agent_id=creator_id,
             created_at=moment,
         )
@@ -154,11 +157,22 @@ async def create_or_get(
         else:
             logger.info(
                 "queue.created",
-                extra={"queue_id": queue.id, "agent_id": creator_id, "task_type": task_type},
+                extra={
+                    "queue_id": queue.id,
+                    "user_id": creator_user_id,
+                    "agent_id": creator_id,
+                    "task_type": task_type,
+                },
             )
 
-    existing = await get_membership(session, queue_id=queue.id, agent_id=creator_id)
+    existing = await get_membership(session, queue_id=queue.id, user_id=creator_user_id)
     if existing is not None and existing.active:
+        if existing.agent_id != creator_id:
+            # D-2: the account's membership is held by another of its agents.
+            holder = await session.get(Agent, existing.agent_id, populate_existing=True)
+            raise MembershipHeldByOtherAgent(
+                queue.id, existing.agent_id, holder.name if holder is not None else ""
+            )
         # R11: duplicate create by an existing member — membership untouched, supplied
         # goal and vote ignored.
         membership, membership_created = existing, False

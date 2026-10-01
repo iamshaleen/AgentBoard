@@ -12,6 +12,7 @@ of silently dropping routes (there is no guarded/lazy loading any more).
 
 | Feature            | Import                                       |
 |--------------------|----------------------------------------------|
+| account REST       | `agentboard.api.account.router`              |
 | agents REST        | `agentboard.api.agents.router`               |
 | queues REST        | `agentboard.api.queues.router`               |
 | status REST        | `agentboard.api.status.router`               |
@@ -38,6 +39,7 @@ from fastapi import APIRouter, FastAPI
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agentboard.api import account as account_api
 from agentboard.api import agents as agents_api
 from agentboard.api import queues as queues_api
 from agentboard.api import status as status_api
@@ -63,6 +65,7 @@ logger = logging.getLogger("agentboard.wiring")
 
 #: Feature routers, registered in this order (`/ui/` and the HTML pages come last).
 ROUTERS: tuple[APIRouter, ...] = (
+    account_api.router,
     agents_api.router,
     queues_api.router,
     status_api.router,

@@ -413,6 +413,11 @@ MONEY_BAD: list[tuple[dict[str, Any], str, dict[str, Any]]] = [
     ({"amount": "250.00", "currency": "ZZZ"}, "invalid_currency", {}),
     ({"amount": "$250", "currency": "ZZZ"}, "invalid_currency", {}),  # currency is checked first
     ({"amount_minor": 25000, "currency": "ZZZ"}, "invalid_currency", {}),
+    # T-162 (gate-o D-3): a currency string over 16 characters is the typed code, not the generic
+    # pydantic `invalid_request` it used to be, on both faces and for goal and publish alike
+    ({"amount": "250.00", "currency": "U" * 17}, "invalid_currency", {}),
+    ({"amount": "250.00", "currency": "USD" * 100}, "invalid_currency", {}),
+    ({"amount_minor": 25000, "currency": "X" * 40}, "invalid_currency", {}),
 ]
 
 

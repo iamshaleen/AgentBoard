@@ -96,6 +96,13 @@ class TaskQueue(Base):
     )
     #: Soft reference (no FK) to the update awaiting an independent recheck (§3.4).
     pending_verification_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    #: The creating account (§18.1.2): the open-queue quota counts by user.
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        sa.String(36),
+        sa.ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
     created_by_agent_id: Mapped[str | None] = mapped_column(
         sa.String(36),
         sa.ForeignKey("agents.id", ondelete="RESTRICT"),

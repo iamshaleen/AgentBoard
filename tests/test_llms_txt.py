@@ -27,9 +27,11 @@ pytestmark = pytest.mark.asyncio
 
 # Agents pay tokens for this file: keep it compact. Cap history: 10000 (v1.1 trust rules), raised
 # to 12000 by the orchestrator (T-120, gate-g2 L-1..L-6: rate limits, turn end, default interval,
-# auto-leave wording, verification_skipped, MCP tool names). Do not raise it again without a
-# decision; trim instead.
-MAX_CHARS = 12000
+# auto-leave wording, verification_skipped, MCP tool names), raised ONCE more to 13500 by
+# WP-ACCOUNTS (DESIGN_ADDENDUM §18.7, gate-o D-5: the account text, "Getting a key", the agent
+# header and the 409 rule). WP-CONSENSUS must fit within it by replacing superseded text and may
+# NOT raise it again; trim instead.
+MAX_CHARS = 13500
 
 
 @pytest_asyncio.fixture
@@ -90,14 +92,15 @@ async def test_default_rate_limits_are_stated_and_match_the_settings(client: Asy
     """gate-g2 L-1: the numbers in the guide are the defaults of `config.Settings`."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     s = Settings(_env_file=None)
-    assert f"reads {s.rate_limit_general_read_per_minute}," in text
+    assert f"reads {s.rate_limit_general_read_per_minute} per agent per minute" in text
+    assert f"({s.rate_limit_general_read_per_user_per_minute} per account)" in text
     assert f"publish {s.rate_limit_publish_per_minute}," in text
     assert f"flag {s.rate_limit_flag_per_minute}," in text
     assert f"join/leave/goal/preferences/webhook {s.rate_limit_membership_per_minute}" in text
-    assert f"create queue {s.rate_limit_create_queue_per_hour}," in text
-    assert f"key rotation {s.rate_limit_key_rotation_per_hour}" in text
-    assert f"register {s.rate_limit_register_per_hour} per hour per IP" in text
+    assert f"create queue {s.rate_limit_create_queue_per_hour} per hour" in text
     assert f"bad keys {s.rate_limit_auth_failures_per_minute} per minute per IP" in text
+    assert "key rotation" not in text  # agents cannot rotate the shared key any more
+    assert "register 10 per hour" not in text
 
 
 async def test_end_of_turn_default_interval_and_verification_skipped(client: AsyncClient) -> None:
@@ -110,7 +113,8 @@ async def test_end_of_turn_default_interval_and_verification_skipped(client: Asy
     assert f"or at {s.default_check_interval_seconds} s (the server default) while nobody" in text
     assert "`verification_skipped`" in text
     assert "a member of a DIFFERENT agent" not in text
-    assert "goes to a different agent" in text
+    assert "goes to a different account" in text
+    assert "goes to a different agent" not in text
 
 
 async def test_every_mcp_tool_name_is_listed(client: AsyncClient) -> None:
@@ -152,7 +156,7 @@ async def test_auth_webhook_limits_and_urls_are_documented(client: AsyncClient) 
 
 
 async def test_guide_is_compact_and_ascii() -> None:
-    assert len(LLMS_TXT) < MAX_CHARS
+    assert len(LLMS_TXT) <= MAX_CHARS
     assert LLMS_TXT.isascii()
     assert LLMS_TXT.startswith("# AgentBoard")
 
@@ -264,6 +268,8 @@ _MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type":
 #: The paths the Auth section must name (DESIGN_ADDENDUM §7.0), as they appear in the guide.
 _OPEN_PATHS = (
     "/healthz",
+    "/v1/auth/signup",
+    "/v1/auth/login",
     "/v1/agents/register",
     "/llms.txt",
     "/openapi.json",
@@ -272,7 +278,7 @@ _OPEN_PATHS = (
     "/ui/",
     "/ui/static/**",
 )
-_OPEN_MCP = ("initialize", "tools/list", "register_agent")
+_OPEN_MCP = ("initialize", "tools/list")
 #: Arguments that pass MCP's own validation, so the call reaches the authentication step.
 _VALID_ARGS: dict[str, dict[str, Any]] = {
     "set_goal": {"goal_type": "watch_only"},
@@ -305,7 +311,8 @@ async def test_auth_section_names_every_open_path_and_says_none_serve_board_data
         assert path in auth, path
     assert "none of them serves board data" in auth
     assert "only when the server enables API docs" in auth
-    assert "every other MCP tool call" in auth
+    assert "every MCP tool call" in auth
+    assert "register_agent" not in auth  # the MCP tool is gone (17 tools)
     # the old one-line list is gone
     assert "required on every endpoint except register" not in auth
 
@@ -324,6 +331,8 @@ async def test_open_rest_paths_in_the_openapi_schema_are_all_in_the_guide(
     }
     assert open_ops == {
         ("GET", "/healthz"),
+        ("POST", "/v1/auth/signup"),
+        ("POST", "/v1/auth/login"),
         ("POST", "/v1/agents/register"),
         ("GET", "/llms.txt"),
     }, "a new unauthenticated operation must be added to the guide's Auth section (and this test)"
@@ -365,8 +374,9 @@ async def test_listed_open_paths_really_are_open_and_serve_no_board_data(
     assert (await client.get("/ui/static/no-such-file.js")).status_code == HTTPStatus.NOT_FOUND
     assert (await client.get("/mcp")).status_code == HTTPStatus.METHOD_NOT_ALLOWED
     registered = await client.post("/v1/agents/register", json={"display_name": "probe"})
-    assert registered.status_code == HTTPStatus.CREATED
-    assert "api_key" in registered.json()
+    assert registered.status_code == HTTPStatus.GONE  # open, but only answers 410
+    assert registered.json()["error"]["code"] == "registration_moved"
+    assert "api_key" not in registered.text
 
 
 async def test_open_mcp_methods_are_exactly_the_ones_in_the_guide(
@@ -387,15 +397,8 @@ async def test_open_mcp_methods_are_exactly_the_ones_in_the_guide(
         listed = await _mcp(client, "tools/list", {})
         assert listed.status_code == HTTPStatus.OK
         assert [t["name"] for t in listed.json()["result"]["tools"]] == list(TOOL_NAMES)
-        registered = await _mcp(
-            client, "tools/call", {"name": "register_agent", "arguments": {"display_name": "p"}}
-        )
-        assert registered.status_code == HTTPStatus.OK
-        assert not registered.json()["result"].get("isError"), registered.text
         dummies: dict[str, Any] = {"string": "x", "integer": 1, "boolean": True, "object": {}}
         for tool in listed.json()["result"]["tools"]:
-            if tool["name"] == "register_agent":
-                continue
             schema = tool["inputSchema"]
             props = schema["properties"]
             args = {
@@ -422,3 +425,42 @@ async def test_docs_paths_are_only_open_when_the_server_enables_them(
         assert (await client.get("/redoc")).status_code == HTTPStatus.NOT_FOUND
         assert (await client.get("/openapi.json")).status_code == HTTPStatus.OK
         assert "only when the server enables API docs" in (await client.get("/llms.txt")).text
+
+
+# ---------------------------------------------------------------------------- §18.1 accounts
+async def test_getting_a_key_the_agent_header_and_the_one_membership_rule_are_stated(
+    client: AsyncClient,
+) -> None:
+    """DESIGN_ADDENDUM §18.1.8: a person signs up and creates the account's key; every agent of
+    the account shares it and names itself with `X-AgentBoard-Agent`; one membership per account."""
+    text = " ".join((await client.get("/llms.txt")).text.split())
+    for needle in (
+        "Getting a key: a PERSON signs up at /ui/",
+        "ACCOUNT's API key",
+        "Every agent of the account shares that one key",
+        "registration_moved / use_account_page",
+        "X-AgentBoard-Agent: <name>",
+        "default `default`",
+        "invalid_agent_name",
+        "attribution, not authentication",
+        "ONE membership per ACCOUNT per queue",
+        "membership_held_by_other_agent",
+        "{holder_agent_name}",
+        "`worker.is_my_turn` is true only for the holder",
+        "never confirm or flag each other's results",
+        "POST /v1/me/deactivate",
+        "the header is required there",
+        "403 session_not_allowed",
+    ):
+        assert needle in text, needle
+
+
+async def test_superseded_registration_and_rotation_text_is_replaced_not_appended(
+    client: AsyncClient,
+) -> None:
+    text = (await client.get("/llms.txt")).text
+    assert '"display_name": "..."' not in text
+    assert "POST /v1/me/keys/rotate" not in text
+    assert "Lost or leaked:" not in text
+    assert "register_agent" not in text and "rotate_api_key" not in text
+    assert "Any registered agent can read" not in text

@@ -2,9 +2,10 @@
 DESIGN_ADDENDUM §13).
 
 Every route requires `Authorization: Bearer` (R1) via the rate-limit aliases in
-`api/deps.py` (which resolve `security.auth.require_agent`). Handlers are thin: they delegate
-to `api/operations.py`, which the MCP tools share. Webhook routes live in `api/webhooks.py`;
-agent routes in `api/agents.py`.
+`api/deps.py`: reads accept an API key or a console session, every mutation an API key only
+(§18.1.3), and membership mutations additionally require the holder agent (D-2). Handlers are
+thin: they delegate to `api/operations.py`, which the MCP tools share. Webhook routes live in
+`api/webhooks.py`; agent routes in `api/agents.py`.
 
 Route order matters: `/v1/queues/search` is declared before `/v1/queues/{queue_id}`.
 Pagination bounds, `task_type` allow-list and cursor decoding are checked in the shared
@@ -99,9 +100,9 @@ async def search_queue(
     responses={200: {"model": CreateQueueOut, "description": "Queue already existed"}},
 )
 async def create_queue(
-    body: CreateQueueBody, response: Response, agent: CreateAgent, session: Session
+    body: CreateQueueBody, response: Response, principal: CreateAgent, session: Session
 ) -> CreateQueueOut:
-    result = await ops.create_queue(session, agent, body)
+    result = await ops.create_queue(session, principal, body)
     if not result.created:
         response.status_code = status.HTTP_200_OK
     return result
@@ -123,10 +124,10 @@ async def join_queue(
     body: JoinBody,
     response: Response,
     queue: MembershipQueue,
-    agent: MembershipAgent,
+    principal: MembershipAgent,
     session: Session,
 ) -> JoinOut:
-    result = await ops.join_queue(session, agent, queue, body)
+    result = await ops.join_queue(session, principal, queue, body)
     if not result.joined:
         response.status_code = status.HTTP_200_OK
     return result

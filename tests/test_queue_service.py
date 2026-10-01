@@ -36,7 +36,7 @@ class TestQuotas:
     async def test_open_queue_quota_per_creator(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
-        settings = settings_factory(max_open_queues_per_creator=2)
+        settings = settings_factory(max_open_queues_per_user=2)
         agent = await make_agent(db_session)
         for n in range(2):
             await create_or_get(
@@ -79,9 +79,14 @@ class TestQuotas:
     async def test_archived_queues_do_not_count_against_the_quota(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
-        settings = settings_factory(max_open_queues_per_creator=1)
+        settings = settings_factory(max_open_queues_per_user=1)
         agent = await make_agent(db_session)
-        await make_queue(db_session, created_by_agent_id=agent.id, archived_at=_days_ago(1))
+        await make_queue(
+            db_session,
+            created_by_user_id=agent.user_id,
+            created_by_agent_id=agent.id,
+            archived_at=_days_ago(1),
+        )
         _, created, _, _ = await create_or_get(
             db_session,
             task_type="price_watch",
@@ -96,7 +101,7 @@ class TestQuotas:
     async def test_create_at_the_membership_cap_creates_nothing(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
-        settings = settings_factory(max_active_memberships_per_agent=1)
+        settings = settings_factory(max_active_memberships_per_user=1)
         agent = await make_agent(db_session)
         await create_or_get(
             db_session,
@@ -223,7 +228,7 @@ class TestArchiveIdleQueues:
             settings=settings,
             now=_days_ago(60),
         )
-        member = await get_membership(db_session, queue_id=queue.id, agent_id=agent.id)
+        member = await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id)
         assert member is not None
         await leave(
             db_session,

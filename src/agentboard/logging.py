@@ -48,6 +48,12 @@ REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"whsec_[A-Za-z0-9_-]+"), REDACTED),  # webhook signing secrets
     (re.compile(r"(?i)\bv1=[0-9a-f]{16,}"), "v1=" + REDACTED),  # HMAC signatures
     (re.compile(r"ab_[A-Za-z0-9_-]{6,}_[A-Za-z0-9_-]{20,}"), REDACTED),  # full API keys
+    (re.compile(r"abs_[A-Za-z0-9_-]{6,}_[A-Za-z0-9_-]{20,}"), REDACTED),  # console session tokens
+    # Fernet tokens (the encrypted API key `users.key_enc`, webhook `secret_enc`; S10): version
+    # byte 0x80 + a timestamp always begin `gAAAAA`.
+    (re.compile(r"gAAAAA[A-Za-z0-9_=-]{20,}"), REDACTED),
+    # Email addresses are PII (§18.1.4): logs carry `email_hash`, never the address.
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), REDACTED),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer " + REDACTED),  # auth tokens
     (
         re.compile(
@@ -60,7 +66,8 @@ REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 
 #: Structured-field names whose value is replaced wholesale, whatever it contains.
 _SENSITIVE_KEY = re.compile(
-    r"(?i)(secret|token|password|passwd|authorization|api_?key|key_hash|signature|pepper)"
+    r"(?i)(secret|token|password|passwd|authorization|api_?key|key_hash|key_enc|signature|pepper"
+    r"|ciphertext|email$)"
 )
 
 _RESERVED_PAYLOAD_KEYS: Final = frozenset(

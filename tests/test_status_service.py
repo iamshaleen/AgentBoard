@@ -81,6 +81,7 @@ TWO_MINUTES = 120
 class Actor:
     agent_id: str
     membership_id: str
+    user_id: str
 
 
 @dataclass
@@ -107,7 +108,7 @@ class World:
                 **membership_fields,
             )
             await session.commit()
-            actor = Actor(agent.id, membership.id)
+            actor = Actor(agent.id, membership.id, agent.user_id)
         self.actors[name] = actor
         return actor
 
@@ -222,7 +223,7 @@ class World:
                 session,
                 queue=queue,
                 membership=member,
-                reader_agent_id=actor.agent_id,
+                reader_user_id=actor.user_id,
                 now=at,
                 settings=self.settings,
             )

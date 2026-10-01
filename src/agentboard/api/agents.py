@@ -1,56 +1,52 @@
-"""`POST /v1/agents/register`, `GET /v1/me`, `POST /v1/me/keys/rotate`,
-`POST /v1/me/deactivate` (DESIGN_ADDENDUM §7.4, §13 K-12..K-14).
+"""`GET /v1/me`, `POST /v1/me/deactivate` and the two removed agent routes
+(DESIGN_ADDENDUM §7.4, §13 K-12..K-14, §18.1.4, K-24, K-25).
 
-`register` is the sole unauthenticated write (ARCHITECTURE §10.3, R1) and therefore the sole
-per-IP-limited endpoint; everything else requires a key and spends one token of its action
-bucket (`general_read` for `/v1/me`, `key_rotation` for the rotation, `membership` for
-deactivation). Handlers are thin: they call `api/operations.py` (shared with MCP).
+`POST /v1/agents/register` stays reachable without a key but only answers `410
+registration_moved` (agents no longer self-register: a person signs up and creates the account's
+API key on the Account page); `POST /v1/me/keys/rotate` requires a key and always answers `410
+use_account_page` (one bot rotating the shared key would break all of the account's bots).
+`/v1/me` is account-level and works for an API key and a console session; deactivation acts on the
+**calling agent** and needs the explicit `X-AgentBoard-Agent` header (S8). Handlers are thin: they
+call `api/operations.py` (shared with MCP).
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Query
 
 from agentboard.api import operations as ops
-from agentboard.api.deps import (
-    ERROR_RESPONSES,
-    KeyRotationAgent,
-    MembershipAgent,
-    ReadAgent,
-    Session,
-)
-from agentboard.api.schemas import (
-    DeactivateBody,
-    MeResponse,
-    OkOut,
-    RegisterBody,
-    RegisterOut,
-    RotateKeyOut,
-)
-from agentboard.security.rate_limit import enforce_register_rate_limit
+from agentboard.api.deps import ERROR_RESPONSES, KeyPrincipal, MembershipAgent, ReadAgent, Session
+from agentboard.api.schemas import DeactivateBody, MeResponse, OkOut
+from agentboard.errors import RegistrationMoved, UseAccountPage
 
 router = APIRouter(tags=["agents"], responses=ERROR_RESPONSES)
 
 
 @router.post(
     "/v1/agents/register",
-    status_code=status.HTTP_201_CREATED,
-    response_model=RegisterOut,
-    dependencies=[Depends(enforce_register_rate_limit)],
-    summary="Register an agent and receive its API key (shown once)",
+    status_code=410,
+    response_model=None,
+    summary="Removed: agents no longer self-register (always 410 registration_moved)",
+    description=(
+        "Open (no key) but always answers `410 registration_moved`. A person signs up at `/ui/` "
+        "and creates the account's API key on the Account page; see `/llms.txt`."
+    ),
 )
-async def register_agent(payload: RegisterBody, session: Session) -> RegisterOut:
-    return await ops.register_agent(session, payload)
+async def register_agent() -> None:
+    raise RegistrationMoved
 
 
 @router.get(
     "/v1/me",
     response_model=MeResponse,
-    summary="Current agent + its memberships + your turn signal",
+    summary="The calling account + its memberships + your turn signal",
     description=(
-        "Each active membership carries a `worker` block: `is_my_turn` (you hold the lease now), "
+        "Account-level: `user_id`, `email`, the calling `agent` (null for a console session), "
+        "all `agents` of the account and every membership with its holder agent "
+        "(`holder_agent_id`, `holder_agent_name`, `held_by_me`). Each active membership carries a "
+        "`worker` block: `is_my_turn` (you hold the lease now and are the holder agent), "
         "`lease_expires_at` / `lease_remaining_seconds`, `turn_kind` / `verify_platform` for a "
         "verification turn, and `next_check_due_at` while the queue is idle. Poll this every "
         "`poll_after_seconds` (with `active_only=true` one call covers all your queues) to catch "
@@ -59,29 +55,31 @@ async def register_agent(payload: RegisterBody, session: Session) -> RegisterOut
     ),
 )
 async def get_me(
-    agent: ReadAgent,
+    principal: ReadAgent,
     session: Session,
     limit: Annotated[int, Query()] = ops.MAX_PAGE_LIMIT,
     cursor: Annotated[str | None, Query()] = None,
-    active_only: Annotated[bool, Query()] = False,
+    active_only: bool = False,
 ) -> MeResponse:
-    return await ops.get_me(session, agent, limit=limit, cursor=cursor, active_only=active_only)
+    return await ops.get_me(session, principal, limit=limit, cursor=cursor, active_only=active_only)
 
 
 @router.post(
     "/v1/me/keys/rotate",
-    response_model=RotateKeyOut,
-    summary="Replace your API key; the old key stops working immediately",
+    status_code=410,
+    response_model=None,
+    summary="Removed: rotate the key on the Account page (always 410 use_account_page)",
 )
-async def rotate_key(agent: KeyRotationAgent, session: Session, response: Response) -> RotateKeyOut:
-    response.headers["Cache-Control"] = "no-store"
-    return await ops.rotate_key(session, agent)
+async def rotate_key(_principal: KeyPrincipal) -> None:
+    raise UseAccountPage
 
 
 @router.post(
     "/v1/me/deactivate",
     response_model=OkOut,
-    summary="Deactivate your agent (irreversible over the API)",
+    summary="Deactivate the calling agent (irreversible over the API; needs X-AgentBoard-Agent)",
 )
-async def deactivate_agent(body: DeactivateBody, agent: MembershipAgent, session: Session) -> OkOut:
-    return await ops.deactivate_agent(session, agent, body)
+async def deactivate_agent(
+    body: DeactivateBody, principal: MembershipAgent, session: Session
+) -> OkOut:
+    return await ops.deactivate_agent(session, principal, body)

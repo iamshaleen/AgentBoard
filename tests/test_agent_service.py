@@ -1,6 +1,6 @@
 # ruff: noqa: PLR2004 - literal counts are the expected values in these assertions
-"""`agent_service`: register / rotate key / memberships page / disable / deactivate
-(DESIGN_ADDENDUM §1.7, §7.4; CR-13, SEC-8, SEC-14, BL-10)."""
+"""`agent_service`: memberships page / disable / deactivate / user disable
+(DESIGN_ADDENDUM §1.7, §18.1.7; CR-13, SEC-8, BL-10)."""
 
 from __future__ import annotations
 
@@ -12,14 +12,27 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard.config import Settings
-from agentboard.errors import InvalidCursor, InvalidText, ReservedName
-from agentboard.models import Agent, Membership, TaskQueue, WebhookSubscription, WorkerState
+from agentboard.errors import InvalidCursor
+from agentboard.models import (
+    Agent,
+    ConsoleSession,
+    Membership,
+    TaskQueue,
+    User,
+    WebhookSubscription,
+    WorkerState,
+)
 from agentboard.rotation.state_machine import advance_rotation
-from agentboard.security import api_keys
-from agentboard.services import agent_service
+from agentboard.services import account_service, agent_service
 from agentboard.services.agent_service import AgentNotFound
 from agentboard.services.membership_service import join
-from tests.factories import make_agent, make_queue, make_webhook_subscription
+from tests.factories import (
+    make_agent,
+    make_console_session,
+    make_queue,
+    make_user,
+    make_webhook_subscription,
+)
 
 NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
@@ -28,132 +41,80 @@ def _later(seconds: float) -> datetime:
     return NOW + timedelta(seconds=seconds)
 
 
-def _key_matches(agent: Agent, key: str, settings: Settings) -> bool:
-    prefix = api_keys.extract_key_prefix(key)
-    return prefix == agent.key_prefix and api_keys.verify_api_key(
-        key, stored_hash=agent.key_hash, pepper=settings.api_key_pepper
-    )
-
-
-class TestRegister:
-    async def test_register_and_memberships_page(
+class TestMembershipsPage:
+    async def test_memberships_page_is_user_level_and_keyset_paginated(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
         settings = settings_factory()
-        agent, key = await agent_service.register(
-            db_session, display_name="  Price   Bot ", contact=None, settings=settings
-        )
-        assert agent.display_name == "Price Bot"  # whitespace collapsed by the text policy
-        assert key.startswith("ab_")
-        assert _key_matches(agent, key, settings)
-        assert key not in {agent.key_hash, agent.key_prefix}  # only the hash is stored
-
+        agent = await make_agent(db_session)
         for n in range(5):
             queue = await make_queue(db_session, now=NOW)
             await join(db_session, queue=queue, agent=agent, settings=settings, now=_later(n))
-        first = await agent_service.memberships_page(db_session, agent=agent, limit=2, cursor=None)
+        user_id = agent.user_id
+        first = await agent_service.memberships_page(
+            db_session, user_id=user_id, limit=2, cursor=None
+        )
         assert len(first.items) == 2
         assert first.next_cursor is not None
         seen = [m.id for m in first.items]
         cursor: str | None = first.next_cursor
         while cursor is not None:
             page = await agent_service.memberships_page(
-                db_session, agent=agent, limit=2, cursor=cursor
+                db_session, user_id=user_id, limit=2, cursor=cursor
             )
             seen.extend(m.id for m in page.items)
             cursor = page.next_cursor
         assert len(seen) == len(set(seen)) == 5
         newest_first = await agent_service.memberships_page(
-            db_session, agent=agent, limit=100, cursor=None
+            db_session, user_id=user_id, limit=100, cursor=None
         )
         joined = [m.joined_at for m in newest_first.items]
         assert joined == sorted(joined, reverse=True)
         assert newest_first.next_cursor is None
 
-    async def test_memberships_page_rejects_a_bad_cursor(self, db_session: AsyncSession) -> None:
-        agent = await make_agent(db_session)
-        with pytest.raises(InvalidCursor):
-            await agent_service.memberships_page(db_session, agent=agent, limit=10, cursor="%%")
-
-    async def test_text_policy_and_reserved_names(self, db_session: AsyncSession) -> None:
-        with pytest.raises(InvalidText):
-            await agent_service.register(db_session, display_name="bad\x00name", contact=None)
-        with pytest.raises(ReservedName):
-            await agent_service.register(db_session, display_name="SYSTEM: admin", contact=None)
-        with pytest.raises(InvalidText):
-            await agent_service.register(db_session, display_name="ok", contact="a\r\nb")
-        count = (
-            await db_session.execute(sa.select(sa.func.count()).select_from(Agent))
-        ).scalar_one()
-        assert count == 0
-
-    async def test_register_retries_a_genuine_prefix_collision(
-        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    async def test_every_agent_of_the_user_sees_the_same_memberships(
+        self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
-        taken = await make_agent(db_session, key_prefix="dupprefx")
-        taken_prefix = taken.key_prefix
-        await db_session.commit()
-        real = api_keys.generate_api_key
-        calls: list[str] = []
+        """§18.1.5: reads are user-level; another user's memberships never show up."""
+        settings = settings_factory()
+        first = await make_agent(db_session)
+        second = await make_agent(db_session, user_id=first.user_id)
+        stranger = await make_agent(db_session)
+        queue = await make_queue(db_session, now=NOW)
+        await join(db_session, queue=queue, agent=first, settings=settings, now=NOW)
+        await join(db_session, queue=await make_queue(db_session, now=NOW), agent=stranger, now=NOW)
+        page = await agent_service.memberships_page(
+            db_session, user_id=second.user_id, limit=10, cursor=None
+        )
+        assert [m.queue_id for m in page.items] == [queue.id]
+        assert page.items[0].agent_id == first.id  # the holder, not the reader
 
-        def fake(*, pepper: str | None = None) -> api_keys.GeneratedApiKey:
-            generated = real(pepper=pepper)
-            if not calls:
-                generated = api_keys.GeneratedApiKey(
-                    full_key=generated.full_key,
-                    key_prefix=taken_prefix,
-                    key_hash=generated.key_hash,
-                )
-            calls.append(generated.key_prefix)
-            return generated
-
-        monkeypatch.setattr(agent_service, "generate_api_key", fake)
-        agent, _ = await agent_service.register(db_session, display_name="Retry", contact=None)
-        assert len(calls) == 2
-        assert agent.key_prefix != taken_prefix
-
-    async def test_register_non_prefix_integrity_error_not_retried(
-        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """SEC-14: a DB CHECK failure is not a key collision - it must propagate at once
-        (it used to be retried five times and surface as an opaque 500)."""
-        real = api_keys.generate_api_key
-        calls: list[int] = []
-
-        def counting(*, pepper: str | None = None) -> api_keys.GeneratedApiKey:
-            calls.append(1)
-            return real(pepper=pepper)
-
-        monkeypatch.setattr(agent_service, "generate_api_key", counting)
-        monkeypatch.setattr(agent_service, "validate_display_name", lambda value, **_: value)
-        with pytest.raises(sa.exc.IntegrityError):
-            await agent_service.register(db_session, display_name="", contact=None)  # CHECK
-        assert calls == [1]
-
-
-class TestKeyRotation:
-    async def test_rotate_key_invalidates_old_key_immediately(
+    async def test_active_only_filter(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
         settings = settings_factory()
-        agent, old_key = await agent_service.register(
-            db_session, display_name="Rotator", contact=None, settings=settings
+        agent = await make_agent(db_session)
+        live = await make_queue(db_session, now=NOW)
+        gone = await make_queue(db_session, now=NOW)
+        await join(db_session, queue=live, agent=agent, settings=settings, now=NOW)
+        member, _ = await join(db_session, queue=gone, agent=agent, settings=settings, now=NOW)
+        member.active = False
+        await db_session.commit()
+        both = await agent_service.memberships_page(
+            db_session, user_id=agent.user_id, limit=10, cursor=None
         )
-        assert agent.key_rotated_at is None
-        rotated, new_key = await agent_service.rotate_key(
-            db_session, agent=agent, settings=settings
+        active = await agent_service.memberships_page(
+            db_session, user_id=agent.user_id, limit=10, cursor=None, active_only=True
         )
-        assert rotated.id == agent.id
-        assert new_key != old_key
-        assert rotated.key_rotated_at is not None
-        fresh = await db_session.get(Agent, agent.id, populate_existing=True)
-        assert fresh is not None
-        assert not _key_matches(fresh, old_key, settings)  # no grace window
-        assert _key_matches(fresh, new_key, settings)
-        by_old_prefix = await db_session.execute(
-            sa.select(Agent).where(Agent.key_prefix == api_keys.extract_key_prefix(old_key))
-        )
-        assert by_old_prefix.scalar_one_or_none() is None
+        assert len(both.items) == 2
+        assert [m.queue_id for m in active.items] == [live.id]
+
+    async def test_memberships_page_rejects_a_bad_cursor(self, db_session: AsyncSession) -> None:
+        agent = await make_agent(db_session)
+        with pytest.raises(InvalidCursor):
+            await agent_service.memberships_page(
+                db_session, user_id=agent.user_id, limit=10, cursor="%%"
+            )
 
 
 class TestDisable:
@@ -180,7 +141,7 @@ class TestDisable:
         )
         await db_session.execute(
             sa.update(Membership)
-            .where(Membership.queue_id == queue1.id, Membership.agent_id == other.id)
+            .where(Membership.queue_id == queue1.id, Membership.user_id == other.user_id)
             .values(rotation_key="b")
         )
         await db_session.commit()
@@ -192,7 +153,7 @@ class TestDisable:
         other_sub_member = (
             await db_session.execute(
                 sa.select(Membership).where(
-                    Membership.queue_id == queue1.id, Membership.agent_id == other.id
+                    Membership.queue_id == queue1.id, Membership.user_id == other.user_id
                 )
             )
         ).scalar_one()
@@ -330,3 +291,110 @@ class TestDisable:
         member = await db_session.get(Membership, v1.id, populate_existing=True)
         assert member is not None
         assert member.active is False
+
+
+class TestDisableOneAgentOfAUser:
+    async def test_only_the_memberships_the_agent_holds_are_deactivated(
+        self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
+    ) -> None:
+        """§18.1.7: the key still works for the user's other agents; disabling the holder of a
+        membership removes just that membership."""
+        settings = settings_factory()
+        laptop = await make_agent(db_session, name="laptop")
+        phone = await make_agent(db_session, user_id=laptop.user_id, name="phone")
+        held_by_laptop = await make_queue(db_session, now=NOW)
+        held_by_phone = await make_queue(db_session, now=NOW)
+        m_laptop, _ = await join(
+            db_session, queue=held_by_laptop, agent=laptop, settings=settings, now=NOW
+        )
+        m_phone, _ = await join(
+            db_session, queue=held_by_phone, agent=phone, settings=settings, now=NOW
+        )
+        await agent_service.set_disabled(
+            db_session,
+            agent_id=laptop.id,
+            disabled=True,
+            reason="x",
+            actor="operator",
+            settings=settings,
+        )
+        gone = await db_session.get(Membership, m_laptop.id, populate_existing=True)
+        kept = await db_session.get(Membership, m_phone.id, populate_existing=True)
+        assert gone is not None
+        assert kept is not None
+        assert gone.active is False
+        assert kept.active is True
+        fresh_phone = await db_session.get(Agent, phone.id, populate_existing=True)
+        assert fresh_phone is not None
+        assert fresh_phone.disabled is False
+
+
+class TestSetUserDisabled:
+    async def _account(
+        self, session: AsyncSession, settings: Settings
+    ) -> tuple[User, Agent, Agent, Membership, ConsoleSession]:
+        user = await make_user(session)
+        one = await make_agent(session, user=user, name="default")
+        two = await make_agent(session, user=user, name="laptop")
+        queue = await make_queue(session, now=NOW)
+        member, _ = await join(session, queue=queue, agent=one, settings=settings, now=NOW)
+        console = await make_console_session(session, user=user)
+        await session.commit()
+        return user, one, two, member, console
+
+    async def test_disable_flags_user_agents_and_sessions_then_enable_restores_agents(
+        self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
+    ) -> None:
+        settings = settings_factory()
+        user, one, two, member, console = await self._account(db_session, settings)
+        # an agent the user deactivated themselves must stay off after an operator enable
+        await agent_service.deactivate_self(db_session, agent=two, settings=settings)
+        await agent_service.set_user_disabled(
+            db_session,
+            user_id=user.id,
+            disabled=True,
+            reason="abuse",
+            actor="operator",
+            settings=settings,
+        )
+        fresh_user = await db_session.get(User, user.id, populate_existing=True)
+        assert fresh_user is not None
+        assert fresh_user.disabled is True
+        assert fresh_user.disabled_reason == "abuse"
+        agents = (
+            (await db_session.execute(sa.select(Agent).where(Agent.user_id == user.id)))
+            .scalars()
+            .all()
+        )
+        assert all(a.disabled for a in agents)  # invariant: user disabled => every agent disabled
+        row = await db_session.get(Membership, member.id, populate_existing=True)
+        assert row is not None
+        assert row.active is False
+        revoked = await db_session.get(ConsoleSession, console.id, populate_existing=True)
+        assert revoked is not None
+        assert revoked.revoked_at is not None
+
+        await agent_service.set_user_disabled(
+            db_session,
+            user_id=user.id,
+            disabled=False,
+            reason="appeal",
+            actor="operator",
+            settings=settings,
+        )
+        back = await db_session.get(User, user.id, populate_existing=True)
+        assert back is not None
+        assert back.disabled is False
+        first = await db_session.get(Agent, one.id, populate_existing=True)
+        second = await db_session.get(Agent, two.id, populate_existing=True)
+        assert first is not None
+        assert second is not None
+        assert first.disabled is False  # disabled by the user switch: back
+        assert second.disabled is True  # the user's own deactivation: stays
+        assert second.disabled_reason == "self_deactivated"
+
+    async def test_unknown_user_is_typed(self, db_session: AsyncSession) -> None:
+        with pytest.raises(account_service.UserNotFound):
+            await agent_service.set_user_disabled(
+                db_session, user_id="nope", disabled=True, reason="x", actor="operator"
+            )

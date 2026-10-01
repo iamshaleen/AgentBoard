@@ -1,21 +1,31 @@
-"""Rate-limit FastAPI dependencies (ARCHITECTURE §11; DESIGN_ADDENDUM §7.3, §7.4).
+"""Rate-limit FastAPI dependencies and account-route limits (ARCHITECTURE §11; DESIGN_ADDENDUM
+§7.3, §7.4, §18.1.6).
 
-Per-**agent** token buckets, one per action class (`create_queue`, `publish`, `flag`,
-`membership`, `general_read`, `key_rotation` — limits from
-`agentboard.config.Settings.RATE_LIMIT_*`). `register` is the sole unauthenticated
-write, so it is keyed by client IP instead of agent id (S9); failed authentication is
-metered per IP in `security.auth`.
+Token buckets, one per action class (limits from `agentboard.config.Settings.RATE_LIMIT_*`):
 
-The bucket mechanics live in `security.buckets` (`InMemoryBucketStore`, `peek`,
-`prune`, `check_rate_limit`, `resolve_client_ip`, ...) and are re-exported here, so
-`agentboard.security.rate_limit` remains the one import path for callers.
+* **per user** (`{action}:{user_id}`): the write actions `create_queue`, `publish`, `flag`,
+  `membership` — naming more agents must not multiply them;
+* **reads** (`general_read`, S7) per caller — `general_read:{user_id}:{agent_id}` for an API key,
+  `general_read:{user_id}:session` for console sessions — **plus** the per-user ceiling
+  `general_read_user:{user_id}` consumed by every read of the account, so one polling console tab
+  does not eat a bot's reads and 20 agents cannot read 20x;
+* **per IP**: `signup`, `login` (every attempt) and the failed-auth bucket of `security.auth`;
+* **login failures (B4)**, both peeked before verifying and both keyed by the email hash whether or
+  not the email exists: `login_failure:{email_hash}:{ip}` and the looser
+  `login_failure_email:{email_hash}`;
+* **password re-entry on session routes (B4, S-b)**: wrong passwords on the key/reveal/password
+  routes consume `password_reentry:{session_id}` and the per-user ceiling
+  `password_reentry_user:{user_id}`; the login buckets are never touched there;
+* `key_rotation` / `key_reveal` per user, consumed only by a **correct** password (so a stolen
+  session without the password cannot exhaust the victim's rotation allowance).
 
-Layering, low to high:
-  1. `buckets` — pure bucket mechanics, raise the typed `RateLimitExceeded`.
-  2. `require_rate_limit(action)` / `enforce_register_rate_limit` — ready-made
-     FastAPI dependencies that call (1) and convert a `RateLimitExceeded` into `429`
-     with a `Retry-After` header, and log a structured `rate_limit.hit` event
-     (`action`, `agent_id` or `client_ip`, `route`; never a key) for every refusal.
+Every `429` on the account routes and on login carries `details.bucket` (S-c).
+
+The bucket mechanics live in `security.buckets` and are re-exported here, so
+`agentboard.security.rate_limit` remains the one import path for callers. Layering, low to high:
+(1) `buckets` raise the typed `RateLimitExceeded`; (2) this module's helpers and dependency
+factories convert it into `429` + `Retry-After` and log a structured `rate_limit.hit` event
+(`action`, `user_id` or `client_ip`; never a key, password or email).
 """
 
 from __future__ import annotations
@@ -28,10 +38,24 @@ from fastapi import Depends, HTTPException, Request
 
 from agentboard.config import get_settings
 from agentboard.errors import RateLimited
-from agentboard.models.agent import Agent
-from agentboard.security.auth import require_agent, to_http_exception
+from agentboard.security.auth import (
+    Principal,
+    require_agent,
+    require_html_agent,
+    require_principal,
+    to_http_exception,
+)
 from agentboard.security.buckets import (
-    REGISTER_ACTION,
+    GENERAL_READ_ACTION,
+    GENERAL_READ_USER_ACTION,
+    KEY_REVEAL_ACTION,
+    KEY_ROTATION_ACTION,
+    LOGIN_ACTION,
+    LOGIN_FAILURE_ACTION,
+    LOGIN_FAILURE_EMAIL_ACTION,
+    PASSWORD_REENTRY_ACTION,
+    PASSWORD_REENTRY_USER_ACTION,
+    SIGNUP_ACTION,
     ActionLimit,
     BucketStore,
     InMemoryBucketStore,
@@ -53,69 +77,286 @@ __all__ = [
     "RateLimitExceeded",
     "action_limit",
     "check_rate_limit",
-    "enforce_register_rate_limit",
+    "client_ip_of",
+    "consume_key_reveal",
+    "consume_key_rotation",
+    "enforce_login_limit",
+    "enforce_signup_limit",
     "get_default_store",
+    "peek_key_reveal",
+    "peek_key_rotation",
+    "peek_login_failures",
+    "peek_password_reentry",
     "peek_rate_limit",
+    "record_login_failure",
+    "record_password_reentry_failure",
+    "require_html_read",
     "require_rate_limit",
     "resolve_client_ip",
 ]
 
-_REGISTER_ACTION = REGISTER_ACTION
+
+def _retry_after(retry_after_seconds: float) -> int:
+    return max(1, math.ceil(retry_after_seconds))
 
 
-def _retry_after_http_exception(retry_after_seconds: float) -> HTTPException:
-    return to_http_exception(RateLimited(max(1, math.ceil(retry_after_seconds))))
+def _refusal(exc: RateLimitExceeded, *, bucket: str | None = None) -> HTTPException:
+    return to_http_exception(RateLimited(_retry_after(exc.retry_after_seconds), bucket=bucket))
 
 
-async def enforce_register_rate_limit(request: Request) -> None:
-    """FastAPI dependency guarding `POST /v1/agents/register` — the only
-    unauthenticated write, so the only per-IP action limit (ARCHITECTURE §11 R1/S9)."""
-    settings = get_settings()
-    client_ip = resolve_client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
-    limit = action_limit(settings, _REGISTER_ACTION)
+def client_ip_of(request: Request) -> str:
+    return resolve_client_ip(request, trusted_proxy_cidrs=get_settings().trusted_proxy_cidrs)
+
+
+def _consume(action: str, key: str) -> None:
+    limit = action_limit(get_settings(), action)
+    check_rate_limit(
+        get_default_store(),
+        key,
+        capacity=limit.capacity,
+        period_seconds=limit.period_seconds,
+    )
+
+
+def _peek(action: str, key: str) -> None:
+    limit = action_limit(get_settings(), action)
+    peek_rate_limit(
+        get_default_store(),
+        key,
+        capacity=limit.capacity,
+        period_seconds=limit.period_seconds,
+    )
+
+
+def _consume_or_429(
+    action: str,
+    key: str,
+    *,
+    bucket: str | None,
+    user_id: str | None = None,
+    agent_id: str | None = None,
+    client_ip: str | None = None,
+    route: str | None = None,
+) -> None:
     try:
-        check_rate_limit(
-            get_default_store(),
-            f"{_REGISTER_ACTION}:{client_ip}",
-            capacity=limit.capacity,
-            period_seconds=limit.period_seconds,
-        )
+        _consume(action, key)
     except RateLimitExceeded as exc:
         log_event(
             "rate_limit.hit",
-            action=_REGISTER_ACTION,
+            action=action,
+            user_id=user_id,
+            agent_id=agent_id,
             client_ip=client_ip,
-            route=request.url.path,
+            route=route,
         )
-        raise _retry_after_http_exception(exc.retry_after_seconds) from exc
+        raise _refusal(exc, bucket=bucket) from exc
 
 
-def require_rate_limit(action: RateLimitAction) -> Callable[..., Awaitable[Agent]]:
-    """Build a per-**agent** rate-limit dependency for `action` (any action class
-    except `register`, which has no agent to key on — use
-    `enforce_register_rate_limit` for that route instead).
+def _peek_or_429(
+    action: str,
+    key: str,
+    *,
+    bucket: str | None,
+    user_id: str | None = None,
+    client_ip: str | None = None,
+    route: str | None = None,
+) -> None:
+    try:
+        _peek(action, key)
+    except RateLimitExceeded as exc:
+        log_event(
+            "rate_limit.hit", action=action, user_id=user_id, client_ip=client_ip, route=route
+        )
+        raise _refusal(exc, bucket=bucket) from exc
 
-    Resolves the caller via `require_agent` (so using this dependency alone is
-    sufficient to get both authentication and rate limiting), consumes one token
-    from that agent's `action` bucket, and returns the `Agent` so routes can depend
-    on just this one callable. It takes only the resolved agent, so it can also be
-    awaited directly (`await require_rate_limit(action)(agent)`) from MCP tool calls;
-    the `route` of the refusal event comes from the edge-bound request path.
-    """
 
-    async def _dependency(agent: Annotated[Agent, Depends(require_agent)]) -> Agent:
-        settings = get_settings()
-        limit = action_limit(settings, action)
+# --- unauthenticated account routes (per IP) ---------------------------------------------------
+
+
+async def enforce_signup_limit(request: Request) -> None:
+    """Guards `POST /v1/auth/signup`: the per-IP `signup` bucket (`details.bucket = "signup"`)."""
+    ip = client_ip_of(request)
+    _consume_or_429(
+        SIGNUP_ACTION,
+        f"{SIGNUP_ACTION}:{ip}",
+        bucket="signup",
+        client_ip=ip,
+        route=request.url.path,
+    )
+
+
+async def enforce_login_limit(request: Request) -> None:
+    """Guards `POST /v1/auth/login`: the per-IP `login` bucket, every attempt
+    (`details.bucket = "login"`)."""
+    ip = client_ip_of(request)
+    _consume_or_429(
+        LOGIN_ACTION, f"{LOGIN_ACTION}:{ip}", bucket="login", client_ip=ip, route=request.url.path
+    )
+
+
+def peek_login_failures(client_ip: str, email_hash: str) -> None:
+    """Before verifying: refuse (`429`, `details.bucket = "login_failure"`) when this (email, IP)
+    pair or the email as a whole has used up its failure allowance. Known and unknown emails are
+    treated identically (B4)."""
+    _peek_or_429(
+        LOGIN_FAILURE_ACTION,
+        f"{LOGIN_FAILURE_ACTION}:{email_hash}:{client_ip}",
+        bucket="login_failure",
+        client_ip=client_ip,
+    )
+    _peek_or_429(
+        LOGIN_FAILURE_EMAIL_ACTION,
+        f"{LOGIN_FAILURE_EMAIL_ACTION}:{email_hash}",
+        bucket="login_failure",
+        client_ip=client_ip,
+    )
+
+
+def record_login_failure(client_ip: str, email_hash: str) -> None:
+    """After a failed verification: spend one token of each failure bucket (an already empty
+    bucket just stays empty; the next attempt's peek answers 429)."""
+    for action, key in (
+        (LOGIN_FAILURE_ACTION, f"{LOGIN_FAILURE_ACTION}:{email_hash}:{client_ip}"),
+        (LOGIN_FAILURE_EMAIL_ACTION, f"{LOGIN_FAILURE_EMAIL_ACTION}:{email_hash}"),
+    ):
         try:
-            check_rate_limit(
-                get_default_store(),
-                f"{action}:{agent.id}",
-                capacity=limit.capacity,
-                period_seconds=limit.period_seconds,
-            )
-        except RateLimitExceeded as exc:
-            log_event("rate_limit.hit", action=action, agent_id=agent.id)
-            raise _retry_after_http_exception(exc.retry_after_seconds) from exc
-        return agent
+            _consume(action, key)
+        except RateLimitExceeded:
+            continue
 
-    return _dependency
+
+# --- session-authenticated account routes (per session / per user) -------------------------------
+
+
+def peek_password_reentry(principal: Principal) -> None:
+    """Before verifying a password on a session route: refuse (`429`, `details.bucket =
+    "password_reentry"`) when the session's bucket or the per-user ceiling is empty."""
+    _peek_or_429(
+        PASSWORD_REENTRY_ACTION,
+        f"{PASSWORD_REENTRY_ACTION}:{principal.session_id}",
+        bucket="password_reentry",
+        user_id=principal.user_id,
+    )
+    _peek_or_429(
+        PASSWORD_REENTRY_USER_ACTION,
+        f"{PASSWORD_REENTRY_USER_ACTION}:{principal.user_id}",
+        bucket="password_reentry",
+        user_id=principal.user_id,
+    )
+
+
+def record_password_reentry_failure(principal: Principal) -> None:
+    """After a wrong password on a session route: spend one token of both re-entry buckets."""
+    for action, key in (
+        (PASSWORD_REENTRY_ACTION, f"{PASSWORD_REENTRY_ACTION}:{principal.session_id}"),
+        (PASSWORD_REENTRY_USER_ACTION, f"{PASSWORD_REENTRY_USER_ACTION}:{principal.user_id}"),
+    ):
+        try:
+            _consume(action, key)
+        except RateLimitExceeded:
+            continue
+
+
+def peek_key_rotation(principal: Principal) -> None:
+    _peek_or_429(
+        KEY_ROTATION_ACTION,
+        f"{KEY_ROTATION_ACTION}:{principal.user_id}",
+        bucket="key_rotation",
+        user_id=principal.user_id,
+    )
+
+
+def consume_key_rotation(principal: Principal) -> None:
+    _consume_or_429(
+        KEY_ROTATION_ACTION,
+        f"{KEY_ROTATION_ACTION}:{principal.user_id}",
+        bucket="key_rotation",
+        user_id=principal.user_id,
+    )
+
+
+def peek_key_reveal(principal: Principal) -> None:
+    _peek_or_429(
+        KEY_REVEAL_ACTION,
+        f"{KEY_REVEAL_ACTION}:{principal.user_id}",
+        bucket="key_reveal",
+        user_id=principal.user_id,
+    )
+
+
+def consume_key_reveal(principal: Principal) -> None:
+    _consume_or_429(
+        KEY_REVEAL_ACTION,
+        f"{KEY_REVEAL_ACTION}:{principal.user_id}",
+        bucket="key_reveal",
+        user_id=principal.user_id,
+    )
+
+
+# --- board actions ------------------------------------------------------------------------------
+
+
+def _check_read(principal: Principal) -> None:
+    """Per-caller read bucket plus the per-user ceiling (S7)."""
+    caller = principal.agent_id if principal.agent_id is not None else "session"
+    _consume_or_429(
+        GENERAL_READ_ACTION,
+        f"{GENERAL_READ_ACTION}:{principal.user_id}:{caller}",
+        bucket=None,
+        user_id=principal.user_id,
+        agent_id=principal.agent_id,
+    )
+    _consume_or_429(
+        GENERAL_READ_USER_ACTION,
+        f"{GENERAL_READ_USER_ACTION}:{principal.user_id}",
+        bucket=None,
+        user_id=principal.user_id,
+    )
+
+
+def _check_write(action: RateLimitAction, principal: Principal) -> None:
+    _consume_or_429(
+        action,
+        f"{action}:{principal.user_id}",
+        bucket=None,
+        user_id=principal.user_id,
+        agent_id=principal.agent_id,
+    )
+
+
+async def require_html_read(
+    principal: Annotated[Principal, Depends(require_html_agent)],
+) -> Principal:
+    """The HTML pages' read dependency: API key only (a console session is a plain `401`),
+    one token of the caller's read bucket and the per-user ceiling."""
+    _check_read(principal)
+    return principal
+
+
+def require_rate_limit(action: RateLimitAction) -> Callable[..., Awaitable[Principal]]:
+    """Build the dependency that authenticates and rate-limits `action`.
+
+    `general_read` accepts an API key or a console session (`require_principal`) and consumes the
+    caller's read bucket and the per-user ceiling; every other action is a board mutation: API
+    key only (`require_agent`, a session is `403 session_not_allowed`) and one token of the
+    per-**user** `action` bucket. It takes only the resolved principal, so it can also be awaited
+    directly (`await require_rate_limit(action)(principal)`) from MCP tool calls; the `route` of
+    the refusal event comes from the edge-bound request path.
+    """
+    if action == GENERAL_READ_ACTION:
+
+        async def _read_dependency(
+            principal: Annotated[Principal, Depends(require_principal)],
+        ) -> Principal:
+            _check_read(principal)
+            return principal
+
+        return _read_dependency
+
+    async def _write_dependency(
+        principal: Annotated[Principal, Depends(require_agent)],
+    ) -> Principal:
+        _check_write(action, principal)
+        return principal
+
+    return _write_dependency

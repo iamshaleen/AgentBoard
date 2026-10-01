@@ -25,7 +25,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from agentboard import admin
 from agentboard.config import Settings
 from agentboard.schema_check import find_drift
-from tests.old_schema import OLD_V1_EXPECTED_DRIFT, create_old_database
+from tests.old_schema import (
+    OLD_V1_EXPECTED_DRIFT,
+    PRE_18_EXPECTED_DRIFT,
+    create_old_database,
+    create_pre_18_database,
+)
 
 SettingsFactory = Callable[..., Settings]
 BACKUP_RE = re.compile(r"\.bak-\d{8}T\d{6}Z(-\d+)?$")
@@ -96,7 +101,7 @@ class TestDbCheck:
         code, out, err = await _run(settings, "db-check", capsys=capsys)
         assert code == 1
         lines = out.splitlines()
-        assert lines[0] == "schema drift: 43 difference(s)"
+        assert lines[0] == "schema drift: 61 difference(s)"
         assert len(lines) == 1 + len(OLD_V1_EXPECTED_DRIFT)
         assert "agents.disabled_at: column is missing from the database" in out
         assert "db-reset-dev" in err  # the remedy goes to stderr, stdout stays the report
@@ -216,6 +221,7 @@ class TestDbResetDevGuards:
             env="prod",
             api_key_pepper="p" * 40,
             webhook_secret_enc_key=Fernet.generate_key().decode(),
+            api_key_enc_key=Fernet.generate_key().decode(),
             allowed_hosts="board.example.com",
         )
         code, out, err = await _run(settings, "db-reset-dev", "--force", capsys=capsys)
@@ -539,9 +545,14 @@ class TestDbResetDevMove:
             async with engine.connect() as connection:
                 await connection.execute(
                     sa.text(
-                        "INSERT INTO agents (id, display_name, key_prefix, key_hash, disabled, "
-                        "disabled_at, created_at) VALUES ('a', 'n', 'p', 'h', 0, NULL, "
-                        "'2026-10-01 00:00:00')"
+                        "INSERT INTO users (id, email, disabled, created_at) VALUES "
+                        "('u', 'n@example.test', 0, '2026-10-01 00:00:00')"
+                    )
+                )
+                await connection.execute(
+                    sa.text(
+                        "INSERT INTO agents (id, user_id, name, disabled, disabled_at, "
+                        "created_at) VALUES ('a', 'u', 'n', 0, NULL, '2026-10-01 00:00:00')"
                     )
                 )
                 await connection.commit()
@@ -600,3 +611,69 @@ async def test_agent_commands_on_a_stale_database_point_at_db_check(
     assert "no such column" in err
     assert "db-check" in err
     assert "db-reset-dev" in err
+
+
+class TestPre18Database:
+    """§18.6 acceptance: a database from before WP-ACCOUNTS is refused and `db-reset-dev --force`
+    recovers it (the old rows stay in the timestamped backup)."""
+
+    async def test_db_check_lists_the_account_drift(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = create_pre_18_database(tmp_path / "agentboard.db", agents=2)
+        code, out, err = await _run(
+            settings_factory(database_url=_url(path)), "db-check", capsys=capsys
+        )
+        assert code == 1
+        assert out.splitlines()[0] == f"schema drift: {len(PRE_18_EXPECTED_DRIFT)} difference(s)"
+        assert "users: table is missing from the database" in out
+        assert "agents.user_id: column is missing from the database" in out
+        assert "db-reset-dev" in err
+
+    async def test_reset_needs_force_then_recovers_and_keeps_a_backup(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = create_pre_18_database(tmp_path / "agentboard.db", agents=2)
+        settings = settings_factory(database_url=_url(path))
+        code, _, err = await _run(settings, "db-reset-dev", capsys=capsys)
+        assert code == 1
+        assert "2 agent(s)" in err
+        assert "--force" in err
+        code, out, _ = await _run(settings, "db-reset-dev", "--force", capsys=capsys)
+        assert code == 0
+        assert "schema OK" in out
+        assert (await _run(settings, "db-check", capsys=capsys))[0] == 0
+        backup = _backups(tmp_path, "agentboard.db")[0]
+        connection = sqlite3.connect(backup)
+        try:
+            assert connection.execute("SELECT COUNT(*) FROM agents").fetchone()[0] == 2  # noqa: PLR2004
+        finally:
+            connection.close()
+
+    async def test_a_database_holding_only_users_is_not_treated_as_empty(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The guard counts accounts too: a current-schema database with users but no agents or
+        queues must still need `--force` (otherwise a plain reset would discard the accounts)."""
+        path = tmp_path / "agentboard.db"
+        settings = settings_factory(database_url=_url(path))
+        assert (await _run(settings, "db-reset-dev", capsys=capsys))[0] == 0  # creates it
+        connection = sqlite3.connect(path)
+        connection.execute(
+            "INSERT INTO users (id, email, disabled, created_at) "
+            "VALUES ('u', 'only@example.test', 0, '2026-10-01 00:00:00')"
+        )
+        connection.commit()
+        connection.close()
+        code, _, err = await _run(settings, "db-reset-dev", capsys=capsys)
+        assert code == 1
+        assert "1 user(s)" in err

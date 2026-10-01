@@ -2,10 +2,11 @@
 tests).
 
 Covers: token-bucket exhaustion + recovery over time (unit level, and via a real
-HTTP dependency); the `register` per-IP limit; that a spoofed `X-Forwarded-For` from
+HTTP dependency); the `signup` per-IP limit (it replaced `register`, §18.1.6); that a spoofed
+`X-Forwarded-For` from
 an untrusted peer is ignored (S9) while a trusted proxy's `X-Forwarded-For` is
-honoured (right-most untrusted hop); per-agent buckets are isolated per action class
-and per agent.
+honoured (right-most untrusted hop); read buckets are isolated per (user, agent) with a
+per-user ceiling (S7) and write buckets are shared by all agents of a user.
 
 Per PLAN's WP-B "Testing method (R10)": builds a local `FastAPI()` + a throwaway
 route rather than the composed app.
@@ -13,7 +14,7 @@ route rather than the composed app.
 T6 additions (DESIGN_ADDENDUM §7.2/§7.3): idle-bucket pruning, the LRU hard cap and the
 non-consuming `peek` (SEC-13 c / CR-10), the structured `rate_limit.hit` event, and a
 test that boots the *real* uvicorn configuration to prove a spoofed `X-Forwarded-For`
-cannot evade the per-IP register limit (SEC-3).
+cannot evade the per-IP signup limit (SEC-3).
 """
 
 from __future__ import annotations
@@ -33,15 +34,16 @@ from fastapi import Depends, FastAPI, Request, status
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agentboard.api.account import router as account_router
 from agentboard.api.agents import router as agents_router
 from agentboard.app import configure_edge
 from agentboard.config import Settings, get_settings
 from agentboard.db import get_session, reset_engine_state
 from agentboard.logging import JsonFormatter
 from agentboard.main import build_uvicorn_config
-from agentboard.models import Agent
 from agentboard.security import buckets
-from agentboard.security.api_keys import generate_api_key
+from agentboard.security.api_keys import generate_api_key, generate_session_token
+from agentboard.security.auth import Principal
 from agentboard.security.rate_limit import (
     InMemoryBucketStore,
     RateLimitExceeded,
@@ -52,7 +54,7 @@ from agentboard.security.rate_limit import (
     require_rate_limit,
     resolve_client_ip,
 )
-from tests.factories import make_agent
+from tests.factories import make_agent, make_console_session, make_user
 
 # No blanket `pytestmark = pytest.mark.asyncio` here (unlike other WP-B test
 # modules): this module mixes sync tests (bucket mechanics, `resolve_client_ip`)
@@ -171,12 +173,19 @@ class TestResolveClientIp:
 def _build_app(sessionmaker: async_sessionmaker[AsyncSession]) -> FastAPI:
     app = FastAPI()
     app.include_router(agents_router)
+    app.include_router(account_router)
 
     @app.get("/limited")
     async def limited(
-        agent: Annotated[Agent, Depends(require_rate_limit("general_read"))],
-    ) -> dict[str, str]:
-        return {"agent_id": agent.id}
+        principal: Annotated[Principal, Depends(require_rate_limit("general_read"))],
+    ) -> dict[str, str | None]:
+        return {"agent_id": principal.agent_id}
+
+    @app.post("/write")
+    async def write(
+        principal: Annotated[Principal, Depends(require_rate_limit("membership"))],
+    ) -> dict[str, str | None]:
+        return {"agent_id": principal.agent_id}
 
     async def _override_get_session() -> AsyncGenerator[AsyncSession, None]:
         async with sessionmaker() as session:
@@ -231,7 +240,7 @@ class TestPerAgentRateLimitHttp:
             # itself, leaving exactly one for the next real (HTTP-driven) call.
             check_rate_limit(
                 get_default_store(),
-                f"general_read:{agent.id}",
+                f"general_read:{agent.user_id}:{agent.id}",
                 capacity=2,
                 period_seconds=60.0,
                 now=1_000_000_000.0,
@@ -272,21 +281,26 @@ class TestPerAgentRateLimitHttp:
             get_settings.cache_clear()
 
 
-class TestRegisterPerIpRateLimit:
-    async def test_register_exhaustion_returns_429(
+def _signup(label: str) -> dict[str, str]:
+    return {"email": f"{label}@example.test", "password": "correct horse battery staple"}
+
+
+class TestSignupPerIpRateLimit:
+    async def test_signup_exhaustion_returns_429(
         self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         get_settings.cache_clear()
-        monkeypatch.setenv("RATE_LIMIT_REGISTER_PER_HOUR", "1")
+        monkeypatch.setenv("RATE_LIMIT_SIGNUP_PER_HOUR", "1")
         get_settings.cache_clear()
 
         try:
-            first = await client.post("/v1/agents/register", json={"display_name": "agent-1"})
-            second = await client.post("/v1/agents/register", json={"display_name": "agent-2"})
+            first = await client.post("/v1/auth/signup", json=_signup("agent-1"))
+            second = await client.post("/v1/auth/signup", json=_signup("agent-2"))
 
             assert first.status_code == status.HTTP_201_CREATED
             assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
             assert second.json()["detail"]["code"] == "rate_limited"
+            assert second.json()["detail"]["details"]["bucket"] == "signup"  # S-c
             assert "Retry-After" in second.headers
         finally:
             get_settings.cache_clear()
@@ -294,11 +308,11 @@ class TestRegisterPerIpRateLimit:
     async def test_untrusted_peer_spoofed_xff_does_not_evade_limit(
         self, app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """S9: register is keyed by socket peer unless that peer is a trusted proxy,
+        """S9: signup is keyed by socket peer unless that peer is a trusted proxy,
         so two requests from the same untrusted peer claiming different
         `X-Forwarded-For` values must still share one bucket."""
         get_settings.cache_clear()
-        monkeypatch.setenv("RATE_LIMIT_REGISTER_PER_HOUR", "1")
+        monkeypatch.setenv("RATE_LIMIT_SIGNUP_PER_HOUR", "1")
         monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "")
         get_settings.cache_clear()
 
@@ -306,13 +320,13 @@ class TestRegisterPerIpRateLimit:
         try:
             async with AsyncClient(transport=transport, base_url="http://test") as untrusted_client:
                 first = await untrusted_client.post(
-                    "/v1/agents/register",
-                    json={"display_name": "agent-1"},
+                    "/v1/auth/signup",
+                    json=_signup("agent-1"),
                     headers={"X-Forwarded-For": "1.1.1.1"},
                 )
                 second = await untrusted_client.post(
-                    "/v1/agents/register",
-                    json={"display_name": "agent-2"},
+                    "/v1/auth/signup",
+                    json=_signup("agent-2"),
                     headers={"X-Forwarded-For": "2.2.2.2"},
                 )
             assert first.status_code == status.HTTP_201_CREATED
@@ -328,7 +342,7 @@ class TestRegisterPerIpRateLimit:
         """S9: when the immediate peer *is* a trusted proxy, distinct
         X-Forwarded-For clients get independent buckets."""
         get_settings.cache_clear()
-        monkeypatch.setenv("RATE_LIMIT_REGISTER_PER_HOUR", "1")
+        monkeypatch.setenv("RATE_LIMIT_SIGNUP_PER_HOUR", "1")
         monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
         get_settings.cache_clear()
 
@@ -336,13 +350,13 @@ class TestRegisterPerIpRateLimit:
         try:
             async with AsyncClient(transport=transport, base_url="http://test") as proxied_client:
                 first = await proxied_client.post(
-                    "/v1/agents/register",
-                    json={"display_name": "agent-1"},
+                    "/v1/auth/signup",
+                    json=_signup("agent-1"),
                     headers={"X-Forwarded-For": "1.1.1.1"},
                 )
                 second = await proxied_client.post(
-                    "/v1/agents/register",
-                    json={"display_name": "agent-2"},
+                    "/v1/auth/signup",
+                    json=_signup("agent-2"),
                     headers={"X-Forwarded-For": "2.2.2.2"},
                 )
             assert first.status_code == status.HTTP_201_CREATED
@@ -368,7 +382,7 @@ class TestBucketMemory:
         """CR-10: 10 000 one-shot keys used to live forever; idle-and-full buckets now go."""
         store = InMemoryBucketStore()
         for index in range(_MANY_KEYS):
-            _consume(store, f"register:198.51.{index // 250}.{index % 250}", now=1000.0)
+            _consume(store, f"signup:198.51.{index // 250}.{index % 250}", now=1000.0)
         assert len(store) == _MANY_KEYS
         # Half a period later the buckets are not yet full again: nothing may be evicted.
         assert store.prune(now=1000.0 + _PERIOD / 2) == 0
@@ -526,39 +540,40 @@ class TestRateLimitEvents:
         (event,) = _hits(caplog)
         assert event.action == "general_read"  # type: ignore[attr-defined]
         assert event.agent_id == agent.id  # type: ignore[attr-defined]
+        assert event.user_id == agent.user_id  # type: ignore[attr-defined]
         assert event.route == "/limited"  # type: ignore[attr-defined]
         rendered = JsonFormatter().format(event)
         assert generated.full_key not in rendered
         assert generated.key_hash not in rendered
 
-    async def test_register_limit_hit_logs_the_client_ip(
+    async def test_signup_limit_hit_logs_the_client_ip(
         self,
         app: FastAPI,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        monkeypatch.setenv("RATE_LIMIT_REGISTER_PER_HOUR", "1")
+        monkeypatch.setenv("RATE_LIMIT_SIGNUP_PER_HOUR", "1")
         get_settings.cache_clear()
         transport = ASGITransport(app=app, client=("198.51.100.44", 1))
         try:
             async with AsyncClient(transport=transport, base_url="http://test") as http:
                 with caplog.at_level(logging.INFO):
-                    await http.post("/v1/agents/register", json={"display_name": "a"})
-                    await http.post("/v1/agents/register", json={"display_name": "b"})
+                    await http.post("/v1/auth/signup", json=_signup("a"))
+                    await http.post("/v1/auth/signup", json=_signup("b"))
         finally:
             get_settings.cache_clear()
         (event,) = _hits(caplog)
-        assert event.action == "register"  # type: ignore[attr-defined]
+        assert event.action == "signup"  # type: ignore[attr-defined]
         assert event.client_ip == "198.51.100.44"  # type: ignore[attr-defined]
-        assert event.route == "/v1/agents/register"  # type: ignore[attr-defined]
+        assert event.route == "/v1/auth/signup"  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
-# SEC-3: a spoofed X-Forwarded-For must not bypass the per-IP register limit under the
+# SEC-3: a spoofed X-Forwarded-For must not bypass the per-IP signup limit under the
 # real launch configuration (uvicorn started from `build_uvicorn_config`).
 # ---------------------------------------------------------------------------
 
-_REGISTER_LIMIT = 3
+_SIGNUP_LIMIT = 3
 _REQUESTS = 8
 
 
@@ -586,9 +601,9 @@ async def running_uvicorn(config: uvicorn.Config) -> AsyncIterator[int]:
 
 @pytest.fixture
 def real_server_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings_factory: Any) -> Any:
-    """Environment for booting the real app: a temp-file DB and a small register limit."""
+    """Environment for booting the real app: a temp-file DB and a small signup limit."""
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'server.db'}")
-    monkeypatch.setenv("RATE_LIMIT_REGISTER_PER_HOUR", str(_REGISTER_LIMIT))
+    monkeypatch.setenv("RATE_LIMIT_SIGNUP_PER_HOUR", str(_SIGNUP_LIMIT))
     monkeypatch.setenv("LOG_LEVEL", "WARNING")
     get_settings.cache_clear()
     reset_engine_state()
@@ -600,13 +615,13 @@ def real_server_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings_fa
     get_default_store().reset()
 
 
-async def _register_many(port: int, *, spoof: bool) -> list[int]:
+async def _signup_many(port: int, *, spoof: bool) -> list[int]:
     statuses: list[int] = []
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as http:
         for index in range(_REQUESTS):
             headers = {"X-Forwarded-For": f"203.0.113.{index + 1}"} if spoof else {}
             response = await http.post(
-                "/v1/agents/register", json={"display_name": f"bot-{index}"}, headers=headers
+                "/v1/auth/signup", json=_signup(f"bot-{index}"), headers=headers
             )
             statuses.append(response.status_code)
     return statuses
@@ -618,13 +633,13 @@ class TestSpoofedForwardedForThroughRealUvicorn:
     ) -> None:
         """SEC-3: with uvicorn's default proxy handling a loopback client rotating
         `X-Forwarded-For` got 201 forever; with `build_uvicorn_config` the socket peer is
-        the only identity and the 4th registration is refused."""
+        the only identity and the 4th sign-up is refused."""
         config = build_uvicorn_config(get_settings())
         async with running_uvicorn(config) as port:
-            statuses = await _register_many(port, spoof=True)
-        created = statuses[:_REGISTER_LIMIT]
-        assert created == [status.HTTP_201_CREATED] * _REGISTER_LIMIT
-        assert statuses[_REGISTER_LIMIT:] == [429] * (_REQUESTS - _REGISTER_LIMIT)
+            statuses = await _signup_many(port, spoof=True)
+        created = statuses[:_SIGNUP_LIMIT]
+        assert created == [status.HTTP_201_CREATED] * _SIGNUP_LIMIT
+        assert statuses[_SIGNUP_LIMIT:] == [429] * (_REQUESTS - _SIGNUP_LIMIT)
 
     async def test_control_default_uvicorn_proxy_headers_would_be_spoofable(
         self, real_server_env: Any
@@ -635,14 +650,14 @@ class TestSpoofedForwardedForThroughRealUvicorn:
         config.proxy_headers = True
         config.forwarded_allow_ips = "127.0.0.1"
         async with running_uvicorn(config) as port:
-            statuses = await _register_many(port, spoof=True)
+            statuses = await _signup_many(port, spoof=True)
         assert statuses == [status.HTTP_201_CREATED] * _REQUESTS
 
     async def test_unspoofed_requests_hit_the_same_limit(self, real_server_env: Any) -> None:
         async with running_uvicorn(build_uvicorn_config(get_settings())) as port:
-            statuses = await _register_many(port, spoof=False)
-        assert statuses[:_REGISTER_LIMIT] == [status.HTTP_201_CREATED] * _REGISTER_LIMIT
-        assert statuses[_REGISTER_LIMIT] == status.HTTP_429_TOO_MANY_REQUESTS
+            statuses = await _signup_many(port, spoof=False)
+        assert statuses[:_SIGNUP_LIMIT] == [status.HTTP_201_CREATED] * _SIGNUP_LIMIT
+        assert statuses[_SIGNUP_LIMIT] == status.HTTP_429_TOO_MANY_REQUESTS
 
     async def test_trusted_proxy_cidrs_is_the_single_source_of_truth(
         self, real_server_env: Any, monkeypatch: pytest.MonkeyPatch
@@ -652,5 +667,93 @@ class TestSpoofedForwardedForThroughRealUvicorn:
         monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
         get_settings.cache_clear()
         async with running_uvicorn(build_uvicorn_config(get_settings())) as port:
-            statuses = await _register_many(port, spoof=True)
+            statuses = await _signup_many(port, spoof=True)
         assert statuses == [status.HTTP_201_CREATED] * _REQUESTS
+
+
+# ---------------------------------------------------------------------------
+# §18.1.6: reads per (user, agent) + per-user ceiling (S7); writes per user
+# ---------------------------------------------------------------------------
+
+
+async def _user_with_agents(
+    db_session: AsyncSession, *names: str
+) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """An account with one agent per name: returns the bearer header and one header per agent."""
+    generated = generate_api_key()
+    user = await make_user(db_session, key_prefix=generated.key_prefix, key_hash=generated.key_hash)
+    for name in names:
+        await make_agent(db_session, user=user, name=name)
+    await db_session.commit()
+    bearer = {"Authorization": f"Bearer {generated.full_key}"}
+    return bearer, [{**bearer, "X-AgentBoard-Agent": name} for name in names]
+
+
+class TestUserLevelBuckets:
+    async def test_each_agent_of_a_user_has_its_own_read_bucket(
+        self, client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RATE_LIMIT_GENERAL_READ_PER_MINUTE", "1")
+        get_settings.cache_clear()
+        try:
+            _bearer, (laptop, phone) = await _user_with_agents(db_session, "laptop", "phone")
+            assert (await client.get("/limited", headers=laptop)).status_code == 200  # noqa: PLR2004
+            assert (await client.get("/limited", headers=laptop)).status_code == 429  # noqa: PLR2004
+            # a polling console tab or another bot does not eat this bot's reads
+            assert (await client.get("/limited", headers=phone)).status_code == 200  # noqa: PLR2004
+        finally:
+            get_settings.cache_clear()
+
+    async def test_the_per_user_ceiling_stops_many_agents_reading_n_times(
+        self, client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RATE_LIMIT_GENERAL_READ_PER_MINUTE", "5")
+        monkeypatch.setenv("RATE_LIMIT_GENERAL_READ_PER_USER_PER_MINUTE", "3")
+        get_settings.cache_clear()
+        try:
+            _bearer, (a, b) = await _user_with_agents(db_session, "a", "b")
+            codes = [(await client.get("/limited", headers=h)).status_code for h in (a, b, a, b, a)]
+            assert codes == [200, 200, 200, 429, 429]  # 3 per account in total
+        finally:
+            get_settings.cache_clear()
+
+    async def test_a_session_has_its_own_read_bucket_and_shares_the_ceiling(
+        self, client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`general_read:{user}:session` is separate from every agent's bucket, but both count
+        towards the per-user ceiling (S7)."""
+        monkeypatch.setenv("RATE_LIMIT_GENERAL_READ_PER_MINUTE", "1")
+        monkeypatch.setenv("RATE_LIMIT_GENERAL_READ_PER_USER_PER_MINUTE", "2")
+        get_settings.cache_clear()
+        try:
+            generated = generate_api_key()
+            user = await make_user(
+                db_session, key_prefix=generated.key_prefix, key_hash=generated.key_hash
+            )
+            await make_agent(db_session, user=user, name="default")
+            token = generate_session_token()
+            await make_console_session(
+                db_session, user=user, token_prefix=token.key_prefix, token_hash=token.key_hash
+            )
+            await db_session.commit()
+            key_headers = {"Authorization": f"Bearer {generated.full_key}"}
+            session_headers = {"Authorization": f"Bearer {token.full_key}"}
+            assert (await client.get("/limited", headers=key_headers)).status_code == 200  # noqa: PLR2004
+            assert (await client.get("/limited", headers=session_headers)).status_code == 200  # noqa: PLR2004
+            # each caller bucket is spent (1/min) and so is the per-user ceiling (2/min)
+            assert (await client.get("/limited", headers=session_headers)).status_code == 429  # noqa: PLR2004
+        finally:
+            get_settings.cache_clear()
+
+    async def test_write_buckets_are_shared_by_every_agent_of_the_user(
+        self, client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Naming more agents must not multiply the write limits."""
+        monkeypatch.setenv("RATE_LIMIT_MEMBERSHIP_PER_MINUTE", "2")
+        get_settings.cache_clear()
+        try:
+            _bearer, (a, b) = await _user_with_agents(db_session, "a", "b")
+            codes = [(await client.post("/write", headers=h)).status_code for h in (a, b, a, b)]
+            assert codes == [200, 200, 429, 429]
+        finally:
+            get_settings.cache_clear()

@@ -1,16 +1,16 @@
 """Tests for `agentboard.security.auth` + `agentboard.api.agents`
-(ARCHITECTURE §10, §12.1; PLAN WP-B required tests).
+(ARCHITECTURE §10, §12.1; DESIGN_ADDENDUM §18.1.3; PLAN WP-B required tests). Account/agent-header/
+session-token behaviour is in `test_accounts_auth.py`; this file keeps the API-key basics.
 
 Per PLAN's "Testing method (R10)" for WP-B (it does not own `wiring.py`/`app.py`):
 builds a **local `FastAPI()`** in this module and `include_router(agents.router)`
 rather than the composed app, plus a couple of throwaway routes to exercise
 `require_agent`/`require_member` directly.
 
-Covers: valid/invalid/malformed/missing key -> 401; disabled agent -> 401;
-constant-time compare is actually used; `require_member` 200 for an active member,
-403 `not_a_member` for a non-member and for an inactive (left) membership; register
-returns the key exactly once and the plaintext key/hash is never written to the
-logs.
+Covers: valid/invalid/malformed/missing key -> 401; disabled user -> 401, disabled agent ->
+403; constant-time compare is actually used; `require_member` 200 for an active member,
+403 `not_a_member` for a non-member and for an inactive (left) membership; the removed
+`POST /v1/agents/register` / `POST /v1/me/keys/rotate` answer 410 and never log a key.
 
 T6 additions (DESIGN_ADDENDUM §7.3): failed authentication is metered per client IP
 (`429` + `Retry-After`, SEC-13 b) and every failure is logged as a structured
@@ -39,17 +39,18 @@ from agentboard.config import Settings, get_settings
 from agentboard.db import get_session
 from agentboard.errors import RateLimited
 from agentboard.logging import JsonFormatter
-from agentboard.models import Agent, Membership
+from agentboard.models import Membership
 from agentboard.security.api_keys import generate_api_key, hash_api_key
 from agentboard.security.auth import (
     AuthError,
     MissingCredentials,
+    Principal,
     require_agent,
     require_member,
     to_http_exception,
 )
 from agentboard.security.rate_limit import get_default_store
-from tests.factories import make_agent, make_membership, make_queue
+from tests.factories import make_agent, make_membership, make_queue, make_user
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,8 +64,10 @@ def _build_app(sessionmaker: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.include_router(agents_router)
 
     @app.get("/protected")
-    async def protected(agent: Annotated[Agent, Depends(require_agent)]) -> dict[str, str]:
-        return {"agent_id": agent.id}
+    async def protected(
+        principal: Annotated[Principal, Depends(require_agent)],
+    ) -> dict[str, str | None]:
+        return {"agent_id": principal.agent_id, "user_id": principal.user_id}
 
     @app.get("/v1/queues/{queue_id}/member-only")
     async def member_only(
@@ -145,22 +148,41 @@ class TestRequireAgent:
             "/protected", headers={"Authorization": f"Bearer {generated.full_key}"}
         )
         assert response.status_code == status.HTTP_200_OK
-        assert response.json() == {"agent_id": agent.id}
+        assert response.json() == {"agent_id": agent.id, "user_id": agent.user_id}
 
-    async def test_disabled_agent_401(self, client: AsyncClient, db_session: AsyncSession) -> None:
+    async def test_disabled_user_401(self, client: AsyncClient, db_session: AsyncSession) -> None:
+        """A disabled account's key is refused like an unknown key (reason `disabled`)."""
         generated = generate_api_key()
-        await make_agent(
-            db_session,
-            key_prefix=generated.key_prefix,
-            key_hash=generated.key_hash,
-            disabled=True,
+        user = await make_user(
+            db_session, key_prefix=generated.key_prefix, key_hash=generated.key_hash, disabled=True
         )
+        await make_agent(db_session, user=user, name="default")
         await db_session.commit()
         response = await client.get(
             "/protected", headers={"Authorization": f"Bearer {generated.full_key}"}
         )
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
         assert response.json()["detail"]["code"] == "invalid_key"
+
+    async def test_disabled_agent_403_but_the_users_other_agents_still_work(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """§18.1.3: the key itself still works for the user's other agents."""
+        generated = generate_api_key()
+        user = await make_user(
+            db_session, key_prefix=generated.key_prefix, key_hash=generated.key_hash
+        )
+        await make_agent(db_session, user=user, name="default", disabled=True)
+        other = await make_agent(db_session, user=user, name="laptop")
+        await db_session.commit()
+        bearer = {"Authorization": f"Bearer {generated.full_key}"}
+        refused = await client.get("/protected", headers=bearer)
+        assert refused.status_code == status.HTTP_403_FORBIDDEN
+        assert refused.json()["detail"]["code"] == "agent_disabled"
+        assert refused.json()["detail"]["details"] == {"agent_name": "default"}
+        fine = await client.get("/protected", headers={**bearer, "X-AgentBoard-Agent": "laptop"})
+        assert fine.status_code == status.HTTP_200_OK
+        assert fine.json()["agent_id"] == other.id
 
     async def test_pepper_changes_the_stored_hash(self) -> None:
         """Sanity check the pepper is actually mixed into the hash (not ignored)."""
@@ -254,59 +276,38 @@ async def edge_client(
         yield http_client
 
 
-class TestRegisterAndMe:
-    async def test_register_returns_key_once_and_persists_hash_not_plaintext(
-        self, client: AsyncClient, db_session: AsyncSession
+class TestRemovedAgentRoutesAndMe:
+    async def test_register_is_gone_and_open(
+        self, edge_client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        response = await client.post(
-            "/v1/agents/register",
-            json={"display_name": "demo-agent", "contact": "team@example.com"},
-        )
-        assert response.status_code == status.HTTP_201_CREATED
-        body = response.json()
-        assert set(body) == {"agent_id", "key_prefix", "api_key"}
-        assert body["api_key"].startswith("ab_")
-        assert body["key_prefix"] in body["api_key"]
-
-        stored = await db_session.get(Agent, body["agent_id"])
-        assert stored is not None
-        assert stored.key_prefix == body["key_prefix"]
-        # The stored hash is not, and cannot be reversed to, the plaintext key.
-        assert stored.key_hash != body["api_key"]
-        assert stored.key_hash == hash_api_key(body["api_key"])
-
-    async def test_register_rejects_unknown_fields(self, edge_client: AsyncClient) -> None:
+        """K-24: no key needed, always 410, and nothing is stored."""
         response = await edge_client.post(
-            "/v1/agents/register", json={"display_name": "x", "unexpected": "field"}
+            "/v1/agents/register", json={"display_name": "demo-agent", "contact": "t@example.com"}
         )
-        assert response.status_code == _HTTP_422
-        assert response.json()["error"]["code"] in _INVALID_INPUT_CODES
+        assert response.status_code == status.HTTP_410_GONE
+        assert response.json()["error"]["code"] == "registration_moved"
+        assert "api_key" not in response.text
+        # whatever the body (even junk), still 410 rather than a validation error
+        junk = await edge_client.post("/v1/agents/register", content=b"not json")
+        assert junk.status_code == status.HTTP_410_GONE
 
-    @pytest.mark.parametrize("display_name", ["", "   "])
-    async def test_register_rejects_empty_display_name(
-        self, edge_client: AsyncClient, display_name: str
+    async def test_rotate_key_is_gone_for_a_valid_key_and_needs_the_key(
+        self, edge_client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """An empty display name is a 422 error envelope (typed `invalid_text` from the
-        domain layer, or `invalid_request` from request-body validation), never a 500."""
-        response = await edge_client.post(
-            "/v1/agents/register", json={"display_name": display_name}
-        )
-        assert response.status_code == _HTTP_422
-        assert response.json()["error"]["code"] in _INVALID_INPUT_CODES
+        generated = generate_api_key()
+        await make_agent(db_session, key_prefix=generated.key_prefix, key_hash=generated.key_hash)
+        await db_session.commit()
+        anonymous = await edge_client.post("/v1/me/keys/rotate")
+        assert anonymous.status_code == status.HTTP_401_UNAUTHORIZED
+        gone = await edge_client.post("/v1/me/keys/rotate", headers=_bearer(generated.full_key))
+        assert gone.status_code == status.HTTP_410_GONE
+        assert gone.json()["error"]["code"] == "use_account_page"
+        # the key was not replaced
+        assert (
+            await edge_client.get("/v1/me", headers=_bearer(generated.full_key))
+        ).status_code == status.HTTP_200_OK
 
-    async def test_register_never_logs_the_plaintext_key(
-        self, client: AsyncClient, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        with caplog.at_level(logging.DEBUG):
-            response = await client.post(
-                "/v1/agents/register", json={"display_name": "quiet-agent"}
-            )
-        assert response.status_code == status.HTTP_201_CREATED
-        api_key = response.json()["api_key"]
-        rendered = "\n".join(record.getMessage() for record in caplog.records)
-        assert api_key not in rendered
-
-    async def test_me_returns_agent_and_memberships(
+    async def test_me_returns_the_account_the_agent_and_memberships(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         generated = generate_api_key()
@@ -314,7 +315,7 @@ class TestRegisterAndMe:
             db_session,
             key_prefix=generated.key_prefix,
             key_hash=generated.key_hash,
-            display_name="me-agent",
+            name="default",
         )
         queue = await make_queue(db_session)
         await make_membership(db_session, queue=queue, agent=agent)
@@ -325,11 +326,16 @@ class TestRegisterAndMe:
         )
         assert response.status_code == status.HTTP_200_OK
         body = response.json()
-        assert body["agent_id"] == agent.id
-        assert body["display_name"] == "me-agent"
+        assert body["user_id"] == agent.user_id
+        assert body["agent"] == {"agent_id": agent.id, "name": "default"}
+        assert (body["agent_id"], body["display_name"]) == (agent.id, "default")
+        assert "contact" not in body
+        assert [a["name"] for a in body["agents"]] == ["default"]
         assert len(body["memberships"]) == 1
         assert body["memberships"][0]["queue_id"] == queue.id
         assert body["memberships"][0]["active"] is True
+        assert body["memberships"][0]["holder_agent_id"] == agent.id
+        assert body["memberships"][0]["held_by_me"] is True
 
     async def test_me_requires_auth(self, client: AsyncClient) -> None:
         response = await client.get("/v1/me")
@@ -388,14 +394,15 @@ class TestFailedAuthMetering:
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         disabled = generate_api_key()
-        await make_agent(
+        user = await make_user(
             db_session, key_prefix=disabled.key_prefix, key_hash=disabled.key_hash, disabled=True
         )
+        await make_agent(db_session, user=user, name="default")
         await db_session.commit()
         attempts = [
             {},  # missing
             {"Authorization": "Basic abc"},  # malformed scheme
-            _bearer(disabled.full_key),  # disabled agent
+            _bearer(disabled.full_key),  # disabled user
         ]
         assert len(attempts) == _FAILURE_LIMIT
         for headers in attempts:
@@ -488,9 +495,10 @@ class TestSecurityEvents:
         self, client: AsyncClient, db_session: AsyncSession, caplog: pytest.LogCaptureFixture
     ) -> None:
         disabled = generate_api_key()
-        await make_agent(
+        user = await make_user(
             db_session, key_prefix=disabled.key_prefix, key_hash=disabled.key_hash, disabled=True
         )
+        await make_agent(db_session, user=user, name="default")
         await db_session.commit()
         with caplog.at_level(logging.INFO):
             await client.get("/protected")
@@ -547,7 +555,7 @@ class TestSecurityEvents:
         assert response.status_code == status.HTTP_403_FORBIDDEN
         (event,) = _records(caplog, "authz.denied")
         assert event.code == "not_a_member"  # type: ignore[attr-defined]
-        assert event.agent_id == agent.id  # type: ignore[attr-defined]
+        assert event.user_id == agent.user_id  # type: ignore[attr-defined]
         assert event.queue_id == queue.id  # type: ignore[attr-defined]
 
     async def test_successful_auth_logs_nothing(
@@ -581,7 +589,9 @@ class TestDirectCallAndConversion:
             "query_string": b"",
         }
         resolved = await require_agent(Request(scope), db_session)
-        assert resolved.id == agent.id
+        assert resolved.agent_id == agent.id
+        assert resolved.user_id == agent.user_id
+        assert resolved.auth_kind == "api_key"
 
     async def test_to_http_exception_carries_code_details_and_headers(self) -> None:
         exc = to_http_exception(RateLimited(retry_after_seconds=9))

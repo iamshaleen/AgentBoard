@@ -104,6 +104,7 @@ def prod_settings(enc_key: str, **overrides: Any) -> Settings:
         "api_key_pepper": PEPPER,
         "allowed_hosts": "test",
         "webhook_secret_enc_key": [enc_key],
+        "api_key_enc_key": [Fernet.generate_key().decode()],
         "webhook_max_attempts": 3,
         "webhook_timeout_seconds": 2,
     }
@@ -1659,7 +1660,7 @@ class TestRegistrationLifecycle:
     async def test_per_agent_subscription_cap_409(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], enc_key: str
     ) -> None:
-        capped = prod_settings(enc_key, max_webhooks_per_agent=2)
+        capped = prod_settings(enc_key, max_webhooks_per_user=2)
         async with db_sessionmaker() as session:
             agent = await make_agent(session)
             memberships = [
@@ -1994,6 +1995,7 @@ async def rest_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[FastAPI, None]:
     monkeypatch.setenv("WEBHOOK_SECRET_ENC_KEY", enc_key)
+    monkeypatch.setenv("API_KEY_ENC_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("ENV", "prod")
     monkeypatch.setenv("API_KEY_PEPPER", PEPPER)
     monkeypatch.setenv("ALLOWED_HOSTS", "test")

@@ -259,7 +259,7 @@ async def _load(
                     session,
                     queue=queue,
                     membership=membership,
-                    reader_agent_id=membership.agent_id,
+                    reader_user_id=membership.user_id,
                     now=now,
                     settings=settings,
                 )

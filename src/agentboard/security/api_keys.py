@@ -1,15 +1,18 @@
-"""API-key generation, hashing, and verification (ARCHITECTURE §10.1/§10.3).
+"""API-key and session-token generation, hashing, and verification (ARCHITECTURE §10.1/§10.3;
+DESIGN_ADDENDUM §18.1.3).
 
 Format: `ab_<key_prefix>_<secret>` where `key_prefix` is 8 url-safe characters (a
-public, non-secret lookup handle stored indexed+unique on `Agent.key_prefix`) and
+public, non-secret lookup handle stored indexed+unique on `User.key_prefix`) and
 `secret` is derived from 32 random bytes (>=256-bit entropy, url-safe base64). Only
-`sha256(pepper + full_key)` is ever stored (`Agent.key_hash`); the plaintext key is
-returned to the caller exactly once at registration (ARCHITECTURE §10.1) and must
-never be logged (CODING_STANDARDS §5, §8) or persisted anywhere else.
+`sha256(pepper + full_key)` is ever stored (`User.key_hash`); the plaintext key is
+shown to its owner at creation and — a user decision of 2026-10-01 (§18.1.11) — can be
+shown again from a separate Fernet-encrypted copy (`security.key_cipher`); it must never be
+logged (CODING_STANDARDS §5, §8). Console **session tokens** (`abs_<prefix>_<secret>`) use the
+same generator and hashing, stored in `console_sessions`.
 
 This module is pure (no FastAPI/DB imports), consistent with CODING_STANDARDS §3's
 transport-agnostic rule for domain-ish helpers; `security/auth.py` wires it to the
-`Agent` model and FastAPI.
+`User` model and FastAPI.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ from dataclasses import dataclass
 
 #: The fixed scheme tag at the start of every AgentBoard API key.
 KEY_SCHEME = "ab"
+#: The scheme tag of a console session token (§18.1.3).
+SESSION_SCHEME = "abs"
 
 #: `secrets.token_urlsafe(6)` encodes 6 random bytes as exactly 8 url-safe base64
 #: characters (48 bits is a multiple of 6, so no `=` padding is produced/stripped) —
@@ -36,18 +41,24 @@ _PREFIX_LENGTH = 8
 #: §10.1 "≥256-bit entropy") as ~43 url-safe base64 characters — the actual secret.
 _SECRET_BYTES = 32
 
-#: `"ab_"` — the two-character scheme tag plus its separating `_`.
-_SCHEME_HEADER = f"{KEY_SCHEME}_"
-
 
 @dataclass(frozen=True, slots=True)
 class GeneratedApiKey:
     """The plaintext key (shown to the caller exactly once) plus the two values that
-    are actually persisted on `Agent` (`key_prefix`, `key_hash`)."""
+    are actually persisted on `User` (`key_prefix`, `key_hash`)."""
 
     full_key: str
     key_prefix: str
     key_hash: str
+
+
+def _generate(scheme: str, pepper: str | None) -> GeneratedApiKey:
+    key_prefix = secrets.token_urlsafe(_PREFIX_BYTES)
+    secret = secrets.token_urlsafe(_SECRET_BYTES)
+    full_key = f"{scheme}_{key_prefix}_{secret}"
+    return GeneratedApiKey(
+        full_key=full_key, key_prefix=key_prefix, key_hash=hash_api_key(full_key, pepper=pepper)
+    )
 
 
 def generate_api_key(*, pepper: str | None = None) -> GeneratedApiKey:
@@ -56,11 +67,13 @@ def generate_api_key(*, pepper: str | None = None) -> GeneratedApiKey:
     Uses the `secrets` module (CSPRNG) for both the prefix and the secret
     (CODING_STANDARDS §8: "Use `secrets` module for token generation").
     """
-    key_prefix = secrets.token_urlsafe(_PREFIX_BYTES)
-    secret = secrets.token_urlsafe(_SECRET_BYTES)
-    full_key = f"{KEY_SCHEME}_{key_prefix}_{secret}"
-    key_hash = hash_api_key(full_key, pepper=pepper)
-    return GeneratedApiKey(full_key=full_key, key_prefix=key_prefix, key_hash=key_hash)
+    return _generate(KEY_SCHEME, pepper)
+
+
+def generate_session_token(*, pepper: str | None = None) -> GeneratedApiKey:
+    """Generate a console session token `abs_<prefix>_<secret>` (§18.1.3): same generator and
+    hashing as an API key, stored in `console_sessions` (`full_key` is the token)."""
+    return _generate(SESSION_SCHEME, pepper)
 
 
 def hash_api_key(full_key: str, *, pepper: str | None = None) -> str:
@@ -84,7 +97,7 @@ def verify_api_key(full_key: str, *, stored_hash: str, pepper: str | None = None
     return hmac.compare_digest(candidate_hash, stored_hash)
 
 
-def extract_key_prefix(candidate: str) -> str | None:
+def extract_key_prefix(candidate: str, *, scheme: str = KEY_SCHEME) -> str | None:
     """Extract the `key_prefix` segment from a presented key for the indexed
     lookup (ARCHITECTURE §10.3: "Parse `key_prefix` from the token -> indexed
     lookup"), or `None` if `candidate` is not a well-formed `ab_<prefix>_<secret>`
@@ -94,11 +107,12 @@ def extract_key_prefix(candidate: str) -> str | None:
     url-safe base64 alphabet used for both `key_prefix` and `secret` includes `_`
     itself, so either segment may contain one, and a naive `"_".split(...)` (even
     with `maxsplit`) can slice a prefix-containing-`_` in the wrong place and
-    produce a value that never matches the one stored on `Agent.key_prefix`.
+    produce a value that never matches the one stored on `User.key_prefix`.
     """
-    if not candidate.startswith(_SCHEME_HEADER):
+    header = f"{scheme}_"
+    if not candidate.startswith(header):
         return None
-    prefix_start = len(_SCHEME_HEADER)
+    prefix_start = len(header)
     prefix_end = prefix_start + _PREFIX_LENGTH
     # `candidate[prefix_end]` must be the separating `_` before a non-empty secret.
     if len(candidate) <= prefix_end + 1 or candidate[prefix_end] != "_":

@@ -294,11 +294,14 @@ class MoneyIn(BaseModel):
     amount_minor: int | None = Field(
         default=None, ge=0, le=MAX_AMOUNT_MINOR, description="Legacy: integer minor units."
     )
-    currency: str = Field(max_length=16, description="ISO-4217 code, e.g. USD.")
+    currency: str = Field(description="ISO-4217 code, e.g. USD.")
 
     @field_validator("currency", mode="after")
     @classmethod
     def _upper_currency(cls, value: str) -> str:
+        """Trim and upper-case. An over-long string is not a pydantic error: the service answers
+        it as the typed `invalid_currency` like any other unknown code (T-162, gate-o D-3); the
+        request-body cap (`MAX_REQUEST_BODY_BYTES`) bounds its size."""
         return value.strip().upper()
 
 

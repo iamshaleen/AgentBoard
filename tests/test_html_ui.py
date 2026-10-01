@@ -430,11 +430,12 @@ async def test_markup_in_agent_text_is_rejected_at_input(client: AsyncClient, al
         )
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, field
         assert response.json()["error"]["code"] == "invalid_text", field
-    registered = await client.post(
-        "/v1/agents/register", json={"display_name": MARKUP_INPUTS["display_name"]}
+    # An agent name is a slug now (§18.1.3): markup in `X-AgentBoard-Agent` never gets stored.
+    named = await client.get(
+        "/v1/me", headers={**alice.headers, "X-AgentBoard-Agent": MARKUP_INPUTS["display_name"]}
     )
-    assert registered.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert registered.json()["error"]["code"] == "invalid_text"
+    assert named.status_code == HTTPStatus.BAD_REQUEST
+    assert named.json()["error"]["code"] == "invalid_agent_name"
 
 
 def _hostile_status(text: dict[str, str], **overrides: Any) -> StatusOut:

@@ -59,6 +59,7 @@ from agentboard.models import (
 from agentboard.rotation.state_machine import count_other_eligible, guarded_queue_update
 from agentboard.rotation.tick import run_tick_once
 from agentboard.services import agent_service, membership_service, queue_service
+from tests.factories import make_agent
 
 T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 GTIN = "00027242920262"
@@ -136,6 +137,7 @@ async def _sim_publish(
     update = StatusUpdate(
         queue_id=queue_id,
         membership_id=membership_id,
+        user_id=member.user_id,
         agent_id=member.agent_id,
         platform="amazon",
         price_minor=1999,
@@ -161,7 +163,7 @@ async def _sim_publish(
             .execution_options(synchronize_session="fetch")
         )
         others = await count_other_eligible(
-            session, queue_id, exclude_agent_id=member.agent_id, now=now
+            session, queue_id, exclude_user_id=member.user_id, now=now
         )
         interval = queue.check_interval_seconds
         if pending_id is None and others > 0:
@@ -207,6 +209,7 @@ class Bot:
     kind: str  # honest | slow | silent | pingpong | abandoner | stopper
     name: str
     agent_id: str = ""
+    user_id: str = ""
     membership_id: str = ""
     rotation_key: str = ""
     assignments: list[datetime] = field(default_factory=list)
@@ -285,14 +288,10 @@ class Simulation:
     async def setup(self) -> None:
         async with self.sm() as session:
             for bot in self.bots:
-                agent = Agent(
-                    display_name=bot.name,
-                    key_prefix=uuid.uuid4().hex[:8],
-                    key_hash=uuid.uuid4().hex,
-                )
-                session.add(agent)
-                await session.flush()
+                # every simulated bot is its own account (one agent, one user)
+                agent = await make_agent(session, name=bot.name)
                 bot.agent_id = agent.id
+                bot.user_id = agent.user_id
             await session.commit()
         for i, bot in enumerate(self.bots):
             vote = bot.vote if bot.vote is not None else self.profile.vote
@@ -532,7 +531,7 @@ class Simulation:
                         Membership.publish_count,
                         Membership.consecutive_misses,
                         Membership.quarantined_until,
-                        Membership.agent_id,
+                        Membership.user_id,
                         Agent.disabled,
                     )
                     .join(Agent, Agent.id == Membership.agent_id)
@@ -547,7 +546,7 @@ class Simulation:
                 "publish_count": r[3],
                 "misses": r[4],
                 "quarantined_until": r[5],
-                "agent_id": r[6],
+                "user_id": r[6],
                 "disabled": r[7],
             }
             for r in rows
@@ -592,18 +591,18 @@ class Simulation:
             raise AssertionError(f"{bot.name} assigned after it was disabled")  # S7
         # INV-3: no reliable member strictly between the previous cursor and the new
         # assignee was skipped (the publisher of a pending verification is excluded).
-        excluded_agent: str | None = None
+        excluded_user: str | None = None
         if q.pending is not None:
             async with self.sm() as session:
-                excluded_agent = (
+                excluded_user = (
                     await session.execute(
-                        sa.select(StatusUpdate.agent_id).where(StatusUpdate.id == q.pending)
+                        sa.select(StatusUpdate.user_id).where(StatusUpdate.id == q.pending)
                     )
                 ).scalar_one_or_none()
         new_pos = (me["key"], me["id"])
         for m in members:
             pos = (m["key"], m["id"])
-            if m["id"] == me["id"] or m["agent_id"] == excluded_agent:
+            if m["id"] == me["id"] or m["user_id"] == excluded_user:
                 continue
             assert not (
                 _cyclic_between(pos, self._cursor, new_pos) and self._reliable(m)
@@ -643,7 +642,7 @@ class Simulation:
             return
         async with self.sm() as session:
             eligible = await count_other_eligible(
-                session, self.queue_id, exclude_agent_id="-", now=self.now
+                session, self.queue_id, exclude_user_id="-", now=self.now
             )
         if eligible:
             assert (

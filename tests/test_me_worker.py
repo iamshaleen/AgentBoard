@@ -33,6 +33,7 @@ from tests.api_harness import (
     force_due,
     make_actor,
     make_client,
+    principal_for_agent,
     publish_body,
     rest_create_queue,
     running_mcp,
@@ -149,8 +150,16 @@ class TestWorkerBlock:
             assert agent is not None
             assert queue.lease_expires_at is not None
             expiry = queue.lease_expires_at
-            on_time = await ops.get_me(session, agent, now=expiry - timedelta(seconds=1))
-            late = await ops.get_me(session, agent, now=expiry + timedelta(seconds=1))
+            on_time = await ops.get_me(
+                session,
+                await principal_for_agent(session, agent),
+                now=expiry - timedelta(seconds=1),
+            )
+            late = await ops.get_me(
+                session,
+                await principal_for_agent(session, agent),
+                now=expiry + timedelta(seconds=1),
+            )
         assert on_time.memberships[0].worker is not None
         assert on_time.memberships[0].worker.is_my_turn is True
         assert on_time.memberships[0].worker.lease_remaining_seconds == 1
@@ -179,9 +188,9 @@ class TestWorkerBlock:
             queue.assigned_at = None
             queue.next_check_due_at = due
             await session.commit()
-            me = await ops.get_me(session, agent, now=now)
+            me = await ops.get_me(session, await principal_for_agent(session, agent), now=now)
             dormant_at = await _make_dormant(session, agent)
-            dormant = await ops.get_me(session, agent, now=now)
+            dormant = await ops.get_me(session, await principal_for_agent(session, agent), now=now)
         worker = next(m.worker for m in me.memberships if m.queue_id == queue_id)
         assert worker is not None
         assert worker.state == WorkerState.IDLE
@@ -207,7 +216,7 @@ class TestWorkerBlock:
             queue.worker_state = WorkerState.IDLE
             queue.current_assignee_id = None
             await session.commit()
-            me = await ops.get_me(session, agent)
+            me = await ops.get_me(session, await principal_for_agent(session, agent))
         worker = me.memberships[0].worker
         assert worker is not None
         assert worker.next_check_in_seconds == 0
@@ -384,7 +393,9 @@ class TestQueryCount:
                 agent = await session.get(Agent, agent_id)
                 assert agent is not None
                 seen.clear()  # the caller is loaded by auth in the real request
-                response = await ops.get_me(session, agent, active_only=True)
+                response = await ops.get_me(
+                    session, await principal_for_agent(session, agent), active_only=True
+                )
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", record)
         assert response.memberships

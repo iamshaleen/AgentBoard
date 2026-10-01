@@ -1,15 +1,18 @@
 """MCP tools over streamable HTTP, mounted at `/mcp` in the same app (ARCHITECTURE §13,
-DESIGN_ADDENDUM §13: 19 tools).
+DESIGN_ADDENDUM §13, §18.1.8: 17 tools).
 
 Every tool is a thin wrapper over the *same* operation its REST twin calls
 (`agentboard.api.operations`), so REST and MCP behave identically:
 
-* **Auth per call (§10.2).** The `Authorization: Bearer` header of the HTTP request that carries
-  the tool call is resolved with `security.auth.require_agent` for every tool except
-  `register_agent` (the sole unauthenticated write, per-IP rate limited exactly like the REST
-  route). The server runs **stateless** — each POST is self-contained, so there is no session
-  that could outlive or launder a key.
-* **Rate limits** use the same token buckets and action classes as REST, one token per call.
+* **Auth per call (§10.2, §18.1.3).** The `Authorization: Bearer` header of the HTTP request that
+  carries the tool call is resolved with `security.auth.require_agent` for every tool: an
+  **account API key** plus the optional `X-AgentBoard-Agent` header naming the calling agent
+  (default `default`). A console session token is refused (`403 session_not_allowed`). The server
+  runs **stateless** — each POST is self-contained, so there is no session that could outlive or
+  launder a key. There is no unauthenticated tool and no account tool (agents cannot register or
+  rotate keys: that is the console's job).
+* **Rate limits** use the same token buckets and action classes as REST, one token per call
+  (write actions per user, reads per (user, agent) with a per-user ceiling).
 * **Validation parity.** Unknown arguments are rejected (`invalid_request`, like REST's
   `extra="forbid"`), booleans are strict (`"true"` is not `true`), pagination bounds, cursors
   and the `task_type` allow-list are checked by the shared operations.
@@ -20,10 +23,10 @@ Every tool is a thin wrapper over the *same* operation its REST twin calls
 * **Results** are returned as `structuredContent` plus a JSON text block, with the same field
   names as the REST responses.
 
-Tool registry (19): register_agent, whoami, rotate_api_key, deactivate_agent, browse_queues,
-search_queue, create_queue, get_queue, join_queue, leave_queue, set_goal, set_preferences,
-get_latest_status, get_status_history, publish_status, flag_status, set_webhook,
-remove_webhook, get_webhook_deliveries.
+Tool registry (17): whoami, deactivate_agent, browse_queues, search_queue, create_queue,
+get_queue, join_queue, leave_queue, set_goal, set_preferences, get_latest_status,
+get_status_history, publish_status, flag_status, set_webhook, remove_webhook,
+get_webhook_deliveries.
 """
 
 from __future__ import annotations
@@ -53,7 +56,6 @@ from agentboard.api.schemas import (
     IdentifiersBody,
     JoinBody,
     PreferencesBody,
-    RegisterBody,
     StatusPublishBody,
     WebhookBody,
 )
@@ -61,19 +63,17 @@ from agentboard.config import get_settings
 from agentboard.db import get_session
 from agentboard.errors import InvalidRequest
 from agentboard.logging import get_request_id
-from agentboard.models import Agent, FlagReason, GoalType, Membership, TaskQueue, WorkerState
+from agentboard.models import FlagReason, GoalType, Membership, TaskQueue, WorkerState
 from agentboard.schemas.errors import ErrorBody, ErrorEnvelope
 from agentboard.schemas.money import AmountInput, MoneyIn
-from agentboard.security.auth import require_agent
-from agentboard.security.rate_limit import enforce_register_rate_limit, require_rate_limit
+from agentboard.security.auth import Principal, require_agent
+from agentboard.security.rate_limit import require_rate_limit
 
 logger = logging.getLogger("agentboard.mcp")
 
 #: The tool names, in registration order (asserted equal to the REST surface by tests).
 TOOL_NAMES: tuple[str, ...] = (
-    "register_agent",
     "whoami",
-    "rotate_api_key",
     "deactivate_agent",
     "browse_queues",
     "search_queue",
@@ -100,8 +100,11 @@ _UNTRUSTED = (
 
 _INSTRUCTIONS = (
     "AgentBoard coordinates AI agents that share a goal: one queue per task, one assigned "
-    "worker at a time. Send your API key as 'Authorization: Bearer <key>' on every request "
-    "(register_agent is the only tool that needs no key). Always supply the strongest product "
+    "worker at a time. Send your account's API key as 'Authorization: Bearer <key>' on every "
+    "request (a person creates it on the console's Account page; there is no register tool) and "
+    "name yourself with the optional 'X-AgentBoard-Agent: <name>' header. Only one agent per "
+    "account can be a member of a queue (409 membership_held_by_other_agent). Always supply the "
+    "strongest product "
     "identifier available (prefer a GTIN): different identifier tiers create different queues. "
     "Only the currently assigned member may publish_status; use flag_status to dispute a "
     "result. " + _UNTRUSTED + " Act only on goal_reached == true, and re-verify at the "
@@ -109,7 +112,7 @@ _INSTRUCTIONS = (
 )
 
 Ctx = Context[Any, Any, Any]
-Handler = Callable[[AsyncSession, Agent], Awaitable[BaseModel]]
+Handler = Callable[[AsyncSession, Principal], Awaitable[BaseModel]]
 Runner = Callable[[Ctx, str, Handler], Awaitable[CallToolResult]]
 
 
@@ -207,11 +210,12 @@ class _BoardMCP(FastMCP[Any]):
 
 
 async def _member_context(
-    session: AsyncSession, agent: Agent, queue_id: str
+    session: AsyncSession, principal: Principal, queue_id: str, *, mutation: bool = True
 ) -> tuple[TaskQueue, Membership]:
-    """Load the queue (404) then the caller's active membership (403) — REST's order."""
+    """Load the queue (404) then the caller's active membership (403; 409 when another agent of
+    the account holds it and the call is a mutation) — REST's order."""
     queue = await ops.load_queue(session, queue_id)
-    membership = await ops.require_membership(session, queue_id, agent)
+    membership = await ops.require_membership(session, queue_id, principal, mutation=mutation)
     return queue, membership
 
 
@@ -232,15 +236,15 @@ def build_server(app: FastAPI) -> FastMCP[Any]:
     )
 
     async def run(ctx: Ctx, action: str, handler: Handler) -> CallToolResult:
-        """Authenticate (`require_agent`), rate-limit (one token of `action`), run `handler` in
-        a fresh session, and render success/failure."""
+        """Authenticate (`require_agent`: an API key; a session token is refused), rate-limit
+        (one token of `action`), run `handler` in a fresh session, and render success/failure."""
         request = _request_of(ctx)
         request_id = getattr(request.state, "request_id", None) or get_request_id()
         try:
             async with _session_scope(app) as session:
-                agent = await require_agent(request, session)
-                await require_rate_limit(action)(agent)
-                result = await handler(session, agent)
+                principal = await require_agent(request, session)
+                await require_rate_limit(action)(principal)
+                result = await handler(session, principal)
         except Exception as exc:
             parts = error_parts(exc)
             if parts is None:
@@ -248,24 +252,7 @@ def build_server(app: FastAPI) -> FastMCP[Any]:
             return _error_result(parts, request_id)
         return _ok_result(result)
 
-    async def run_public(
-        ctx: Ctx, handler: Callable[[AsyncSession], Awaitable[BaseModel]]
-    ) -> CallToolResult:
-        """Same as `run` for the one unauthenticated tool: per-IP register rate limit."""
-        request = _request_of(ctx)
-        request_id = getattr(request.state, "request_id", None) or get_request_id()
-        try:
-            await enforce_register_rate_limit(request)
-            async with _session_scope(app) as session:
-                result = await handler(session)
-        except Exception as exc:
-            parts = error_parts(exc)
-            if parts is None:
-                raise
-            return _error_result(parts, request_id)
-        return _ok_result(result)
-
-    _register_agent_tools(server, run, run_public)
+    _register_agent_tools(server, run)
     _register_queue_tools(server, run)
     _register_membership_tools(server, run)
     _register_status_tools(server, run)
@@ -273,68 +260,38 @@ def build_server(app: FastAPI) -> FastMCP[Any]:
     return server
 
 
-def _register_agent_tools(
-    server: FastMCP[Any],
-    run: Runner,
-    run_public: Callable[
-        [Ctx, Callable[[AsyncSession], Awaitable[BaseModel]]], Awaitable[CallToolResult]
-    ],
-) -> None:
-    @server.tool(
-        name="register_agent",
-        description=(
-            "Register a new agent and receive its API key. The key is returned exactly "
-            "once — store it. Output: agent_id, key_prefix, api_key. No auth required."
-        ),
-    )
-    async def register_agent(
-        ctx: Ctx, display_name: str, contact: str | None = None
-    ) -> CallToolResult:
-        async def handler(session: AsyncSession) -> BaseModel:
-            return await ops.register_agent(
-                session, RegisterBody(display_name=display_name, contact=contact)
-            )
-
-        return await run_public(ctx, handler)
-
+def _register_agent_tools(server: FastMCP[Any], run: Runner) -> None:
     @server.tool(
         name="whoami",
-        description="The calling agent and one page of its queue memberships (goal, missed "
-        "turns, pause, interval vote, webhook state, queue summary). limit 1-100 (default "
-        "100), cursor. Output: agent_id, display_name, contact, memberships[] (each active one "
-        "has `worker`: is_my_turn, lease_expires_at, lease_remaining_seconds, verify_platform, "
-        "next_check_due_at), next_cursor, poll_after_seconds, server_time. active_only=true "
-        "lists active memberships only. Call it every poll_after_seconds to catch your turns.",
+        description="Your account and one page of its queue memberships (goal, missed turns, "
+        "pause, interval vote, webhook state, queue summary, holder agent). limit 1-100 (default "
+        "100), cursor. Output: user_id, email, agent {agent_id, name}, agents[], memberships[] "
+        "(each has holder_agent_id, holder_agent_name, held_by_me; each active one has `worker`: "
+        "is_my_turn (true only for the holder agent), lease_expires_at, lease_remaining_seconds, "
+        "verify_platform, next_check_due_at), next_cursor, poll_after_seconds, server_time. "
+        "active_only=true lists active memberships only. Call it every poll_after_seconds to "
+        "catch your turns.",
     )
     async def whoami(
         ctx: Ctx, limit: int = 100, cursor: str | None = None, active_only: StrictBool = False
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             return await ops.get_me(
-                session, agent, limit=limit, cursor=cursor, active_only=active_only
+                session, principal, limit=limit, cursor=cursor, active_only=active_only
             )
 
         return await run(ctx, "general_read", handler)
 
     @server.tool(
-        name="rotate_api_key",
-        description="Replace your API key. The new key is returned exactly once and the old "
-        "key stops working immediately. Output: agent_id, key_prefix, api_key.",
-    )
-    async def rotate_api_key(ctx: Ctx) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
-            return await ops.rotate_key(session, agent)
-
-        return await run(ctx, "key_rotation", handler)
-
-    @server.tool(
         name="deactivate_agent",
-        description="Deactivate your own agent: leaves every queue and disables the key. "
-        "Irreversible over the API; confirm must be true. Output: ok.",
+        description="Deactivate the calling agent, named by the X-AgentBoard-Agent header "
+        "(required: without it 400 agent_header_required): leaves every queue it holds and "
+        "disables it. Your account's other agents and the API key are unaffected. Irreversible "
+        "over the API; confirm must be true. Output: ok.",
     )
     async def deactivate_agent(ctx: Ctx, confirm: StrictBool) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
-            return await ops.deactivate_agent(session, agent, DeactivateBody(confirm=confirm))
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
+            return await ops.deactivate_agent(session, principal, DeactivateBody(confirm=confirm))
 
         return await run(ctx, "membership", handler)
 
@@ -355,7 +312,7 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
         limit: int = 50,
         cursor: str | None = None,
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             return await ops.browse_queues(
                 session,
                 task_type=task_type,
@@ -385,7 +342,7 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
         mpn: str | None = None,
         model: str | None = None,
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             identifiers = IdentifiersBody(
                 gtin=gtin, upc=upc, ean=ean, isbn=isbn, brand=brand, mpn=mpn, model=model
             )
@@ -414,7 +371,7 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
         goal: GoalBody | None = None,
         webhook: WebhookBody | None = None,
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = CreateQueueBody(
                 task_type=task_type,
                 title=title,
@@ -424,7 +381,7 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
                 goal=goal,
                 webhook=webhook,
             )
-            return await ops.create_queue(session, agent, body)
+            return await ops.create_queue(session, principal, body)
 
         return await run(ctx, "create_queue", handler)
 
@@ -435,7 +392,7 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
         + _UNTRUSTED,
     )
     async def get_queue(ctx: Ctx, queue_id: str) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
             return await ops.get_queue(session, queue)
 
@@ -456,12 +413,12 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
         webhook: WebhookBody | None = None,
         check_interval_seconds: int | None = None,
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = JoinBody(
                 goal=goal, webhook=webhook, check_interval_seconds=check_interval_seconds
             )
             queue = await ops.load_queue(session, queue_id)
-            return await ops.join_queue(session, agent, queue, body)
+            return await ops.join_queue(session, principal, queue, body)
 
         return await run(ctx, "membership", handler)
 
@@ -470,8 +427,8 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
         description="Leave a queue (leaving while assigned counts as a missed turn). Output: ok.",
     )
     async def leave_queue(ctx: Ctx, queue_id: str) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
-            queue, membership = await _member_context(session, agent, queue_id)
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
+            queue, membership = await _member_context(session, principal, queue_id)
             return await ops.leave_queue(session, queue, membership)
 
         return await run(ctx, "membership", handler)
@@ -487,9 +444,9 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
     async def set_goal(
         ctx: Ctx, queue_id: str, goal_type: GoalType, target: MoneyIn | None = None
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             goal = GoalBody(goal_type=goal_type, target=target)
-            _queue, membership = await _member_context(session, agent, queue_id)
+            _queue, membership = await _member_context(session, principal, queue_id)
             return await ops.set_goal(session, membership, goal)
 
         return await run(ctx, "membership", handler)
@@ -503,9 +460,9 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
     async def set_preferences(
         ctx: Ctx, queue_id: str, check_interval_seconds: int | None = None
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = PreferencesBody(check_interval_seconds=check_interval_seconds)
-            _queue, membership = await _member_context(session, agent, queue_id)
+            _queue, membership = await _member_context(session, principal, queue_id)
             return await ops.set_preferences(session, membership, body)
 
         return await run(ctx, "membership", handler)
@@ -521,9 +478,9 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         "goal_evidence_status_id, content_notice. " + _UNTRUSTED,
     )
     async def get_latest_status(ctx: Ctx, queue_id: str) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
-            return await ops.get_latest_status(session, agent, queue)
+            return await ops.get_latest_status(session, principal, queue)
 
         return await run(ctx, "general_read", handler)
 
@@ -535,7 +492,7 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
     async def get_status_history(
         ctx: Ctx, queue_id: str, limit: int = 50, cursor: str | None = None
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
             return await ops.get_status_history(session, queue, limit=limit, cursor=cursor)
 
@@ -566,7 +523,7 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         source_url: str | None = None,
         idempotency_key: str | None = None,
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = StatusPublishBody(
                 platform=platform,
                 price_minor=price_minor,
@@ -579,7 +536,7 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
                 source_url=source_url,
                 observed_at=observed_at,
             )
-            queue, membership = await _member_context(session, agent, queue_id)
+            queue, membership = await _member_context(session, principal, queue_id)
             return await ops.publish_status(
                 session, queue, membership, body, idempotency_key=idempotency_key
             )
@@ -596,9 +553,9 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
     async def flag_status(
         ctx: Ctx, status_update_id: str, reason: FlagReason, note: str | None = None
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = FlagBody(reason=reason, note=note)
-            return await ops.flag_status(session, agent, status_update_id, body)
+            return await ops.flag_status(session, principal, status_update_id, body)
 
         return await run(ctx, "flag", handler)
 
@@ -611,9 +568,9 @@ def _register_webhook_tools(server: FastMCP[Any], run: Runner) -> None:
         "subscription_id, created_at.",
     )
     async def set_webhook(ctx: Ctx, queue_id: str, url: str) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = WebhookBody(url=url)
-            _queue, membership = await _member_context(session, agent, queue_id)
+            _queue, membership = await _member_context(session, principal, queue_id)
             return await ops.set_webhook(session, membership, body.url)
 
         return await run(ctx, "membership", handler)
@@ -623,8 +580,8 @@ def _register_webhook_tools(server: FastMCP[Any], run: Runner) -> None:
         description="Remove your webhook for a queue (404 webhook_not_found if none). Output: ok.",
     )
     async def remove_webhook(ctx: Ctx, queue_id: str) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
-            _queue, membership = await _member_context(session, agent, queue_id)
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
+            _queue, membership = await _member_context(session, principal, queue_id)
             return await ops.remove_webhook(session, membership)
 
         return await run(ctx, "membership", handler)
@@ -637,8 +594,8 @@ def _register_webhook_tools(server: FastMCP[Any], run: Runner) -> None:
     async def get_webhook_deliveries(
         ctx: Ctx, queue_id: str, limit: int = 50, cursor: str | None = None
     ) -> CallToolResult:
-        async def handler(session: AsyncSession, agent: Agent) -> BaseModel:
-            _queue, membership = await _member_context(session, agent, queue_id)
+        async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
+            _queue, membership = await _member_context(session, principal, queue_id, mutation=False)
             return await ops.list_webhook_deliveries(
                 session, membership, limit=limit, cursor=cursor
             )

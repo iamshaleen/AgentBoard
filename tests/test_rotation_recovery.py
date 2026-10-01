@@ -396,8 +396,8 @@ class TestSchemaUpgrade:
                 await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=old_tables))
                 await conn.execute(
                     sa.text(
-                        "INSERT INTO agents (id, display_name, key_prefix, key_hash, disabled, "
-                        "created_at) VALUES ('a1', 'kept', 'pfx', 'h', 0, '2026-01-01 00:00:00')"
+                        "INSERT INTO users (id, email, disabled, created_at) "
+                        "VALUES ('u1', 'kept@example.test', 0, '2026-01-01 00:00:00')"
                     )
                 )
             async with engine.connect() as conn:
@@ -408,9 +408,9 @@ class TestSchemaUpgrade:
 
             async with engine.connect() as conn:
                 names = await conn.run_sync(lambda c: sa.inspect(c).get_table_names())
-                kept = (await conn.execute(sa.text("SELECT display_name FROM agents"))).all()
+                kept = (await conn.execute(sa.text("SELECT email FROM users"))).all()
             assert ServerHeartbeat.__tablename__ in names
-            assert [row[0] for row in kept] == ["kept"]  # existing data untouched
+            assert [row[0] for row in kept] == ["kept@example.test"]  # existing data untouched
             sessionmaker = async_sessionmaker(bind=engine, expire_on_commit=False)
             await write_heartbeat(sessionmaker, T)
             assert await _heartbeat(sessionmaker) == T
