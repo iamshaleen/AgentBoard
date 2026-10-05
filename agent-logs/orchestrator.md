@@ -45,6 +45,20 @@ consumed as evidence. Going forward the equivalent work is done by the verifier/
 earlier orchestrator-run evidence should be treated as advisory until the next verifier gate
 re-confirms it (the first verifier gate after Wave 2 re-runs the full history: A–F suites, smoke).
 
+## Graphify skill usage (USER DIRECTIVE, 2026-10-05 — binding)
+
+> "Update orchestrator agent and all future sub-agents to use graphify skills available when required."
+
+1. **Orchestrator:** uses the graphify skill (`/graphify query|path|explain`) to scope work before briefing
+   (which files a task touches, what depends on them) instead of reading source itself.
+2. **Every sub-agent brief** contains this line: *"Use the graphify skill (`/graphify query/path/explain`,
+   see CLAUDE.md 'Graphify skill — every agent') for codebase orientation and impact analysis before broad
+   grep; verify hits against source; never write to `graphify-out/`; log which queries you ran."*
+   The same rule lives in the project `CLAUDE.md`, which every sub-agent loads automatically.
+3. **Graph refresh:** only a `graphify-runner` sub-agent runs `/graphify . --update`. The orchestrator
+   schedules one after every verified wave that changes code/docs, and before opening/updating a PR.
+4. Briefs state the graph's build date so agents know how stale it is.
+
 ## Task protocol (USER DIRECTIVE, 2026-09-30 — binding)
 
 > "All tasks and to-do items are to be maintained in a tasks list. Tasks should be picked from this list and
@@ -1401,3 +1415,10 @@ failure → Sonnet 5.5.
 - **verifier-q gate-q: PASS all 8 → T-148, T-152, T-159, T-162, T-163, T-165 DONE.** Defects D1 (Medium, password-limit burst overshoot) .. D7 → T-166..T-170. Release agent commits the verified state; then fixer coder-accounts-3 for T-166..T-169 (+D7).
 - **PR opened by the user from the Claude Code UI: https://github.com/iamshaleen/AgentBoard/pull/1** (branch claude/fervent-tesla-lpumyv). Future pushes update it; no new PR to be created.
 - **PR #1 state checked: OPEN, not merged** (head 8e54f1b, base main) → continue on the same branch. **USER: "get on T-146 and housekeeping".** Defects T-166..T-170 not in scope of this instruction (stay TODO). Launch: coder-consensus (WP-CONSENSUS, T-146) ∥ janitor-5 (tasks.md cleanup: duplicate rows, stale statuses). Orchestrator does not edit tasks.md while janitor-5 runs (events go to this log, synced after). Graph refresh (T-151) after T-146 lands — graphify CLI in this container points at a macOS python; graphify-runner to try a container-local install or hand it to the user.
+- *(Ported 2026-10-05 from branch `claude/v2-vision-discovery` 96f8544 — a parallel cloud session on 2026-10-01 that started from `main`; its T-145..T-150 are renumbered T-175..T-180 here because fervent already uses those IDs for §18.)*
+  - **SESSION RESUMED 2026-10-01 (new cloud container, Opus 5.5 main session).** Fresh clone of `main`; whole suite here: ruff/mypy clean, pytest 2024/17/1 — the 1 failure was the JS runner on Node 22 (`AbortSignal.timeout` timer is unref'd → 2 tests cancelled); test-only keep-alive pushed on branch `claude/fix-node-abort-timeout-test` (not yet verified by a gate / not on main).
+  - **USER 2026-10-01: v2 vision** — generic common-goal tasks, one goal across many sources, agent messages + consensus amendment of task definitions, live test with 5–10 real agents on 2–3 tasks against a dummy store, MCP-first connectors for personal agents ("OpenAI dots", "Meta Muse"). Asked for analysis, feasibility and task items via sub-agents **before anything further**. Created T-145..T-150 (now T-175..T-180); launched investigator-3, investigator-4, investigator-5, architect-v2 in parallel, read-only; synthesis after. Working branch `claude/v2-vision-discovery`. **None of their outputs was pushed** → T-175 OPEN-USER.
+- **SESSION 2026-10-05 (local, Opus 5.5 main session, worktree `orchestrator-branch-consolidation-7cbf25`). USER: consolidate branches onto `claude/fervent-tesla-lpumyv`, delete the others, pull locally; refresh graphify; make orchestrator + all future sub-agents use the graphify skills; check the branch is usable; PR to main.** Tasks T-171..T-174 added, T-151 re-opened (no longer waits for T-149).
+  - **T-171 branch comparison:** both other branches = 1 commit each on top of `main` (06086eb); fervent = 12 commits on `main`. `fix-node-abort-timeout-test` efa65d2 (test-only keep-alive) is superseded by fervent 38d9dd6 (api.js root-cause fix, verified gate-p). `v2-vision-discovery` 96f8544 (tasks/log only) ported above + T-175..T-180. Both branches deleted on origin after fervent was pushed.
+  - **T-172:** graphify-skill directive added (section "Graphify skill usage" above + project `CLAUDE.md` "Graphify skill — every agent").
+  - Next: graphify-runner-6 (T-151) ∥ verifier-r (T-173), then PR (T-174). Note: PR #1 (fervent → main, opened by the user 2026-10-01) may still be open — if so it is the PR for T-174, no duplicate.
