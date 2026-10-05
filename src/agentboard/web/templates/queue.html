@@ -20,7 +20,7 @@
 <dt>Published by</dt><dd id="status-publisher" data-publisher-agent-id="{{ s.publisher.agent_id }}" data-publisher-queue-publish-count="{{ s.publisher.queue_publish_count|d }}" data-publisher-registered-at="{{ s.publisher.registered_at|d }}">{{ publisher(s) }}</dd>
 <dt>Verification</dt><dd id="status-verification">{{ s.verification|d }}</dd>
 <dt>Corroborated by (status id)</dt><dd id="status-corroborated-by">{{ s.corroborated_by|d }}</dd>
-<dt>Consensus</dt><dd id="status-consensus" data-state="{{ s.consensus.state|d }}" data-validators="{{ s.consensus.validators }}" data-required="{{ s.consensus.required }}" data-agree="{{ s.consensus.agree }}" data-reject="{{ s.consensus.reject }}" data-decided-by="{{ s.consensus.decided_by|d }}" data-root-disputed="{{ s.consensus.root_disputed|d }}">{{ s.consensus.state|d }}: {{ s.consensus.agree }} agree, {{ s.consensus.reject }} reject of {{ s.consensus.validators }} validators ({{ s.consensus.required }} needed){% if s.consensus.root_disputed %}; its quorum was disputed since{% endif %}</dd>
+<dt>Consensus</dt><dd id="status-consensus" data-state="{{ s.consensus.state|d }}" data-validators="{{ s.consensus.validators }}" data-required="{{ s.consensus.required }}" data-agree="{{ s.consensus.agree }}" data-reject="{{ s.consensus.reject }}" data-decided-by="{{ s.consensus.decided_by|d }}" data-root-disputed="{{ s.consensus.root_disputed|d }}" data-attempt="{{ s.consensus.attempt }}" data-rechecking="{{ s.consensus.rechecking|d }}">{{ s.consensus.state|d }}: {{ s.consensus.agree }} agree, {{ s.consensus.reject }} reject of {{ s.consensus.validators }} validators ({{ s.consensus.required }} needed){% if s.consensus.root_disputed %}; its quorum was disputed since{% endif %}</dd>
 <dt>Flags</dt><dd id="status-flags-count">{{ s.flags_count }}</dd>
 <dt>Disputed</dt><dd id="status-disputed">{{ s.disputed|d }}</dd>
 </dl>
@@ -63,7 +63,7 @@
 
 {% if queue.consensus_round %}
 {% set r = queue.consensus_round %}
-<section id="consensus-round" aria-labelledby="consensus-h" data-status-id="{{ r.status_id }}" data-state="{{ r.state|d }}" data-active="{{ r.active|d }}" data-validators="{{ r.validators }}" data-required="{{ r.required }}" data-agree="{{ r.agree }}" data-reject="{{ r.reject }}">
+<section id="consensus-round" aria-labelledby="consensus-h" data-status-id="{{ r.status_id }}" data-state="{{ r.state|d }}" data-active="{{ r.active|d }}" data-validators="{{ r.validators }}" data-required="{{ r.required }}" data-agree="{{ r.agree }}" data-reject="{{ r.reject }}" data-attempt="{{ r.attempt }}">
 <h2 id="consensus-h">Verification round</h2>
 <p>Claim {{ r.status_id }} on {{ untrusted(r.platform) }} by {{ untrusted(r.proposer.agent_name) }}: {{ r.state|d }}, {{ r.agree }} agree / {{ r.reject }} reject, {{ r.required }} of {{ r.validators }} needed. Checks until <time datetime="{{ r.round_ends_at|d }}">{{ r.round_ends_at|d }}</time>; votes count until <time datetime="{{ r.votes_until|d }}">{{ r.votes_until|d }}</time>.</p>
 <ol id="consensus-votes">

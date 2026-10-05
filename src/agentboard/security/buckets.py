@@ -51,6 +51,11 @@ KEY_REVEAL_ACTION = "key_reveal"
 GENERAL_READ_ACTION = "general_read"
 GENERAL_READ_USER_ACTION = "general_read_user"
 AUTH_FAILURE_ACTION = "auth_failure"
+#: Per-/48 network buckets of the four open routes (§18.11.7): same name + `_net`.
+SIGNUP_NET_ACTION = "signup_net"
+LOGIN_NET_ACTION = "login_net"
+PASSWORD_RESET_NET_ACTION = "password_reset_net"  # noqa: S105  # a bucket name
+EMAIL_TOKEN_NET_ACTION = "email_token_net"  # noqa: S105  # a bucket name
 #: Email verification / reset (§18.10.7): the first three are per user / IP / email hash, the
 #: last is one global outbound cap.
 VERIFY_EMAIL_ACTION = "verify_email"
@@ -58,6 +63,15 @@ PASSWORD_RESET_ACTION = "password_reset"  # noqa: S105  # a bucket name, not a p
 PASSWORD_RESET_EMAIL_ACTION = "password_reset_email"  # noqa: S105  # a bucket name
 EMAIL_TOKEN_ACTION = "email_token"  # noqa: S105  # a bucket name, not a token
 MAIL_GLOBAL_ACTION = "mail_global"
+#: The share of `mail_global` that verify mails may use (the rest is reserved for reset and
+#: notice mail, so sign-up spam cannot starve account recovery; T-184 SL-5/SO-4).
+MAIL_VERIFY_ACTION = "mail_global_verify"
+#: Global caps on the **unauthenticated creators** of protected-region keys (T-184 CR-5/SL-6):
+#: every login attempt / reset request / sign-up spends one, whatever email it names, so a flood
+#: of random-email keys is bounded no matter how many source IPs it comes from.
+LOGIN_GLOBAL_ACTION = "login_global"
+PASSWORD_RESET_GLOBAL_ACTION = "password_reset_global"  # noqa: S105  # a bucket name
+SIGNUP_GLOBAL_ACTION = "signup_global"
 
 #: Run an opportunistic idle-bucket sweep every this many `consume` calls.
 _SWEEP_EVERY = 1024
@@ -153,6 +167,18 @@ PROTECTED_KEY_PREFIXES: tuple[str, ...] = (
     "password_reset_email",
     "verify_email",
     "mail_global",
+    "login_global",
+    "password_reset_global",
+    "signup_global",
+)
+
+#: Dedicated global counters: a handful of fixed keys that LRU eviction never removes (an attacker
+#: who floods the protected region must not get a fresh `mail_global` / `*_global` budget).
+PINNED_KEY_PREFIXES: tuple[str, ...] = (
+    "mail_global",
+    "login_global",
+    "password_reset_global",
+    "signup_global",
 )
 
 
@@ -184,7 +210,8 @@ class InMemoryBucketStore:
         bucket = region.get(key)
         if bucket is None:
             while len(region) >= self.max_buckets:
-                region.popitem(last=False)  # LRU eviction (hard cap, per region)
+                if not self._evict_lru(region):
+                    break
             bucket = _Bucket(
                 capacity=float(capacity),
                 tokens=float(capacity),
@@ -195,6 +222,15 @@ class InMemoryBucketStore:
         else:
             region.move_to_end(key)
         return bucket.consume(now)
+
+    @staticmethod
+    def _evict_lru(region: OrderedDict[str, _Bucket]) -> bool:
+        """Drop the least-recently-used bucket that is not a pinned global counter."""
+        for key in region:
+            if not key.startswith(PINNED_KEY_PREFIXES):
+                del region[key]
+                return True
+        return False
 
     def refund(self, key: str, *, capacity: int, refill_per_second: float, now: float) -> None:
         bucket = self._region(key).get(key)
@@ -356,7 +392,27 @@ def action_limit(settings: Settings, action: RateLimitAction) -> ActionLimit:
             settings.rate_limit_password_reset_per_email_per_hour, 3600.0
         ),
         EMAIL_TOKEN_ACTION: ActionLimit(settings.rate_limit_email_token_per_hour, 3600.0),
+        SIGNUP_NET_ACTION: ActionLimit(
+            settings.rate_limit_signup_per_hour * settings.rate_limit_ipv6_net_factor, 3600.0
+        ),
+        LOGIN_NET_ACTION: ActionLimit(
+            settings.rate_limit_login_per_hour * settings.rate_limit_ipv6_net_factor, 3600.0
+        ),
+        PASSWORD_RESET_NET_ACTION: ActionLimit(
+            settings.rate_limit_password_reset_per_hour * settings.rate_limit_ipv6_net_factor,
+            3600.0,
+        ),
+        EMAIL_TOKEN_NET_ACTION: ActionLimit(
+            settings.rate_limit_email_token_per_hour * settings.rate_limit_ipv6_net_factor,
+            3600.0,
+        ),
         MAIL_GLOBAL_ACTION: ActionLimit(settings.mail_max_per_hour, 3600.0),
+        MAIL_VERIFY_ACTION: ActionLimit(settings.mail_verify_cap_per_hour, 3600.0),
+        LOGIN_GLOBAL_ACTION: ActionLimit(settings.rate_limit_login_global_per_hour, 3600.0),
+        PASSWORD_RESET_GLOBAL_ACTION: ActionLimit(
+            settings.rate_limit_password_reset_global_per_hour, 3600.0
+        ),
+        SIGNUP_GLOBAL_ACTION: ActionLimit(settings.rate_limit_signup_global_per_hour, 3600.0),
     }
     try:
         return mapping[action]
@@ -396,6 +452,18 @@ def aggregate_ip(ip_str: str) -> str:
             return str(ip.ipv4_mapped)
         return str(ipaddress.ip_network(f"{ip}/64", strict=False))
     return ip_str
+
+
+def aggregate_net(ip_str: str) -> str | None:
+    """The /48 network of an IPv6 address (the second, coarser tier of the open routes' per-IP
+    limits, §18.11.7); `None` for IPv4, an IPv4-mapped address or anything unparsable."""
+    try:
+        ip = ipaddress.ip_address(ip_str.split("/")[0])
+    except ValueError:
+        return None
+    if not isinstance(ip, ipaddress.IPv6Address) or ip.ipv4_mapped is not None:
+        return None
+    return str(ipaddress.ip_network(f"{ip}/48", strict=False))
 
 
 def _resolve_raw_client_ip(request: Request, trusted_proxy_cidrs: Sequence[str]) -> str:

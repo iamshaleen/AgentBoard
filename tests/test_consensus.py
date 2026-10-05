@@ -80,14 +80,19 @@ def name_of(world: World, membership_id: str | None) -> str | None:
     return None
 
 
-async def seats(world: World, claim_id: str) -> list[tuple[str | None, str | None, bool]]:
-    """`(name, vote, skipped)` per seat, by position."""
+async def seats(
+    world: World, claim_id: str, attempt: int = 1
+) -> list[tuple[str | None, str | None, bool]]:
+    """`(name, vote, skipped)` per seat of `attempt`, by position."""
     async with world.sm() as session:
         rows = (
             (
                 await session.execute(
                     sa.select(StatusValidator)
-                    .where(StatusValidator.status_update_id == claim_id)
+                    .where(
+                        StatusValidator.status_update_id == claim_id,
+                        StatusValidator.attempt == attempt,
+                    )
                     .order_by(StatusValidator.position)
                 )
             )
@@ -104,8 +109,8 @@ async def seats(world: World, claim_id: str) -> list[tuple[str | None, str | Non
     ]
 
 
-async def seat_names(world: World, claim_id: str) -> list[str]:
-    return [str(name) for name, _, _ in await seats(world, claim_id)]
+async def seat_names(world: World, claim_id: str, attempt: int = 1) -> list[str]:
+    return [str(name) for name, _, _ in await seats(world, claim_id, attempt)]
 
 
 async def advance(world: World, now: Any, *, check_assignee: bool = False) -> TaskQueue:
@@ -173,6 +178,8 @@ class TestWorkedExamples:
     async def test_two_users_the_validator_agrees(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
+        """§18.3.3: v = 1, required 2 (CONSENSUS_MIN_AGREE): one other account never confirms
+        alone, so B's agree leaves the claim unverified; B's own goal is met by its own update."""
         world = await make_world(
             file_sessionmaker,
             settings,
@@ -181,27 +188,23 @@ class TestWorkedExamples:
         )
         a = await world.pub("a", at=T0, price_minor=25000)
         claim = await world.update(a.status_update.id)
-        assert (claim.consensus_validators, claim.consensus_required) == (1, 1)
+        assert (claim.consensus_validators, claim.consensus_required) == (1, 2)
         assert claim.verification == Verification.UNVERIFIED
         assert await seat_names(world, claim.id) == ["b"]
         queue = await world.queue()
         assert queue.pending_verification_status_id == claim.id
         assert queue.last_round_status_id == claim.id
 
-        # verification turn -> B
+        # verification turn -> B agrees: 1/2, the claim stays unverified
         b = await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)
         claim = await world.update(claim.id)
-        assert claim.verification == Verification.CORROBORATED
-        assert claim.consensus_decided_by == ConsensusDecidedBy.QUORUM
-        assert claim.consensus_root_status_id == claim.id
-        assert claim.corroborated_by_status_id == b.status_update.id
+        assert claim.verification == Verification.UNVERIFIED
         assert (claim.consensus_agree, claim.consensus_reject) == (1, 0)
-        attestation = await world.update(b.status_update.id)
-        assert attestation.verification == Verification.CORROBORATED
-        assert attestation.consensus_decided_by == ConsensusDecidedBy.ATTESTATION
-        assert attestation.consensus_root_status_id == claim.id
-        assert attestation.corroborated_by_status_id == claim.id
+        assert claim.consensus_decided_by is None
+        assert (await world.update(b.status_update.id)).verification == Verification.UNVERIFIED
         assert (await world.queue()).pending_verification_status_id is None
+        goal = await world.goal("b", at=T0 + 4 * MINUTE)
+        assert goal.status.value == "met"  # own-claim trust (§3.6), not the quorum
 
     async def test_two_users_the_validator_rejects_and_the_dissent_meets_nobody(
         self, file_sessionmaker: Any, settings: Any
@@ -253,11 +256,13 @@ class TestWorkedExamples:
         a = await world.pub("a", at=T0, price_minor=25000)
         claim = await world.update(a.status_update.id)
         assert await seat_names(world, claim.id) == ["b"]
-        assert (claim.consensus_validators, claim.consensus_required) == (1, 1)
+        assert (claim.consensus_validators, claim.consensus_required) == (1, 2)
         await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)
-        assert (await world.update(claim.id)).verification == Verification.CORROBORATED
+        assert (await world.update(claim.id)).verification == Verification.UNVERIFIED
 
     async def test_three_users_both_met(self, file_sessionmaker: Any, settings: Any) -> None:
+        """§18.3.3: {B, C}, required 2. C agrees, B rejects: 1-1 with every seat voted ->
+        debated at once -> attempt 2 (fresh snapshot, counters 0/0)."""
         world = await make_world(
             file_sessionmaker,
             settings,
@@ -267,28 +272,33 @@ class TestWorkedExamples:
         a = await world.pub("a", at=T0, price_minor=25000)
         claim = await world.update(a.status_update.id)
         assert sorted(await seat_names(world, claim.id)) == ["b", "c"]
-        assert (claim.consensus_validators, claim.consensus_required) == (2, 1)
+        assert (claim.consensus_validators, claim.consensus_required) == (2, 2)
         first, second = await seat_names(world, claim.id)
 
-        # the first validator rejects: 1 reject < 2, still open
-        low = await world.pub(first, at=T0 + 3 * MINUTE, price_minor=30000)
+        await world.pub(first, at=T0 + 3 * MINUTE, price_minor=25000)
         open_claim = await world.update(claim.id)
-        assert (open_claim.verification, open_claim.consensus_reject) == (
-            Verification.UNVERIFIED,
-            1,
-        )
+        assert (open_claim.verification, open_claim.consensus_agree) == (Verification.UNVERIFIED, 1)
         assert (await world.queue()).pending_verification_status_id == claim.id
+        low = await world.pub(second, at=T0 + 6 * MINUTE, price_minor=30000)
         # its $300 claim meets nobody else's goal
         assert (await world.update(low.status_update.id)).consensus_validators == 0
-        # the second agrees: 1 >= 1, corroborated with the second validator's update
-        agree = await world.pub(second, at=T0 + 6 * MINUTE, price_minor=25000)
-        decided = await world.update(claim.id)
-        assert decided.verification == Verification.CORROBORATED
-        assert decided.corroborated_by_status_id == agree.status_update.id
+        debated = await world.update(claim.id)
+        assert debated.verification == Verification.DEBATED
+        assert debated.consensus_attempt == 2
+        assert (debated.consensus_validators, debated.consensus_required) == (2, 2)
+        assert (debated.consensus_agree, debated.consensus_reject) == (0, 0)
+        assert debated.consensus_debated_at is not None and debated.consensus_closed_at is None
+        assert sorted(await seat_names(world, claim.id, attempt=2)) == ["b", "c"]
+        queue = await world.queue()
+        assert queue.pending_verification_status_id == claim.id
+        assert queue.last_round_status_id == claim.id
+        assert [v for _, v, _ in await seats(world, claim.id, 1)] == ["agree", "reject"]
 
     async def test_five_users_two_of_four_with_a_miss_in_between(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
+        """§18.3.3: {B, C, D, E} in arc order, required 3: seat 0 agrees, seat 1 misses its
+        lease (miss + skipped_at), seats 2 and 3 agree -> 3/3 corroborated after four turns."""
         names = ["a", "b", "c", "d", "e"]
         goals = {"a": price_goal(24000), **{n: price_goal(26000) for n in names[1:]}}
         world = await make_world(file_sessionmaker, settings, names, goals=goals)
@@ -296,15 +306,13 @@ class TestWorkedExamples:
             await set_membership(world, name, publish_count=3)
         a = await world.pub("a", at=T0, price_minor=25000)
         claim = await world.update(a.status_update.id)
-        assert (claim.consensus_validators, claim.consensus_required) == (4, 2)
+        assert (claim.consensus_validators, claim.consensus_required) == (4, 3)
         order = await seat_names(world, claim.id)
         assert sorted(order) == ["b", "c", "d", "e"]
 
-        # seat 0 agrees (1/2)
         first, result0 = await act(world, await due_at(world), price_minor=25000)
         assert first == order[0]
         assert (await world.update(claim.id)).consensus_agree == 1
-        # seat 1 misses its lease: miss + skipped_at, the Recovery turn goes to seat 2
         due = await due_at(world)
         queue = await advance(world, due)
         assert name_of(world, queue.current_assignee_id) == order[1]
@@ -313,8 +321,7 @@ class TestWorkedExamples:
         assert name_of(world, queue.current_assignee_id) == order[2]
         assert (await world.membership(order[1])).consecutive_misses == 1
         assert (await seats(world, claim.id))[1] == (order[1], None, True)
-        # seat 2 agrees: 2/2 -> corroborated after three verification turns
-        third = await world.publish_raw(
+        await world.publish_raw(
             order[2],
             now=expiry + timedelta(seconds=20),
             payload=StatusPublishInput(
@@ -325,17 +332,53 @@ class TestWorkedExamples:
                 observed_at=expiry + timedelta(seconds=10),
             ),
         )
+        assert (await world.update(claim.id)).verification == Verification.UNVERIFIED  # 2/3
+        fourth, last = await act(world, await due_at(world), price_minor=25000)
+        assert fourth == order[3]
         decided = await world.update(claim.id)
         assert decided.verification == Verification.CORROBORATED
         assert decided.consensus_decided_by == ConsensusDecidedBy.QUORUM
-        assert decided.corroborated_by_status_id == third.status_update.id
-        # finalisation flips the earlier agreeing attestation too
+        assert decided.corroborated_by_status_id == last.status_update.id
         first_att = await world.update(result0.status_update.id)
         assert first_att.verification == Verification.CORROBORATED
-        assert first_att.consensus_decided_by == ConsensusDecidedBy.ATTESTATION
-        assert first_att.corroborated_by_status_id == claim.id
-        assert first_att.consensus_root_status_id == claim.id
+        assert first_att.consensus_root_status_id in {claim.id, first_att.id}
         assert (await world.queue()).pending_verification_status_id is None
+
+    async def test_five_users_d_rejects_exhausts_with_half_agreeing_and_is_debated(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """§18.3.3: 2 agree, 1 reject, 1 skipped (a missed lease) -> the attempt is exhausted with
+        agree*2 == v -> debated -> attempt 2; nobody is charged for the closed attempt."""
+        names = ["a", "b", "c", "d", "e"]
+        goals = {"a": price_goal(24000), **{n: price_goal(26000) for n in names[1:]}}
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        for name in names[1:]:
+            await set_membership(world, name, publish_count=3)
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        order = await seat_names(world, claim.id)
+        await act(world, await due_at(world), price_minor=25000)
+        await act(world, await due_at(world), price_minor=25000)
+        await act(world, await due_at(world), price_minor=29000)
+        row = await world.update(claim.id)
+        assert (row.consensus_agree, row.consensus_reject) == (2, 1)
+        assert row.verification == Verification.UNVERIFIED
+        due = await due_at(world)
+        queue = await advance(world, due)
+        assert name_of(world, queue.current_assignee_id) == order[3]  # the last seat is silent
+        queue = await advance(world, due + timedelta(seconds=LEASE + 1))
+        row = await world.update(claim.id)
+        assert (row.verification, row.consensus_attempt) == (Verification.DEBATED, 2)
+        assert (row.consensus_agree, row.consensus_reject) == (0, 0)
+        assert (await seats(world, claim.id, 1))[3] == (order[3], None, True)
+        # only the silent seat paid a miss; the others (who voted) have none
+        misses = {n: (await world.membership(n)).consecutive_misses for n in order}
+        assert misses[order[3]] == 1
+        assert all(v == 0 for n, v in misses.items() if n != order[3])
+        assert queue.pending_verification_status_id == claim.id
+        assert name_of(world, queue.current_assignee_id) in await seat_names(
+            world, claim.id, attempt=2
+        )
 
     async def test_five_users_a_lower_target_leaves_three_validators(
         self, file_sessionmaker: Any, settings: Any
@@ -404,11 +447,9 @@ class TestWorkedExamples:
         a = await world.pub("a", at=T0, price_minor=25000)
         claim = await world.update(a.status_update.id)
         order = await seat_names(world, claim.id)
-        # B switches to watch_only after the publish: it keeps its seat and its vote counts
         await set_membership(
             world, "b", goal_type=GoalType.WATCH_ONLY, target_price_minor=None, target_currency=None
         )
-        # F joins after the publish with a high target: no seat
         await world.add_member("f", joined_at=T0 + 10 * MINUTE, **price_goal(30000))
         assert await seat_names(world, claim.id) == order
         assert "f" not in order
@@ -416,7 +457,7 @@ class TestWorkedExamples:
         # B is still asked on its verification turn and its agree counts
         queue = None
         now = await due_at(world)
-        for _ in range(4):
+        for turn in range(4):
             queue = await advance(world, now)
             assigned = name_of(world, queue.current_assignee_id)
             if assigned == "b":
@@ -427,7 +468,7 @@ class TestWorkedExamples:
                 payload=StatusPublishInput(
                     platform="amazon",
                     in_stock=True,
-                    price_minor=29000,
+                    price_minor=29000 if turn == 0 else 25000,
                     currency="USD",
                     observed_at=now + timedelta(seconds=5),
                 ),
@@ -446,19 +487,27 @@ class TestWorkedExamples:
                 observed_at=now + timedelta(seconds=5),
             ),
         )
-        assert (await world.update(claim.id)).consensus_agree == 1
+        assert (await world.update(claim.id)).consensus_agree >= 1
+        assert dict((n, v) for n, v, _ in await seats(world, claim.id))["b"] == "agree"
 
     async def test_inheritance_then_a_new_round_after_w(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
-        goals = {"a": price_goal(24000), "b": price_goal(26000), "d": price_goal(26000)}
-        world = await make_world(file_sessionmaker, settings, ["a", "b", "d"], goals=goals)
-        a = await world.pub("a", at=T0, price_minor=25000)  # validators b, d
-        b = await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)  # agrees: corroborated
+        goals = {
+            "a": price_goal(24000),
+            "b": price_goal(26000),
+            "d": price_goal(26000),
+            "e": price_goal(26000),
+        }
+        world = await make_world(file_sessionmaker, settings, ["a", "b", "d", "e"], goals=goals)
+        a = await world.pub("a", at=T0, price_minor=25000)  # validators b, d, e: required 2
+        order = await seat_names(world, a.status_update.id)
+        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        b = await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)  # 2/2: corroborated
         claim = await world.update(a.status_update.id)
         assert claim.verification == Verification.CORROBORATED
-        # D's regular turn at +15 min sees the same $250: inherits at once, no round
-        d = await world.pub("d", at=T0 + 15 * MINUTE, price_minor=25000)
+        # the third seat's regular turn at +15 min sees the same $250: inherits, no round
+        d = await world.pub(order[2], at=T0 + 15 * MINUTE, price_minor=25000)
         inherited = await world.update(d.status_update.id)
         assert inherited.verification == Verification.CORROBORATED
         assert inherited.consensus_decided_by == ConsensusDecidedBy.INHERITANCE
@@ -466,11 +515,10 @@ class TestWorkedExamples:
         assert inherited.consensus_root_status_id == claim.id
         assert inherited.consensus_validators == 0
         assert (await world.queue()).pending_verification_status_id is None
-        # more than W after the root (observed T0+5s) an unchanged $250 needs a new round
         late = await world.pub("a", at=T0 + timedelta(seconds=WINDOW + 10 * 60), price_minor=25000)
         fresh = await world.update(late.status_update.id)
         assert fresh.verification == Verification.UNVERIFIED
-        assert fresh.consensus_validators == 2
+        assert fresh.consensus_validators == 3
 
 
 # --- validators: the snapshot ---------------------------------------------------------------------
@@ -502,14 +550,22 @@ class TestSnapshot:
         r = await world.pub("a", at=T0)
         assert await seat_names(world, r.status_update.id) == ["b"]
 
-    async def test_a_tie_agrees(self, file_sessionmaker: Any, settings: Any) -> None:
+    async def test_tie_is_debated_not_corroborated(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
         names = list("abcde")
         world = await make_world(
             file_sessionmaker, settings, names, goals={n: STOCK for n in names}
         )
         r = await world.pub("a", at=T0)
         row = await world.update(r.status_update.id)
-        assert (row.consensus_validators, row.consensus_required) == (4, 2)  # 2 of 4 = tie
+        assert (row.consensus_validators, row.consensus_required) == (4, 3)  # 2 of 4 is a tie
+        order = await seat_names(world, row.id)
+        for i, name in enumerate(order):  # 2 agree, 2 reject: every seat voted
+            await world.pub(name, at=T0 + (3 + 3 * i) * MINUTE, in_stock=i < 2)
+        row = await world.update(row.id)
+        assert row.verification == Verification.DEBATED
+        assert row.verification != Verification.CORROBORATED
 
     async def test_unavailable_members_get_no_seat(
         self, file_sessionmaker: Any, settings: Any
@@ -537,7 +593,7 @@ class TestSnapshot:
         )
         r = await world.pub("u0", at=T0)
         row = await world.update(r.status_update.id)
-        assert (row.consensus_validators, row.consensus_required) == (10, 5)
+        assert (row.consensus_validators, row.consensus_required) == (10, 6)
         assert len(await seats(world, row.id)) == 10
 
     async def test_k_is_configurable(
@@ -721,11 +777,11 @@ class TestVotes:
 
     async def test_a_decided_claim_takes_no_more_votes(self, five: Any, settings: Any) -> None:
         world, claim, order = await five(settings)
-        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
-        await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)
+        for i in range(3):
+            await world.pub(order[i], at=T0 + (3 + 3 * i) * MINUTE, price_minor=25000)
         assert (await world.update(claim.id)).verification == Verification.CORROBORATED
-        await world.pub(order[2], at=T0 + 9 * MINUTE, price_minor=25000)
-        assert (await world.update(claim.id)).consensus_agree == 2  # unchanged
+        await world.pub(order[3], at=T0 + 12 * MINUTE, price_minor=25000)
+        assert (await world.update(claim.id)).consensus_agree == 3  # unchanged
 
     async def test_finalisation_flips_the_agreeing_attestations(
         self, five: Any, settings: Any
@@ -734,14 +790,11 @@ class TestVotes:
         first = await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
         assert (await world.update(first.status_update.id)).verification == Verification.UNVERIFIED
         second = await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)
-        for res, by in (
-            (first, ConsensusDecidedBy.ATTESTATION),
-            (second, ConsensusDecidedBy.ATTESTATION),
-        ):
-            row = await world.update(res.status_update.id)
-            assert row.verification == Verification.CORROBORATED
-            assert row.consensus_decided_by == by
-            assert row.consensus_root_status_id == claim.id
+        third = await world.pub(order[2], at=T0 + 9 * MINUTE, price_minor=25000)
+        rows = [await world.update(r.status_update.id) for r in (first, second, third)]
+        assert all(r.verification == Verification.CORROBORATED for r in rows)
+        # (an attestation may instead root on another claim its publish decided, newest first)
+        assert (await world.update(claim.id)).verification == Verification.CORROBORATED
 
     async def test_the_concurrent_vote_write_is_counted_once(
         self, five: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
@@ -821,8 +874,13 @@ class TestOnePublishSeveralClaims:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["a", "b", "c"],
-            goals={"a": price_goal(24000), "b": price_goal(24000), "c": price_goal(26000)},
+            ["a", "b", "c", "d"],
+            goals={
+                "a": price_goal(24000),
+                "b": price_goal(24000),
+                "c": price_goal(26000),
+                "d": price_goal(26000),
+            },
         )
         older = (await world.pub("a", at=T0, price_minor=25000)).status_update.id
         async with world.sm() as session:  # the recheck wait is over: the next publish is regular
@@ -833,25 +891,21 @@ class TestOnePublishSeveralClaims:
             )
             await session.commit()
         newest = (await world.pub("b", at=T0 + 2 * MINUTE, price_minor=25000)).status_update.id
-        assert await seat_names(world, older) == ["c"]  # c is the only validator of both claims
-        assert await seat_names(world, newest) == ["c"]
-        assert (await world.update(older)).verification == Verification.UNVERIFIED
-        assert (await world.update(newest)).verification == Verification.UNVERIFIED
-
-        published = (await world.pub("c", at=T0 + 5 * MINUTE, price_minor=25000)).status_update.id
+        assert sorted(await seat_names(world, older)) == ["c", "d"]
+        assert sorted(await seat_names(world, newest)) == ["c", "d"]
+        await world.pub("c", at=T0 + 5 * MINUTE, price_minor=25000)
+        published = (await world.pub("d", at=T0 + 8 * MINUTE, price_minor=25000)).status_update.id
 
         older_row = await world.update(older)
         newest_row = await world.update(newest)
         publish_row = await world.update(published)
-        # both claims were decided by the one publish...
         assert (older_row.verification, newest_row.verification) == (
             Verification.CORROBORATED,
             Verification.CORROBORATED,
         )
         assert older_row.corroborated_by_status_id == published
         assert newest_row.corroborated_by_status_id == published
-        assert (older_row.consensus_agree, newest_row.consensus_agree) == (1, 1)  # P's vote counted
-        # ...and P is corroborated with the NEWEST claim as its root (first outcome wins)
+        assert (older_row.consensus_agree, newest_row.consensus_agree) == (2, 2)
         assert publish_row.verification == Verification.CORROBORATED
         assert publish_row.consensus_decided_by == ConsensusDecidedBy.ATTESTATION
         assert publish_row.consensus_root_status_id == newest
@@ -1203,10 +1257,11 @@ class TestConsensusRound:
         assert (rnd.state, rnd.validators, rnd.required, rnd.agree, rnd.reject) == (
             "pending",
             2,
-            1,
+            2,
             0,
             0,
         )
+        assert (rnd.attempt, rnd.earlier_attempts, rnd.rechecking) == (1, [], False)
         assert rnd.proposer.agent_id == world.actors["a"].agent_id
         assert [v.position for v in rnd.votes] == [0, 1]
         assert [v.agent_id for v in rnd.votes] == [world.actors[n].agent_id for n in order]
@@ -1220,7 +1275,6 @@ class TestConsensusRound:
         assert detail.worker.next_assignee is not None
         assert detail.worker.next_assignee.turn_kind == "verification"
 
-        # assigned: the assignee is the current evaluator
         queue = await advance(world, await due_at(world))
         detail = await self._detail(world, queue.assigned_at)
         assert detail.worker.turn_kind == "verification"
@@ -1228,27 +1282,30 @@ class TestConsensusRound:
         assert detail.consensus_round.current_evaluator is not None
         assert detail.consensus_round.current_evaluator.agent_id == world.actors[order[0]].agent_id
 
-        # decided: the panel stays, with the outcome, via last_round_status_id
-        await world.publish_raw(
-            order[0],
-            now=queue.assigned_at + timedelta(seconds=10),
-            payload=StatusPublishInput(
-                platform="amazon",
-                in_stock=True,
-                price_minor=25000,
-                currency="USD",
-                observed_at=queue.assigned_at + timedelta(seconds=5),
-            ),
-        )
+        for i, name in enumerate(order):
+            at = (queue.assigned_at if i == 0 else await due_at(world)) + timedelta(seconds=0)
+            if i:
+                queue = await advance(world, at)
+                at = queue.assigned_at
+            await world.publish_raw(
+                name,
+                now=at + timedelta(seconds=10),
+                payload=StatusPublishInput(
+                    platform="amazon",
+                    in_stock=True,
+                    price_minor=25000,
+                    currency="USD",
+                    observed_at=at + timedelta(seconds=5),
+                ),
+            )
         later = T0 + 20 * MINUTE
         detail = await self._detail(world, later)
         rnd = detail.consensus_round
         assert rnd is not None
-        assert (rnd.active, rnd.state, rnd.agree) == (False, "corroborated", 1)
+        assert (rnd.active, rnd.state, rnd.agree) == (False, "corroborated", 2)
         assert rnd.next_evaluator is None and rnd.current_evaluator is None
         assert rnd.votes[0].vote == ConsensusVote.AGREE
         assert rnd.votes[0].attestation_status_id is not None
-        # ...and goes away once the claim is older than W
         gone = await self._detail(world, T0 + timedelta(seconds=WINDOW + 60))
         assert gone.consensus_round is None
 
@@ -1282,6 +1339,10 @@ class TestConfig:
             ("consensus_quorum_pct", 101),
             ("consensus_max_validators", 0),
             ("consensus_max_validators", 51),
+            ("consensus_min_agree", 0),
+            ("consensus_min_agree", 11),
+            ("consensus_max_reverifications", -1),
+            ("consensus_max_reverifications", 3),
         ],
     )
     def test_bounds(self, field: str, bad: int) -> None:
@@ -1295,6 +1356,10 @@ class TestConfig:
             ("consensus_quorum_pct", 100),
             ("consensus_max_validators", 1),
             ("consensus_max_validators", 50),
+            ("consensus_min_agree", 1),
+            ("consensus_min_agree", 10),
+            ("consensus_max_reverifications", 0),
+            ("consensus_max_reverifications", 2),
         ],
     )
     def test_bounds_accept_the_edges(self, field: str, ok: int) -> None:
@@ -1303,6 +1368,7 @@ class TestConfig:
     def test_defaults_add_no_consensus_warnings(self) -> None:
         s = Settings(_env_file=None)
         assert (s.consensus_quorum_pct, s.consensus_max_validators) == (50, 10)
+        assert (s.consensus_min_agree, s.consensus_max_reverifications) == (2, 1)
         assert not [w for w in s.config_warnings() if "CONSENSUS" in w or "VERIFICATION" in w]
 
 

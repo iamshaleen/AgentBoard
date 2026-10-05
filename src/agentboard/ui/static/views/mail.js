@@ -7,7 +7,7 @@ import { S, fmt } from '../lib/strings.js';
 import { formatCountdown, formatLocal } from '../lib/format.js';
 import { copyFor } from '../lib/errors.js';
 import { banner } from '../components/banner.js';
-import { forgotSubmit, lockout, newPasswordProblem, passwordField, renderForgotForm } from './signin.js';
+import { forgotSubmit, lockout, loginMessage, newPasswordProblem, passwordField, renderForgotForm, validEmail } from './signin.js';
 
 const M = S.mail;
 
@@ -78,21 +78,28 @@ export function emailStateLine(a, resend) {
 const link = (/** @type {string} */ label, /** @type {string} */ href) => h('a', { class: 'btn', href }, label);
 const title = (/** @type {string} */ t) => h('h1', { tabindex: -1 }, t);
 
-/** Confirm-email (`verify`) and choose-a-new-password (`reset`) views. @param {HTMLElement} container @param {any} ctx @param {boolean} verify */
+/** Confirm-email (`verify`) and choose-a-new-password (`reset`) views (10.10.2-10.10.4, 10.12.2-10.12.3): the link is inspected first. @param {HTMLElement} container @param {any} ctx @param {boolean} verify */
 function mountToken(container, ctx, verify) {
   const head = verify ? M.verifyTitle : M.resetTitle;
   ctx.setTitle(head);
   /** @type {string|null} */
   let token = ctx.mailToken();
+  let email = '';
+  let note = '';
+  let forceOut = false;
   const signedIn = () => ctx.store.get().session.status === 'signed_in';
   const bad = verify ? [M.vExpired, M.vUsed, M.vInvalid] : [M.rExpired, M.rUsed, M.rInvalid];
   const sec = h('section', { class: 'view mail' });
   const err = h('p', { class: 'form-error', role: 'alert', tabindex: -1 });
-  const submit = h('button', { type: 'submit', class: 'btn btn--primary' }, verify ? M.confirm : M.setPassword);
-  const idle = submit.textContent ?? '';
+  const idle = verify ? M.confirm : M.setPassword;
+  const submit = h('button', { type: 'submit', class: 'btn btn--primary' }, idle);
   const np = passwordField('rp-new', 'new-password');
   const cp = passwordField('rp-confirm', 'new-password');
   const revoke = h('input', { id: 'rp-revoke', type: 'checkbox' });
+  const em = h('input', { id: 'vf-email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
+  const pw = passwordField('vf-pw', 'current-password');
+  const outBtn = h('button', { type: 'button', class: 'btn', hidden: true }, M.signOutContinue);
+  outBtn.addEventListener('click', () => ctx.signOut());
   const drop = () => {
     token = null;
     ctx.dropMailToken();
@@ -101,32 +108,80 @@ function mountToken(container, ctx, verify) {
     err.textContent = m;
     err.focus();
   };
+  /** The forgot form, with its own lead for the take-over path. @param {string} [lead] */
+  function askNew(lead) {
+    const ui = renderForgotForm({ back: link(M.backToLogin, '#/'), now: ctx.now, ticker: ctx.ticker, lead, email, onSubmit: forgotSubmit(ctx) });
+    replace(sec, ui.form);
+    ui.email.focus();
+  }
   /** A terminal token error: the token is gone; offer the way forward. @param {string} text */
   function end(text) {
     drop();
     let next = signedIn() ? link(M.toAccount, '#/account') : link(S.acct.login, '#/');
     if (!verify) {
       next = h('button', { type: 'button', class: 'btn btn--primary' }, M.askNew);
-      next.addEventListener('click', () => {
-        const ui = renderForgotForm({ back: link(M.backToLogin, '#/'), now: ctx.now, ticker: ctx.ticker, onSubmit: forgotSubmit(ctx) });
-        replace(sec, ui.form);
-        ui.email.focus();
-      });
+      next.addEventListener('click', () => askNew());
     }
     replace(sec, title(head), err, h('div', { class: 'row-actions' }, next));
     fail(text);
   }
-  const form = h('form', { novalidate: true, class: 'signin-form' },
-    verify ? h('p', {}, M.verifyLead) : [h('label', { for: 'rp-new' }, S.acct.newPassword), np.row, h('p', { class: 'hint' }, S.acct.newPasswordHint),
-      h('label', { for: 'rp-confirm' }, S.acct.confirmPassword), cp.row,
-      h('label', { class: 'check', for: 'rp-revoke' }, revoke, ' ', M.revokeKey), h('p', { class: 'hint' }, M.revokeHint), h('p', { class: 'muted' }, M.resetNote)],
-    h('div', { class: 'row-actions' }, submit, verify ? link(S.acct.cancel, '#/') : null), err);
-  form.addEventListener('submit', async (ev) => {
+  function show() {
+    const out = verify && (forceOut || !signedIn());
+    submit.textContent = verify ? (out ? M.signInConfirm : M.confirm) : M.setPassword;
+    const takeOver = h('button', { type: 'button', class: 'btn btn--quiet' }, M.takeOver);
+    takeOver.addEventListener('click', () => askNew(fmt(M.takeOverLead, { email })));
+    em.value = email;
+    replace(sec, title(head), h('form', { novalidate: true, class: 'signin-form', 'data-out': out ? '1' : '0' },
+      verify ? [h('p', {}, fmt(M.linkFor, { email })), h('p', {}, out ? M.signOutHint : M.signInHint),
+        out ? [h('label', { for: 'vf-email' }, S.acct.email), em, h('label', { for: 'vf-pw' }, S.acct.password), pw.row] : null]
+        : [h('p', {}, M.resetFor, ' ', h('strong', {}, email), '.'), h('p', { class: 'warn-text', role: 'note' }, M.resetWarn),
+          h('label', { for: 'rp-new' }, S.acct.newPassword), np.row, h('p', { class: 'hint' }, S.acct.newPasswordHint),
+          h('label', { for: 'rp-confirm' }, S.acct.confirmPassword), cp.row,
+          h('label', { class: 'check', for: 'rp-revoke' }, revoke, ' ', M.revokeKey), h('p', { class: 'hint' }, M.revokeHint), h('p', { class: 'muted' }, M.resetNote)],
+      h('div', { class: 'row-actions' }, submit, verify ? [outBtn, link(S.acct.cancel, '#/')] : null), err,
+      verify ? h('p', { class: 'muted' }, M.takeOverQ, ' ', takeOver) : null, note ? h('p', { class: 'muted', role: 'status' }, note) : null));
+    sec.querySelector('form')?.addEventListener('submit', onSubmit);
+  }
+  async function inspect() {
+    replace(sec, title(head), h('p', { class: 'muted', role: 'status' }, S.app.loading));
+    try {
+      // once per view: the result is kept with the token and reused on every re-render
+      const body = ctx.mailInfo() ?? (await ctx.api.inspectEmailToken(token, ctx.signal)).body;
+      if (body.purpose !== (verify ? 'verify' : 'reset')) return end(bad[2]);
+      ctx.setMailInfo(body);
+      email = String(body.email ?? '').slice(0, 254);
+      if (verify && body.already_confirmed === true) {
+        drop();
+        const heading = title(M.alreadyTitle);
+        replace(sec, heading, h('p', {}, fmt(M.alreadyBody, { email })), h('div', { class: 'row-actions' }, signedIn() ? link(M.toBoard, '#/') : link(S.acct.login, '#/')));
+        return;
+      }
+      show();
+    } catch (e) {
+      const x = /** @type {any} */ (e);
+      if (x.name === 'AbortError') return;
+      if (x.code === 'invalid_email_token') {
+        const i = ['expired', 'used'].indexOf(x.details && x.details.reason);
+        return end(bad[i < 0 ? 2 : i]);
+      }
+      const retry = h('button', { type: 'button', class: 'btn' }, S.app.tryAgain);
+      retry.addEventListener('click', inspect);
+      replace(sec, title(head), err, h('div', { class: 'row-actions' }, retry));
+      fail(x.kind === 'rate_limited' ? fmt(M.tokenRate, { countdown: formatCountdown(x.retryAfterMs ?? 30000) }) : copyFor(x, { countdown: '' }).body);
+    }
+  }
+  /** @param {Event} ev */
+  async function onSubmit(ev) {
     ev.preventDefault();
     if (token === null) return;
-    const pw = String(np.input.value);
+    const out = verify && (forceOut || !signedIn());
+    const pass = String(np.input.value);
     err.textContent = '';
-    const problem = verify ? null : newPasswordProblem(pw) ?? (pw !== String(cp.input.value) ? S.acct.mismatch : null);
+    note = '';
+    outBtn.setAttribute('hidden', '');
+    const mail = String(em.value).trim();
+    const problem = verify ? (out ? (validEmail(mail) ? (String(pw.input.value) === '' ? S.acct.noPassword : null) : S.acct.badEmail) : null)
+      : newPasswordProblem(pass) ?? (pass !== String(cp.input.value) ? S.acct.mismatch : null);
     if (problem) return fail(problem);
     submit.textContent = S.acct.working;
     submit.setAttribute('disabled', '');
@@ -134,50 +189,71 @@ function mountToken(container, ctx, verify) {
     let res = null;
     /** @type {any} */
     let e = null;
+    /** @type {any} */
+    let login = null;
+    const asked = revoke.checked === true;
     try {
-      res = verify ? await ctx.api.verifyEmail(token, ctx.signal) : await ctx.api.confirmPasswordReset(token, pw, revoke.checked === true, ctx.signal);
+      if (out) login = (await ctx.api.login(mail, String(pw.input.value), ctx.signal)).body;
+      res = verify ? await ctx.api.verifyEmail(token, ctx.signal, login ? login.session.token : null) : await ctx.api.confirmPasswordReset(token, pass, asked, ctx.signal);
     } catch (x) {
       e = x;
     } finally {
-      np.input.value = '';
-      cp.input.value = '';
+      for (const f of [np, cp, pw]) f.input.value = '';
     }
     if (e === null) {
-      const asked = revoke.checked === true;
       drop();
+      if (login) await ctx.adoptSession(login.session.token, mail, login);
       // one GET /v1/account with whatever this tab holds: a 401 (the reset account's own session) ends it, a 200 keeps it
-      const mine = signedIn() ? await ctx.refreshVerification() : null;
-      const other = verify && mine === false;
+      else if (signedIn()) await ctx.refreshVerification();
       const cleared = !verify && res.body.api_key_cleared === true;
-      const heading = title(verify ? (other ? M.otherTitle : M.verifiedTitle) : M.changedTitle);
-      replace(sec, heading, h('p', {}, verify ? (other ? M.otherBody : signedIn() ? M.verifiedBody : M.verifiedOut) : cleared && asked ? M.keyRevoked : M.changedBody),
+      const heading = title(verify ? M.verifiedTitle : M.changedTitle);
+      replace(sec, heading, h('p', {}, verify ? M.verifiedBody : cleared && asked ? M.keyRevoked : M.changedBody),
         cleared && !asked ? h('p', { class: 'warn-text strong' }, M.keyCleared) : null,
         h('div', { class: 'row-actions' }, verify && signedIn() ? link(M.toBoard, '#/') : link(S.acct.login, '#/')));
       heading.focus();
       return;
     }
     if (e.name === 'AbortError') return;
-    submit.textContent = idle;
+    submit.textContent = verify ? (out ? M.signInConfirm : M.confirm) : M.setPassword;
+    const idleLabel = submit.textContent ?? '';
     if (e.code === 'invalid_email_token') {
       const i = ['expired', 'used'].indexOf(e.details && e.details.reason);
       return end(bad[i < 0 ? 2 : i]);
     }
-    if (e.kind === 'rate_limited') return lockout({ disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker }, submit, err, M.tokenRate, idle);
+    if (verify && e.kind === 'auth' && !out) {
+      // a stale held credential (S-7): the app already cleared it without navigating; stay, keep token and inspect result
+      forceOut = true;
+      note = M.staleSignin;
+      return show();
+    }
+    if (e.code === 'email_verify_sign_in_required') {
+      if (e.details && e.details.reason === 'no_credential') {
+        forceOut = true;
+        return show();
+      }
+      submit.removeAttribute('disabled');
+      if (signedIn() && !login) outBtn.removeAttribute('hidden');
+      return fail(fmt(M.otherAccount, { email }));
+    }
+    if (e.kind === 'rate_limited') {
+      const m = login === null && out ? S.acct.loginRate : M.tokenRate;
+      return lockout({ disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker }, submit, err, m, idleLabel);
+    }
     submit.removeAttribute('disabled');
     if (e.code === 'weak_password') {
       const r = e.details && e.details.reason;
       return fail(r === 'too_long' ? S.acct.tooLong : r === 'equals_email' ? S.acct.equalsEmail : S.acct.tooShort);
     }
-    if (verify) submit.textContent = S.app.tryAgain;
+    if (out && login === null) return fail(loginMessage(e).message);
     fail(copyFor(e, { countdown: '' }).body);
-  });
+  }
   if (token === null || !(verify ? /^abv_[A-Za-z0-9_-]{20,}$/ : /^abr_[A-Za-z0-9_-]{20,}$/).test(token)) end(bad[2]);
-  else replace(sec, title(head), form);
+  else inspect();
   replace(container, sec);
   return {
     unmount: drop,
     get focusTarget() {
-      return err.textContent ? err : verify ? submit : np.input;
+      return err.textContent ? err : sec.querySelector('input') ?? sec.querySelector('h1');
     },
   };
 }

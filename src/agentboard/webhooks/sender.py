@@ -204,6 +204,13 @@ def build_event(
     time (each delivery goes to exactly one member, so per-reader isolation holds); a retry
     after a dispute therefore reports `disputed`. The publisher never asserts
     `goal_reached` - it is not a `status_update` field.
+
+    **Send-time semantics (CR-10, DESIGN_ADDENDUM §18.11.9).** Every delivery attempt builds its
+    body afresh, so `status_update.consensus` (state, counters, `attempt`, `rechecking`) is
+    evaluated at the same signed `timestamp` as `recipient`: both describe one moment. A retry may
+    therefore report a newer `consensus.state` (`pending` -> `expired`, `debated` -> `corroborated`)
+    than the first attempt, with the same `delivery_id`; receivers dedupe by `delivery_id` and keep
+    the latest. Nothing is snapshotted at fan-out.
     """
     settings = settings or get_settings()
     view = consensus_view(
@@ -223,6 +230,8 @@ def build_event(
         "root_status_id": view["root_status_id"],
         "root_disputed": view["root_disputed"],
         "decided_at": None if decided_at is None else _iso(decided_at),
+        "attempt": view["attempt"],
+        "rechecking": view["rechecking"],
     }
     return {
         "event": _enum_value(delivery.event_type),

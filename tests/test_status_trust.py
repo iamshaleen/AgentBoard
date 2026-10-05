@@ -95,20 +95,22 @@ class TestCorroboration:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["p", "q", "r"],
-            goals={"p": STOCK_GOAL, "q": STOCK_GOAL, "r": PRICE_GOAL},
+            ["p", "q", "r", "s"],
+            goals={"p": STOCK_GOAL, "q": STOCK_GOAL, "r": PRICE_GOAL, "s": STOCK_GOAL},
         )
         first = await world.pub("p", at=T0, price_minor=15000)
-        second = await world.pub("q", at=T0 + STEP, price_minor=15200)  # within 2 %
+        await world.pub("q", at=T0 + STEP, price_minor=15200)  # within 2 %
+        third = await world.pub("s", at=T0 + 2 * STEP, price_minor=15100)
         a = await world.update(first.status_update.id)
-        b = await world.update(second.status_update.id)
+        b = await world.update(third.status_update.id)
+        # {q, r, s} are the validators (required 2): q and s agree
         assert (a.verification, b.verification) == (Verification.CORROBORATED,) * 2
         assert a.corroborated_by_status_id == b.id
         assert b.corroborated_by_status_id == a.id
         # in-memory result already reflects it
-        assert second.status_update.verification == Verification.CORROBORATED
+        assert third.status_update.verification == Verification.CORROBORATED
 
-        met = await world.goal("r", at=T0 + STEP + timedelta(seconds=60))
+        met = await world.goal("r", at=T0 + 2 * STEP + timedelta(seconds=60))
         assert (met.reached, met.status, met.evidence_status_id) == (True, GoalStatus.MET, b.id)
 
     async def test_same_agent_cannot_corroborate(
@@ -134,19 +136,20 @@ class TestCorroboration:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["honest1", "liar", "honest2"],
-            goals={"honest1": STOCK_GOAL, "liar": STOCK_GOAL, "honest2": STOCK_GOAL},
+            ["honest1", "liar", "honest2", "honest3"],
+            goals={n: STOCK_GOAL for n in ("honest1", "liar", "honest2", "honest3")},
         )
         h1 = await world.pub("honest1", at=T0, price_minor=15000)
         liar = await world.pub("liar", at=T0 + STEP, price_minor=1)
-        h2 = await world.pub("honest2", at=T0 + 2 * STEP, price_minor=15000)
+        await world.pub("honest2", at=T0 + 2 * STEP, price_minor=15000)
+        h3 = await world.pub("honest3", at=T0 + 3 * STEP, price_minor=15000)
         rows = {
             name: await world.update(res.status_update.id)
-            for name, res in (("h1", h1), ("liar", liar), ("h2", h2))
+            for name, res in (("h1", h1), ("liar", liar), ("h3", h3))
         }
-        assert rows["h2"].corroborated_by_status_id == rows["h1"].id
-        assert rows["h1"].corroborated_by_status_id == rows["h2"].id
-        assert rows["liar"].verification == Verification.UNVERIFIED
+        assert rows["h3"].corroborated_by_status_id == rows["h1"].id
+        assert rows["h1"].corroborated_by_status_id == rows["h3"].id
+        assert rows["liar"].verification != Verification.CORROBORATED
 
     async def test_liar_cannot_ride_a_disagreeing_neighbour(
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
@@ -252,17 +255,21 @@ class TestRecheck:
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:
         world = await make_world(
-            file_sessionmaker, settings, ["p", "q"], goals={"p": STOCK_GOAL, "q": STOCK_GOAL}
+            file_sessionmaker,
+            settings,
+            ["p", "q", "s"],
+            goals={"p": STOCK_GOAL, "q": STOCK_GOAL, "s": STOCK_GOAL},
         )
         first = await world.pub("p", at=T0, price_minor=15000)
-        second = await world.pub("q", at=T0 + timedelta(seconds=130), price_minor=15000)
+        await world.pub("q", at=T0 + timedelta(seconds=130), price_minor=15000)
+        third = await world.pub("s", at=T0 + timedelta(seconds=260), price_minor=15000)
         assert (await world.update(first.status_update.id)).verification == (
             Verification.CORROBORATED
         )
-        assert second.status_update.verification == Verification.CORROBORATED
+        assert third.status_update.verification == Verification.CORROBORATED
         queue = await world.queue()
         assert queue.pending_verification_status_id is None
-        assert queue.next_check_due_at == T0 + timedelta(seconds=130 + 10 + INTERVAL)
+        assert queue.next_check_due_at == T0 + timedelta(seconds=260 + 10 + INTERVAL)
 
     async def test_no_recheck_when_nobody_else_can_verify(
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
@@ -322,17 +329,18 @@ class TestGoalEvaluation:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["p", "q", "r", "s1", "s2"],
-            goals={"r": PRICE_GOAL, "p": PRICE_GOAL, "q": PRICE_GOAL},
+            ["p", "q", "r", "s1", "s2", "t"],
+            goals={"r": PRICE_GOAL, "p": PRICE_GOAL, "q": PRICE_GOAL, "t": PRICE_GOAL},
         )
         await world.pub("p", at=T0, price_minor=15000)
-        evidence = await world.pub("q", at=T0 + STEP, price_minor=15000)
-        at = T0 + STEP + timedelta(seconds=60)
+        await world.pub("q", at=T0 + STEP, price_minor=15000)
+        evidence = await world.pub("t", at=T0 + 2 * STEP, price_minor=15000)
+        at = T0 + 2 * STEP + timedelta(seconds=60)
         before = await world.goal("r", at=at)
         assert (before.reached, before.status) == (True, GoalStatus.MET)
 
         row_id = evidence.status_update.id
-        # E for q's update = p, r, s1, s2 -> threshold 2. Three flags land.
+        # E for t's update = p, q, r, s1, s2 -> threshold 2. Three flags land.
         f1 = await _flag(world, "s1", row_id, now=at)
         assert (f1.flags_count, f1.disputed, f1.threshold) == (1, False, 2)
         assert (await world.goal("r", at=at)).status == GoalStatus.MET  # not yet
@@ -363,11 +371,12 @@ class TestGoalEvaluation:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["p", "q", "r"],
-            goals={"q": STOCK_GOAL, "r": PRICE_GOAL},
+            ["p", "q", "r", "s"],
+            goals={"q": STOCK_GOAL, "r": PRICE_GOAL, "s": STOCK_GOAL},
         )
         await world.pub("p", at=T0, price_minor=15000)
-        second = await world.pub("q", at=T0 + STEP, price_minor=15000)
+        await world.pub("q", at=T0 + STEP, price_minor=15000)
+        second = await world.pub("s", at=T0 + 2 * STEP, price_minor=15000)
         observed = second.status_update.observed_at
         limit = observed + timedelta(seconds=FRESHNESS)
         assert (await world.goal("r", at=limit)).status == GoalStatus.MET  # boundary inclusive
@@ -384,13 +393,14 @@ class TestGoalEvaluation:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["p", "q", "r"],
-            goals={"q": STOCK_GOAL, "r": PRICE_GOAL},
+            ["p", "q", "r", "s"],
+            goals={"q": STOCK_GOAL, "r": PRICE_GOAL, "s": STOCK_GOAL},
         )
         await world.pub("p", at=T0, platform="amazon", price_minor=10000)
-        cheap = await world.pub("q", at=T0 + STEP, platform="amazon", price_minor=10000)
-        await world.pub("p", at=T0 + 2 * STEP, platform="ebay", price_minor=50000)
-        seen = await world.goal("r", at=T0 + 2 * STEP + timedelta(seconds=60))
+        await world.pub("q", at=T0 + STEP, platform="amazon", price_minor=10000)
+        cheap = await world.pub("s", at=T0 + 2 * STEP, platform="amazon", price_minor=10000)
+        await world.pub("p", at=T0 + 3 * STEP, platform="ebay", price_minor=50000)
+        seen = await world.goal("r", at=T0 + 3 * STEP + timedelta(seconds=60))
         assert (seen.reached, seen.status) == (True, GoalStatus.MET)
         assert seen.evidence_status_id == cheap.status_update.id
         assert [u.platform for u in seen.latest_by_platform] == ["amazon", "ebay"]
@@ -455,25 +465,26 @@ class TestEveryGoalStatus:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["p", "q", "s1", "s2", "r"],
-            goals={"q": STOCK_GOAL, "r": goal_fields},
+            ["p", "q", "t", "s1", "s2", "r"],
+            goals={"q": STOCK_GOAL, "t": STOCK_GOAL, "r": goal_fields},
         )
         fields: dict[str, Any] = {"price_minor": 15000}
         if scenario == "not_met":
             fields["price_minor"] = 30000
         if scenario == "out_of_stock":
             fields["in_stock"] = False
-        at = T0 + STEP + timedelta(seconds=60)
+        at = T0 + 2 * STEP + timedelta(seconds=60)
 
         if scenario != "no_status":
             await world.pub("p", at=T0, **fields)
             if scenario != "unverified":
-                second = await world.pub("q", at=T0 + STEP, **fields)
+                await world.pub("q", at=T0 + STEP, **fields)
+                second = await world.pub("t", at=T0 + 2 * STEP, **fields)
                 if scenario == "disputed":
                     await _flag(world, "s1", second.status_update.id, now=at)
                     await _flag(world, "s2", second.status_update.id, now=at)
         if scenario == "stale":
-            at = T0 + STEP + timedelta(seconds=FRESHNESS + 60)
+            at = T0 + 2 * STEP + timedelta(seconds=FRESHNESS + 60)
 
         result = await world.goal("r", at=at, as_member=scenario != "not_a_member")
         assert (result.reached, result.status) == expected

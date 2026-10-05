@@ -1,10 +1,10 @@
 """`status_validators` table (DESIGN_ADDENDUM §18.3.9): the validator seats of one claim.
 
-Written once at publish (the snapshot, §18.3.2 step 3): one row per goal-met member of another
-user, at most `CONSENSUS_MAX_VALIDATORS`. The only later writes are the vote (`vote`, `voted_at`,
-`attestation_status_id`) and `skipped_at`, both through a conditional `UPDATE ... WHERE vote IS
-NULL AND skipped_at IS NULL` so a vote is written at most once (INV-10, S3). Rows cascade with
-their status update (retention, §6.5).
+Written at publish (the snapshot, §18.3.2 step 3) and again by a re-verification (§18.11.1, a
+new `attempt`): one row per goal-met member of another user, at most `CONSENSUS_MAX_VALIDATORS`.
+The only later writes are the vote (`vote`, `voted_at`, `attestation_status_id`) and `skipped_at`,
+both through a conditional `UPDATE ... WHERE vote IS NULL AND skipped_at IS NULL` so a vote is
+written at most once (INV-10, S3). Rows cascade with their status update (retention, §6.5).
 """
 
 from __future__ import annotations
@@ -24,10 +24,16 @@ class StatusValidator(Base):
     __tablename__ = "status_validators"
     __table_args__ = (
         sa.UniqueConstraint(
-            "status_update_id", "user_id", name="uq_status_validators_status_update_id_user_id"
+            "status_update_id",
+            "attempt",
+            "user_id",
+            name="uq_status_validators_status_update_id_attempt_user_id",
         ),
         sa.UniqueConstraint(
-            "status_update_id", "position", name="uq_status_validators_status_update_id_position"
+            "status_update_id",
+            "attempt",
+            "position",
+            name="uq_status_validators_status_update_id_attempt_position",
         ),
         sa.Index("ix_status_validators_membership_id", "membership_id"),
         sa.Index("ix_status_validators_user_id", "user_id"),
@@ -37,6 +43,10 @@ class StatusValidator(Base):
         sa.String(36),
         sa.ForeignKey("status_updates.id", ondelete="CASCADE"),
         primary_key=True,
+    )
+    #: Verification attempt of the claim this seat belongs to (1, or 2 after a debate, §18.11.1).
+    attempt: Mapped[int] = mapped_column(
+        sa.SmallInteger, primary_key=True, default=1, server_default="1", autoincrement=False
     )
     membership_id: Mapped[str] = mapped_column(
         sa.String(36),

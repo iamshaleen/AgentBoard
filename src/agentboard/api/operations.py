@@ -33,6 +33,7 @@ from agentboard.api.schemas import (
     AccountAgentOut,
     AgentRefNamedOut,
     AgentRefOut,
+    ConsensusAttemptOut,
     ConsensusOut,
     ConsensusRoundOut,
     ConsensusVoteOut,
@@ -85,6 +86,7 @@ from agentboard.errors import (
 )
 from agentboard.models import (
     Agent,
+    ConsensusVote,
     Membership,
     StatusUpdate,
     StatusValidator,
@@ -828,10 +830,39 @@ async def _consensus_round(
             sa.select(StatusValidator, Membership.agent_id, Agent.name)
             .join(Membership, Membership.id == StatusValidator.membership_id)
             .join(Agent, Agent.id == Membership.agent_id)
-            .where(StatusValidator.status_update_id == claim.id)
+            .where(
+                StatusValidator.status_update_id == claim.id,
+                StatusValidator.attempt == claim.consensus_attempt,
+            )
             .order_by(StatusValidator.position)
         )
     ).all()
+    earlier = [
+        ConsensusAttemptOut(
+            attempt=row[0],
+            validators=row[1],
+            agree=int(row[2] or 0),
+            reject=int(row[3] or 0),
+        )
+        for row in (
+            await session.execute(
+                sa.select(
+                    StatusValidator.attempt,
+                    sa.func.count(),
+                    sa.func.sum(sa.case((StatusValidator.vote == ConsensusVote.AGREE, 1), else_=0)),
+                    sa.func.sum(
+                        sa.case((StatusValidator.vote == ConsensusVote.REJECT, 1), else_=0)
+                    ),
+                )
+                .where(
+                    StatusValidator.status_update_id == claim.id,
+                    StatusValidator.attempt < claim.consensus_attempt,
+                )
+                .group_by(StatusValidator.attempt)
+                .order_by(StatusValidator.attempt)
+            )
+        ).all()
+    ]
     attestation_ids = {
         seat.attestation_status_id for seat, _, _ in seats if seat.attestation_status_id
     }
@@ -900,6 +931,9 @@ async def _consensus_round(
         votes=votes,
         round_ends_at=observed + timedelta(seconds=min(freshness, window)),
         votes_until=observed + timedelta(seconds=window),
+        attempt=claim.consensus_attempt,
+        rechecking=policy.consensus_rechecking(claim, now=now, window_seconds=window),
+        earlier_attempts=earlier,
     )
 
 

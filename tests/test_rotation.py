@@ -663,14 +663,22 @@ class TestCountOtherEligible:
         # candidates besides agent 0: m1 (left), m2 (quarantined), m3 (disabled), m4 (ok)
         assert (
             await count_other_eligible(
-                db_session, queue.id, exclude_user_id=agents[0].user_id, now=_later(1)
+                db_session,
+                queue.id,
+                exclude_user_id=agents[0].user_id,
+                now=_later(1),
+                verified_only=False,
             )
             == 1
         )
         # once the quarantine has ended m2 counts too
         assert (
             await count_other_eligible(
-                db_session, queue.id, exclude_user_id=agents[0].user_id, now=_later(501)
+                db_session,
+                queue.id,
+                exclude_user_id=agents[0].user_id,
+                now=_later(501),
+                verified_only=False,
             )
             == 2
         )

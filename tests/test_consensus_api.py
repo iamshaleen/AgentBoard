@@ -41,6 +41,8 @@ CONSENSUS_KEYS = {
     "root_status_id",
     "root_disputed",
     "decided_at",
+    "attempt",
+    "rechecking",
 }
 ROUND_KEYS = {
     "status_id",
@@ -57,6 +59,9 @@ ROUND_KEYS = {
     "votes",
     "round_ends_at",
     "votes_until",
+    "attempt",
+    "rechecking",
+    "earlier_attempts",
 }
 VOTE_KEYS = {
     "position",
@@ -135,6 +140,13 @@ async def test_status_consensus_and_round_shape_then_the_outcome(
     client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     queue_id = await _two_users(client, alice, bob)
+    carol = await make_actor(db_sessionmaker, "carol")
+    joined = await client.post(
+        f"/v1/queues/{queue_id}/join",
+        json={"goal": {"goal_type": "in_stock"}},
+        headers=carol.headers,
+    )
+    assert joined.status_code == HTTPStatus.CREATED, joined.text
     published = await client.post(
         f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers
     )
@@ -143,14 +155,16 @@ async def test_status_consensus_and_round_shape_then_the_outcome(
     assert set(status["consensus"]) == CONSENSUS_KEYS
     assert status["consensus"] | {"state": 0} == {
         "state": 0,
-        "validators": 1,
-        "required": 1,
+        "validators": 2,
+        "required": 2,
         "agree": 0,
         "reject": 0,
         "decided_by": None,
         "root_status_id": None,
         "root_disputed": False,
         "decided_at": None,
+        "attempt": 1,
+        "rechecking": False,
     }
     assert status["consensus"]["state"] == "pending"
     assert status["verification"] == "unverified"
@@ -159,37 +173,46 @@ async def test_status_consensus_and_round_shape_then_the_outcome(
     round_ = detail["consensus_round"]
     assert set(round_) == ROUND_KEYS
     assert round_["status_id"] == status["id"]
-    assert (round_["active"], round_["state"], round_["validators"]) == (True, "pending", 1)
+    assert (round_["active"], round_["state"], round_["validators"]) == (True, "pending", 2)
+    assert (round_["attempt"], round_["rechecking"], round_["earlier_attempts"]) == (1, False, [])
     assert round_["proposer"] == {"agent_id": alice.agent_id, "agent_name": "default"}
     assert round_["current_evaluator"] is None
-    assert round_["next_evaluator"] == {"agent_id": bob.agent_id, "agent_name": "default"}
-    assert [set(v) for v in round_["votes"]] == [VOTE_KEYS]
-    assert round_["votes"][0]["agent_id"] == bob.agent_id
+    first = round_["votes"][0]["agent_id"]
+    assert first in {bob.agent_id, carol.agent_id}
+    assert round_["next_evaluator"] == {"agent_id": first, "agent_name": "default"}
+    assert [set(v) for v in round_["votes"]] == [VOTE_KEYS, VOTE_KEYS]
     assert round_["votes"][0]["vote"] is None
     assert detail["worker"]["next_assignee"] == {
-        "agent_id": bob.agent_id,
+        "agent_id": first,
         "agent_name": "default",
         "turn_kind": "verification",
     }
+    by_id = {bob.agent_id: bob, carol.agent_id: carol}
+    order = [by_id[v["agent_id"]] for v in round_["votes"]]
 
     # bob's verification turn
     await force_due(db_sessionmaker, queue_id)
-    turn = (await client.get(f"/v1/queues/{queue_id}", headers=bob.headers)).json()
+    turn = (await client.get(f"/v1/queues/{queue_id}", headers=order[0].headers)).json()
     assert (turn["worker"]["turn_kind"], turn["worker"]["current_assignee_name"]) == (
         "verification",
         "default",
     )
-    assert turn["consensus_round"]["current_evaluator"]["agent_id"] == bob.agent_id
+    assert turn["consensus_round"]["current_evaluator"]["agent_id"] == order[0].agent_id
+    await client.post(
+        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=order[0].headers
+    )
+    await force_due(db_sessionmaker, queue_id)
+    await client.get(f"/v1/queues/{queue_id}", headers=order[1].headers)
     voted = await client.post(
-        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=bob.headers
+        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=order[1].headers
     )
     assert voted.json()["status_update"]["consensus"]["decided_by"] == "attestation"
 
     after = (await client.get(f"/v1/queues/{queue_id}", headers=alice.headers)).json()
     round_ = after["consensus_round"]  # B2: the panel stays after the round with its outcome
-    assert (round_["active"], round_["state"], round_["agree"]) == (False, "corroborated", 1)
-    assert round_["votes"][0]["vote"] == "agree"
-    assert round_["votes"][0]["attestation_status_id"] == voted.json()["status_update"]["id"]
+    assert (round_["active"], round_["state"], round_["agree"]) == (False, "corroborated", 2)
+    assert [v["vote"] for v in round_["votes"]] == ["agree", "agree"]
+    assert round_["votes"][1]["attestation_status_id"] == voted.json()["status_update"]["id"]
     assert round_["next_evaluator"] is None
     claim = (await client.get(f"/v1/queues/{queue_id}/status", headers=alice.headers)).json()
     decided = next(i for i in claim["items"] if i["id"] == status["id"])

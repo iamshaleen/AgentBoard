@@ -2,7 +2,7 @@
 // Pure view models for the consensus panel, the platform-card consensus line and the vote rows
 // (UI_SPEC 10.6). Copy comes from strings.js; unknown states/votes degrade to raw text, neutral.
 
-import { S, fmt } from './strings.js';
+import { S, fmt, plural } from './strings.js';
 
 const C = S.consensus;
 
@@ -32,6 +32,10 @@ export function roundState(r, time) {
       return { key: 'rejected', tone: 'bad', icon: 'x', text: fmt(C.rejected, vars) };
     case 'expired':
       return { key: 'expired', tone: 'neutral', icon: 'hourglass', text: C.expired };
+    case 'debated':
+      if (r.active) return { key: 'debated', tone: 'warn', icon: 'clock', text: r.currentEvaluator ? C.debatedNow : C.debatedNext };
+      if (r.rechecking) return { key: 'debated_open', tone: 'warn', icon: 'clock', text: r.votesUntil === null ? C.pendingClosedNoTime : fmt(C.pendingClosed, { time: time(r.votesUntil) }) };
+      return { key: 'debated_done', tone: 'warn', icon: 'x', text: C.debatedDone };
     default:
       return { key: 'unknown', tone: 'neutral', icon: 'info', text: r.state ?? '—' };
   }
@@ -62,7 +66,11 @@ export function consensusLine(c) {
   const vars = { agree: c.agree, reject: c.reject, validators: c.validators ?? '—', required: c.required ?? '—' };
   switch (c.state) {
     case 'pending':
+      if (c.required > c.validators) return { key: 'only_few', tone: 'neutral', text: plural(c.validators, C.lineOnly) };
       return { key: 'pending', tone: 'neutral', text: fmt(C.linePending, vars) };
+    case 'debated':
+      if (c.rechecking && c.attempt > 1) return { key: 'second', tone: 'warn', text: fmt(C.lineSecond, vars) };
+      return { key: 'debated', tone: 'warn', text: c.rechecking ? C.lineDebatedNow : C.lineDebated };
     case 'corroborated':
       if (c.rootDisputed) return { key: 'root_disputed', tone: 'warn', text: C.lineRootDisputed };
       if (c.decidedBy === 'quorum') return { key: 'quorum', tone: 'neutral', text: fmt(C.lineQuorum, vars) };

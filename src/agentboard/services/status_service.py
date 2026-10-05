@@ -70,6 +70,7 @@ from agentboard.models import (
     WorkerState,
 )
 from agentboard.pagination import decode_cursor, encode_cursor
+from agentboard.rotation import consensus as consensus_rules
 from agentboard.rotation import state_machine
 from agentboard.schemas.money import MAX_AMOUNT_MINOR, is_known_currency, to_minor
 from agentboard.schemas.text import (
@@ -329,8 +330,11 @@ async def _finalise(
     now: datetime,
 ) -> _Decision | None:
     """§18.3.4: decide `claim` after a vote if the counters say so. Monotonic: every write is
-    guarded with `verification = 'unverified'`, so the first outcome reached wins (also across
-    interleaved publishes on Postgres). Returns the decision, or `None`."""
+    guarded with `verification IN ('unverified', 'debated') AND consensus_closed_at IS NULL` and
+    the claim's current attempt, so the first outcome of an attempt wins (also across interleaved
+    publishes on Postgres). Returns the decision, or `None`. An even split returns a `debated`
+    decision **without writing**: the publish applies the re-verification rule after its rotation
+    step (`_rotate_after_publish`, §18.11.1)."""
     outcome = policy.consensus_outcome(
         claim.consensus_agree,
         claim.consensus_reject,
@@ -340,6 +344,18 @@ async def _finalise(
     if outcome is None:
         return None
     claim_id = claim.id
+    attempt = claim.consensus_attempt
+    if outcome == Verification.DEBATED:
+        return _Decision(
+            status_update_id=claim_id,
+            outcome=outcome.value,
+            decided_by=None,
+            agree=claim.consensus_agree,
+            reject=claim.consensus_reject,
+            validators=claim.consensus_validators,
+            required=claim.consensus_required,
+            queue_id=claim.queue_id,
+        )
     if outcome == Verification.REJECTED:
         values: dict[str, Any] = {
             "verification": Verification.REJECTED,
@@ -357,7 +373,10 @@ async def _finalise(
         await session.execute(
             sa.update(StatusUpdate)
             .where(
-                StatusUpdate.id == claim_id, StatusUpdate.verification == Verification.UNVERIFIED
+                StatusUpdate.id == claim_id,
+                StatusUpdate.verification.in_([Verification.UNVERIFIED, Verification.DEBATED]),
+                StatusUpdate.consensus_closed_at.is_(None),
+                StatusUpdate.consensus_attempt == attempt,
             )
             .values(**values)
             .execution_options(synchronize_session="fetch")
@@ -385,6 +404,7 @@ async def _finalise(
                 await session.execute(
                     sa.select(StatusValidator.attestation_status_id).where(
                         StatusValidator.status_update_id == claim_id,
+                        StatusValidator.attempt == attempt,
                         StatusValidator.vote == ConsensusVote.AGREE,
                         StatusValidator.attestation_status_id.is_not(None),
                     )
@@ -421,15 +441,17 @@ async def _cast_votes(
     counter is bumped only when it matched one row (S3, INV-10)."""
     window = timedelta(seconds=settings.corroboration_window_seconds)
     stmt = (
-        sa.select(StatusUpdate.id, StatusValidator.membership_id)
+        sa.select(StatusUpdate.id, StatusValidator.membership_id, StatusValidator.attempt)
         .join(StatusValidator, StatusValidator.status_update_id == StatusUpdate.id)
         .where(
             StatusUpdate.queue_id == update.queue_id,
             StatusUpdate.platform == update.platform,
             StatusUpdate.id != update.id,
-            StatusUpdate.verification == Verification.UNVERIFIED,
+            StatusUpdate.verification.in_([Verification.UNVERIFIED, Verification.DEBATED]),
+            StatusUpdate.consensus_closed_at.is_(None),
             StatusUpdate.disputed_at.is_(None),
             StatusUpdate.observed_at >= update.observed_at - window,
+            StatusValidator.attempt == StatusUpdate.consensus_attempt,
             StatusValidator.user_id == update.user_id,
             StatusValidator.vote.is_(None),
             StatusValidator.skipped_at.is_(None),
@@ -437,11 +459,16 @@ async def _cast_votes(
         .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
         .limit(settings.corroboration_scan_limit)
     )
-    open_claims = [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+    open_claims = [(row[0], row[1], row[2]) for row in (await session.execute(stmt)).all()]
     decisions: list[_Decision] = []
-    for claim_id, membership_id in open_claims:
+    for claim_id, membership_id, attempt in open_claims:
         claim = await _reload(session, claim_id)
-        if claim is None or claim.verification != Verification.UNVERIFIED:
+        if (
+            claim is None
+            or claim.verification not in {Verification.UNVERIFIED, Verification.DEBATED}
+            or claim.consensus_closed_at is not None
+            or claim.consensus_attempt != attempt
+        ):
             continue
         agrees = policy.corroborates(update, claim, settings)
         vote = ConsensusVote.AGREE if agrees else ConsensusVote.REJECT
@@ -449,6 +476,7 @@ async def _cast_votes(
             sa.update(StatusValidator)
             .where(
                 StatusValidator.status_update_id == claim_id,
+                StatusValidator.attempt == attempt,
                 StatusValidator.membership_id == membership_id,
                 StatusValidator.vote.is_(None),
                 StatusValidator.skipped_at.is_(None),
@@ -459,12 +487,18 @@ async def _cast_votes(
         if _rowcount(cast_vote) != 1:
             continue  # another publish interleaved and wrote this seat first: count once (S3)
         counter = StatusUpdate.consensus_agree if agrees else StatusUpdate.consensus_reject
-        await session.execute(
+        bumped = await session.execute(
             sa.update(StatusUpdate)
-            .where(StatusUpdate.id == claim_id)
+            .where(
+                StatusUpdate.id == claim_id,
+                StatusUpdate.consensus_attempt == attempt,
+                StatusUpdate.consensus_closed_at.is_(None),
+            )
             .values({counter.key: counter + 1})
             .execution_options(synchronize_session=False)
         )
+        if _rowcount(bumped) != 1:
+            continue  # the attempt moved on / closed meanwhile (B-2): this vote counts nowhere
         fresh = await _reload(session, claim_id)
         if fresh is None:  # pragma: no cover - the claim cannot vanish inside the SAVEPOINT
             continue
@@ -525,51 +559,56 @@ async def _try_inherit(
     )
 
 
+async def _arc_offset(session: AsyncSession, update: StatusUpdate, *, settings: Settings) -> str:
+    """Where the new claim's validator arc starts (§18.3.2 step 3, SL-2 / B-1 §18.11.2): normally
+    `validator_offset(update.id)`; a claim with the **same value** (`policy.same_value`: currency,
+    stock state and price within the tolerance, promo code ignored) as an earlier `rejected` or
+    finally `debated` (closed) claim of the same **queue, on any platform**, within `W`, reuses the
+    arc of the **oldest** such claim, so re-publishing a refused value meets the same seats.
+    Pruned claims fall back to `update.id`."""
+    window = timedelta(seconds=settings.corroboration_window_seconds)
+    refused = (
+        (
+            await session.execute(
+                sa.select(StatusUpdate)
+                .where(
+                    StatusUpdate.queue_id == update.queue_id,
+                    StatusUpdate.id != update.id,
+                    sa.or_(
+                        StatusUpdate.verification == Verification.REJECTED,
+                        sa.and_(
+                            StatusUpdate.verification == Verification.DEBATED,
+                            StatusUpdate.consensus_closed_at.is_not(None),
+                        ),
+                    ),
+                    StatusUpdate.observed_at >= update.observed_at - window,
+                )
+                .order_by(StatusUpdate.observed_at, StatusUpdate.id)
+                .limit(settings.corroboration_scan_limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for old in refused:
+        if policy.same_value(update, old, settings):
+            return policy.validator_offset(old.id)
+    return policy.validator_offset(update.id)
+
+
 async def _snapshot_validators(
     session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
 ) -> int:
-    """§18.3.2 step 3: seat the claim's validators and record `v` / `required`. Candidates are the
-    queue's members that are eligible now, belong to another user and whose goal `update`
-    meets; the first `K` in circular `(rotation_key, id)` order from `validator_offset`
-    (the indexed pattern of `_next_after`, at most two queries). Returns `v`."""
-    offset = policy.validator_offset(update.id)
-    cap = settings.consensus_max_validators
-    base = (
-        sa.select(Membership.id, Membership.user_id)
-        .join(Agent, Agent.id == Membership.agent_id)
-        .where(
-            Membership.queue_id == update.queue_id,
-            Membership.user_id != update.user_id,
-            policy.eligible_filter(now),
-            policy.goal_met_filter(update),
-        )
-        .order_by(Membership.rotation_key, Membership.id)
+    """§18.3.2 step 3: seat the claim's validators (attempt 1) and record `v` / `required`
+    (`consensus_rules.select_validators`). Returns `v`."""
+    chosen = await consensus_rules.select_validators(
+        session,
+        update,
+        offset=await _arc_offset(session, update, settings=settings),
+        now=now,
+        settings=settings,
     )
-    chosen = [
-        (row[0], row[1])
-        for row in (
-            await session.execute(base.where(Membership.rotation_key >= offset).limit(cap))
-        ).all()
-    ]
-    if len(chosen) < cap:
-        chosen += [
-            (row[0], row[1])
-            for row in (
-                await session.execute(
-                    base.where(Membership.rotation_key < offset).limit(cap - len(chosen))
-                )
-            ).all()
-        ]
-    for position, (membership_id, user_id) in enumerate(chosen):
-        session.add(
-            StatusValidator(
-                status_update_id=update.id,
-                membership_id=membership_id,
-                user_id=user_id,
-                position=position,
-                created_at=now,
-            )
-        )
+    consensus_rules.seat_validators(session, update.id, chosen, attempt=1, now=now)
     update.consensus_validators = len(chosen)
     update.consensus_required = policy.consensus_required(len(chosen), settings)
     await session.flush()
@@ -592,18 +631,22 @@ async def _consensus_on_publish(
     return decisions
 
 
-async def _has_open_validator(session: AsyncSession, claim_id: str, *, now: datetime) -> bool:
-    """Whether an eligible validator of `claim_id` has neither voted nor been skipped."""
+async def _has_open_validator(
+    session: AsyncSession, claim: StatusUpdate, *, now: datetime, settings: Settings
+) -> bool:
+    """Whether an eligible validator of the claim's current attempt has neither voted nor been
+    skipped."""
     stmt = (
         sa.select(sa.literal(1))
         .select_from(StatusValidator)
         .join(Membership, Membership.id == StatusValidator.membership_id)
         .join(Agent, Agent.id == Membership.agent_id)
         .where(
-            StatusValidator.status_update_id == claim_id,
+            StatusValidator.status_update_id == claim.id,
+            StatusValidator.attempt == claim.consensus_attempt,
             StatusValidator.vote.is_(None),
             StatusValidator.skipped_at.is_(None),
-            policy.eligible_filter(now),
+            policy.eligible_filter(now, verified_only=settings.email_verification_required),
         )
         .limit(1)
     )
@@ -616,20 +659,26 @@ async def _rotate_after_publish(
     queue: TaskQueue,
     publisher_user_id: str,
     update: StatusUpdate,
+    debated_ids: Sequence[str],
     now: datetime,
     settings: Settings,
-) -> bool:
+) -> tuple[bool, list[consensus_rules.LogRecord]]:
     """The queue transition after a successful publish (§3.8, §18.3.5) — the single coupling
     point to the rotation module (`guarded_queue_update`). Returns whether the
-    `rotation_version` guard held.
+    `rotation_version` guard held, and the log records of any re-verification.
 
     Back to IDLE with no assignee. The round target is the pointed-at claim on a verification
     turn, else the new update itself (a regular turn may start a round for its own claim; a
     verification-turn publish never starts one). On a verification turn a validator that
     published another platform loses its seat (`skipped_at`, S16). The round continues iff
     `policy.round_continues` holds for the (freshly read) target and an eligible un-voted,
-    un-skipped validator is left (B1): the next check is due after
+    un-skipped validator of its current attempt is left (B1): the next check is due after
     `min(interval, VERIFICATION_RECHECK_SECONDS)`; otherwise the normal interval.
+
+    Debates (§18.11.1): `debated_ids` are claims this publish split exactly in half; a round that
+    ends because its attempt is exhausted with exactly half agreeing is one too. The newest gets
+    the re-verification (a fresh attempt) when the pointer is free or already its own; the others
+    close as `busy`. A started re-verification takes the pointer in the same guarded update.
     """
     pointer = queue.pending_verification_status_id
     was_verification_turn = pointer is not None
@@ -638,6 +687,8 @@ async def _rotate_after_publish(
     target: StatusUpdate | None
     if was_verification_turn:
         assert pointer is not None  # noqa: S101
+        # Only the current attempt's row can still be un-voted and un-skipped (an attempt change
+        # skips the old rows), so no attempt filter is needed here.
         await session.execute(
             sa.update(StatusValidator)
             .where(
@@ -660,8 +711,17 @@ async def _rotate_after_publish(
             freshness_seconds=freshness,
             window_seconds=settings.corroboration_window_seconds,
         )
-        and await _has_open_validator(session, target.id, now=now)
+        and await _has_open_validator(session, target, now=now, settings=settings)
     )
+    candidates = list(debated_ids)
+    if (
+        not continues
+        and target is not None
+        and target.id not in candidates
+        and consensus_rules.wants_reverification(target)
+    ):
+        candidates.append(target.id)  # its attempt ended (exhausted / stale / disputed)
+    pointer_after = target.id if continues and target is not None else None
     updates: dict[str, Any] = {
         "current_assignee_id": None,
         "lease_expires_at": None,
@@ -672,11 +732,35 @@ async def _rotate_after_publish(
             if continues
             else now + timedelta(seconds=interval)
         ),
-        "pending_verification_status_id": target.id if continues and target is not None else None,
+        "pending_verification_status_id": pointer_after,
     }
     if continues and target is not None and not was_verification_turn:
         updates["last_round_status_id"] = target.id
-    return await state_machine.guarded_queue_update(session, queue, updates)
+    logs: list[consensus_rules.LogRecord] = []
+    debated: list[StatusUpdate] = []
+    for claim_id in candidates:
+        claim = await _reload(session, claim_id)
+        if claim is not None and consensus_rules.is_open(claim):
+            debated.append(claim)
+    debated.sort(key=lambda c: (to_aware_utc(c.observed_at), c.id), reverse=True)
+    for rank, claim in enumerate(debated):
+        busy = rank > 0 or pointer_after not in {None, claim.id}
+        outcome = await consensus_rules.reverify_or_close(
+            session,
+            claim,
+            now=now,
+            settings=settings,
+            freshness_seconds=freshness,
+            busy=busy,
+        )
+        logs.extend(outcome.logs)
+        if outcome.started:
+            pointer_after = claim.id
+            updates["pending_verification_status_id"] = claim.id
+            updates["last_round_status_id"] = claim.id
+            updates["next_check_due_at"] = policy.recheck_due_at(now, interval, settings)
+    held = await state_machine.guarded_queue_update(session, queue, updates)
+    return held, logs
 
 
 async def publish(
@@ -889,11 +973,14 @@ async def _publish_new(
                 .values(**membership_updates)
                 .execution_options(synchronize_session="fetch")
             )
-            held = await _rotate_after_publish(
+            held, round_logs = await _rotate_after_publish(
                 session,
                 queue=fresh_queue,
                 publisher_user_id=user_id,
                 update=update,
+                debated_ids=[
+                    d.status_update_id for d in decisions if d.outcome == Verification.DEBATED.value
+                ],
                 now=moment,
                 settings=settings,
             )
@@ -931,6 +1018,8 @@ async def _publish_new(
         },
     )
     for decision in decisions:
+        if decision.outcome == Verification.DEBATED.value:
+            continue  # logged by the re-verification step (`round_logs`)
         logger.info(
             "status.consensus_decided",
             extra={
@@ -944,6 +1033,8 @@ async def _publish_new(
                 "required": decision.required,
             },
         )
+    for record in round_logs:
+        logger.info(record.event, extra=record.extra)
     return PublishResult(update, replayed=False)
 
 

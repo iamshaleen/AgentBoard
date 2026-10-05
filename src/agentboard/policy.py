@@ -32,6 +32,7 @@ from agentboard.models.enums import (
     Verification,
 )
 from agentboard.models.membership import Membership
+from agentboard.models.user import User
 
 __all__ = [
     "GoalEvaluation",
@@ -41,7 +42,10 @@ __all__ = [
     "UpdateLike",
     "can_inherit",
     "clamp_requested_interval",
+    "consensus_majority",
     "consensus_outcome",
+    "consensus_outcome_at_end",
+    "consensus_rechecking",
     "consensus_required",
     "consensus_state",
     "consensus_view",
@@ -65,6 +69,7 @@ __all__ = [
     "rests_on_disputed_root",
     "rotation_key",
     "round_continues",
+    "same_value",
     "validator_offset",
 ]
 
@@ -145,36 +150,69 @@ def rotation_key(queue_id: str, membership_id: str) -> str:
     return hashlib.sha256(f"{queue_id}:{membership_id}".encode()).hexdigest()[:16]
 
 
-def is_eligible(m: MemberState, *, agent_disabled: bool, now: datetime) -> bool:
-    """Eligible at `now`: active, agent not disabled, not currently quarantined (§1.2)."""
+def is_eligible(
+    m: MemberState,
+    *,
+    agent_disabled: bool,
+    now: datetime,
+    verified_only: bool,
+    user_verified: bool,
+) -> bool:
+    """Eligible at `now`: active, agent not disabled, not currently quarantined (§1.2) and, while
+    the email gate is on (`verified_only`, SL-8 §18.11.4), held by a verified user."""
     if not m.active or agent_disabled:
+        return False
+    if verified_only and not user_verified:
         return False
     until = m.quarantined_until
     return until is None or to_aware_utc(until) <= now
 
 
-def is_reliable(m: MemberState, *, agent_disabled: bool, now: datetime) -> bool:
+def is_reliable(
+    m: MemberState,
+    *,
+    agent_disabled: bool,
+    now: datetime,
+    verified_only: bool,
+    user_verified: bool,
+) -> bool:
     """Reliable: eligible, has published at least once, and no outstanding misses (§1.2)."""
     return (
-        is_eligible(m, agent_disabled=agent_disabled, now=now)
+        is_eligible(
+            m,
+            agent_disabled=agent_disabled,
+            now=now,
+            verified_only=verified_only,
+            user_verified=user_verified,
+        )
         and m.publish_count > 0
         and m.consecutive_misses == 0
     )
 
 
-def eligible_filter(now: datetime) -> sa.ColumnElement[bool]:
-    """SQL mirror of `is_eligible`. The query must join `agents` (`Agent.disabled`)."""
-    return sa.and_(
+def eligible_filter(now: datetime, *, verified_only: bool) -> sa.ColumnElement[bool]:
+    """SQL mirror of `is_eligible`. The query must join `agents` (`Agent.disabled`).
+
+    `verified_only` is **required** (SL-8, §18.11.4): every caller passes
+    `settings.email_verification_required`; when true the holder's user must have confirmed an
+    email, so unverified members get no seats, turns or flag-quorum count."""
+    base = sa.and_(
         Membership.active.is_(True),
         Agent.disabled.is_(False),
         sa.or_(Membership.quarantined_until.is_(None), Membership.quarantined_until <= now),
     )
+    if not verified_only:
+        return base
+    return sa.and_(
+        base,
+        Membership.user_id.in_(sa.select(User.id).where(User.email_verified_at.is_not(None))),
+    )
 
 
-def reliable_filter(now: datetime) -> sa.ColumnElement[bool]:
+def reliable_filter(now: datetime, *, verified_only: bool) -> sa.ColumnElement[bool]:
     """SQL mirror of `is_reliable`. The query must join `agents`."""
     return sa.and_(
-        eligible_filter(now),
+        eligible_filter(now, verified_only=verified_only),
         Membership.publish_count > 0,
         Membership.consecutive_misses == 0,
     )
@@ -331,6 +369,17 @@ def corroborates(a: UpdateLike, b: UpdateLike, settings: Settings) -> bool:
     `in_stock`; same `promo_code` (case-insensitive, both none counts as equal).
     Different-agent and time-window checks belong to the caller's scan.
     """
+    if not same_value(a, b, settings):
+        return False
+    promo_a = None if a.promo_code is None else a.promo_code.casefold()
+    promo_b = None if b.promo_code is None else b.promo_code.casefold()
+    return promo_a == promo_b
+
+
+def same_value(a: UpdateLike, b: UpdateLike, settings: Settings) -> bool:
+    """Whether two updates report the same value, **ignoring the promo code** (B-1, §18.11.2): same
+    currency, same stock state, prices both none or within the corroboration tolerance. Used to
+    pin a retried value to the validator arc of an earlier rejected / finally debated claim."""
     if a.currency != b.currency or a.in_stock != b.in_stock:
         return False
     if (a.price_minor is None) != (b.price_minor is None):
@@ -342,32 +391,57 @@ def corroborates(a: UpdateLike, b: UpdateLike, settings: Settings) -> bool:
         )
         if abs(a.price_minor - b.price_minor) * 100 > allowed_x100:
             return False
-    promo_a = None if a.promo_code is None else a.promo_code.casefold()
-    promo_b = None if b.promo_code is None else b.promo_code.casefold()
-    return promo_a == promo_b
+    return True
+
+
+def consensus_majority(validators: int) -> int:
+    """More than half of `validators` seats (§18.3.3): `v // 2 + 1`."""
+    return validators // 2 + 1
 
 
 def consensus_required(validators: int, settings: Settings) -> int:
-    """Agreeing votes needed out of `validators` seats (§18.3.3): `0` for no validators, else
-    `max(1, ceil(v * CONSENSUS_QUORUM_PCT / 100))` in integers, so "at least 50 %" lets a tie
-    agree."""
+    """Agreeing votes needed out of `validators` seats (§18.3.3, revised §18.11.1): `0` for no
+    validators, else `max(CONSENSUS_MIN_AGREE, v // 2 + 1, ceil(v * CONSENSUS_QUORUM_PCT / 100))`
+    in integers. A strict majority is already `>= 2` for `v >= 2`, so the floor only bites at
+    `v = 1` (a lone validator never corroborates). May exceed `validators` (unreachable)."""
     if validators <= 0:
         return 0
-    return max(1, (validators * settings.consensus_quorum_pct + 99) // 100)
+    return max(
+        settings.consensus_min_agree,
+        consensus_majority(validators),
+        (validators * settings.consensus_quorum_pct + 99) // 100,
+    )
 
 
 def consensus_outcome(
     agree: int, reject: int, validators: int, required: int
 ) -> Verification | None:
-    """The decision after a vote (§18.3.4): `corroborated` once `agree >= required`, `rejected`
-    once `required` agrees are out of reach (`reject >= v - required + 1`), else `None`. Callers
-    only ask for claims with seats (`validators >= 1`)."""
+    """The decision after a vote (§18.3.4, §18.11.1), over the **current attempt's** counters:
+    `corroborated` once `agree >= required`; `rejected` once `reject` is a strict majority;
+    `debated` when every seat voted and split exactly in half; else `None`."""
     if validators <= 0:
         return None
     if agree >= required:
         return Verification.CORROBORATED
-    if reject >= validators - required + 1:
+    if reject >= consensus_majority(validators):
         return Verification.REJECTED
+    if agree * 2 == validators and reject * 2 == validators:
+        return Verification.DEBATED
+    return None
+
+
+def consensus_outcome_at_end(
+    agree: int, reject: int, validators: int, required: int
+) -> Verification | None:
+    """`consensus_outcome`, then - because the attempt is over (exhausted, stale or disputed) -
+    `debated` when at least half of the seats agreed without a quorum (S-1, §18.11.1; with the
+    default quorum that is exactly half) and the quorum was reachable (a lone validator whose
+    `required` exceeds `v` never debates)."""
+    outcome = consensus_outcome(agree, reject, validators, required)
+    if outcome is not None:
+        return outcome
+    if validators > 0 and required <= validators and agree * 2 >= validators:
+        return Verification.DEBATED
     return None
 
 
@@ -396,19 +470,36 @@ class ClaimLike(Protocol):
     def consensus_reject(self) -> int: ...
     @property
     def consensus_decided_at(self) -> datetime | None: ...
+    @property
+    def consensus_attempt(self) -> int: ...
+    @property
+    def consensus_closed_at(self) -> datetime | None: ...
 
 
 def consensus_state(claim: ClaimLike, *, now: datetime, window_seconds: int) -> ConsensusState:
-    """The derived consensus state of a claim at `now` (§18.3.7)."""
+    """The derived consensus state of a claim at `now` (§18.3.7, §18.11.1)."""
     if claim.verification == Verification.CORROBORATED:
         return ConsensusState.CORROBORATED
     if claim.verification == Verification.REJECTED:
         return ConsensusState.REJECTED
+    if claim.verification == Verification.DEBATED:
+        return ConsensusState.DEBATED
     if claim.consensus_validators <= 0:
         return ConsensusState.NO_VALIDATORS
     if claim.disputed_at is not None or _age_seconds(claim, now) > window_seconds:
         return ConsensusState.EXPIRED
     return ConsensusState.PENDING
+
+
+def consensus_rechecking(claim: ClaimLike, *, now: datetime, window_seconds: int) -> bool:
+    """Whether a `debated` claim can still be decided (§18.11.1): not closed, undisputed and
+    younger than `W`."""
+    return (
+        claim.verification == Verification.DEBATED
+        and claim.consensus_closed_at is None
+        and claim.disputed_at is None
+        and _age_seconds(claim, now) <= window_seconds
+    )
 
 
 class ConsensusLike(UpdateLike, Protocol):
@@ -422,6 +513,10 @@ class ConsensusLike(UpdateLike, Protocol):
     def consensus_reject(self) -> int: ...
     @property
     def consensus_decided_at(self) -> datetime | None: ...
+    @property
+    def consensus_attempt(self) -> int: ...
+    @property
+    def consensus_closed_at(self) -> datetime | None: ...
 
 
 def consensus_view(
@@ -441,6 +536,8 @@ def consensus_view(
         "root_status_id": update.consensus_root_status_id,
         "root_disputed": root_disputed,
         "decided_at": update.consensus_decided_at,
+        "attempt": update.consensus_attempt,
+        "rechecking": consensus_rechecking(update, now=now, window_seconds=window_seconds),
     }
 
 
@@ -452,11 +549,13 @@ def round_continues(
     claim: ClaimLike, *, now: datetime, freshness_seconds: int, window_seconds: int
 ) -> bool:
     """Whether a verification round for `claim` may still schedule checks (§18.3.5, B1): it is
-    undecided and undisputed, has seats, and is younger than `min(F, W)` (past `F` it can no
+    undecided (`unverified`, or `debated` with an open re-verification attempt, i.e. not closed,
+    §18.11.1) and undisputed, has seats, and is younger than `min(F, W)` (past `F` it can no
     longer make anyone's goal `met`; past `W` no vote counts). The one predicate behind
     `_rotate_after_publish`, `_reassign` (both paths) and `predict_next`."""
     return (
-        claim.verification == Verification.UNVERIFIED
+        claim.verification in {Verification.UNVERIFIED, Verification.DEBATED}
+        and claim.consensus_closed_at is None
         and claim.disputed_at is None
         and claim.consensus_validators > 0
         and _age_seconds(claim, now) <= min(freshness_seconds, window_seconds)
@@ -473,7 +572,8 @@ def can_inherit(
 ) -> bool:
     """Whether `new` inherits `prev`'s corroboration without a round (§18.3.2 step 2, B5):
     `prev` is another user's undisputed corroborated update that agrees with `new`, and its
-    quorum `root` still exists, is undisputed and is at most `W` older than `new`."""
+    quorum `root` still exists, is undisputed, is at most `W` older than `new` and **also agrees
+    with `new`** (SL-3, §18.11.3: no drift beyond the tolerance from the confirmed value)."""
     if (
         prev.user_id == new.user_id
         or prev.verification != Verification.CORROBORATED
@@ -485,7 +585,7 @@ def can_inherit(
     oldest = to_aware_utc(new.observed_at) - timedelta(seconds=window_seconds)
     if to_aware_utc(root.observed_at) < oldest:
         return False
-    return corroborates(new, prev, settings)
+    return corroborates(new, prev, settings) and corroborates(new, root, settings)
 
 
 def goal_met_filter(update: UpdateLike) -> sa.ColumnElement[bool]:

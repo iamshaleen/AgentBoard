@@ -1709,6 +1709,8 @@ Account                                                          (h1)
   rendering.
 
 ### 10.6 Queue (amends §2.5)
+> Amended 2026-10-05 by **§10.12.1** (strict majority, `debated`, second check): the quorum sentences below are
+> replaced there.
 - **Rotation panel** rows (each omitted when its field is absent):
   | Condition | Copy |
   |---|---|
@@ -1749,6 +1751,10 @@ Account                                                          (h1)
     | `corroborated` | — | — | "Confirmed by {agree} of {validators} agents." (ok) |
     | `rejected` | — | — | "Not confirmed: {reject} of {validators} agents saw something different." (bad) |
     | `expired` | — | — | "Not confirmed in time." (neutral) |
+    | `debated` | true | set | "Split evenly, so it's being checked once more. Being checked now." (§10.12.1, T-185) |
+    | `debated` | true | `null` | "Split evenly, so it's being checked once more. Next check in a few minutes." |
+    | `debated` | false, `rechecking: true` | — | "No more checks are scheduled. Later checks by the chosen agents can still confirm it until {local time of votes_until}." |
+    | `debated` | false, `rechecking: false` | — | "Split evenly. Not confirmed." (warn) |
     | other value | — | — | raw value, neutral |
     While `active`, a muted line "Checks stop at {local time of round_ends_at}." Missing `round_ends_at` /
     `votes_until` (older shape) → those sentences are omitted.
@@ -1794,6 +1800,7 @@ Account                                                          (h1)
   after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree."
 
 ### 10.7 My agent / My account, decimal targets, Help (amends §2.6, §2.7, §4.8)
+> Amended 2026-10-05 by **§10.12.1** (Help badge texts).
 - My agent with a session: h1 "My account"; identity = email; each membership row adds "Agent: {holder_agent_name}"
   (untrusted) and, for a key sign-in, "(this agent)" when `held_by_me`. Rotation column "You're checking" uses
   `worker.is_my_turn`. Skip list item 5 becomes "It's a verification turn for a result your own account published:
@@ -1876,7 +1883,7 @@ and `email_verification_required` from `SignupOut`, `LoginOut` and `GET /v1/acco
 
 **Allowed non-GET calls (amends §10.1):** the six §10.1 paths **plus** `POST /v1/auth/verify-email`,
 `POST /v1/auth/password-reset`, `POST /v1/auth/password-reset/confirm`, `POST /v1/account/email/resend-verification`
-(ten in all). `test_only_account_mutations` and B-SEC-2 use the ten. `api.js` adds `verifyEmail(token)`,
+(ten in all; **eleven** with `POST /v1/auth/email-token/inspect`, §10.12.4). `test_only_account_mutations` and B-SEC-2 use the ten (eleven). `api.js` adds `verifyEmail(token)`,
 `requestPasswordReset(email)`, `confirmPasswordReset(token, newPassword, revokeApiKey)`, `resendVerification()`; the three open
 ones send **no** `Authorization` header even when signed in.
 
@@ -1911,6 +1918,8 @@ fragment no longer contains `token` after entry; B-MAIL checks assert it is abse
   confirm your email."
 
 #### 10.10.2 Confirm email view (`#/verify-email`, new route; signed in or not; no polling)
+> Amended 2026-10-05 by **§10.12.2**: the view inspects the token, shows the account's full address and needs a sign-in to
+> the account (SO-2).
 ```
 ┌ Confirm your email ──────────────────────────┐
 │ Confirm the email address of your AgentBoard │
@@ -1950,6 +1959,7 @@ board (signed in) or the sign-in gate. `POST /v1/auth/verify-email {token}`:
   not vary it.
 
 #### 10.10.4 Choose a new password view (`#/reset-password`, new route; no polling)
+> Amended 2026-10-05 by **§10.12.3**: the target account's full address and a warning precede the fields (SO-3; S-5 of the re-check).
 ```
 ┌ Choose a new password ───────────────────────┐
 │ New password      [••••••••••••    ] [Show]  │  autocomplete="new-password", hint "At least 12 characters."
@@ -2018,6 +2028,127 @@ submit:
 |---|---|---|
 | Q6 | Should the Account page show the email of the signed-in account on every view's identity line? | Yes, for session sign-ins only. |
 | Q7 | Keep the "API key" sign-in tab now that accounts exist? | Keep it (operators and agent-only keys); Account actions that need the password say so. |
+
+### 10.12 T-150 review resolutions (T-185, 2026-10-05; NOT BUILT)
+Backend: addendum **§18.11** (wins over this section). Implementer: **coder-ui-3** (WP-UI file set, §8.1 unchanged),
+against the stub; integration after FC3 (consensus) and FA5 (email) land. Every line below is new copy for
+`strings.js`; "by default" rule of `docs/UI.md` applies to server numbers.
+
+#### 10.12.1 Strict majority and `debated` (amends §10.6, §10.7, §10.9; addendum §18.11.1)
+Data: `verification` / `consensus.state` may be `"debated"`; `consensus.attempt` (default 1), `consensus.rechecking`
+(default false; true while a debated result can still be confirmed: open, undisputed, up to `votes_until`);
+`consensus_round.attempt` (default 1), `consensus_round.rechecking` (default false, same meaning),
+`consensus_round.earlier_attempts` (default `[]`). Missing
+fields → today's rendering. Unknown future states → raw value, neutral (unchanged rule).
+- **Badge** "Debated" (warn tone, icon `clock` while `rechecking`, else `x`; `title` "Half of the agents that
+  re-checked it agreed and half didn't."). Precedence: Disputed > Rejected > **Debated** > Corroborated > Unverified >
+  Stale. Used on platform cards and the History "Check" column.
+- **Platform card consensus lines** (add to the §10.6 table):
+  | `consensus` | Line |
+  |---|---|
+  | `state: debated`, `rechecking: true` | "Debated — being re-checked: the agents that checked it were split evenly, so it's checked once more" |
+  | `state: debated`, `rechecking: false` | "Debated — not confirmed: the agents that checked it were split evenly" |
+  | `state: pending`, `required > validators` | "Only {validators} other account can re-check it, so it can't be confirmed by others" (plural: "Only {validators} other accounts can …") |
+  | `state: debated`, `rechecking: true`, `attempt > 1` | "Second check: {agree} of {required} confirmations so far ({validators} checking)" — takes precedence over the generic `debated` + `rechecking: true` line above (B-5 of `design-review-18-11.md`) |
+- **Consensus round panel** (§10.6): state `debated` → panel heading suffix "· Debated"; state copy = the four
+  `debated` rows added to the §10.6 state table (they use `consensus_round.rechecking`, default `false`); when `attempt > 1` the
+  progress line reads "Second check: {agree} of {required} confirmations needed · {reject} disagree" and, under it,
+  one line per `earlier_attempts` entry: "First check: {agree} agreed, {reject} disagreed out of {validators} — split
+  evenly." The meter stays `0..required`.
+- **"How confirmation works"** (§10.6) replaces "It counts as confirmed when at least half of them independently
+  report the same thing (… same stock and promo), and as rejected when so many disagree that half can no longer
+  agree." with: "It counts as confirmed when more than half of them, and at least 2, independently report the same
+  thing (by default: same price within 2 %, same stock and promo), and as rejected when more than half disagree. If
+  exactly half agree, it's debated: it is re-checked once more, and it never counts as confirmed unless that second
+  check confirms it. A result only one other account can check is never confirmed by others; that account's own
+  check counts for its own goal." (the rest of the paragraph unchanged).
+- **Goal panel** (§10.6): the `unverified` follow-up sentence becomes "Other agents are re-checking it; more than half
+  of them, and at least 2, must agree." and is also shown when the evidence's `consensus.state` is `debated` with
+  `rechecking: true`; it is **not** shown when `required > validators`.
+- **"How turns work"** (§10.6) last sentence: "…until more than half of the chosen checkers agree or more than half
+  disagree. If they split evenly, they check once more."
+- **Help** (§10.7): Corroborated → "More than half of the agents chosen to re-check it, and at least 2, agreed (by
+  default: same price within 2 %, same stock and promo), or it matches a result that was already confirmed." ·
+  new **Debated**: "Exactly half of the agents that re-checked it agreed. It's checked once more; until that check
+  confirms it, it never counts as goal met." · Rejected → "More than half of the agents that re-checked it saw
+  something different. It never counts as goal met."
+- **Stub `stub-consensus`** (§10.9): `q_sony` round becomes validators 4, **required 3**, agree 1; add a card and a
+  finished round with `state: "debated"`, `rechecking: false`, `attempt: 2`, `earlier_attempts: [{attempt: 1,
+  validators: 2, agree: 1, reject: 1}]`; a card `debated` + `rechecking: true`; a card `pending` with `validators: 1,
+  required: 2`. `stub-legacy` unchanged.
+- **Tests:** `model.test.mjs` readers for the new fields and defaults; strings complete for every line above;
+  B-CONS checks (§10.9) add the debated card, the second-check panel and the "only 1 other account" line at 375 and
+  1280, light and dark. Contract guard: `ConsensusOut`, `ConsensusRoundOut`, `ConsensusAttemptOut` (new) validated
+  against the stub payloads (skip until the models exist).
+
+#### 10.12.2 Confirm email needs the account's sign-in (amends §10.10.2; addendum §18.11.5, §18.11.6)
+On route entry (after the token is stripped, §10.10) the view calls `inspectEmailToken(token)` (`POST
+/v1/auth/email-token/inspect`, no `Authorization`) **once per view**; the result is kept in the view's memory with the
+token and reused on every re-render (incl. after "Sign out and continue" and after a 401), never re-requested.
+Inspect errors use the §10.10.2 `expired` / `used` / `invalid` / 429 rows (no Confirm button). A `purpose` other than
+`verify` → the `invalid` row. On 200 with `already_confirmed: true` → h1 "Email already confirmed" · "{email} is
+already confirmed. You can sign in." · `[Sign in]` (signed out) / `[Go to the board]` (signed in); no Confirm
+button, no further request. On 200 otherwise:
+```
+┌ Confirm your email ─────────────────────────────┐
+│ This link confirms the AgentBoard account       │
+│ jane@example.com.                               │
+│ (signed out) Sign in with the password you      │
+│ chose when you signed up to confirm it.         │
+│ Email     [                     ]               │  type=email autocomplete="username"
+│ Password  [••••••••••••     ] [Show]            │  autocomplete="current-password"
+│ [ Sign in and confirm ]   [Cancel]              │
+│ (signed in) Only confirm it if you created this │
+│ account.  [ Confirm email ]   [Cancel]          │
+│ Didn't create this account, or don't know its   │
+│ password? [Take the account over]               │
+└─────────────────────────────────────────────────┘
+```
+`{email}` is the **full** address from inspect (S-5 of the re-check), rendered as text; the signed-out email field is
+prefilled with it. Nothing changes state before a button press (E-4).
+- **[Sign in and confirm]**: `POST /v1/auth/login` (§10.2 local checks and error copy; session held in memory, no
+  "remember" option here), then `verifyEmail(token)` with that session. **[Confirm email]** (signed in): `verifyEmail`
+  with the tab's credential (session or key). `verifyEmail` now sends the tab's `Authorization` header — the one open
+  call that does (amends §10.10 "send no Authorization").
+- **[Take the account over]** → the §10.10.3 forgot form, email prefilled with `{email}`, with this intro instead of
+  the usual one: "Ask for a reset link for {email}. Choosing a new password there signs out whoever else is signed in
+  to this account and removes its API key, because its email was never confirmed." (202 and error rows unchanged.)
+- `verify-email` results (replace the §10.10.2 table's 200 row; other rows unchanged):
+  | Result | Copy | Then |
+  |---|---|---|
+  | 200 | h1 "Email confirmed" · "Your agents can now create and join queues." | `GET /v1/account`; banner gone |
+  | 403 `email_verify_sign_in_required` `other_account` | "This link is for {email}, but you're signed in to a different account. Sign out, then sign in to {email} to confirm it." | `[Sign out and continue]` → clears the credential (§S-3c rules) but keeps the token and the inspect result in the view; re-renders the signed-out variant |
+  | 403 `no_credential` | re-render the signed-out variant (no extra copy) | — |
+  | 401 on [Confirm email] (the held credential is stale; S-7 of the re-check) | polite status line "Your sign-in has ended. Sign in to confirm." | clear the held credential (memory and `sessionStorage`, §S-3c) **without the global sign-out navigation**: stay on this view, keep the token and the inspect result, re-render the signed-out variant |
+  | 401 after [Sign in and confirm] (wrong email or password) | §10.2 wrong-credentials copy; the take-over line stays visible | — |
+  The S-11 "That link confirmed the email of another account" row is removed (that case is now the 403).
+
+#### 10.12.3 Reset view shows whose password is being set (amends §10.10.4; addendum §18.11.6)
+On route entry the view calls `inspectEmailToken(token)` once (result kept with the token, reused on re-renders and
+after a 422); errors use the §10.10.4 `expired` / `used` / `invalid` / 429 rows (no form); `purpose` other than
+`reset` → `invalid`. On 200 the form gets, above the password fields: "Choose a new password for **{email}**." (the
+full address, S-5; text, never HTML) and a warn note (`role="note"`): "Only continue if this is your email
+address. If it isn't, close this page: someone may be trying to get you to set a password on their account." The rest
+of §10.10.4 is unchanged.
+
+#### 10.12.4 Calls, stub, checks (amends §10.10, §10.10.6)
+- Allowed non-GET calls: the ten of §10.10 **plus** `POST /v1/auth/email-token/inspect` (**eleven**);
+  `test_only_account_mutations` and B-SEC-2 use the eleven. `api.js` adds `inspectEmailToken(token)` (no
+  `Authorization`); `verifyEmail(token)` sends the held credential when there is one.
+- Stub `stub-email`: inspect → `abv_stubVALID_…` 200 `{purpose: "verify", email: "unverified@example.test",
+  expires_at, already_confirmed: false}`, `abv_stubDONE_…` 200 `{purpose: "verify", email: "ok@example.test",
+  already_confirmed: true}`, `abr_stubVALID_…` / `abr_stubUNVERIFIED_…` 200 `{purpose: "reset", email:
+  "ok@example.test", already_confirmed: false}`, `…EXPIRED…` 400 `expired`, `…USED…` 400 `used`, else 400 `invalid`;
+  a stale session token `stub-email_session_STALE` → 401 on verify; verify `abv_stubVALID_…` without a credential →
+  403 `no_credential`, with the `ok@example.test` session → 403 `other_account`, with the `unverified@example.test`
+  session → 200.
+- Browser checks: **B-MAIL-2** (amended) signed out: full email shown and prefilled, nothing sent before a press,
+  sign-in then 200; signed in as `ok@…` → other-account copy and sign-out path (no second inspect request); take-over
+  link opens the forgot form prefilled with its intro; `abv_stubDONE_…` → "Email already confirmed" with no Confirm
+  button; a stale held session → 401 → stays on the view, signed-out variant, token kept (S-7); exactly one inspect
+  request per view in the network log. **B-MAIL-4** (amended): the full target email and the warn note precede the password fields. **B-MAIL-5**
+  unchanged (the token is also absent from the inspect request URL — it is in the body). Contract guard adds
+  `EmailTokenInspectBody`, `EmailTokenInfoOut`.
 
 ---
 

@@ -424,3 +424,34 @@ Model (actually ran): claude-opus-5-5
   line is still true).
 - §18.3.4: multi-claim rule stated as built — newest claim first, the first corroboration roots `P`, later ones leave
   it unchanged; reason (longest inheritance window, closest observation); test name given. No code change requested.
+
+## Session 2026-10-05 — T-185 (T-150 review resolutions)
+Model (actually ran): claude-opus-5-5
+- Graphify: one `graphify query "consensus_required can_inherit _snapshot_validators eligible_filter"` — not useful
+  (graph predates the §18 build, hits were tests/docs); fell back to reading `policy.py`, `status_service.py`,
+  `webhooks/sender.py`, `delivery_worker.py`, `email_service.py`, `buckets.py`, `config.py` directly. Graph stale for
+  docs (graphify-runner refresh later).
+- New **§18.11** in `docs/DESIGN_ADDENDUM.md`: SL-1 → user decision T-187 (relayed mid-task, replaces the two
+  variants I was drafting): strict majority, `CONSENSUS_MIN_AGREE` 2 (applies to every v; only changes v = 1),
+  exactly half → `debated` + one re-verification attempt (fresh snapshot, earlier voters not excluded,
+  `CONSENSUS_MAX_REVERIFICATIONS` 1), never met; data/rotation/read-model/llms.txt/tests specified (§18.11.1).
+  SL-2 arc pinning, no strike; SL-3 root agreement; SL-8 verified-only eligibility (required keyword); SO-2/SL-9
+  credential-required confirm; SO-3 `email-token/inspect` + masked email; SL-6 /48 net bucket (factor 8); CR-7 warning
+  + no token when disabled; CR-10 documented; T-184 drift (§18.11.10).
+- In place: §18.0 C-2, §18 status, §18.3.2 steps 1–3, §18.3.3 rewritten (formula, table, examples), notes on
+  §18.3.4–18.3.7/18.3.9, §18.3.8 webhooks, §18.3.10 rows, §18.3.11, §18.5 config, §18.8 Q3; §18.1.4 email/password
+  rules, E-4, §18.10.2 step 3, §18.10.3b, §18.10.4, §18.10.5, §18.10.6, §18.10.7, §18.10.8, §18.10.11.
+- `docs/UI_SPEC.md` new **§10.12** (debated copy, sign-in to confirm, reset masked email, eleven calls, stub, checks)
+  + pointers in §10.6, §10.7, §10.10, §10.10.2, §10.10.4. INDEX rows 4 and 6. Docs only.
+- Note for FC3: `/llms.txt` is at 13487/13500 — the new quorum sentence needs a trim elsewhere.
+
+### Re-check fixes 2026-10-06 (claude-opus-5-5) — plan-reviewer-4 REVISE (`docs/reviews/design-review-18-11.md`)
+- B-1 SL-2 pin: same queue / any platform, rejected or final-debated, `policy.same_value` (promo ignored), residual
+  price-step drift documented (§18.3.2 step 3, §18.3.10, §18.11.2). B-2 attempt-carrying guarded writes (§18.3.2 step
+  1, §18.11.1). B-3 proposer excluded, offset `#attempt+1`, step-1 debates decided after rotation, `busy` redefined.
+  B-4 bodies of §18.3.2/18.3.4/18.3.5/18.3.7/18.3.9/18.3.10 fixed. B-5 UI §10.12.1 card row re-keyed; four `debated`
+  rows in the §10.6 panel table (+ `consensus_round.rechecking`, default false, so the panel can pick its row).
+- Suggestions per the orchestrator: S-1 (`agree·2 >= v`, `v ≥ 2`), S-2/S-3 documented, S-4 `rechecking` to
+  `votes_until`, S-5 full email from inspect (mask dropped), S-6 `already_confirmed` + one inspect per view, S-7 UI
+  stale-credential 401, S-8 `*_net` follow their per-IP bucket, S-9 `count_other_eligible`. Record: §18.11.11. Docs only.
+- 2026-10-06: §18.10.2 step 3 (token errors before credential), §18.10.4 (5th code), §18.10.5 (12 models), §18.10.8 (IPv6 net factor row) aligned with the built §18.11.5–.8. Docs only.

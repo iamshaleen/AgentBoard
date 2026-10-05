@@ -6,6 +6,7 @@ None of them ever logs the address, the subject, the body or a credential.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ import ssl
 from collections import deque
 from datetime import UTC, datetime
 from email.message import EmailMessage
-from email.utils import format_datetime, make_msgid, parseaddr
+from email.utils import format_datetime, getaddresses, make_msgid, parseaddr
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
@@ -24,6 +25,7 @@ from agentboard.mail.message import MailMessage
 
 __all__ = [
     "DisabledMailer",
+    "OutboxDirectoryError",
     "Mailer",
     "OutboxMailer",
     "SmtpMailer",
@@ -33,6 +35,12 @@ __all__ = [
 logger = logging.getLogger("agentboard.mail")
 
 _OUTBOX_MEMORY = 100
+_OUTBOX_DEFAULT_MAX_FILES = 1000
+
+
+class OutboxDirectoryError(RuntimeError):
+    """The outbox directory is not private to this process's user (SO-5): the files in it hold
+    live verify / reset links in clear text, so startup refuses a loose directory."""
 
 
 class Mailer(Protocol):
@@ -46,12 +54,43 @@ class OutboxMailer:
 
     backend = "outbox"
 
-    def __init__(self, directory: str | Path) -> None:
+    def __init__(
+        self, directory: str | Path, *, max_files: int = _OUTBOX_DEFAULT_MAX_FILES
+    ) -> None:
         self.directory = Path(directory)
+        self.max_files = max_files
         self.messages: deque[MailMessage] = deque(maxlen=_OUTBOX_MEMORY)
+        self._prepared = False
+
+    def prepare(self) -> None:
+        """Create the directory `0700`, force the mode on an existing one and refuse (raise
+        `OutboxDirectoryError`) when it is still group/world accessible or owned by someone else.
+        Called at startup by `MailDispatcher.start` and lazily before the first write."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.chmod(self.directory, 0o700)
+        except OSError as exc:
+            msg = f"MAIL_OUTBOX_DIR {str(self.directory)!r} cannot be made private (0700): {exc}"
+            raise OutboxDirectoryError(msg) from exc
+        info = self.directory.stat()
+        if info.st_mode & 0o077 or info.st_uid != os.geteuid():
+            msg = (
+                f"MAIL_OUTBOX_DIR {str(self.directory)!r} must be a 0700 directory owned by the "
+                "server's user; it holds live verification and reset links"
+            )
+            raise OutboxDirectoryError(msg)
+        self._prepared = True
+
+    def _prune(self) -> None:
+        """Keep the newest `max_files` message files (names sort by creation time)."""
+        files = sorted(self.directory.glob("*-*-*.json"))
+        for stale in files[: max(0, len(files) - self.max_files)]:
+            with contextlib.suppress(OSError):
+                stale.unlink()
 
     def _write(self, message: MailMessage) -> None:
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not self._prepared:
+            self.prepare()
         now = datetime.now(UTC)
         ident = uuid4().hex[:8]
         name = f"{now:%Y%m%dT%H%M%S%f}-{message.kind}-{ident}.json"
@@ -66,6 +105,7 @@ class OutboxMailer:
         fd = os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
+        self._prune()
 
     async def send(self, message: MailMessage) -> None:
         await asyncio.to_thread(self._write, message)
@@ -84,6 +124,9 @@ class SmtpMailer:
         settings = self._settings
         mail = EmailMessage()
         mail["From"] = settings.effective_mail_from
+        if len(getaddresses([message.to])) != 1:  # SO-1: one envelope recipient, always
+            msg = "a mail must have exactly one recipient"
+            raise ValueError(msg)
         mail["To"] = message.to
         mail["Subject"] = message.subject
         mail["Date"] = format_datetime(datetime.now(UTC))
@@ -113,7 +156,11 @@ class SmtpMailer:
                     settings.smtp_password.get_secret_value() if settings.smtp_password else ""
                 )
                 smtp.login(settings.smtp_username, password)
-            smtp.send_message(mail)
+            smtp.send_message(
+                mail,
+                from_addr=parseaddr(settings.effective_mail_from)[1] or None,
+                to_addrs=[message.to],
+            )
 
     async def send(self, message: MailMessage) -> None:
         await asyncio.to_thread(self._send_blocking, message)
@@ -137,4 +184,4 @@ def get_mailer(settings: Settings) -> Mailer:
         return SmtpMailer(settings)
     if settings.mail_backend == "disabled":
         return DisabledMailer()
-    return OutboxMailer(settings.mail_outbox_dir)
+    return OutboxMailer(settings.mail_outbox_dir, max_files=settings.mail_outbox_max_files)

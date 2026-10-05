@@ -42,11 +42,21 @@ def token_of(message: MailMessage) -> str:
     return found.group(1)
 
 
-async def verify_latest(app: FastAPI, client: httpx.AsyncClient, email: str) -> Any:
-    """Drain the queue, take the newest verify mail for `email` and confirm it."""
+async def verify_latest(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    email: str,
+    *,
+    password: str = "correct horse battery staple",  # noqa: S107  # the tests' sign-up password
+) -> Any:
+    """Drain the queue, take the newest verify mail for `email` and confirm it, signed in to the
+    account (confirming needs a credential of the token's account, §18.11.5)."""
     await drain_mail(app)
     token = token_of(latest_message(app, to=email, kind="verify"))
-    response = await client.post("/v1/auth/verify-email", json={"token": token})
+    login = await client.post("/v1/auth/login", json={"email": email, "password": password})
+    assert login.status_code == 200, login.text  # noqa: PLR2004
+    headers = {"Authorization": f"Bearer {login.json()['session']['token']}"}
+    response = await client.post("/v1/auth/verify-email", json={"token": token}, headers=headers)
     assert response.status_code == 200, response.text  # noqa: PLR2004
     return response.json()
 

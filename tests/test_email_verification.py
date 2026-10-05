@@ -140,7 +140,11 @@ class TestSignupAndVerify:
     ) -> None:
         created = await signup(client)
         token = await token_for(app)
-        response = await client.post("/v1/auth/verify-email", json={"token": token})
+        response = await client.post(
+            "/v1/auth/verify-email",
+            json={"token": token},
+            headers=bearer(created["session"]["token"]),
+        )
         assert response.status_code == 200  # noqa: PLR2004
         assert response.headers["cache-control"] == "no-store"
         body = response.json()
@@ -158,10 +162,14 @@ class TestSignupAndVerify:
     async def test_second_click_on_used_token_is_200_when_verified(
         self, app: FastAPI, client: AsyncClient
     ) -> None:
-        await signup(client)
+        created = await signup(client)
         token = await token_for(app)
-        first = await client.post("/v1/auth/verify-email", json={"token": token})
-        second = await client.post("/v1/auth/verify-email", json={"token": token})
+        first = await client.post(
+            "/v1/auth/verify-email",
+            json={"token": token},
+            headers=bearer(created["session"]["token"]),
+        )
+        second = await client.post("/v1/auth/verify-email", json={"token": token})  # no credential
         assert (first.status_code, second.status_code) == (200, 200)
         assert first.json() == second.json()
 
@@ -192,10 +200,18 @@ class TestSignupAndVerify:
         assert resend.json() == {"ok": True}
         second = await token_for(app)
         assert second != first
-        old = await client.post("/v1/auth/verify-email", json={"token": first})
+        old = await client.post(
+            "/v1/auth/verify-email",
+            json={"token": first},
+            headers=bearer(created["session"]["token"]),
+        )
         assert (old.status_code, error_of(old)["details"]) == (400, {"reason": "used"})
         assert (
-            await client.post("/v1/auth/verify-email", json={"token": second})
+            await client.post(
+                "/v1/auth/verify-email",
+                json={"token": second},
+                headers=bearer(created["session"]["token"]),
+            )
         ).status_code == 200  # noqa: PLR2004
 
     async def test_unknown_wrong_purpose_and_malformed_tokens_400_invalid(
@@ -250,11 +266,19 @@ class TestSignupAndVerify:
     ) -> None:
         app = build_app(file_sessionmaker)
         async with make_client(app) as client:
-            await signup(client)
+            created = await signup(client)
             token = await token_for(app)
             first, second = await asyncio.gather(
-                client.post("/v1/auth/verify-email", json={"token": token}),
-                client.post("/v1/auth/verify-email", json={"token": token}),
+                client.post(
+                    "/v1/auth/verify-email",
+                    json={"token": token},
+                    headers=bearer(created["session"]["token"]),
+                ),
+                client.post(
+                    "/v1/auth/verify-email",
+                    json={"token": token},
+                    headers=bearer(created["session"]["token"]),
+                ),
             )
         assert (first.status_code, second.status_code) == (200, 200)
         (row,) = await rows(file_sessionmaker)
@@ -271,7 +295,11 @@ class TestSignupAndVerify:
         anonymous = await client.post("/v1/account/email/resend-verification")
         assert anonymous.status_code == 401  # noqa: PLR2004
         token = await token_for(app)
-        await client.post("/v1/auth/verify-email", json={"token": token})
+        await client.post(
+            "/v1/auth/verify-email",
+            json={"token": token},
+            headers=bearer(created["session"]["token"]),
+        )
         again = await client.post(
             "/v1/account/email/resend-verification", headers=bearer(created["session"]["token"])
         )

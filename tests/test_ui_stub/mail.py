@@ -4,7 +4,7 @@
 Users: `unverified@example.test` (unverified, verification required) and `verified@example.test`, both with
 the password `correct horse battery`; sessions are `stub-email_session_*`, a key sign-in is `stub-email_<pad>`.
 Tokens (the part after `abv_` / `abr_`): `stubVALID_*` ok, `stubEXPIRED_*` / `stubUSED_*` 400
-`invalid_email_token`, `stubRATE_*` 429 `email_token`; reset confirm also `stubUNVERIFIED_*` (200 with
+`invalid_email_token`, `stubRATE_*` 429 `email_token`; `abv_stubDONE_*` inspects as already confirmed; `stub-email_session_STALE` is a stale session (401); verify needs the credential of `unverified@example.test` (403 `email_verify_sign_in_required` `no_credential` / `other_account`); reset confirm also `stubUNVERIFIED_*` (200 with
 `api_key_cleared: true`). Anything else is `invalid`. A successful reset confirm revokes every `stub-email`
 session. Resend: 202 the first time per process, then 429 `verify_email` (`Retry-After: 7`).
 """
@@ -42,6 +42,7 @@ def _classify(token: str, prefix: str) -> str:
     for tag, result in (
         ("stubVALID_", "ok"),
         ("stubUNVERIFIED_", "unverified"),
+        ("stubDONE_", "done"),
         ("stubEXPIRED_", "expired"),
         ("stubUSED_", "used"),
     ):
@@ -51,14 +52,61 @@ def _classify(token: str, prefix: str) -> str:
 
 
 def _bad(reason: str) -> StubError:
-    return StubError(400, "invalid_email_token", "This link cannot be used.", {"reason": reason})
+    return StubError(
+        400,
+        "invalid_email_token",
+        "This link cannot be used.",
+        {"reason": "used" if reason == "done" else reason},
+    )
 
 
-def verify_email(token: str) -> dict[str, Any]:
+def inspect(token: str) -> dict[str, Any]:
+    """`POST /v1/auth/email-token/inspect` (addendum 18.11.5/6): purpose, full email, expiry; no write."""
+    prefix = "abr_" if token.startswith("abr_") else "abv_"
+    result = _classify(token, prefix)
+    if result not in ("ok", "unverified", "done") or (result == "done" and prefix == "abr_"):
+        raise _bad("used" if result == "done" else result)
+    now = time.time()
+    if prefix == "abv_":
+        done = result == "done"
+        return {
+            "purpose": "verify",
+            "email": "ok@example.test" if done else acc.UNVERIFIED_EMAIL,
+            "expires_at": sc.iso(now + 48 * 3600),
+            "already_confirmed": done,
+        }
+    return {
+        "purpose": "reset",
+        "email": acc.OK_EMAIL,
+        "expires_at": sc.iso(now + 3600),
+        "already_confirmed": False,
+    }
+
+
+def verify_email(token: str, bearer: str = "") -> dict[str, Any]:
     result = _classify(token, "abv_")
     if result not in ("ok", "unverified"):
         raise _bad(result)
     user = acc._users[acc.UNVERIFIED_EMAIL]
+    # 18.11.5: the credential must belong to the token's account (here `unverified@example.test`)
+    if not bearer:
+        raise StubError(
+            403,
+            "email_verify_sign_in_required",
+            "Sign in to the account this link belongs to.",
+            {"reason": "no_credential"},
+        )
+    if acc.is_session(bearer):
+        _, owner = acc.session_user(bearer)
+    else:
+        owner = acc._users[acc.UNVERIFIED_EMAIL if bearer.startswith(acc.EMAIL) else acc.OK_EMAIL]
+    if owner is not user:
+        raise StubError(
+            403,
+            "email_verify_sign_in_required",
+            "Sign in to the account this link belongs to.",
+            {"reason": "other_account"},
+        )
     user.verified_at = user.verified_at or time.time()
     return {"ok": True, "email_verified_at": sc.iso(user.verified_at)}
 

@@ -57,7 +57,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import UUID, uuid5
 
 import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Request, status
@@ -102,6 +102,15 @@ from agentboard.security.identity import (
 
 _AUTH_SCHEME = "bearer"
 _READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: Namespace of the deterministic ids of transient (unsaved) read-only agents.
+_TRANSIENT_AGENT_NS = UUID("6f0f3a52-5b1e-4f3c-9d63-2f5e8c0a7b11")
+
+
+def _is_transient(agent: Agent) -> bool:
+    """`True` for an `Agent` that was built in memory and never added to a session."""
+    return bool(sa.inspect(agent).transient)
+
+
 #: Only prefixes of exactly this shape are ever logged (the prefix is attacker-supplied
 #: text until it matches a stored credential).
 _LOGGABLE_PREFIX_RE = re.compile(r"[A-Za-z0-9_-]{8}")
@@ -213,6 +222,9 @@ class Principal:
     email_verified: bool
     #: `True` when the request named the agent with `X-AgentBoard-Agent` (S8: deactivate needs it).
     agent_explicit: bool = False
+    #: A read by a name that is not a saved agent (T-168): the agent row is not persisted, so its
+    #: rate-limit identity must not allocate a bucket of its own (CR-1).
+    agent_transient: bool = False
     #: The console session of a session principal.
     session_id: str | None = None
     session_created_at: datetime | None = None
@@ -341,7 +353,11 @@ async def _resolve_agent(
         # agent cap with junk names via GET. An unknown name acts as a transient, unsaved agent.
         agent = await agent_by_name(session, user_id=user.id, name=name)
         if agent is None:
-            agent = Agent(id=str(uuid4()), user_id=user.id, name=name)
+            # Deterministic, so the same (user, name) is the same transient caller every time
+            # (CR-1); `_check_read` additionally folds all transient callers into one bucket.
+            agent = Agent(
+                id=str(uuid5(_TRANSIENT_AGENT_NS, f"{user.id}:{name}")), user_id=user.id, name=name
+            )
         if agent.disabled:
             raise AgentDisabled(agent.name)
         return agent, explicit
@@ -457,6 +473,7 @@ async def _principal_for_token(
         agent_name=agent.name,
         email_verified=user.email_verified_at is not None,
         agent_explicit=explicit,
+        agent_transient=_is_transient(agent),
     )
 
 
@@ -483,6 +500,27 @@ async def authenticate(
         _record_failure(request, client_ip, exc, token)
         raise to_http_exception(exc) from exc
     except DomainError as exc:  # the caller IS authenticated (agent name / limit / scope errors)
+        raise to_http_exception(exc) from exc
+
+
+async def optional_credential_user_id(request: Request, session: AsyncSession) -> str | None:
+    """The user id behind an `Authorization: Bearer` header (console session **or** API key), or
+    `None` when the request carries no header (§18.11.5: verify-email on an open route). A bad
+    credential is the normal `401` and a failed-auth meter hit, like everywhere else."""
+    if not request.headers.get("authorization"):
+        return None
+    client_ip = _client_ip(request)
+    _peek_failure_bucket(request, client_ip)
+    token: str | None = None
+    try:
+        token = _extract_bearer_token(request)
+        if token.startswith(f"{SESSION_SCHEME}_"):
+            _, user = await resolve_session(session, token, settings=get_settings(), now=utcnow())
+        else:
+            user = await resolve_user(session, token)
+        return user.id
+    except AuthError as exc:
+        _record_failure(request, client_ip, exc, token)
         raise to_http_exception(exc) from exc
 
 

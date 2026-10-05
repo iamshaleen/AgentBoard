@@ -15,9 +15,11 @@ KINDS: Final = ("verify", "reset", "password_changed", "test")
 
 _VERIFY: Final = (
     "Someone (hopefully you) created an AgentBoard account with this email address. To confirm "
-    "it, open this link within {ttl} and press Confirm:\n\n{link}\n\nIf you didn't create this "
-    "account, ignore this email and don't press Confirm. To take the account over instead, use "
-    '"Forgot password?" on the sign-in page.'
+    "it, open this link within {ttl}, sign in to that account if asked, and press Confirm:"
+    "\n\n{link}\n\nConfirming needs the account's password (or its API key), so only the person "
+    "who created the account can do it. If you didn't create it, ignore this email and don't "
+    'press Confirm. To take the account over instead, use "Forgot password?" on the sign-in '
+    "page."
 )
 _RESET: Final = (
     "Someone asked to reset the password of the AgentBoard account that uses this email "

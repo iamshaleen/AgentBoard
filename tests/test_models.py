@@ -716,7 +716,8 @@ class TestPostgresDDL:
         )
         status_updates = self._ddl("status_updates")
         assert (
-            "CHECK (verification IN ('unverified', 'corroborated', 'rejected'))" in status_updates
+            "CHECK (verification IN ('unverified', 'corroborated', 'rejected', 'debated'))"
+            in status_updates
         )
         assert (
             "CHECK (consensus_decided_by IN ('quorum', 'attestation', 'inheritance'))"
@@ -730,9 +731,10 @@ class TestPostgresDDL:
         assert "FOREIGN KEY(membership_id) REFERENCES memberships (id) ON DELETE RESTRICT" in (
             validators
         )
-        assert "PRIMARY KEY (status_update_id, membership_id)" in validators
-        assert "UNIQUE (status_update_id, user_id)" in validators
-        assert "UNIQUE (status_update_id, position)" in validators
+        assert "PRIMARY KEY (status_update_id, attempt, membership_id)" in validators
+        assert "UNIQUE (status_update_id, attempt, user_id)" in validators
+        assert "UNIQUE (status_update_id, attempt, position)" in validators
+        assert "consensus_attempt SMALLINT" in status_updates
         deliveries = self._ddl("webhook_deliveries")
         assert "CHECK (event_type IN ('status.published', 'status.disputed'))" in deliveries
         assert "CHECK (state IN ('PENDING', 'DELIVERING', 'DELIVERED', 'FAILED'))" in deliveries

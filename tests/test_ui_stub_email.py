@@ -110,23 +110,65 @@ def test_verify_email_errors(client: TestClient, token: str, status: int, reason
     assert r.json()["error"]["details"] == {"reason": reason}
 
 
-def test_verify_email_success_marks_the_account_verified_and_is_open(client: TestClient) -> None:
+def test_verify_email_needs_the_credential_of_the_tokens_account(client: TestClient) -> None:
     session = _login(client, "unverified@example.test")
-    r = client.post("/v1/auth/verify-email", json={"token": VALID})  # no Authorization
+    url = "/v1/auth/verify-email"
+    none = client.post(url, json={"token": VALID})
+    assert (none.status_code, none.json()["error"]["code"]) == (
+        403,
+        "email_verify_sign_in_required",
+    )
+    assert none.json()["error"]["details"] == {"reason": "no_credential"}
+    other = client.post(url, json={"token": VALID}, headers=_h(_login(client, "ok@example.test")))
+    assert (other.status_code, other.json()["error"]["details"]) == (
+        403,
+        {"reason": "other_account"},
+    )
+    assert client.get("/v1/account", headers=_h(session)).json()["email_verified_at"] is None
+    r = client.post(url, json={"token": VALID}, headers=_h(session))
     assert r.status_code == 200
     assert r.json()["ok"] is True
     assert r.json()["email_verified_at"]
     assert client.get("/v1/account", headers=_h(session)).json()["email_verified_at"] is not None
     assert (
-        client.post("/v1/auth/verify-email", json={"token": VALID}).status_code == 200
-    )  # idempotent second click
-    assert (
-        client.post(
-            "/v1/auth/verify-email", json={"token": "abv_stubRATE_0123456789abcdefghij"}
-        ).json()["error"]["details"]["bucket"]
-        == "email_token"
+        client.post(url, json={"token": VALID}, headers=_h(session)).status_code == 200
+    )  # idempotent
+    rate = client.post(url, json={"token": "abv_stubRATE_0123456789abcdefghij"})
+    assert rate.json()["error"]["details"]["bucket"] == "email_token"
+    assert client.post(url, json={}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("token", "expect"),
+    [
+        (VALID, ("verify", "unverified@example.test")),
+        ("abr_stubVALID_0123456789abcdefghij", ("reset", "ok@example.test")),
+        ("abr_stubUNVERIFIED_0123456789abcdefghij", ("reset", "ok@example.test")),
+    ],
+)
+def test_inspect_ok(client: TestClient, token: str, expect: tuple[str, str]) -> None:
+    r = client.post("/v1/auth/email-token/inspect", json={"token": token})  # open, no Authorization
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["purpose"], body["email"]) == expect
+    assert body["expires_at"]
+
+
+@pytest.mark.parametrize(
+    ("token", "reason"),
+    [
+        ("abv_stubEXPIRED_0123456789abcdefghij", "expired"),
+        ("abr_stubUSED_0123456789abcdefghijklm", "used"),
+        ("abv_somethingelse0123456789abcdefgh", "invalid"),
+    ],
+)
+def test_inspect_errors(client: TestClient, token: str, reason: str) -> None:
+    r = client.post("/v1/auth/email-token/inspect", json={"token": token})
+    assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["details"]["reason"]) == (
+        400,
+        "invalid_email_token",
+        reason,
     )
-    assert client.post("/v1/auth/verify-email", json={}).status_code == 422
 
 
 def test_password_reset_request_is_uniform_except_the_rate_limited_address(
@@ -195,13 +237,16 @@ def test_password_reset_confirm_variants_and_session_revocation(client: TestClie
     )
 
 
-def test_the_ten_posts_are_recorded_for_the_security_check(client: TestClient) -> None:
+def test_the_eleven_posts_are_recorded_for_the_security_check(client: TestClient) -> None:
+    client.post("/v1/auth/email-token/inspect", json={"token": VALID})
     client.post("/v1/auth/verify-email", json={"token": VALID})
     client.post("/v1/auth/password-reset", json={"email": "a@example.test"})
     stats = client.get("/stub/stats").json()
-    assert {"POST /v1/auth/verify-email", "POST /v1/auth/password-reset"} <= set(
-        stats["stub-email"]["routes"]
-    )
+    assert {
+        "POST /v1/auth/verify-email",
+        "POST /v1/auth/password-reset",
+        "POST /v1/auth/email-token/inspect",
+    } <= set(stats["stub-email"]["routes"])
 
 
 def _real(*names: str) -> ModuleType:
@@ -243,10 +288,10 @@ def test_stub_email_payloads_match_the_18_10_5_dtos() -> None:
     schemas.LoginOut.model_validate(login)
     schemas.AccountOut.model_validate(accounts.account(token))
     schemas.MeResponse.model_validate(server.me_payload("stub-email", time.time(), token))
-    schemas.VerifyEmailBody.model_validate({"token": VALID})
-    schemas.VerifyEmailOut.model_validate(mail.verify_email(VALID))
     schemas.ResendVerificationBody.model_validate({})
     schemas.OkOut.model_validate(mail.resend(token))
+    schemas.VerifyEmailBody.model_validate({"token": VALID})
+    schemas.VerifyEmailOut.model_validate(mail.verify_email(VALID, token))
     schemas.PasswordResetRequestBody.model_validate({"email": "a@example.test"})
     schemas.OkOut.model_validate(mail.request_reset("a@example.test"))
     body = {
@@ -256,3 +301,30 @@ def test_stub_email_payloads_match_the_18_10_5_dtos() -> None:
     }
     schemas.PasswordResetConfirmBody.model_validate(body)
     schemas.PasswordResetOut.model_validate(mail.confirm_reset(**body))
+
+
+def test_stub_inspect_matches_the_18_11_dtos() -> None:
+    """Skips until FA5 adds `EmailTokenInspectBody` / `EmailTokenInfoOut` (addendum 18.11.5)."""
+    schemas = _real("EmailTokenInspectBody", "EmailTokenInfoOut")
+    from tests.test_ui_stub import mail
+
+    schemas.EmailTokenInspectBody.model_validate({"token": VALID})
+    for tok in (VALID, "abr_stubVALID_0123456789abcdefghij"):
+        schemas.EmailTokenInfoOut.model_validate(mail.inspect(tok))
+
+
+def test_inspect_done_is_already_confirmed_and_a_stale_session_gets_401(client: TestClient) -> None:
+    r = client.post(
+        "/v1/auth/email-token/inspect", json={"token": "abv_stubDONE_0123456789abcdefghij"}
+    )
+    assert (r.status_code, r.json()["email"], r.json()["already_confirmed"]) == (
+        200,
+        "ok@example.test",
+        True,
+    )
+    fresh = client.post("/v1/auth/email-token/inspect", json={"token": VALID}).json()
+    assert fresh["already_confirmed"] is False
+    stale = client.post(
+        "/v1/auth/verify-email", json={"token": VALID}, headers=_h("stub-email_session_STALE")
+    )
+    assert (stale.status_code, stale.json()["error"]["code"]) == (401, "invalid_key")

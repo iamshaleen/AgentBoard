@@ -160,10 +160,14 @@ class Settings(BaseSettings):
     corroboration_tolerance_pct: int = Field(default=2, ge=0, le=100)
     corroboration_scan_limit: int = Field(default=10, gt=0)
     verification_recheck_seconds: int = Field(default=120, gt=0)
-    #: Consensus (§18.3.3): the share of seated validators that must agree (integer ceiling, a tie
-    #: agrees at 50) and the cap `K` on seats per claim.
+    #: Consensus (§18.3.3, §18.11.1): the share of seated validators that must agree (integer
+    #: ceiling; any value <= 50 means "strict majority"), the cap `K` on seats per claim, the
+    #: floor of agreeing validators (a lone validator never corroborates at 2) and how many
+    #: re-verification attempts a `debated` (exactly half) claim gets.
     consensus_quorum_pct: int = Field(default=50, ge=1, le=100)
     consensus_max_validators: int = Field(default=10, ge=1, le=50)
+    consensus_min_agree: int = Field(default=2, ge=1, le=10)
+    consensus_max_reverifications: int = Field(default=1, ge=0, le=2)
     status_freshness_intervals: int = Field(default=2, ge=1)
     latest_by_platform_max: int = Field(default=20, gt=0)
     flag_dispute_min_flags: int = Field(default=2, ge=1)
@@ -219,9 +223,15 @@ class Settings(BaseSettings):
     email_verify_token_ttl_seconds: int = Field(default=172800, ge=600, le=1209600)
     password_reset_token_ttl_seconds: int = Field(default=3600, ge=300, le=86400)
     mail_queue_max: int = Field(default=1000, gt=0)
-    mail_max_attempts: int = Field(default=3, ge=1)
+    #: Send attempts per message (bounded, T-184 SO-6); retries are re-queued, never slept on.
+    mail_max_attempts: int = Field(default=3, ge=1, le=5)
     #: Global outbound cap per hour (S-4).
     mail_max_per_hour: int = Field(default=300, gt=0)
+    #: Percent of `mail_max_per_hour` kept for reset and notice mail: verify mails (sign-up spam)
+    #: can use the rest only (T-184 SL-5/SO-4).
+    mail_recovery_reserve_percent: int = Field(default=25, ge=0, le=90)
+    #: Outbox backend: oldest files beyond this count are deleted after each write (T-184 SO-5).
+    mail_outbox_max_files: int = Field(default=1000, gt=0)
 
     # --- Rate limiting (§7.3, §18.1.6) ----------------------------------------------
     rate_limit_signup_per_hour: int = Field(default=10, gt=0)
@@ -244,6 +254,12 @@ class Settings(BaseSettings):
     rate_limit_password_reset_per_hour: int = Field(default=10, gt=0)
     rate_limit_password_reset_per_email_per_hour: int = Field(default=3, gt=0)
     rate_limit_email_token_per_hour: int = Field(default=30, gt=0)
+    #: Per-/48 network bucket of the four open routes = this x the per-IP limit (§18.11.7).
+    rate_limit_ipv6_net_factor: int = Field(default=8, ge=1, le=256)
+    #: Global (all-IP) caps on the unauthenticated creators of rate-limit keys (T-184 CR-5/SL-6).
+    rate_limit_login_global_per_hour: int = Field(default=10_000, gt=0)
+    rate_limit_password_reset_global_per_hour: int = Field(default=2_000, gt=0)
+    rate_limit_signup_global_per_hour: int = Field(default=2_000, gt=0)
 
     # --- Logging --------------------------------------------------------------------
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -370,6 +386,13 @@ class Settings(BaseSettings):
             min(self.queue_max_lease_seconds, interval // self.queue_lease_divisor),
         )
         return min(interval, clamped)
+
+    @property
+    def mail_verify_cap_per_hour(self) -> int:
+        """Verify mails per hour: the global cap minus the share kept for reset / notice mail
+        (never below 1)."""
+        reserved = self.mail_max_per_hour * self.mail_recovery_reserve_percent // 100
+        return max(1, self.mail_max_per_hour - reserved)
 
     @property
     def effective_mail_from(self) -> str:
@@ -510,6 +533,16 @@ class Settings(BaseSettings):
             )
         if self.mail_backend == "outbox":
             warnings.append("Mail is written to MAIL_OUTBOX_DIR, not sent")
+        if (
+            self.mail_backend == "disabled"
+            and self.signup_enabled
+            and self.email_verification_required
+        ):
+            warnings.append(
+                "MAIL_BACKEND=disabled with open sign-up and EMAIL_VERIFICATION_REQUIRED=true: "
+                "new accounts cannot confirm their email; confirm them with `admin verify-user` "
+                "or set EMAIL_VERIFICATION_REQUIRED=false"
+            )
         if {"webhook_host_max_inflight", "webhook_host_rate_per_minute"} & self.model_fields_set:
             warnings.append(
                 "WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host "

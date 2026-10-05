@@ -293,6 +293,7 @@ OPEN = {
     ("POST", "/v1/auth/signup"),
     ("POST", "/v1/auth/login"),
     ("POST", "/v1/auth/verify-email"),  # §18.10.5
+    ("POST", "/v1/auth/email-token/inspect"),  # §18.11.6
     ("POST", "/v1/auth/password-reset"),
     ("POST", "/v1/auth/password-reset/confirm"),
 }

@@ -32,6 +32,7 @@ __all__ = [
     "EmailAlreadyVerified",
     "EmailNotVerified",
     "EmailTaken",
+    "EmailVerifySignInRequired",
     "FlagNotAllowed",
     "FlagWindowClosed",
     "IdempotencyKeyReused",
@@ -335,6 +336,21 @@ class EmailAlreadyVerified(DomainError):
     code = "email_already_verified"
     status_code = 409
     default_message = "This email address is already confirmed."
+
+
+class EmailVerifySignInRequired(DomainError):
+    """Confirming an email needs a session or API key of the token's own account (§18.11.5).
+    `details = {reason: "no_credential" | "other_account"}`; the token is not spent."""
+
+    code = "email_verify_sign_in_required"
+    status_code = 403
+    default_message = (
+        "Sign in to the account this link belongs to, then confirm. If you did not create it, "
+        'ignore this email, or use "Forgot password?" to take the account over.'
+    )
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"reason": reason})
 
 
 class KeyNotViewable(DomainError):

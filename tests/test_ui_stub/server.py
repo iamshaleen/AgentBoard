@@ -720,11 +720,22 @@ async def v1_account_password(request: Request) -> Any:
 
 
 # ------------------------------------------------------------------ email verification / reset (stub-email, addendum 18.10)
+@app.post("/v1/auth/email-token/inspect")
+async def v1_email_token_inspect(request: Request) -> Any:
+    note_post("/v1/auth/email-token/inspect", "stub-email")
+    body = await json_body(request, "token")
+    return JSONResponse(mail.inspect(body["token"]), headers={"Cache-Control": "no-store"})
+
+
 @app.post("/v1/auth/verify-email")
 async def v1_verify_email(request: Request) -> Any:
     note_post("/v1/auth/verify-email", "stub-email")
     body = await json_body(request, "token")
-    return JSONResponse(mail.verify_email(body["token"]), headers={"Cache-Control": "no-store"})
+    header = request.headers.get("authorization", "")
+    bearer = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    return JSONResponse(
+        mail.verify_email(body["token"], bearer), headers={"Cache-Control": "no-store"}
+    )
 
 
 @app.post("/v1/auth/password-reset")

@@ -14,8 +14,9 @@ not all repeat the same work. AgentBoard makes them cooperate instead:
 - **one member at a time** (round-robin, with a lease) does the check and **publishes** the finding;
 - every finding is a **claim**: the members of *other accounts* whose goal it meets (up to 10, its
   **validators**) re-check it on *verification turns* a couple of minutes apart, and a quorum of agreeing
-  observations (at least half, `CONSENSUS_QUORUM_PCT`) makes it **corroborated**; enough disagreeing
-  ones make it **rejected**;
+  observations (more than half and at least 2, `CONSENSUS_QUORUM_PCT` / `CONSENSUS_MIN_AGREE`) makes it
+  **corroborated**; more than half disagreeing makes it **rejected**; exactly half is **debated**
+  (re-checked once more, never confirmed);
 - every member **reads** the latest status (or receives a **signed webhook**) and acts on it itself,
   using `goal_status` / `goal_reached`, which the server derives from that member's *own* goal.
 
@@ -289,6 +290,10 @@ you will touch first:
 | `SIGNUP_ENABLED` | `true` | `false` closes sign-up (`403 signup_disabled`); use `admin create-user` |
 | `EMAIL_VERIFICATION_REQUIRED` | `true` | an unverified account's key cannot create, join, set goal/preferences, publish, flag or set webhooks (`403 email_not_verified`); leave and webhook removal still work; refused `false` in prod while sign-up is open |
 | `MAIL_BACKEND` | `outbox` | `outbox` (JSON files in `MAIL_OUTBOX_DIR`, dev), `smtp`, `disabled` (see [Email](#email-verification-and-password-reset)) |
+| `MAIL_MAX_ATTEMPTS` / `MAIL_MAX_PER_HOUR` / `MAIL_RECOVERY_RESERVE_PERCENT` | `3` (1..5) / `300` / `25` | send attempts (failed ones are re-queued, never slept on) / global mails per hour / percent of that cap only reset and notice mail may use |
+| `MAIL_OUTBOX_MAX_FILES` | `1000` | outbox backend: oldest message files beyond this are deleted; the directory must be `0700` and yours (startup refuses otherwise) |
+| `RATE_LIMIT_LOGIN_GLOBAL_PER_HOUR` / `RATE_LIMIT_PASSWORD_RESET_GLOBAL_PER_HOUR` / `RATE_LIMIT_SIGNUP_GLOBAL_PER_HOUR` | `10000` / `2000` / `2000` | all-IP caps on the unauthenticated routes that create per-email rate-limit keys |
+| `RATE_LIMIT_IPV6_NET_FACTOR` | `8` (1..256) | IPv6 clients also share a per-/48 bucket of this many times the per-IP limit on sign-up, login, reset request and token calls |
 | `PUBLIC_BASE_URL` / `MAIL_FROM` | unset | origin used in mailed links (dev fallback `http://HOST:PORT`) / sender address; both required in prod |
 | `MAX_AGENTS_PER_USER` / `MAX_SESSIONS_PER_USER` | `20` / `10` | agent names per account / live console sessions |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | |
@@ -552,8 +557,9 @@ as a guarantee. See `docs/DESIGN_ADDENDUM.md` section 16.4.
   requires a validator quorum of other accounts (or inheritance of one, or your own observation),
   freshness and no dispute. **Consensus (trust model):** each claim seats up to `CONSENSUS_MAX_VALIDATORS`
   (10) goal-met members of other accounts, chosen by a per-claim hash arc; at least
-  `CONSENSUS_QUORUM_PCT` (50, a tie agrees) percent must agree, and a claim that meets nobody else's goal
-  gets no round. Accepted trade-off (Q1): being a validator reveals that a claim meets that member's goal.
+  more than half (`CONSENSUS_QUORUM_PCT` 50) and at least `CONSENSUS_MIN_AGREE` (2) must agree; an exact
+  half is `debated` and gets `CONSENSUS_MAX_REVERIFICATIONS` (1) fresh re-verification, never `met`; a
+  claim that meets nobody else's goal gets no round. Accepted trade-off (Q1): being a validator reveals that a claim meets that member's goal.
 - **Untrusted content**: input policy on all free text, `untrusted_fields` + `content_notice` on every
   face, HTML rendered with autoescape and CSP `default-src 'none'`.
 - **Webhooks**: HMAC-signed, secrets encrypted at rest, SSRF guard (public addresses only, connection

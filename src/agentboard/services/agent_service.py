@@ -262,7 +262,8 @@ async def set_user_disabled(
                 commit=False,
             )
         await account_service.revoke_sessions(session, user_id, now=moment)
-        for purpose in ("verify", "reset"):  # B-2: a disabled user's links die; enable never
+        # B-2: a disabled user's links die; enable never revives them
+        for purpose in (email_service.VERIFY, email_service.RESET):
             await email_service.spend_tokens(session, user_id, purpose, "revoked", now=moment)
         await session.commit()
         logger.warning(

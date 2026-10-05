@@ -65,7 +65,7 @@ test('logout: 5 s timeout path, does not wait for the read budget, a 401 is not 
 
 test('the api surface is GET plus exactly the account calls (no generic POST is exported)', () => {
   const t = setup(() => json({}));
-  assert.deepEqual(Object.keys(t.api).sort(), ['changePassword', 'confirmPasswordReset', 'createKey', 'get', 'getAccount', 'login', 'logout', 'requestPasswordReset', 'resendVerification', 'revealKey', 'signup', 'verifyEmail']);
+  assert.deepEqual(Object.keys(t.api).sort(), ['changePassword', 'confirmPasswordReset', 'createKey', 'get', 'getAccount', 'inspectEmailToken', 'login', 'logout', 'requestPasswordReset', 'resendVerification', 'revealKey', 'signup', 'verifyEmail']);
   assert.equal(SIX.length, 6);
   assert.equal(t.calls.length, 0);
 });
@@ -132,15 +132,15 @@ test('POST: missing credential fails as auth without a request; non-JSON 2xx is 
 });
 
 // ------------------------------------------------------------------ UI_SPEC 10.10: the four email calls
-const TEN = [...SIX, '/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification'];
+const ELEVEN = [...SIX, '/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification', '/v1/auth/email-token/inspect'];
 const MAILTOK = 'abv_stubVALID_0123456789abcdefghij';
 
-test('verify / reset request / reset confirm: open calls, no Authorization even when signed in, token only in the body', async () => {
+test('inspect / reset request / reset confirm: open calls, no Authorization even when signed in, token only in the body', async () => {
   const t = setup(() => json({ ok: true }));
-  await t.api.verifyEmail(MAILTOK);
+  await t.api.inspectEmailToken(MAILTOK);
   await t.api.requestPasswordReset('a@b.test');
   await t.api.confirmPasswordReset('abr_stubVALID_0123456789abcdefghij', 'another long passphrase', true);
-  assert.deepEqual(t.calls.map((c) => c.url), ['/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm']);
+  assert.deepEqual(t.calls.map((c) => c.url), ['/v1/auth/email-token/inspect', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm']);
   assert.deepEqual(JSON.parse(t.calls[0].init.body), { token: MAILTOK });
   assert.deepEqual(JSON.parse(t.calls[1].init.body), { email: 'a@b.test' });
   assert.deepEqual(JSON.parse(t.calls[2].init.body), { token: 'abr_stubVALID_0123456789abcdefghij', new_password: 'another long passphrase', revoke_api_key: true });
@@ -151,13 +151,29 @@ test('verify / reset request / reset confirm: open calls, no Authorization even 
   }
 });
 
+test('verifyEmail sends the credential of the account it confirms: the tab\'s, an explicit session, or none', async () => {
+  let t = setup(() => json({ ok: true }));
+  await t.api.verifyEmail(MAILTOK);
+  assert.equal(t.calls[0].init.headers.Authorization, 'Bearer ' + TOKEN);
+  assert.deepEqual(JSON.parse(t.calls[0].init.body), { token: MAILTOK });
+  assert.ok(!t.calls[0].url.includes('abv_'));
+  await t.api.verifyEmail(MAILTOK, undefined, 'abs_other_session_0123456789');
+  assert.equal(t.calls[1].init.headers.Authorization, 'Bearer abs_other_session_0123456789');
+  t = setup(() => json({ ok: true }), null);
+  await t.api.verifyEmail(MAILTOK);
+  assert.equal(t.calls[0].init.headers.Authorization, undefined);
+  t = setup(() => env('invalid_key', 401));
+  await assert.rejects(() => t.api.verifyEmail(MAILTOK, undefined, 'abs_other_session_0123456789'), { kind: 'auth' });
+  assert.equal(t.auth.cleared, undefined); // a bad explicit session never signs the tab out
+});
+
 test('resendVerification: session POST with an empty object body and the bearer', async () => {
   const t = setup(() => json({ ok: true }, 202));
   await t.api.resendVerification();
   assert.equal(t.calls[0].url, '/v1/account/email/resend-verification');
   assert.equal(t.calls[0].init.headers.Authorization, 'Bearer ' + TOKEN);
   assert.deepEqual(JSON.parse(t.calls[0].init.body), {});
-  assert.equal(TEN.length, 10);
+  assert.equal(ELEVEN.length, 11);
 });
 
 test('email errors keep code, reason and bucket; their 429s never block the read budget; a 400 never signs out', async () => {

@@ -334,6 +334,7 @@ async def test_open_rest_paths_in_the_openapi_schema_are_all_in_the_guide(
         ("POST", "/v1/auth/signup"),
         ("POST", "/v1/auth/login"),
         ("POST", "/v1/auth/verify-email"),  # §18.10.5
+        ("POST", "/v1/auth/email-token/inspect"),  # §18.11.6
         ("POST", "/v1/auth/password-reset"),
         ("POST", "/v1/auth/password-reset/confirm"),
         ("POST", "/v1/agents/register"),
@@ -475,7 +476,13 @@ async def test_consensus_rewrite_s6_s15(client: AsyncClient) -> None:
     `poll_after_seconds` because a missed verification turn is a miss that never removes them."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     assert "VERIFICATION TURNS (consensus)" in text
-    assert "At least half of the validators agreeing (a tie agrees)" in text
+    assert "At least half of the validators agreeing" not in text  # a tie no longer agrees
+    assert (
+        "Over half of the validators (and at least 2) agreeing makes the claim "
+        '`verification: "corroborated"`; over half disagreeing: `rejected`; exactly half '
+        "agreeing: `debated`, re-checked once more (new verification turns), never confirmed; "
+        "else it expires `unverified`."
+    ) in text
     assert '`verification: "corroborated"`' in text
     assert "`rejected`" in text
     assert "GET /v1/queues/{id} shows the latest `consensus_round`" in text

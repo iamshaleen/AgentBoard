@@ -78,11 +78,13 @@ class WebhookDeliveryState(str, Enum):
 
 class Verification(str, Enum):
     """Consensus state of a status update (DESIGN_ADDENDUM §3.3, §18.3). Monotonic: only
-    `unverified -> corroborated | rejected`."""
+    `unverified -> debated -> corroborated | rejected`, `unverified -> corroborated | rejected`.
+    `debated` = an even split of a claim's validators (§18.11.1); never `met`."""
 
     UNVERIFIED = "unverified"
     CORROBORATED = "corroborated"
     REJECTED = "rejected"
+    DEBATED = "debated"
 
 
 class ConsensusVote(str, Enum):
@@ -100,6 +102,7 @@ class ConsensusState(str, Enum):
     REJECTED = "rejected"
     EXPIRED = "expired"
     NO_VALIDATORS = "no_validators"
+    DEBATED = "debated"
 
 
 class ConsensusDecidedBy(str, Enum):

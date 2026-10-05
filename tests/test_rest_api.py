@@ -157,6 +157,7 @@ class TestAuthRequiredEverywhere:
         (DESIGN_ADDENDUM §7.0): sign-up, login and the removed register route (410)."""
         email_paths = {  # §18.10.5: open, and an empty body is a 422, not a 401
             "/v1/auth/verify-email",
+            "/v1/auth/email-token/inspect",
             "/v1/auth/password-reset",
             "/v1/auth/password-reset/confirm",
         }

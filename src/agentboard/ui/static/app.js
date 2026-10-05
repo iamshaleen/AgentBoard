@@ -60,7 +60,7 @@ let pendingKey = null;
 /** @type {Promise<any>|null} */ let meInflight = null;
 
 // UI_SPEC 10.10: a mail-link token is read from the fragment and stripped from the address before anything else runs.
-/** @type {{name:string, token:string|null}|null} */ let held = null;
+/** @type {{name:string, token:string|null, info?:any}|null} */ let held = null;
 function captureMailToken() {
   const t = takeMailToken(globalThis.location, globalThis.history);
   if (t && t.token !== null) held = t;
@@ -202,7 +202,7 @@ function sessionFrom(me) {
 }
 
 /** Hold `token`, verify it with GET /v1/me and start the requested route. @returns {Promise<{ok:true}|{ok:false, error:any}>} */
-async function enter(/** @type {string} */ token, /** @type {boolean} */ remember, /** @type {'key'|'session'} */ kind, /** @type {string|null} */ label, /** @type {any} */ info = null) {
+async function enter(/** @type {string} */ token, /** @type {boolean} */ remember, /** @type {'key'|'session'} */ kind, /** @type {string|null} */ label, /** @type {any} */ info = null, /** @type {boolean} */ reroute = true) {
   auth.set(token, { remember, kind });
   store.set({ session: { ...signedOut(), status: 'verifying' } });
   try {
@@ -212,7 +212,8 @@ async function enter(/** @type {string} */ token, /** @type {boolean} */ remembe
     meCache.clear();
     setVerif(info ?? me.raw);
     announce(me.isSession ? fmt(S.acct.signedIn, { email: me.email ?? label ?? '' }) : fmt(S.signin.signedIn, { agent_id: me.agentId ?? '' }));
-    startRoute();
+    if (reroute) startRoute();
+    else renderShell();
     return { ok: true };
   } catch (e) {
     auth.clear();
@@ -370,11 +371,19 @@ function makeCtx(/** @type {any} */ route) {
     signUp,
     signOutEverywhere,
     mailToken: () => (held && held.name === route.name ? held.token : null),
+    // the inspect result lives with the token, so a re-render or sign-out never asks again (10.12.2)
+    mailInfo: () => (held && held.name === route.name ? held.info ?? null : null),
+    setMailInfo(/** @type {any} */ info) {
+      if (held && held.name === route.name) held.info = info;
+    },
     dropMailToken() {
       held = null;
     },
     refreshVerification,
     endSession,
+    signOut: () => signOutAll(S.fresh.signedOut, 'status', 'email'),
+    // a session made inside a mail view (10.12.2): held without re-routing, so the result stays on screen
+    adoptSession: (/** @type {string} */ tok, /** @type {string} */ mail, /** @type {any} */ body) => enter(tok, false, 'session', mail, body, false),
     noteAccount: setVerif,
     mailPending: () => verif.unverified,
     takePendingKey() {

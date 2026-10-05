@@ -35,6 +35,8 @@ from agentboard.api.schemas import (
     AccountOut,
     AccountSessionOut,
     ChangePasswordBody,
+    EmailTokenInfoOut,
+    EmailTokenInspectBody,
     IssuedKeyOut,
     KeyCreatedOut,
     KeyRevealedOut,
@@ -55,29 +57,31 @@ from agentboard.api.schemas import (
 )
 from agentboard.config import get_settings
 from agentboard.errors import (
+    DomainError,
     EmailAlreadyVerified,
     InvalidCredentials,
     InvalidEmail,
     MailUnavailable,
 )
 from agentboard.mail.dispatch import MailJob
-from agentboard.security.auth import Principal
+from agentboard.security.auth import Principal, optional_credential_user_id
 from agentboard.security.events import log_event
 from agentboard.security.passwords import email_hash, normalise_email
 from agentboard.security.rate_limit import (
     client_ip_of,
-    consume_key_reveal,
-    consume_key_rotation,
     consume_reset_email,
     consume_verify_email,
     enforce_email_token_limit,
     enforce_login_limit,
     enforce_password_reset_limit,
     enforce_signup_limit,
-    peek_key_reveal,
-    peek_key_rotation,
+    refund_key_reveal,
+    refund_key_rotation,
     refund_login_failure,
     refund_password_reentry,
+    refund_verify_email,
+    reserve_key_reveal,
+    reserve_key_rotation,
     reserve_login_failure,
     reserve_password_reentry,
 )
@@ -105,7 +109,9 @@ def _reentry_failed(principal_user_id: str, route: str) -> None:
 def _password_attempt(principal: Principal, route: str) -> Iterator[None]:
     """Reserve one re-entry token **before** the password is verified (T-166, gate-q D1: a
     parallel burst cannot all pass a peek while scrypt runs). A wrong password keeps the token
-    spent; a right one, or an error that is not a credential failure, gives it back."""
+    spent; a right one, or an error that is known not to be a credential failure, gives it back.
+    Anything else (a cancelled request whose scrypt thread is still checking the guess, an
+    unexpected exception) keeps it spent: the guess may have been wrong (CR-3)."""
     reserve_password_reentry(principal)
     try:
         yield
@@ -124,7 +130,7 @@ def _password_attempt(principal: Principal, route: str) -> Iterator[None]:
     except InvalidCredentials:
         _reentry_failed(principal.user_id, route)
         raise
-    except BaseException:
+    except (DomainError, HTTPException):  # WeakPassword, KeyNotViewable, a 429 from an inner cap
         refund_password_reentry(principal)
         raise
     refund_password_reentry(principal)
@@ -147,9 +153,10 @@ async def signup(body: SignupBody, response: Response, session: Session, mail: M
     result = await account_service.signup(
         session, email=body.email, password=body.password, create_api_key=body.create_api_key
     )
-    mail.enqueue(MailJob(kind="verify", user_id=result.user_id))
-    with contextlib.suppress(HTTPException):  # a full bucket cannot happen on a new user
-        consume_verify_email(result.user_id)
+    if get_settings().mail_backend != "disabled":  # CR-7: nothing to send, so no job / token
+        mail.enqueue(MailJob(kind="verify", user_id=result.user_id))
+        with contextlib.suppress(HTTPException):  # a full bucket cannot happen on a new user
+            consume_verify_email(result.user_id)
     key = result.api_key
     return SignupOut(
         email_verified_at=None,
@@ -195,6 +202,8 @@ async def login(
             client_ip=ip,
             email_hash=ehash,
         )
+        if exc.failure_reason == "changed":  # the password was right; a reset won the race
+            refund_login_failure(ip, ehash)
         raise
     refund_login_failure(ip, ehash)
     return LoginOut(
@@ -280,17 +289,22 @@ async def create_key(
     body: PasswordBody, response: Response, principal: SessionPrincipal, session: Session
 ) -> KeyCreatedOut:
     _no_store(response)
-    peek_key_rotation(principal)
     with _password_attempt(principal, "/v1/account/key"):
-        await session.commit()  # B3: no transaction (no SQLite write lock) while scrypt runs
-        issued = await account_service.create_or_rotate_key(
-            session,
-            user_id=principal.user_id,
-            password=body.password,
-            session_id=principal.session_id,
-        )
-    with contextlib.suppress(HTTPException):  # accounted after the fact; the peek gated it
-        consume_key_rotation(principal)
+        # CR-9: the hourly cap is paid up front (after the re-entry reservation, so wrong-password
+        # floods are cut by that bucket first) and refunded on any failure, so a parallel burst
+        # cannot exceed it. Never refunded on cancellation: the rotation may have committed.
+        reserve_key_rotation(principal)
+        try:
+            await session.commit()  # B3: no transaction (no SQLite write lock) while scrypt runs
+            issued = await account_service.create_or_rotate_key(
+                session,
+                user_id=principal.user_id,
+                password=body.password,
+                session_id=principal.session_id,
+            )
+        except Exception:
+            refund_key_rotation(principal)
+            raise
     return KeyCreatedOut(
         key_prefix=issued.key_prefix, api_key=issued.api_key, created_at=issued.created_at
     )
@@ -305,17 +319,19 @@ async def reveal_key(
     body: PasswordBody, response: Response, principal: SessionPrincipal, session: Session
 ) -> KeyRevealedOut:
     _no_store(response)
-    peek_key_reveal(principal)
     with _password_attempt(principal, "/v1/account/key/reveal"):
-        await session.commit()  # B3
-        revealed = await account_service.reveal_key(
-            session,
-            user_id=principal.user_id,
-            password=body.password,
-            session_id=principal.session_id,
-        )
-    with contextlib.suppress(HTTPException):
-        consume_key_reveal(principal)
+        reserve_key_reveal(principal)  # CR-9 (see create_key)
+        try:
+            await session.commit()  # B3
+            revealed = await account_service.reveal_key(
+                session,
+                user_id=principal.user_id,
+                password=body.password,
+                session_id=principal.session_id,
+            )
+        except Exception:
+            refund_key_reveal(principal)
+            raise
     return KeyRevealedOut(
         key_prefix=revealed.key_prefix,
         api_key=revealed.api_key,
@@ -352,11 +368,36 @@ async def change_password(
     summary="Confirm an email address with the token from the mailed link",
 )
 async def verify_email(
-    body: VerifyEmailBody, response: Response, session: Session
+    body: VerifyEmailBody, request: Request, response: Response, session: Session
 ) -> VerifyEmailOut:
     _no_store(response)
-    verified_at = await email_service.verify_email(session, body.token)
+
+    async def credential() -> str | None:
+        return await optional_credential_user_id(request, session)
+
+    verified_at = await email_service.verify_email(
+        session, body.token, credential_user_id=credential
+    )
     return VerifyEmailOut(email_verified_at=verified_at)
+
+
+@router.post(
+    "/v1/auth/email-token/inspect",
+    response_model=EmailTokenInfoOut,
+    dependencies=[Depends(enforce_email_token_limit)],
+    summary="Which account a mailed verify / reset link belongs to (writes nothing)",
+)
+async def inspect_email_token(
+    body: EmailTokenInspectBody, response: Response, session: Session
+) -> EmailTokenInfoOut:
+    _no_store(response)
+    info = await email_service.inspect_email_token(session, body.token)
+    return EmailTokenInfoOut(
+        purpose=info.purpose,
+        email=info.email,
+        expires_at=info.expires_at,
+        already_confirmed=info.already_confirmed,
+    )
 
 
 @router.post(
@@ -376,7 +417,8 @@ async def resend_verification(
     if principal.email_verified:
         raise EmailAlreadyVerified
     consume_verify_email(principal.user_id)
-    mail.enqueue(MailJob(kind="verify", user_id=principal.user_id))
+    if not mail.enqueue(MailJob(kind="verify", user_id=principal.user_id)):
+        refund_verify_email(principal.user_id)  # CR-11: a dropped job costs no quota
     return OkOut()
 
 

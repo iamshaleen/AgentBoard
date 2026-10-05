@@ -637,7 +637,7 @@ class Simulation:
             return
         async with self.sm() as session:
             eligible = await count_other_eligible(
-                session, self.queue_id, exclude_user_id="-", now=self.now
+                session, self.queue_id, exclude_user_id="-", now=self.now, verified_only=False
             )
         if eligible:
             assert (
@@ -1080,10 +1080,11 @@ async def _assert_consensus_invariants(sim: Simulation, label: str) -> float:
     interval, lease = policy.effective_params([sim.profile.vote], settings)
     freshness = policy.freshness_seconds(interval, lease, settings)
     round_limit = timedelta(seconds=min(freshness, settings.corroboration_window_seconds))
-    k = settings.consensus_max_validators
+    k = (1 + settings.consensus_max_reverifications) * settings.consensus_max_validators
     tick = timedelta(seconds=TICK_SECONDS)
 
-    # INV-9: at most K verification turns between two consecutive regular turns
+    # INV-9 (§18.11.1): at most (1 + CONSENSUS_MAX_REVERIFICATIONS) * K verification turns per
+    # claim, hence between two consecutive regular turns
     regular = sim.regular_assignments
     assert len(regular) > 10, "the simulation must exercise many regular turns"
     for before, after in pairwise([*regular, T0 + timedelta(hours=sim.profile.horizon_h)]):

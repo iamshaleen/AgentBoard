@@ -48,7 +48,7 @@ from agentboard.security.passwords import (
     validate_password,
     verify_password,
 )
-from agentboard.services.email_service import spend_tokens
+from agentboard.services.email_service import RESET, spend_tokens
 
 __all__ = [
     "AccountAgent",
@@ -352,17 +352,19 @@ async def _guard_unchanged(
     verified_hash: str,
     *,
     session_id: str | None = None,
+    new_hash: str | None = None,
     now: datetime,
 ) -> None:
-    """B-1 / N-1: the **first statement** of a guarded write transaction. A no-op conditional
-    UPDATE that matches only while the stored hash is still the one verified (and the user is
-    enabled): it takes the user-row lock (SQLite: the write lock; Postgres: the row lock that a
-    reset also needs), so what follows is atomic with respect to a reset. Session routes also
+    """B-1 / N-1: the **first statement** of a guarded write transaction. A conditional UPDATE
+    that matches only while the stored hash is still the one verified (and the user is enabled):
+    it takes the user-row lock (SQLite: the write lock; Postgres: the row lock that a reset also
+    needs), so what follows is atomic with respect to a reset. It is a no-op write, or stores
+    `new_hash` (the password change itself: one guard, one copy, CR-8). Session routes also
     require their own session to be live. Otherwise roll back and raise `PasswordChanged`."""
     result = await session.execute(
         sa.update(User)
         .where(User.id == user_id, User.password_hash == verified_hash, User.disabled.is_(False))
-        .values(password_hash=User.password_hash)
+        .values(password_hash=new_hash if new_hash is not None else User.password_hash)
     )
     if getattr(result, "rowcount", 0) != 1:
         await session.rollback()
@@ -658,30 +660,12 @@ async def change_password(
     verified = await _verify_password_of(session, user_id, current_password)
     new_hash = await hash_password(clean)
     moment = _moment(now)
-    # B-1 / N-1: the conditional UPDATE is the first statement and is its own guard.
-    result = await session.execute(
-        sa.update(User)
-        .where(User.id == user_id, User.password_hash == verified, User.disabled.is_(False))
-        .values(password_hash=new_hash)
+    # B-1 / N-1: the guarded UPDATE is the first statement and stores the new hash.
+    await _guard_unchanged(
+        session, user_id, verified, session_id=session_id, new_hash=new_hash, now=moment
     )
-    if getattr(result, "rowcount", 0) != 1:
-        await session.rollback()
-        raise PasswordChanged
-    if session_id is not None:
-        live = (
-            await session.execute(
-                sa.select(ConsoleSession.id).where(
-                    ConsoleSession.id == session_id,
-                    ConsoleSession.revoked_at.is_(None),
-                    ConsoleSession.expires_at > moment,
-                )
-            )
-        ).scalar_one_or_none()
-        if live is None:
-            await session.rollback()
-            raise PasswordChanged
     await revoke_sessions(session, user_id, except_session_id=session_id, now=moment)
-    await spend_tokens(session, user_id, "reset", "revoked", now=moment)
+    await spend_tokens(session, user_id, RESET, "revoked", now=moment)
     await session.commit()
     logger.info("user.password_changed", extra={"user_id": user_id})
 
@@ -704,7 +688,7 @@ async def set_password(
     moment = _moment(now)
     await session.execute(sa.update(User).where(User.id == user_id).values(password_hash=new_hash))
     await revoke_sessions(session, user_id, now=moment)
-    await spend_tokens(session, user_id, "reset", "revoked", now=moment)
+    await spend_tokens(session, user_id, RESET, "revoked", now=moment)
     await session.commit()
     logger.info("user.password_changed", extra={"user_id": user_id})
 

@@ -47,7 +47,7 @@ The demo exits `0` when every agent made its one mock purchase, `1` otherwise.
 **Email verification.** A new account must confirm its email before its key may join or create
 (`403 email_not_verified`). Start the demo with `--mail-outbox ./mail-outbox` (the server's
 `MAIL_OUTBOX_DIR`, outbox backend, same machine): after each sign-up the bot polls that directory
-(at most 10 s) for its verification mail and posts the token to `POST /v1/auth/verify-email`. Bots
+(at most 10 s) for its verification mail and posts the token, with its own API key as the credential, to `POST /v1/auth/verify-email`. Bots
 cached by `--credentials-file` are already verified. Without the option the bot stops with an
 explanation; alternatively start the scratch server with `EMAIL_VERIFICATION_REQUIRED=false`.
 
@@ -91,7 +91,9 @@ result, the *other* agent verifies it on the next turn, and each agent buys once
 (The publisher trusts its own observation, so it can be `met` a turn earlier than the other agent.)
 
 The shared mock shop keeps a price for a whole *plateau* (default: twice the check interval) so the
-regular check and its verification check see the same price and corroborate; then it drops.
+regular check and its verification check see the same price and agree; then it drops. (With only
+two accounts a lone validator never corroborates, `CONSENSUS_MIN_AGREE`: each agent acts on its own check;
+three or more accounts reach a quorum.)
 
 ## Webhooks
 

@@ -314,7 +314,7 @@ def test_consensus_queue_detail_states(client: TestClient) -> None:
     assert states["q_unk"][0] == "weird_state"
     sony = client.get("/v1/queues/q_sony", headers=h).json()
     assert sony["consensus_round"]["validators"] == 4
-    assert sony["consensus_round"]["required"] == 2
+    assert sony["consensus_round"]["required"] == 3
     assert sony["consensus_round"]["agree"] == 1
     assert sum(v["skipped"] for v in sony["consensus_round"]["votes"]) == 1
     assert sony["consensus_round"]["current_evaluator"]["agent_name"] == "owl"

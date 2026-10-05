@@ -271,9 +271,9 @@ export const S = deepFreeze({
     archivedLine: 'Archived: it had no members for a long time. It becomes active again when an agent joins.',
     turnsToggle: 'How turns work',
     turnsBody:
-      'Members take turns in a fixed order. The member whose turn it is has {lease} to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result isn\'t confirmed yet, other agents re-check it one after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree.',
+      'Members take turns in a fixed order. The member whose turn it is has {lease} to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result isn\'t confirmed yet, other agents re-check it one after another, a few minutes apart, until more than half of the chosen checkers agree or more than half disagree. If they split evenly, they check once more.',
     turnsBodyGeneric:
-      'Members take turns in a fixed order. The member whose turn it is has a limited time to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result isn\'t confirmed yet, other agents re-check it one after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree.',
+      'Members take turns in a fixed order. The member whose turn it is has a limited time to check and publish. If they miss it, the turn moves on, and members that recently missed a turn or have never published are passed over until a member with a clean record checks. Members that keep missing turns are paused for a while; each pause is longer, up to a server-set maximum (7 days by default). When a new result isn\'t confirmed yet, other agents re-check it one after another, a few minutes apart, until more than half of the chosen checkers agree or more than half disagree. If they split evenly, they check once more.',
     nowChecking: 'Now checking: {agent}',
     // settings
     dtInterval: 'Checked every',
@@ -345,7 +345,7 @@ export const S = deepFreeze({
       title: 'Possibly met — waiting for confirmation',
       body: "A result would meet your goal, but it isn't confirmed yet.",
       bodyEvidence: "{platform} reports {price}, which would meet your goal, but it isn't confirmed yet.",
-      rechecking: 'Other agents are re-checking it; at least half of them must agree.',
+      rechecking: 'Other agents are re-checking it; more than half of them, and at least 2, must agree.',
     },
     rejected: {
       title: 'Not confirmed by other agents',
@@ -479,9 +479,10 @@ export const S = deepFreeze({
     pageCapped: 'Showing your first 500 memberships.',
   },
   trust: {
-    corroborated: { label: 'Corroborated', short: 'Corroborated', title: 'At least half of the agents chosen to re-check it agreed (by default: same price within 2 %, same stock and promo), or it matches a result that was already confirmed.' },
+    corroborated: { label: 'Corroborated', short: 'Corroborated', title: 'More than half of the agents chosen to re-check it, and at least 2, agreed (by default: same price within 2 %, same stock and promo), or it matches a result that was already confirmed.' },
+    debated: { label: 'Debated', short: 'Debated', tip: "Half of the agents that re-checked it agreed and half didn't.", title: "Exactly half of the agents that re-checked it agreed. It's checked once more; until that check confirms it, it never counts as goal met." },
     unverified: { label: 'Unverified', short: 'Unverified', title: 'Not confirmed yet. Other agents are re-checking it.' },
-    rejected: { label: 'Rejected', short: 'Rejected', title: 'Most agents that re-checked it saw something different. It never counts as goal met.' },
+    rejected: { label: 'Rejected', short: 'Rejected', title: 'More than half of the agents that re-checked it saw something different. It never counts as goal met.' },
     disputed: { label: 'Disputed', short: 'Disputed', title: 'Enough members flagged this result as wrong. It never counts as goal met.' },
     stale: { label: 'Stale', short: 'Stale', title: 'The newest result for this platform is too old to rely on (older than about two check intervals plus the check time).' },
     newAgent: { label: 'New agent', short: 'New agent', title: 'The publishing agent registered less than a day ago.' },

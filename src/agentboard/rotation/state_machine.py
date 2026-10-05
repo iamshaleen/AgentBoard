@@ -77,6 +77,7 @@ from agentboard.models import (
     WorkerState,
 )
 from agentboard.queue_params import enqueue_param_refresh, recompute_effective_params
+from agentboard.rotation import consensus as consensus_rules
 
 __all__ = [
     "advance_rotation",
@@ -140,7 +141,12 @@ async def guarded_queue_update(
 
 
 async def count_other_eligible(
-    session: AsyncSession, queue_id: str, *, exclude_user_id: str, now: datetime
+    session: AsyncSession,
+    queue_id: str,
+    *,
+    exclude_user_id: str,
+    now: datetime,
+    verified_only: bool,
 ) -> int:
     """Number of members of `queue_id` that are eligible at `now` (active, holder agent not
     disabled, not quarantined — `policy.eligible_filter`) and belong to a user **other
@@ -155,7 +161,7 @@ async def count_other_eligible(
         .where(
             Membership.queue_id == queue_id,
             Membership.user_id != exclude_user_id,
-            policy.eligible_filter(to_aware_utc(now)),
+            policy.eligible_filter(to_aware_utc(now), verified_only=verified_only),
         )
     )
     return int((await session.execute(stmt)).scalar_one())
@@ -245,7 +251,9 @@ def _round_still_open(
 def _round_end_reason(claim: StatusUpdate) -> str:
     """Why a round stopped, for `rotation.verification_skipped` (§18.3.5): `decided`,
     `disputed` or (too old / no seats) `stale`."""
-    if claim.verification != Verification.UNVERIFIED:
+    if claim.verification in {Verification.CORROBORATED, Verification.REJECTED} or (
+        claim.consensus_closed_at is not None
+    ):
         return "decided"
     if claim.disputed_at is not None:
         return "disputed"
@@ -255,20 +263,27 @@ def _round_end_reason(claim: StatusUpdate) -> str:
 async def _pick_validator(
     session: AsyncSession,
     claim_id: str,
+    attempt: int,
     *,
     now: datetime,
+    verified_only: bool,
     exclude_membership_id: str | None = None,
 ) -> str | None:
     """The membership that gets the next verification turn for `claim_id` (§18.3.5): the first
-    validator row by `position` with `vote IS NULL AND skipped_at IS NULL` whose membership is
-    **reliable**, else the first that is **eligible**."""
-    for member_filter in (policy.reliable_filter(now), policy.eligible_filter(now)):
+    validator row of the claim's current `attempt` by `position` with `vote IS NULL AND skipped_at
+    IS NULL` whose membership is **reliable**, else the first that is **eligible** (verified while
+    the email gate is on, SL-8)."""
+    for member_filter in (
+        policy.reliable_filter(now, verified_only=verified_only),
+        policy.eligible_filter(now, verified_only=verified_only),
+    ):
         stmt = (
             sa.select(StatusValidator.membership_id)
             .join(Membership, Membership.id == StatusValidator.membership_id)
             .join(Agent, Agent.id == Membership.agent_id)
             .where(
                 StatusValidator.status_update_id == claim_id,
+                StatusValidator.attempt == attempt,
                 StatusValidator.vote.is_(None),
                 StatusValidator.skipped_at.is_(None),
                 member_filter,
@@ -284,14 +299,14 @@ async def _pick_validator(
     return None
 
 
-async def _reassign(
+async def _reassign(  # noqa: PLR0912  # verify / re-verify / regular / dormant / quarantined
     session: AsyncSession,
     queue: TaskQueue,
     plan: _Plan,
     *,
     now: datetime,
     settings: Settings,
-) -> tuple[dict[str, Any], str, dict[str, Any]]:
+) -> tuple[dict[str, Any], str, dict[str, Any], list[consensus_rules.LogRecord]]:
     """Choose the next assignee (Regular / Recovery / Verification, §1.4, §18.3.5) and return
     `(queue_updates, log_event, log_extra)`. Runs inside the SAVEPOINT, after the plan's
     membership writes, so a member that was just quarantined is not eligible any more.
@@ -299,8 +314,13 @@ async def _reassign(
     Verification branch (a round pointer is set): if `policy.round_continues` fails or no
     eligible un-voted, un-skipped validator is left, the pointer is cleared and **nobody is
     assigned** (`rotation.verification_skipped {reason}`, B1) - so no one is charged a miss for
-    a round that has ended. Otherwise the next validator by `position` gets the turn."""
+    a round that has ended. Otherwise the next validator by `position` gets the turn. When the
+    round's attempt ended with exactly half of the seats agreeing, the claim is first re-verified
+    (§18.11.1): a new attempt is seated and its first validator is picked. Returns the extra log
+    records of such a re-verification as the fourth item."""
     queue_id = queue.id
+    verified_only = settings.email_verification_required
+    logs: list[consensus_rules.LogRecord] = []
     pointer = queue.pending_verification_status_id
     claim = (
         await session.get(StatusUpdate, pointer, populate_existing=True)
@@ -318,8 +338,37 @@ async def _reassign(
         if not _round_still_open(claim, queue, now, settings):
             skip_reason = _round_end_reason(claim)
         else:
-            verify_candidate = await _pick_validator(session, claim.id, now=now)
+            verify_candidate = await _pick_validator(
+                session,
+                claim.id,
+                claim.consensus_attempt,
+                now=now,
+                verified_only=verified_only,
+            )
             if verify_candidate is None:
+                skip_reason = "exhausted"
+        if verify_candidate is None and consensus_rules.wants_reverification(claim):
+            outcome = await consensus_rules.reverify_or_close(
+                session,
+                claim,
+                now=now,
+                settings=settings,
+                freshness_seconds=policy.freshness_seconds(
+                    queue.check_interval_seconds, queue.lease_seconds, settings
+                ),
+                busy=False,
+            )
+            logs.extend(outcome.logs)
+            if outcome.started:
+                claim = await session.get(StatusUpdate, claim.id, populate_existing=True)
+                assert claim is not None  # noqa: S101
+                verify_candidate = await _pick_validator(
+                    session,
+                    claim.id,
+                    claim.consensus_attempt,
+                    now=now,
+                    verified_only=verified_only,
+                )
                 skip_reason = "exhausted"
 
     base_extra = {**plan.log_extra, "queue_id": queue_id}
@@ -333,6 +382,7 @@ async def _reassign(
             updates,
             "rotation.verification_skipped",
             {**base_extra, "status_update_id": claim.id, "reason": skip_reason},
+            logs,
         )
 
     candidate: str | None = verify_candidate
@@ -340,11 +390,19 @@ async def _reassign(
     if candidate is None:
         if plan.recovery:
             candidate = await _next_after(
-                session, queue_id, cursor, policy.reliable_filter(now), exclude_user_id=None
+                session,
+                queue_id,
+                cursor,
+                policy.reliable_filter(now, verified_only=verified_only),
+                exclude_user_id=None,
             )
         if candidate is None:
             candidate = await _next_after(
-                session, queue_id, cursor, policy.eligible_filter(now), exclude_user_id=None
+                session,
+                queue_id,
+                cursor,
+                policy.eligible_filter(now, verified_only=verified_only),
+                exclude_user_id=None,
             )
 
     if candidate is not None:
@@ -364,7 +422,7 @@ async def _reassign(
             # 10-honest + 2-ping-pong simulation).
             updates["last_assigned_membership_id"] = candidate
         extra = {**plan.log_extra, "queue_id": queue_id, "assignee_membership_id": candidate}
-        return updates, plan.log_event, {**extra, "mode": mode}
+        return updates, plan.log_event, {**extra, "mode": mode}, logs
 
     any_member = (
         await session.execute(
@@ -381,7 +439,7 @@ async def _reassign(
     if any_member is None:
         # Nobody left to assign: dormant. The tick never selects NULL-due queues; the next
         # join wakes the queue (§1.5).
-        return {**_idle_updates(None), **extra_updates}, "rotation.no_members", base_extra
+        return {**_idle_updates(None), **extra_updates}, "rotation.no_members", base_extra, logs
 
     # Everyone is quarantined: no counter is reset (INV-7); wait for the earliest release.
     earliest = (
@@ -400,6 +458,7 @@ async def _reassign(
         {**_idle_updates(due), **extra_updates},
         "rotation.no_eligible_member",
         {**base_extra, "quarantined_until": due.isoformat()},
+        logs,
     )
 
 
@@ -570,7 +629,7 @@ async def _try_apply_plan(
                 await _apply_auto_leave(
                     session, queue.id, plan, settings=settings, recompute_params=recompute_params
                 )
-            queue_updates, log_event, log_extra = await _reassign(
+            queue_updates, log_event, log_extra, extra_logs = await _reassign(
                 session, queue, plan, now=now, settings=settings
             )
             if not await guarded_queue_update(session, queue, queue_updates):
@@ -605,6 +664,8 @@ async def _try_apply_plan(
             },
         )
     logger.info(log_event, extra=log_extra)
+    for record in extra_logs:
+        logger.info(record.event, extra=record.extra)
     return True
 
 
@@ -704,6 +765,7 @@ async def predict_next(
     """
     settings = settings or get_settings()
     moment = to_aware_utc(now)
+    verified_only = settings.email_verification_required
     pointer = queue.pending_verification_status_id
     claim = await session.get(StatusUpdate, pointer, populate_existing=True) if pointer else None
     round_open = claim is not None and _round_still_open(claim, queue, moment, settings)
@@ -711,19 +773,30 @@ async def predict_next(
         if claim is None or not round_open:
             return None
         picked = await _pick_validator(
-            session, claim.id, now=moment, exclude_membership_id=queue.current_assignee_id
+            session,
+            claim.id,
+            claim.consensus_attempt,
+            now=moment,
+            verified_only=verified_only,
+            exclude_membership_id=queue.current_assignee_id,
         )
         return None if picked is None else await _prediction_for(session, picked, "verification")
     if queue.next_check_due_at is None:
         return None  # dormant queue: nobody to assign
     picked = None
     if claim is not None and round_open:
-        picked = await _pick_validator(session, claim.id, now=moment)
+        picked = await _pick_validator(
+            session, claim.id, claim.consensus_attempt, now=moment, verified_only=verified_only
+        )
     if picked is not None:
         return await _prediction_for(session, picked, "verification")
     # No round, or it has ended / has nobody left: the regular pick.
     cursor = await _cursor(session, queue)
     regular = await _next_after(
-        session, queue.id, cursor, policy.eligible_filter(moment), exclude_user_id=None
+        session,
+        queue.id,
+        cursor,
+        policy.eligible_filter(moment, verified_only=verified_only),
+        exclude_user_id=None,
     )
     return None if regular is None else await _prediction_for(session, regular, "regular")

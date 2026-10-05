@@ -10,7 +10,7 @@ import { S, fmt } from './strings.js';
 
 const CAP = 10000;
 export const DEFAULT_STATUS_UNTRUSTED = ['platform', 'promo_code', 'promo_description', 'platform_ref', 'source_url', 'publisher.display_name'];
-const VERIFICATION = new Set(['corroborated', 'unverified', 'rejected']);
+const VERIFICATION = new Set(['corroborated', 'unverified', 'rejected', 'debated']);
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -62,6 +62,9 @@ export function readConsensus(raw) {
     rootStatusId: nonEmpty(raw.root_status_id),
     rootDisputed: raw.root_disputed === true,
     decidedAt: time(raw.decided_at),
+    // 18.11.1: absent on older servers -> today's rendering
+    attempt: Math.max(1, n(raw.attempt) ?? 1),
+    rechecking: raw.rechecking === true,
   };
 }
 
@@ -110,6 +113,9 @@ export function readRound(raw) {
     votesSkipped,
     roundEndsAt: time(raw.round_ends_at),
     votesUntil: time(raw.votes_until),
+    attempt: Math.max(1, n(raw.attempt) ?? 1),
+    rechecking: raw.rechecking === true,
+    earlierAttempts: (Array.isArray(raw.earlier_attempts) ? raw.earlier_attempts : []).filter(isObj).slice(0, 5).map((a) => ({ validators: n(a.validators), agree: n(a.agree) ?? 0, reject: n(a.reject) ?? 0 })),
   };
 }
 
@@ -522,7 +528,8 @@ export function goalView(latest, o = {}) {
     }
     const parts = templateParts(tpl, vars);
     // S14: only say "others are re-checking it" while a round is really pending for the evidence result.
-    if (status === 'unverified' && evidence && evidence.consensus && evidence.consensus.state === 'pending') parts.push(' ', e.rechecking);
+    const ec = evidence && evidence.consensus;
+    if (status === 'unverified' && ec && (ec.state === 'pending' || (ec.state === 'debated' && ec.rechecking)) && !(ec.required > ec.validators)) parts.push(' ', e.rechecking);
     v = { key: status, tone, icon, title: e.title, parts, recheck: status === 'met' || status === 'unverified' };
   } else if (status !== null) {
     v = {
@@ -580,6 +587,7 @@ export function rotationView(queue, o) {
 export function trustBadge(status, o = {}) {
   if (status.disputed) return { key: 'disputed', tone: 'bad', icon: 'alert' };
   if (status.verification === 'rejected') return { key: 'rejected', tone: 'bad', icon: 'x' };
+  if (status.verification === 'debated') return { key: 'debated', tone: 'warn', icon: status.consensus && status.consensus.rechecking ? 'clock' : 'x' };
   if (o.stale) return { key: 'stale', tone: 'neutral', icon: 'hourglass' };
   if (status.verification === 'corroborated') return { key: 'corroborated', tone: 'ok', icon: 'check' };
   if (status.verification === 'unverified') return { key: 'unverified', tone: 'warn', icon: 'clock' };

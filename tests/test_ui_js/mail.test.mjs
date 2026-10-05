@@ -7,7 +7,7 @@ import { account } from './fixtures.mjs';
 
 installDomShim();
 const model = await import('../../src/agentboard/ui/static/lib/model.js');
-const { S } = await import('../../src/agentboard/ui/static/lib/strings.js');
+const { S, fmt } = await import('../../src/agentboard/ui/static/lib/strings.js');
 const signin = await import('../../src/agentboard/ui/static/views/signin.js');
 const mail = await import('../../src/agentboard/ui/static/views/mail.js');
 const { UiError } = await import('../../src/agentboard/ui/static/lib/errors.js');
@@ -37,21 +37,27 @@ function fakeTicker() {
 function viewCtx({ token = null, signedIn = false, api = {}, refreshResult = true } = {}) {
   installDomShim();
   const ticker = fakeTicker();
+  const cache = { info: null };
   const log = { dropped: 0, ended: 0, refreshed: 0, titles: [], calls: [] };
   const ctx = {
     setTitle: (t) => log.titles.push(t), signal: new AbortController().signal, now: () => 1000, ticker,
     store: { get: () => ({ session: { status: signedIn ? 'signed_in' : 'signed_out', kind: 'session', email: 'a@b.test' } }) },
     mailToken: () => token, dropMailToken: () => { log.dropped += 1; token = null; },
     refreshVerification: async () => { log.refreshed += 1; return refreshResult; },
+    mailInfo: () => cache.info, setMailInfo: (i) => { cache.info = i; },
+    signOut: () => { log.signedOut = (log.signedOut ?? 0) + 1; },
+    adoptSession: async (tok, mail) => { log.calls.push(['adopt', tok, mail]); signedIn = true; },
     api: {
-      verifyEmail: async (t) => { log.calls.push(['verify', t]); return { body: { ok: true } }; },
+      inspectEmailToken: async (t) => { log.calls.push(['inspect', t]); return { body: t.startsWith('abr_') ? { purpose: 'reset', email: 'o@example.test', expires_at: 'x', already_confirmed: false } : { purpose: 'verify', email: 'u@example.test', expires_at: 'x', already_confirmed: false } }; },
+      login: async (e, p) => { log.calls.push(['login', e]); return { body: { session: { token: 'abs_sess' } , email: e } }; },
+      verifyEmail: async (t, sg, b) => { log.calls.push(['verify', t, b ?? null]); return { body: { ok: true } }; },
       confirmPasswordReset: async (t, p, r) => { log.calls.push(['reset', t, p, r]); return { body: { ok: true, api_key_cleared: false } }; },
       requestPasswordReset: async (e) => { log.calls.push(['request', e]); return { body: { ok: true } }; },
       resendVerification: async () => { log.calls.push(['resend']); return { body: { ok: true } }; },
       ...api,
     },
   };
-  return { ctx, log, ticker };
+  return { ctx, log, ticker, cache };
 }
 
 // ------------------------------------------------------------------ copy (strings complete for 10.10)
@@ -65,7 +71,13 @@ test('copy: every 10.10 line is present word for word', () => {
     keyAfter: 'Your agents can use this key once you confirm your email.',
     notConfirmed: 'Email not confirmed yet',
     notRequired: "Email not confirmed (this server doesn't require it)",
-    verifyLead: 'Confirm the email address of your AgentBoard account. Only do this if you created the account yourself.',
+    linkFor: 'This link confirms the AgentBoard account {email}.',
+    signInHint: 'Only confirm it if you created this account.',
+    signOutHint: 'Sign in with the password you chose when you signed up to confirm it.',
+    takeOverQ: "Didn't create this account, or don't know its password?",
+    takeOverLead: 'Ask for a reset link for {email}. Choosing a new password there signs out whoever else is signed in to this account and removes its API key, because its email was never confirmed.',
+    otherAccount: "This link is for {email}, but you're signed in to a different account. Sign out, then sign in to {email} to confirm it.",
+    resetWarn: "Only continue if this is your email address. If it isn't, close this page: someone may be trying to get you to set a password on their account.",
     verifiedBody: 'Your agents can now create and join queues.',
     vExpired: 'This link has expired. Sign in and send a new one from the banner or the Account page.',
     vInvalid: "This link isn't valid. Make sure you opened the whole link from the email, or send a new one.",
@@ -170,47 +182,138 @@ test('help page carries the verification and reset line', async () => {
 });
 
 // ------------------------------------------------------------------ confirm email view (B-MAIL-2)
-test('verify view: nothing is sent on load; Confirm sends the token once; 200 drops it and offers Sign in (signed out)', async () => {
-  const { ctx, log } = viewCtx({ token: VTOK });
+const mountV = async (opts) => {
+  const x = viewCtx(opts);
   const c = globalThis.document.createElement('main');
-  const v = mail.mountVerify(c, ctx);
-  assert.deepEqual(log.calls, []);
-  assert.equal(by(c, 'h1')[0].textContent, 'Confirm your email');
-  assert.ok(c.textContent.includes(M.verifyLead));
-  assert.ok(anchor(c, 'Cancel'));
-  assert.equal(v.focusTarget, button(c, 'Confirm email'));
-  await submit(by(c, 'form')[0]);
+  const v = mail.mountVerify(c, x.ctx);
   await tick();
-  assert.deepEqual(log.calls, [['verify', VTOK]]);
-  assert.equal(log.dropped, 1);
-  assert.equal(by(c, 'h1')[0].textContent, 'Email confirmed');
-  assert.ok(c.textContent.includes('The email address is confirmed. Sign in to continue.'));
-  assert.ok(anchor(c, 'Sign in'));
-  assert.equal(log.refreshed, 0);
+  return { ...x, c, v };
+};
+
+test('verify view: inspects first, shows the masked email, sends nothing before a press', async () => {
+  const { log, c } = await mountV({ token: VTOK });
+  assert.deepEqual(log.calls, [['inspect', VTOK]]);
+  assert.equal(by(c, 'h1')[0].textContent, 'Confirm your email');
+  assert.ok(c.textContent.includes('This link confirms the AgentBoard account u@example.test.'));
+  assert.ok(c.textContent.includes(M.signOutHint));
+  assert.deepEqual(by(c, 'input').map((i) => i.getAttribute('autocomplete')), ['username', 'current-password']);
+  assert.ok(button(c, 'Sign in and confirm') && anchor(c, 'Cancel') && button(c, 'Take the account over'));
   assertNoSecret(c, VTOK);
 });
 
-test('verify view signed in: refreshes the account (banner goes) and offers Go to the board', async () => {
-  const { ctx, log } = viewCtx({ token: VTOK, signedIn: true });
-  const c = globalThis.document.createElement('main');
-  mail.mountVerify(c, ctx);
+test('verify view signed out: Sign in and confirm logs in, verifies with that session, adopts it, then says confirmed', async () => {
+  const { log, c, ctx } = await mountV({ token: VTOK });
+  const [mailIn, pass] = by(c, 'input');
+  mailIn.value = 'u@example.test';
+  pass.value = PASSWORD;
   await submit(by(c, 'form')[0]);
   await tick();
-  assert.equal(log.refreshed, 1);
-  assert.ok(anchor(c, 'Go to the board'));
+  assert.deepEqual(log.calls.slice(1), [['login', 'u@example.test'], ['verify', VTOK, 'abs_sess'], ['adopt', 'abs_sess', 'u@example.test']]);
+  assert.equal(log.dropped, 1);
+  assert.equal(pass.value, '');
   assert.equal(by(c, 'h1')[0].textContent, 'Email confirmed');
   assert.ok(c.textContent.includes(M.verifiedBody));
+  assert.ok(anchor(c, 'Go to the board'));
+  assertNoSecret(c, VTOK);
+  assert.ok(ctx);
 });
 
-test('verify view signed in but still unverified: the link confirmed another account (S-11)', async () => {
-  const { ctx } = viewCtx({ token: VTOK, signedIn: true, refreshResult: false });
-  const c = globalThis.document.createElement('main');
-  mail.mountVerify(c, ctx);
+test('verify view signed out: local checks send nothing; a wrong password shows the sign-in copy and the take-over line stays', async () => {
+  const { log, c } = await mountV({ token: VTOK, api: { login: async () => { throw new UiError({ kind: 'auth', status: 401, code: 'invalid_credentials' }); } } });
+  assert.equal(by(c, 'input')[0].value, 'u@example.test'); // prefilled with the full address
+  by(c, 'input')[0].value = 'nope';
+  await submit(by(c, 'form')[0]);
+  assert.equal(by(c, '[role=alert]')[0].textContent, S.acct.badEmail);
+  by(c, 'input')[0].value = 'u@example.test';
+  await submit(by(c, 'form')[0]);
+  assert.equal(by(c, '[role=alert]')[0].textContent, S.acct.noPassword);
+  by(c, 'input')[1].value = 'wrong wrong wrong';
   await submit(by(c, 'form')[0]);
   await tick();
-  assert.equal(by(c, 'h1')[0].textContent, 'Email address confirmed');
-  assert.ok(c.textContent.includes("That link confirmed the email of another account. The account you're signed in to still needs its own confirmation."));
+  assert.equal(by(c, '[role=alert]')[0].textContent, S.acct.invalidCredentials);
+  assert.deepEqual(log.calls.filter((x) => x[0] === 'verify'), []);
+  assert.ok(button(c, 'Take the account over'));
+});
+
+test('verify view signed in: Confirm email sends the tab credential (no explicit bearer), refreshes the account, Go to the board', async () => {
+  const { log, c } = await mountV({ token: VTOK, signedIn: true });
+  assert.ok(c.textContent.includes(M.signInHint));
+  assert.equal(by(c, 'input').length, 0);
+  await submit(by(c, 'form')[0]);
+  await tick();
+  assert.deepEqual(log.calls.slice(1), [['verify', VTOK, null]]);
+  assert.equal(log.refreshed, 1);
+  assert.equal(by(c, 'h1')[0].textContent, 'Email confirmed');
   assert.ok(anchor(c, 'Go to the board'));
+  assert.ok(!c.textContent.includes('another account'));
+});
+
+const e403 = (reason) => new UiError({ kind: 'forbidden', status: 403, code: 'email_verify_sign_in_required', details: { reason } });
+
+test('verify 403 other_account: copy with the masked email and [Sign out and continue]; no_credential re-renders the signed-out form', async () => {
+  const other = await mountV({ token: VTOK, signedIn: true, api: { verifyEmail: async () => { throw e403('other_account'); } } });
+  await submit(by(other.c, 'form')[0]);
+  await tick();
+  assert.equal(by(other.c, '[role=alert]')[0].textContent, "This link is for u@example.test, but you're signed in to a different account. Sign out, then sign in to u@example.test to confirm it.");
+  const out = button(other.c, 'Sign out and continue');
+  assert.ok(!out.hasAttribute('hidden'));
+  out.dispatchEvent({ type: 'click' });
+  assert.equal(other.log.signedOut, 1);
+  assert.equal(other.log.dropped, 0); // the token stays in memory for the re-render
+  const none = await mountV({ token: VTOK, signedIn: true, api: { verifyEmail: async () => { throw e403('no_credential'); } } });
+  await submit(by(none.c, 'form')[0]);
+  await tick();
+  assert.ok(none.c.textContent.includes(M.signOutHint));
+  assert.ok(button(none.c, 'Sign in and confirm'));
+  assert.equal(none.log.dropped, 0);
+});
+
+test('inspect runs once per view: a cached result is reused (sign out and continue / 401 re-render), nothing is requested again', async () => {
+  const info = { purpose: 'verify', email: 'u@example.test', already_confirmed: false };
+  const { log, c } = await mountV({ token: VTOK });
+  assert.equal(log.calls.filter((x) => x[0] === 'inspect').length, 1);
+  const again = viewCtx({ token: VTOK });
+  again.cache.info = info; // what the app keeps with the token after a re-route
+  const c2 = globalThis.document.createElement('main');
+  mail.mountVerify(c2, again.ctx);
+  await tick();
+  assert.deepEqual(again.log.calls, []);
+  assert.ok(c2.textContent.includes('This link confirms the AgentBoard account u@example.test.'));
+  assert.ok(c);
+});
+
+test('already_confirmed: "Email already confirmed", no Confirm button, no further request', async () => {
+  for (const signedIn of [false, true]) {
+    const { log, c } = await mountV({ token: VTOK, signedIn, api: { inspectEmailToken: async () => ({ body: { purpose: 'verify', email: 'ok@example.test', already_confirmed: true } }) } });
+    assert.equal(by(c, 'h1')[0].textContent, 'Email already confirmed');
+    assert.ok(c.textContent.includes('ok@example.test is already confirmed. You can sign in.'));
+    assert.ok(anchor(c, signedIn ? 'Go to the board' : 'Sign in'));
+    assert.equal(by(c, 'form').length, 0);
+    assert.deepEqual(log.calls.filter((x) => x[0] !== 'inspect'), []);
+  }
+});
+
+test('S-7: a 401 on Confirm email says the sign-in ended and re-renders the signed-out variant, keeping token and inspect result', async () => {
+  let held = true;
+  const { log, c, cache } = await mountV({ token: VTOK, signedIn: true, api: { verifyEmail: async () => { held = false; throw new UiError({ kind: 'auth', status: 401, code: 'invalid_key' }); } } });
+  assert.ok(button(c, 'Confirm email'));
+  await submit(by(c, 'form')[0]);
+  await tick();
+  assert.ok(!held);
+  assert.ok(c.textContent.includes('Your sign-in has ended. Sign in to confirm.'));
+  assert.equal(log.dropped, 0);
+  assert.ok(cache.info);
+  assert.equal(log.calls.filter((x) => x[0] === 'inspect').length, 1);
+  assert.ok(button(c, 'Sign in and confirm'));
+});
+
+test('verify view: take the account over opens the forgot form with its own intro', async () => {
+  const { c } = await mountV({ token: VTOK });
+  button(c, 'Take the account over').dispatchEvent({ type: 'click' });
+  assert.ok(c.textContent.includes(fmt(M.takeOverLead, { email: 'u@example.test' })));
+  assert.ok(!c.textContent.includes(M.forgotLead));
+  assert.equal(by(c, 'input')[0].value, 'u@example.test');
+  assert.ok(button(c, 'Send reset link') && anchor(c, 'Back to sign in'));
 });
 
 test('sign-up email_taken: new copy and a Forgot your password? button that opens the reset form with the email', async () => {
@@ -230,29 +333,37 @@ test('sign-up email_taken: new copy and a Forgot your password? button that open
   assert.equal(signin.signupMessage({ code: 'email_taken' }).message, S.acct.emailTaken);
 });
 
-test('verify view: expired / used / invalid copies in an alert, token dropped, Sign in or Account page', async () => {
+test('verify view: inspect errors (expired / used / invalid / wrong purpose) end with the copy and no Confirm button', async () => {
   for (const [reason, copy] of [['expired', M.vExpired], ['used', M.vUsed], ['invalid', M.vInvalid], [undefined, M.vInvalid]]) {
     for (const signedIn of [false, true]) {
-      const { ctx, log } = viewCtx({ token: VTOK, signedIn, api: { verifyEmail: async () => { throw err(400, 'invalid_email_token', reason ? { reason } : {}); } } });
-      const c = globalThis.document.createElement('main');
-      mail.mountVerify(c, ctx);
-      await submit(by(c, 'form')[0]);
-      await tick();
-      const alert = by(c, '[role=alert]')[0];
-      assert.equal(alert.textContent, copy, String(reason));
+      const { c, log } = await mountV({ token: VTOK, signedIn, api: { inspectEmailToken: async () => { throw err(400, 'invalid_email_token', reason ? { reason } : {}); } } });
+      assert.equal(by(c, '[role=alert]')[0].textContent, copy, String(reason));
       assert.equal(log.dropped, 1);
       assert.ok(anchor(c, signedIn ? 'Go to the Account page' : 'Sign in'));
-      assert.equal(button(c, 'Confirm email'), undefined);
+      assert.equal(by(c, 'form').length, 0);
       assertNoSecret(c, VTOK);
     }
   }
+  const wrong = await mountV({ token: VTOK, api: { inspectEmailToken: async () => ({ body: { purpose: 'reset', email: 'x' } }) } });
+  assert.equal(by(wrong.c, '[role=alert]')[0].textContent, M.vInvalid);
 });
 
-test('verify view: a token that is not token-shaped (or missing) shows "isn\'t valid" without any request', () => {
+test('verify view: confirm-time expired/used/invalid copies, token dropped', async () => {
+  for (const [reason, copy] of [['expired', M.vExpired], ['used', M.vUsed], ['invalid', M.vInvalid]]) {
+    const { c, log } = await mountV({ token: VTOK, signedIn: true, api: { verifyEmail: async () => { throw err(400, 'invalid_email_token', { reason }); } } });
+    await submit(by(c, 'form')[0]);
+    await tick();
+    assert.equal(by(c, '[role=alert]')[0].textContent, copy);
+    assert.equal(log.dropped, 1);
+  }
+});
+
+test('verify view: a token that is not token-shaped (or missing) shows "isn\'t valid" without any request', async () => {
   for (const token of [null, '', 'abr_stubVALID_0123456789abcdefghij', 'abv_short', 'abv_<script>alert(1)</script>0123456789']) {
     const { ctx, log } = viewCtx({ token });
     const c = globalThis.document.createElement('main');
     mail.mountVerify(c, ctx);
+    await tick();
     assert.equal(by(c, '[role=alert]')[0].textContent, M.vInvalid);
     assert.deepEqual(log.calls, []);
     assert.equal(by(c, 'form').length, 0);
@@ -260,34 +371,24 @@ test('verify view: a token that is not token-shaped (or missing) shows "isn\'t v
   }
 });
 
-test('verify view: 429 email_token counts down on the button; other failures keep the token and offer Try again', async () => {
-  let throwIt = err(429, 'rate_limited', { bucket: 'email_token' }, 7000);
-  const { ctx, log, ticker } = viewCtx({ token: VTOK, api: { verifyEmail: async (t) => { log.calls.push(t); throw throwIt; } } });
-  const c = globalThis.document.createElement('main');
-  mail.mountVerify(c, ctx);
+test('verify view: 429 on inspect shows the countdown and Try again; 429 on confirm counts down on the button; leaving drops the token', async () => {
+  const a = await mountV({ token: VTOK, api: { inspectEmailToken: async () => { throw err(429, 'rate_limited', { bucket: 'email_token' }, 7000); } } });
+  assert.equal(by(a.c, '[role=alert]')[0].textContent, 'Too many attempts from this network. Try again in 0:07.');
+  assert.ok(button(a.c, 'Try again'));
+  const { c, ticker, log } = await mountV({ token: VTOK, signedIn: true, api: { verifyEmail: async () => { throw err(429, 'rate_limited', { bucket: 'email_token' }, 7000); } } });
   await submit(by(c, 'form')[0]);
   await tick();
-  const confirm = by(c, 'button')[0];
+  const confirm = button(c, 'Confirm email');
   assert.equal(by(c, '[role=alert]')[0].textContent, 'Too many attempts from this network. Try again in 0:07.');
   assert.ok(confirm.hasAttribute('disabled'));
   ticker.run(8000);
   assert.ok(!confirm.hasAttribute('disabled'));
   assert.equal(log.dropped, 0);
-  throwIt = new UiError({ kind: 'network' });
-  await submit(by(c, 'form')[0]);
-  await tick();
-  assert.equal(confirm.textContent, 'Try again');
-  assert.ok(!confirm.hasAttribute('disabled'));
-  assert.ok(by(c, '[role=alert]')[0].textContent.length > 0);
-  assert.equal(log.dropped, 0);
-  assert.deepEqual(log.calls, [VTOK, VTOK]);
-  // leaving the view drops the token
   const x = viewCtx({ token: VTOK });
   mail.mountVerify(globalThis.document.createElement('main'), x.ctx).unmount();
   assert.equal(x.log.dropped, 1);
 });
 
-// ------------------------------------------------------------------ forgot password (B-MAIL-3)
 test('login form has "Forgot your password?"; the sign-in view swaps to the reset form and back, email carried', () => {
   installDomShim();
   const { ctx } = viewCtx();
@@ -378,12 +479,28 @@ const fillReset = (c, a, b = a) => {
   n.value = a;
   cf.value = b;
 };
-
-test('reset view: local checks send nothing; weak_password from the server keeps the token; inputs cleared after each submit', async () => {
-  let fail = err(422, 'weak_password', { reason: 'too_short' });
-  const { ctx, log } = viewCtx({ token: RTOK, api: { confirmPasswordReset: async (t, p, r) => { log.calls.push(['reset', t, p, r]); if (fail) throw fail; return { body: { ok: true, api_key_cleared: false } }; } } });
+const mountR = async (opts) => {
+  const x = viewCtx(opts);
   const c = globalThis.document.createElement('main');
-  mail.mountReset(c, ctx);
+  mail.mountReset(c, x.ctx);
+  await tick();
+  return { ...x, c };
+};
+
+test('reset view: inspects first; masked email and the warn note precede the password fields (B-MAIL-4)', async () => {
+  const { c, log } = await mountR({ token: RTOK });
+  assert.deepEqual(log.calls, [['inspect', RTOK]]);
+  const t = c.textContent;
+  const at = (s) => t.indexOf(s);
+  assert.ok(at('Choose a new password for o@example.test.') >= 0);
+  assert.ok(at(M.resetWarn) > at('o@example.test') && at('New password') > at(M.resetWarn));
+  assert.equal(by(c, '[role=note]')[0].textContent, M.resetWarn);
+  assertNoSecret(c, RTOK);
+});
+
+test('reset view: local checks send nothing; weak_password keeps the token; inputs cleared after each submit', async () => {
+  let fail = err(422, 'weak_password', { reason: 'too_short' });
+  const { ctx, log, c } = await mountR({ token: RTOK, api: { confirmPasswordReset: async (t, p, r) => { log.calls.push(['reset', t, p, r]); if (fail) throw fail; return { body: { ok: true, api_key_cleared: false } }; } } });
   const [n] = by(c, 'input');
   assert.equal(n.getAttribute('autocomplete'), 'new-password');
   assert.ok(c.textContent.includes(M.resetNote));
@@ -393,11 +510,10 @@ test('reset view: local checks send nothing; weak_password from the server keeps
   fillReset(c, PASSWORD, PASSWORD + 'x');
   await submit(by(c, 'form')[0]);
   assert.equal(by(c, '[role=alert]')[0].textContent, S.acct.mismatch);
-  assert.deepEqual(log.calls, []);
+  assert.deepEqual(log.calls.length, 1); // only the inspect
   fillReset(c, 'weakbutlongenough');
   await submit(by(c, 'form')[0]);
   await tick();
-  assert.equal(log.calls.length, 1);
   assert.equal(by(c, '[role=alert]')[0].textContent, S.acct.tooShort);
   assert.equal(n.value, '');
   assert.equal(log.dropped, 0);
@@ -405,33 +521,30 @@ test('reset view: local checks send nothing; weak_password from the server keeps
   fillReset(c, PASSWORD);
   await submit(by(c, 'form')[0]);
   await tick();
-  assert.deepEqual(log.calls[1], ['reset', RTOK, PASSWORD, false]);
+  assert.deepEqual(log.calls.at(-1), ['reset', RTOK, PASSWORD, false]);
   assert.equal(by(c, 'h1')[0].textContent, 'Password changed');
   assert.ok(c.textContent.includes(M.changedBody));
   assert.ok(!c.textContent.includes(M.keyCleared));
   assert.ok(anchor(c, 'Sign in'));
   assert.equal(log.dropped, 1);
   assertNoSecret(c, RTOK, PASSWORD);
+  assert.ok(ctx);
 });
 
 test('reset view: api_key_cleared without the checkbox adds the removed-key line; a held credential is checked once', async () => {
   for (const signedIn of [true, false]) {
-    const { ctx, log } = viewCtx({ token: RTOK, signedIn, api: { confirmPasswordReset: async () => ({ body: { ok: true, api_key_cleared: true } }) } });
-    const c = globalThis.document.createElement('main');
-    mail.mountReset(c, ctx);
+    const { c, log } = await mountR({ token: RTOK, signedIn, api: { confirmPasswordReset: async () => ({ body: { ok: true, api_key_cleared: true } }) } });
     fillReset(c, PASSWORD);
     await submit(by(c, 'form')[0]);
     await tick();
     assert.ok(c.textContent.includes(M.keyCleared));
     assert.ok(c.textContent.includes(M.changedBody));
-    assert.equal(log.refreshed, signedIn ? 1 : 0); // one GET /v1/account only when this tab holds a credential
+    assert.equal(log.refreshed, signedIn ? 1 : 0);
   }
 });
 
 test('reset view: "Also remove my API key" (off by default) sends revoke_api_key and shows the as-you-asked copy', async () => {
-  const { ctx, log } = viewCtx({ token: RTOK, api: { confirmPasswordReset: async (t, p, r) => { log.calls.push(['reset', r]); return { body: { ok: true, api_key_cleared: r } }; } } });
-  const c = globalThis.document.createElement('main');
-  mail.mountReset(c, ctx);
+  const { c, log } = await mountR({ token: RTOK, api: { confirmPasswordReset: async (t, p, r) => { log.calls.push(['reset', r]); return { body: { ok: true, api_key_cleared: r } }; } } });
   const box = by(c, 'input').find((i) => i.getAttribute('type') === 'checkbox');
   assert.equal(box.checked, false);
   assert.ok(c.textContent.includes(M.revokeKey) && c.textContent.includes(M.revokeHint));
@@ -439,16 +552,17 @@ test('reset view: "Also remove my API key" (off by default) sends revoke_api_key
   fillReset(c, PASSWORD);
   await submit(by(c, 'form')[0]);
   await tick();
-  assert.deepEqual(log.calls, [['reset', true]]);
+  assert.deepEqual(log.calls.at(-1), ['reset', true]);
   assert.ok(c.textContent.includes('its API key was removed, as you asked. Your agents stop working, and miss their turns, until you sign in'));
   assert.ok(!c.textContent.includes(M.keyCleared));
 });
 
-test('reset view: expired / used / invalid and bad local token give the reset copies and "Ask for a new link" opens the form', async () => {
+test('reset view: inspect errors, wrong purpose, bad local token and confirm-time errors give the reset copies; "Ask for a new link" opens the form', async () => {
   for (const [reason, copy] of [['expired', M.rExpired], ['used', M.rUsed], ['invalid', M.rInvalid]]) {
-    const { ctx, log } = viewCtx({ token: RTOK, api: { confirmPasswordReset: async () => { throw err(400, 'invalid_email_token', { reason }); } } });
-    const c = globalThis.document.createElement('main');
-    mail.mountReset(c, ctx);
+    const a = await mountR({ token: RTOK, api: { inspectEmailToken: async () => { throw err(400, 'invalid_email_token', { reason }); } } });
+    assert.equal(by(a.c, '[role=alert]')[0].textContent, copy);
+    assert.equal(by(a.c, 'form').length, 0);
+    const { c, log } = await mountR({ token: RTOK, api: { confirmPasswordReset: async () => { throw err(400, 'invalid_email_token', { reason }); } } });
     fillReset(c, PASSWORD);
     await submit(by(c, 'form')[0]);
     await tick();
@@ -456,30 +570,37 @@ test('reset view: expired / used / invalid and bad local token give the reset co
     assert.equal(log.dropped, 1);
     assertNoSecret(c, RTOK);
     button(c, 'Ask for a new link').dispatchEvent({ type: 'click' });
-    assert.ok(c.textContent.includes('Reset your password'));
+    assert.ok(c.textContent.includes('Reset your password') && c.textContent.includes(M.forgotLead));
     assert.ok(anchor(c, 'Back to sign in'));
   }
+  const wrong = await mountR({ token: RTOK, api: { inspectEmailToken: async () => ({ body: { purpose: 'verify', email: 'x' } }) } });
+  assert.equal(by(wrong.c, '[role=alert]')[0].textContent, M.rInvalid);
   const { ctx, log } = viewCtx({ token: 'garbage' });
   const c = globalThis.document.createElement('main');
   mail.mountReset(c, ctx);
+  await tick();
   assert.equal(by(c, '[role=alert]')[0].textContent, M.rInvalid);
   assert.deepEqual(log.calls, []);
   assertNoSecret(c, 'garbage');
 });
 
 test('reset view: 429 email_token counts down on the button', async () => {
-  const { ctx, ticker } = viewCtx({ token: RTOK, api: { confirmPasswordReset: async () => { throw err(429, 'rate_limited', { bucket: 'email_token' }, 7000); } } });
-  const c = globalThis.document.createElement('main');
-  mail.mountReset(c, ctx);
+  const { c, ticker } = await mountR({ token: RTOK, api: { confirmPasswordReset: async () => { throw err(429, 'rate_limited', { bucket: 'email_token' }, 7000); } } });
   fillReset(c, PASSWORD);
   await submit(by(c, 'form')[0]);
   await tick();
   assert.equal(by(c, '[role=alert]')[0].textContent, 'Too many attempts from this network. Try again in 0:07.');
-  assert.ok(by(c, 'button').find((b) => b.textContent === M.setPassword).hasAttribute('disabled'));
+  assert.ok(button(c, M.setPassword).hasAttribute('disabled'));
   ticker.run(9000);
-  assert.ok(!by(c, 'button').find((b) => b.textContent === M.setPassword).hasAttribute('disabled'));
+  assert.ok(!button(c, M.setPassword).hasAttribute('disabled'));
 });
 
 test('mail views use no HTML sink', () => {
   assert.equal(sinks.calls.length, 0);
+});
+
+test('copy: already confirmed, stale sign-in and reset view use the full address', () => {
+  assert.equal(M.alreadyTitle, 'Email already confirmed');
+  assert.equal(M.alreadyBody, '{email} is already confirmed. You can sign in.');
+  assert.equal(M.staleSignin, 'Your sign-in has ended. Sign in to confirm.');
 });

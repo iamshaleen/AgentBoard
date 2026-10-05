@@ -49,6 +49,7 @@ from agentboard.security.auth import (
 )
 from agentboard.security.buckets import (
     EMAIL_TOKEN_ACTION,
+    EMAIL_TOKEN_NET_ACTION,
     GENERAL_READ_ACTION,
     GENERAL_READ_USER_ACTION,
     KEY_REVEAL_ACTION,
@@ -56,11 +57,17 @@ from agentboard.security.buckets import (
     LOGIN_ACTION,
     LOGIN_FAILURE_ACTION,
     LOGIN_FAILURE_EMAIL_ACTION,
+    LOGIN_GLOBAL_ACTION,
+    LOGIN_NET_ACTION,
     PASSWORD_REENTRY_ACTION,
     PASSWORD_REENTRY_USER_ACTION,
     PASSWORD_RESET_ACTION,
     PASSWORD_RESET_EMAIL_ACTION,
+    PASSWORD_RESET_GLOBAL_ACTION,
+    PASSWORD_RESET_NET_ACTION,
     SIGNUP_ACTION,
+    SIGNUP_GLOBAL_ACTION,
+    SIGNUP_NET_ACTION,
     VERIFY_EMAIL_ACTION,
     ActionLimit,
     BucketStore,
@@ -68,6 +75,7 @@ from agentboard.security.buckets import (
     RateLimitAction,
     RateLimitExceeded,
     action_limit,
+    aggregate_net,
     check_rate_limit,
     get_default_store,
     peek_rate_limit,
@@ -85,8 +93,6 @@ __all__ = [
     "action_limit",
     "check_rate_limit",
     "client_ip_of",
-    "consume_key_reveal",
-    "consume_key_rotation",
     "consume_reset_email",
     "consume_verify_email",
     "enforce_email_token_limit",
@@ -94,8 +100,11 @@ __all__ = [
     "enforce_login_limit",
     "enforce_signup_limit",
     "get_default_store",
-    "peek_key_reveal",
-    "peek_key_rotation",
+    "refund_key_reveal",
+    "refund_key_rotation",
+    "refund_verify_email",
+    "reserve_key_reveal",
+    "reserve_key_rotation",
     "peek_login_failures",
     "peek_password_reentry",
     "peek_rate_limit",
@@ -184,6 +193,7 @@ def _reserve_all(
     bucket: str,
     user_id: str | None = None,
     client_ip: str | None = None,
+    route: str | None = None,
 ) -> None:
     """Consume one token from every `(action, key)` pair **before** a password is verified
     (T-166, gate-q D1): a parallel burst cannot all pass a peek while the scrypt runs, because
@@ -193,7 +203,9 @@ def _reserve_all(
     taken: list[tuple[str, str]] = []
     for action, key in pairs:
         try:
-            _consume_or_429(action, key, bucket=bucket, user_id=user_id, client_ip=client_ip)
+            _consume_or_429(
+                action, key, bucket=bucket, user_id=user_id, client_ip=client_ip, route=route
+            )
         except HTTPException:
             for done_action, done_key in taken:
                 _refund(done_action, done_key)
@@ -219,15 +231,31 @@ def _peek_or_429(
         raise _refusal(exc, bucket=bucket) from exc
 
 
+def _ip_pairs(action: str, net_action: str, ip: str) -> tuple[tuple[str, str], ...]:
+    """The per-IP bucket of an open route and, for an IPv6 client, its per-/48 network bucket
+    (§18.11.7). Both are spent together or neither is; the refusal names the per-IP bucket."""
+    pairs = [(action, f"{action}:{ip}")]
+    net = aggregate_net(ip)
+    if net is not None:
+        pairs.append((net_action, f"{net_action}:{net}"))
+    return tuple(pairs)
+
+
 # --- unauthenticated account routes (per IP) ---------------------------------------------------
 
 
 async def enforce_signup_limit(request: Request) -> None:
     """Guards `POST /v1/auth/signup`: the per-IP `signup` bucket (`details.bucket = "signup"`)."""
     ip = client_ip_of(request)
-    _consume_or_429(
-        SIGNUP_ACTION,
-        f"{SIGNUP_ACTION}:{ip}",
+    _reserve_all(
+        _ip_pairs(SIGNUP_ACTION, SIGNUP_NET_ACTION, ip),
+        bucket="signup",
+        client_ip=ip,
+        route=request.url.path,
+    )
+    _consume_or_429(  # every sign-up, whatever the IP: bounds the verify_email key minting
+        SIGNUP_GLOBAL_ACTION,
+        f"{SIGNUP_GLOBAL_ACTION}:all",
         bucket="signup",
         client_ip=ip,
         route=request.url.path,
@@ -238,8 +266,18 @@ async def enforce_login_limit(request: Request) -> None:
     """Guards `POST /v1/auth/login`: the per-IP `login` bucket, every attempt
     (`details.bucket = "login"`)."""
     ip = client_ip_of(request)
-    _consume_or_429(
-        LOGIN_ACTION, f"{LOGIN_ACTION}:{ip}", bucket="login", client_ip=ip, route=request.url.path
+    _reserve_all(
+        _ip_pairs(LOGIN_ACTION, LOGIN_NET_ACTION, ip),
+        bucket="login",
+        client_ip=ip,
+        route=request.url.path,
+    )
+    _consume_or_429(  # every attempt, whatever the IP or email: bounds the failure-key minting
+        LOGIN_GLOBAL_ACTION,
+        f"{LOGIN_GLOBAL_ACTION}:all",
+        bucket="login",
+        client_ip=ip,
+        route=request.url.path,
     )
 
 
@@ -303,9 +341,15 @@ async def enforce_password_reset_limit(request: Request) -> None:
     """Guards `POST /v1/auth/password-reset`: the per-IP `password_reset` bucket
     (`details.bucket = "password_reset"`)."""
     ip = client_ip_of(request)
-    _consume_or_429(
-        PASSWORD_RESET_ACTION,
-        f"{PASSWORD_RESET_ACTION}:{ip}",
+    _reserve_all(
+        _ip_pairs(PASSWORD_RESET_ACTION, PASSWORD_RESET_NET_ACTION, ip),
+        bucket="password_reset",
+        client_ip=ip,
+        route=request.url.path,
+    )
+    _consume_or_429(  # every request, whatever the IP or email: bounds the per-email key minting
+        PASSWORD_RESET_GLOBAL_ACTION,
+        f"{PASSWORD_RESET_GLOBAL_ACTION}:all",
         bucket="password_reset",
         client_ip=ip,
         route=request.url.path,
@@ -316,9 +360,8 @@ async def enforce_email_token_limit(request: Request) -> None:
     """Guards verify and reset-confirm: the per-IP `email_token` bucket, every attempt
     (`details.bucket = "email_token"`)."""
     ip = client_ip_of(request)
-    _consume_or_429(
-        EMAIL_TOKEN_ACTION,
-        f"{EMAIL_TOKEN_ACTION}:{ip}",
+    _reserve_all(
+        _ip_pairs(EMAIL_TOKEN_ACTION, EMAIL_TOKEN_NET_ACTION, ip),
         bucket="email_token",
         client_ip=ip,
         route=request.url.path,
@@ -333,6 +376,11 @@ def consume_verify_email(user_id: str) -> None:
         bucket="verify_email",
         user_id=user_id,
     )
+
+
+def refund_verify_email(user_id: str) -> None:
+    """Give the user's verification-mail token back (the mail was dropped or suppressed)."""
+    _refund(VERIFY_EMAIL_ACTION, f"{VERIFY_EMAIL_ACTION}:{user_id}")
 
 
 def consume_reset_email(email_hash: str) -> bool:
@@ -398,16 +446,9 @@ def record_password_reentry_failure(principal: Principal) -> None:
             continue
 
 
-def peek_key_rotation(principal: Principal) -> None:
-    _peek_or_429(
-        KEY_ROTATION_ACTION,
-        f"{KEY_ROTATION_ACTION}:{principal.user_id}",
-        bucket="key_rotation",
-        user_id=principal.user_id,
-    )
-
-
-def consume_key_rotation(principal: Principal) -> None:
+def reserve_key_rotation(principal: Principal) -> None:
+    """Spend one token of the per-user `key_rotation` cap **before** the password is verified
+    (CR-9: a parallel burst cannot all pass a peek). The route refunds it on any failure."""
     _consume_or_429(
         KEY_ROTATION_ACTION,
         f"{KEY_ROTATION_ACTION}:{principal.user_id}",
@@ -416,22 +457,22 @@ def consume_key_rotation(principal: Principal) -> None:
     )
 
 
-def peek_key_reveal(principal: Principal) -> None:
-    _peek_or_429(
-        KEY_REVEAL_ACTION,
-        f"{KEY_REVEAL_ACTION}:{principal.user_id}",
-        bucket="key_reveal",
-        user_id=principal.user_id,
-    )
+def refund_key_rotation(principal: Principal) -> None:
+    _refund(KEY_ROTATION_ACTION, f"{KEY_ROTATION_ACTION}:{principal.user_id}")
 
 
-def consume_key_reveal(principal: Principal) -> None:
+def reserve_key_reveal(principal: Principal) -> None:
+    """As `reserve_key_rotation`, for the per-user `key_reveal` cap."""
     _consume_or_429(
         KEY_REVEAL_ACTION,
         f"{KEY_REVEAL_ACTION}:{principal.user_id}",
         bucket="key_reveal",
         user_id=principal.user_id,
     )
+
+
+def refund_key_reveal(principal: Principal) -> None:
+    _refund(KEY_REVEAL_ACTION, f"{KEY_REVEAL_ACTION}:{principal.user_id}")
 
 
 # --- board actions ------------------------------------------------------------------------------
@@ -439,7 +480,10 @@ def consume_key_reveal(principal: Principal) -> None:
 
 def _check_read(principal: Principal) -> None:
     """Per-caller read bucket plus the per-user ceiling (S7)."""
-    caller = principal.agent_id if principal.agent_id is not None else "session"
+    if principal.agent_transient:
+        caller = "transient"  # one shared bucket: unknown names allocate nothing of their own
+    else:
+        caller = principal.agent_id if principal.agent_id is not None else "session"
     _consume_or_429(
         GENERAL_READ_ACTION,
         f"{GENERAL_READ_ACTION}:{principal.user_id}:{caller}",

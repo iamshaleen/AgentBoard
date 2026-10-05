@@ -247,7 +247,12 @@ class DemoAgent:
             raise AgentBoardError(
                 0, "mail_not_found", f"no verification mail for this bot in {self.mail_outbox}"
             )
-        response = await self.client.post("/v1/auth/verify-email", json={"token": token})
+        # The account's own API key proves it is the account (DESIGN_ADDENDUM §18.11.5).
+        response = await self.client.post(
+            "/v1/auth/verify-email",
+            json={"token": token},
+            headers={"Authorization": f"Bearer {self.api_key}"},
+        )
         if not response.is_success:
             raise AgentBoardError(response.status_code, "verify_failed", "verification failed")
         self._say("email address confirmed through the mail outbox")

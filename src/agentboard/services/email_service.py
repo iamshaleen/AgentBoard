@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -26,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.errors import InvalidEmailToken
+from agentboard.errors import EmailVerifySignInRequired, InvalidEmailToken
 from agentboard.mail.message import MailMessage
 from agentboard.mail.templates import render
 from agentboard.models import ConsoleSession, EmailToken, User
@@ -40,7 +41,11 @@ from agentboard.security.api_keys import (
 from agentboard.security.passwords import email_hash, hash_password, validate_password
 
 __all__ = [
+    "RESET",
+    "VERIFY",
+    "EmailTokenInfo",
     "PasswordResetResult",
+    "inspect_email_token",
     "confirm_password_reset",
     "mark_verified",
     "prepare_password_changed",
@@ -54,6 +59,9 @@ logger = logging.getLogger("agentboard.email")
 
 #: Bounded retry for the astronomically unlikely `token_prefix` collision (S-7).
 _MAX_TOKEN_ATTEMPTS = 5
+#: Unspent, unexpired reset tokens one user may hold at once (T-184 SL-7): a repeat request adds a
+#: link instead of killing the one already in the owner's inbox; older ones beyond this die.
+_MAX_LIVE_RESET_TOKENS = 3
 
 VERIFY = "verify"
 RESET = "reset"
@@ -101,14 +109,17 @@ async def _mint(
     settings: Settings,
     now: datetime,
 ) -> str:
-    """Supersede the user's unspent tokens of `purpose` and insert a fresh one; returns the full
-    token (shown only in the mail). Never commits."""
+    """Insert a fresh token of `purpose` and return it (shown only in the mail). A verify token
+    supersedes the user's earlier unspent ones; a **reset** token does not (SL-7: an anonymous
+    repeat request must not invalidate the link the owner is about to click), except beyond
+    `_MAX_LIVE_RESET_TOKENS` live ones. Never commits."""
     ttl = (
         settings.email_verify_token_ttl_seconds
         if purpose == VERIFY
         else settings.password_reset_token_ttl_seconds
     )
-    await spend_tokens(session, user_id, purpose, "superseded", now=now)
+    if purpose != RESET:
+        await spend_tokens(session, user_id, purpose, "superseded", now=now)
     for _ in range(_MAX_TOKEN_ATTEMPTS):
         generated = generate_email_token(_SCHEME[purpose], pepper=settings.api_key_pepper)
         taken = (
@@ -129,9 +140,37 @@ async def _mint(
             )
         )
         await session.flush()
+        if purpose == RESET:
+            await _trim_live_reset_tokens(session, user_id, now=now)
         return generated.full_key
     msg = "could not allocate a unique email token prefix"
     raise RuntimeError(msg)
+
+
+async def _trim_live_reset_tokens(session: AsyncSession, user_id: str, *, now: datetime) -> None:
+    live = (
+        (
+            await session.execute(
+                sa.select(EmailToken.id)
+                .where(
+                    EmailToken.user_id == user_id,
+                    EmailToken.purpose == RESET,
+                    EmailToken.spent_at.is_(None),
+                    EmailToken.expires_at > now,
+                )
+                .order_by(EmailToken.created_at.desc(), EmailToken.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    stale = live[_MAX_LIVE_RESET_TOKENS:]
+    if stale:
+        await session.execute(
+            sa.update(EmailToken)
+            .where(EmailToken.id.in_(stale))
+            .values(spent_at=now, spent_reason="superseded")
+        )
 
 
 def _link(settings: Settings, purpose: str, token: str) -> str:
@@ -277,11 +316,15 @@ async def verify_email(
     session: AsyncSession,
     token: str,
     *,
+    credential_user_id: Callable[[], Awaitable[str | None]],
     settings: Settings | None = None,
     now: datetime | None = None,
 ) -> datetime:
     """`POST /v1/auth/verify-email`: spend the token, mark the user verified; returns
-    `email_verified_at`. Raises `InvalidEmailToken(reason)`. Commits."""
+    `email_verified_at`. Raises `InvalidEmailToken(reason)`, and (§18.11.5)
+    `EmailVerifySignInRequired(no_credential | other_account)` unless `credential_user_id()` (the
+    session / API key of the request, or `None`) names the token's own account; the token is not
+    spent on that refusal, and the idempotent second click needs no credential. Commits."""
     settings = settings or get_settings()
     moment = _moment(now)
     for _ in range(2):
@@ -298,6 +341,12 @@ async def verify_email(
         if moment >= loaded.expires_at:
             await session.rollback()
             raise InvalidEmailToken("expired")
+        await session.rollback()  # end the read transaction before resolving the credential
+        caller = await credential_user_id()
+        if caller is None:
+            raise EmailVerifySignInRequired("no_credential")
+        if caller != loaded.user_id:
+            raise EmailVerifySignInRequired("other_account")
         spent = await session.execute(
             sa.update(EmailToken)
             .where(EmailToken.id == loaded.token_id, EmailToken.spent_at.is_(None))
@@ -321,6 +370,58 @@ async def verify_email(
         logger.info("user.email_verified", extra={"user_id": loaded.user_id})
         return to_aware_utc(verified_at or moment)
     raise InvalidEmailToken("used")
+
+
+# --- inspect -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class EmailTokenInfo:
+    purpose: str
+    email: str
+    expires_at: datetime
+    already_confirmed: bool
+
+
+async def inspect_email_token(
+    session: AsyncSession,
+    token: str,
+    *,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> EmailTokenInfo:
+    """`POST /v1/auth/email-token/inspect` (§18.11.6): which account a link belongs to, without
+    spending anything or writing. Classified like the confirm calls: `InvalidEmailToken` for an
+    unknown / wrong-scheme / disabled (or, for reset, passwordless) token, `expired`, `used`; a
+    used verify token of an already verified account is `already_confirmed`. Never logs the
+    address."""
+    settings = settings or get_settings()
+    moment = _moment(now)
+    purpose = next(
+        (p for p in (VERIFY, RESET) if extract_key_prefix(token, scheme=_SCHEME[p]) is not None),
+        None,
+    )
+    if purpose is None:
+        raise InvalidEmailToken("invalid")
+    try:
+        loaded = await _load(session, token, purpose, settings=settings)
+    finally:
+        await session.rollback()
+    if loaded.disabled or (purpose == RESET and not loaded.has_password):
+        raise InvalidEmailToken("invalid")
+    confirmed = (
+        purpose == VERIFY and loaded.spent_reason == "used" and loaded.email_verified_at is not None
+    )
+    if loaded.spent_reason is not None and not confirmed:
+        raise InvalidEmailToken("used")
+    if not confirmed and moment >= loaded.expires_at:
+        raise InvalidEmailToken("expired")
+    return EmailTokenInfo(
+        purpose=purpose,
+        email=loaded.email,
+        expires_at=loaded.expires_at,
+        already_confirmed=confirmed,
+    )
 
 
 # --- reset confirm -------------------------------------------------------------------------------
@@ -362,32 +463,44 @@ async def confirm_password_reset(
     if getattr(spent, "rowcount", 0) != 1:
         await session.rollback()
         raise InvalidEmailToken("used")
-    user = (
-        await session.execute(
-            sa.select(User)
-            .where(User.id == loaded.user_id)
-            .execution_options(populate_existing=True)
+    # SL-4: no read-then-decide. `was_unverified` is the rowcount of the UPDATE's own
+    # `WHERE email_verified_at IS NULL`, and the key is cleared by an unconditional UPDATE, so a
+    # key a squatter committed a moment ago (Postgres row lock) cannot survive a stale snapshot.
+    user_id = loaded.user_id
+    live = (User.id == user_id, User.disabled.is_(False), User.password_hash.is_not(None))
+    first = await session.execute(
+        sa.update(User)
+        .where(*live, User.email_verified_at.is_(None))
+        .values(password_hash=new_hash, email_verified_at=moment)
+    )
+    was_unverified = getattr(first, "rowcount", 0) == 1
+    if not was_unverified:
+        again = await session.execute(
+            sa.update(User)
+            .where(*live, User.email_verified_at.is_not(None))
+            .values(password_hash=new_hash)
         )
-    ).scalar_one()
-    if user.disabled or user.password_hash is None:
-        await session.rollback()
-        raise InvalidEmailToken("invalid")
-    was_unverified = user.email_verified_at is None
-    user.password_hash = new_hash
-    if was_unverified:
-        user.email_verified_at = moment
+        if getattr(again, "rowcount", 0) != 1:
+            await session.rollback()
+            raise InvalidEmailToken("invalid")
     key_cleared = False
-    clear_reason = "reset_unverified" if was_unverified else "reset_requested"
-    if (was_unverified or revoke_api_key) and user.key_prefix is not None:
-        user.key_prefix = None
-        user.key_hash = None
-        user.key_enc = None
-        user.key_created_at = None
-        user.key_rotated_at = None
-        user.key_revealed_at = None
-        key_cleared = True
-        logger.warning("user.key_cleared", extra={"user_id": user.id, "reason": clear_reason})
-    user_id = user.id
+    if was_unverified or revoke_api_key:
+        cleared = await session.execute(
+            sa.update(User)
+            .where(User.id == user_id, User.key_prefix.is_not(None))
+            .values(
+                key_prefix=None,
+                key_hash=None,
+                key_enc=None,
+                key_created_at=None,
+                key_rotated_at=None,
+                key_revealed_at=None,
+            )
+        )
+        key_cleared = getattr(cleared, "rowcount", 0) == 1
+        if key_cleared:
+            reason = "reset_unverified" if was_unverified else "reset_requested"
+            logger.warning("user.key_cleared", extra={"user_id": user_id, "reason": reason})
     await session.execute(
         sa.update(ConsoleSession)
         .where(ConsoleSession.user_id == user_id, ConsoleSession.revoked_at.is_(None))

@@ -81,7 +81,10 @@ async def signup(client: AsyncClient, email: str = EMAIL, *, key: bool = True) -
 async def verify(app: FastAPI, client: AsyncClient, email: str = EMAIL) -> None:
     await drain_mail(app)
     token = token_of(latest_message(app, to=email, kind="verify"))
-    assert (await client.post("/v1/auth/verify-email", json={"token": token})).status_code == 200  # noqa: PLR2004
+    signed_in = await client.post("/v1/auth/login", json={"email": email, "password": PW})
+    headers = {"Authorization": f"Bearer {signed_in.json()['session']['token']}"}
+    confirmed = await client.post("/v1/auth/verify-email", json={"token": token}, headers=headers)
+    assert confirmed.status_code == 200  # noqa: PLR2004
 
 
 async def request_reset(app: FastAPI, client: AsyncClient, email: str = EMAIL) -> str:
@@ -633,9 +636,11 @@ class TestRevocation:
         await request_reset(app, client)
         await client.post("/v1/auth/password-reset", json={"email": EMAIL})
         await drain_mail(app)
-        for purpose in ("verify", "reset"):
-            first, second = await token_rows(db_sessionmaker, purpose)
-            assert (first.spent_reason, second.spent_reason) == ("superseded", None), purpose
+        first, second = await token_rows(db_sessionmaker, "verify")
+        assert (first.spent_reason, second.spent_reason) == ("superseded", None)
+        # SL-7: a repeat reset request adds a link; it does not kill the one already mailed.
+        first, second = await token_rows(db_sessionmaker, "reset")
+        assert (first.spent_reason, second.spent_reason) == (None, None)
 
     async def test_verify_supersedes_other_verify_tokens(
         self, app: FastAPI, client: AsyncClient, db_sessionmaker: SM
@@ -658,7 +663,11 @@ class TestRevocation:
             )
             await session.commit()
         assert (
-            await client.post("/v1/auth/verify-email", json={"token": token})
+            await client.post(
+                "/v1/auth/verify-email",
+                json={"token": token},
+                headers=bearer(created["session"]["token"]),
+            )
         ).status_code == 200  # noqa: PLR2004
         reasons = sorted(str(t.spent_reason) for t in await token_rows(db_sessionmaker, "verify"))
         assert reasons == ["superseded", "used"]

@@ -33,6 +33,8 @@ from agentboard.config import get_settings
 from agentboard.errors import InvalidEmail, WeakPassword
 
 __all__ = [
+    "MAX_EMAIL_LENGTH",
+    "MAX_PASSWORD_LENGTH",
     "DUMMY_HASH",
     "MAXMEM",
     "SCRYPT_DKLEN",
@@ -63,7 +65,13 @@ MIN_PASSWORD_LENGTH: Final = 12
 MAX_PASSWORD_LENGTH: Final = 128
 MAX_EMAIL_LENGTH: Final = 254
 
-_EMAIL_RE: Final = re.compile(r"^[^@\s<>\"]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$")
+#: Local part: RFC 5322 `atext` runs joined by single dots (no quotes, no `,;:()<>[]\\`, no
+#: whitespace or control characters, no NUL), at most 64 characters. A looser class let
+#: `a,b,victim@x.com` parse as three recipients in the mail header (T-184 SO-1).
+_ATEXT: Final = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_EMAIL_RE: Final = re.compile(
+    rf"^(?=[^@]{{1,64}}@){_ATEXT}(?:\.{_ATEXT})*@[a-z0-9.-]{{1,253}}\.[a-z]{{2,63}}$"
+)
 
 
 # --- email ------------------------------------------------------------------------------

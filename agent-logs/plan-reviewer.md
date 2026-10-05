@@ -162,3 +162,21 @@ Model (actually ran): claude-opus-5-5
 - **Verdict:** REVISE (R-1, R-2); APPROVE once applied as written, no re-review needed. Appended "Re-check" to
   `docs/reviews/design-review-18-10.md`.
 - **Graph stale:** review doc changed (refresh is a graphify-runner's job).
+
+## Session 2026-10-06 — plan-reviewer-4: §18.11 T-150 resolutions + UI_SPEC §10.12
+
+Model (actually ran): claude-opus-5-5
+- **Scope:** `git diff HEAD -- docs/` (§18.11, §18.3.2–§18.3.11 in-place edits, §18.8 Q3, §18.10.2), UI_SPEC §10.12,
+  vs `docs/reviews/{security-logic,security-owasp,code-review}-t150.md`. Read-only except this log and
+  `docs/reviews/design-review-18-11.md`. Resumed once after an API session cut-off.
+- **Graphify:** one `graphify query "eligible_filter is_eligible reliable_filter callers"` (helped locate
+  `count_other_eligible`, `flag_service._eligible_flaggers`); then Grep/Read on `policy.corroborates`,
+  `validator_offset`, `StatusIn.platform`, eligibility callers, `email_service` SL-4 fix.
+- **Result:** quorum math v=1..10, termination, INV-9/INV-11, SL-3, SL-8, SO-2, SO-3, SL-6, CR-7, CR-10 sound.
+  Blocking B-1 (SL-2 arc pin bypassed by junk promo_code or a new free-form platform name; pin queue-wide on
+  price/currency/stock, include final-debated), B-2 (Postgres races: attempt number in every vote/counter/finalise/
+  re-verification write), B-3 (re-verification excludes `T.user_id`, offset `#attempt+1`, decided after rotation,
+  `busy` = pointer at any other claim), B-4 (in-place §18.3.x bodies still state old rules), B-5 (UI: dead
+  `pending+attempt>1` card row, no `debated` rows in the panel state table). 9 suggestions.
+- **Verdict:** REVISE (B-1..B-5); APPROVE once applied as written, no re-review needed.
+- **Graph stale:** new review doc (refresh is a graphify-runner's job).

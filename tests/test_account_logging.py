@@ -152,11 +152,15 @@ async def test_verify_and_reset_flow_logs_no_token_link_address_or_mail_text(
     monkeypatch.setattr(get_settings(), "smtp_username", "mailer")
     logging.getLogger().addHandler(caplog.handler)
     with caplog.at_level(logging.DEBUG):
-        await signup(client, key=True)
+        created = await signup(client, key=True)
         await drain_mail(app)
         verify_token = token_of(latest_message(app, to=EMAIL, kind="verify"))
         assert (
-            await client.post("/v1/auth/verify-email", json={"token": verify_token})
+            await client.post(
+                "/v1/auth/verify-email",
+                json={"token": verify_token},
+                headers={"Authorization": f"Bearer {created['session']['token']}"},
+            )
         ).status_code == 200  # noqa: PLR2004
         assert (
             await client.post("/v1/auth/verify-email", json={"token": "abv_AAAAAAAA_nope"})

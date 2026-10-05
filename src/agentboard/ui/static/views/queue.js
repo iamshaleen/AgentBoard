@@ -49,7 +49,7 @@ export function trustNode(status, o = {}) {
   const b = trustBadge(status, o);
   if (b.key === 'absent' || b.key === 'unknown') return null;
   const t = /** @type {Record<string,any>} */ (S.trust)[b.key];
-  return badge({ tone: b.tone, icon: b.icon, label: o.compact ? t.short : t.label, title: t.title, compact: o.compact });
+  return badge({ tone: b.tone, icon: b.icon, label: o.compact ? t.short : t.label, title: t.tip ?? t.title, compact: o.compact });
 }
 
 /** Details list for a status (card and history row). @param {any} s */

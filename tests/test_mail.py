@@ -127,9 +127,10 @@ class FakeSMTP:
     def login(self, user: str, password: str) -> None:
         self.calls.append(f"login:{user}:{password}")
 
-    def send_message(self, message: Any) -> None:
+    def send_message(self, message: Any, **kwargs: Any) -> None:
         self.calls.append("send")
         self.sent.append(message)
+        self.send_kwargs = kwargs
 
 
 class TestSmtp:
@@ -215,7 +216,12 @@ class TestDispatcher:
         dispatcher = MailDispatcher(Down(), get_settings())
         dispatcher.backoff = (0.0,)
         with caplog.at_level(logging.INFO, logger="agentboard.mail"):
-            assert await dispatcher.send_with_retries(MESSAGE) is False
+            attempt = 0
+            while True:  # what the worker does: one attempt, then a re-queued retry
+                assert await dispatcher.deliver(MESSAGE, attempt) is False
+                if not dispatcher.pending_retries():
+                    break
+                attempt = dispatcher._retries.pop()[3]
         assert len(attempts) == 3  # noqa: PLR2004
         assert len(set(attempts)) == 1
         failed = [r for r in caplog.records if r.getMessage() == "mail.failed"]

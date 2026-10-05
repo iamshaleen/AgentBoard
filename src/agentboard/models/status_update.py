@@ -3,7 +3,7 @@ immutable published check result.
 
 Append-only in normal operation. Mutable, server-managed fields only: `flags_count`
 and sticky `disputed_at` (flag_service), `verification`/`corroborated_by_status_id`
-(consensus, §18.3, monotonic `unverified -> corroborated | rejected`) with its vote
+(consensus, §18.3, monotonic `unverified -> debated -> corroborated | rejected`) with its vote
 counters and decision metadata, and the fan-out
 markers (`fanned_out_at`, `dispute_fanned_out_at`, §6.3). `is_scheduled` is always
 server-set `true` on insert (R12).
@@ -124,6 +124,14 @@ class StatusUpdate(Base):
     #: Soft reference (no FK) to the quorum-decided claim this update's corroboration rests on.
     consensus_root_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     consensus_decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    #: Re-verification (§18.11.1): the current attempt (1, or 2 after a debate), the last time the
+    #: claim was debated, and when a debated claim stopped taking votes (no attempt left / could
+    #: not start). The `consensus_*` counters describe the current attempt.
+    consensus_attempt: Mapped[int] = mapped_column(
+        sa.SmallInteger, nullable=False, default=1, server_default="1"
+    )
+    consensus_debated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    consensus_closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     #: Sticky: set once when the flag quorum is reached; `disputed = disputed_at IS NOT NULL`.
     disputed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     fanned_out_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

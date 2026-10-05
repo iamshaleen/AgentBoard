@@ -5,6 +5,7 @@ from __future__ import annotations
 from agentboard.mail.backends import (
     DisabledMailer,
     Mailer,
+    OutboxDirectoryError,
     OutboxMailer,
     SmtpMailer,
     get_mailer,
@@ -18,6 +19,7 @@ __all__ = [
     "MailJob",
     "MailMessage",
     "Mailer",
+    "OutboxDirectoryError",
     "OutboxMailer",
     "SmtpMailer",
     "get_mailer",

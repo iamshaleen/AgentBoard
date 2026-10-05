@@ -201,9 +201,9 @@ export function renderLoginForm({ onSubmit, onSwitch, onForgot, email = '', mess
 /**
  * Reset-request form (UI_SPEC 10.10.3). `onSubmit(email)` -> `{ok}` or `{ok:false, message | disableUntil...}`; `back` is
  * the caller's own "Back to sign in" element. The 202 copy is the same for every address.
- * @param {{onSubmit:(email:string)=>Promise<any>, back:any, email?:string, now:()=>number, ticker:any}} o
+ * @param {{onSubmit:(email:string)=>Promise<any>, back:any, email?:string, now:()=>number, ticker:any, lead?:string}} o
  */
-export function renderForgotForm({ onSubmit, back, email = '', now, ticker }) {
+export function renderForgotForm({ onSubmit, back, email = '', now, ticker, lead = '' }) {
   const M = S.mail;
   const emailIn = h('input', { id: 'fp-email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
   emailIn.value = email;
@@ -211,7 +211,7 @@ export function renderForgotForm({ onSubmit, back, email = '', now, ticker }) {
   const err = h('p', { class: 'form-error', role: 'alert', tabindex: -1 });
   const status = h('p', { class: 'muted', role: 'status' });
   const form = h('form', { novalidate: true, class: 'signin-form' },
-    h('h2', {}, M.forgotTitle), h('p', {}, M.forgotLead),
+    h('h2', {}, M.forgotTitle), h('p', {}, lead || M.forgotLead),
     h('label', { for: 'fp-email' }, S.acct.email), emailIn,
     h('div', { class: 'row-actions' }, submit, back), err, status);
   /** @param {string} m */

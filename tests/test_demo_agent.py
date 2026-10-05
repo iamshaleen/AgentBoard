@@ -260,7 +260,8 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
         assert "MOCK PURCHASE" in agent.purchases[0]
     assert sum("MOCK PURCHASE" in line for line in logs) == len(agents)
     assert prices[-1] <= TARGET_MINOR < prices[-2]  # the goal price really needed the drops
-    # the last two updates corroborate each other (independent agents, same price)
+    # two accounts only: a lone validator never corroborates (CONSENSUS_MIN_AGREE = 2, §18.11.1),
+    # so the last two updates agree but stay unverified; each agent still acts on its own check
     async with db_sessionmaker() as session:
         rows = (
             (
@@ -273,7 +274,8 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
             .scalars()
             .all()
         )
-    assert [r.verification for r in rows[-2:]] == [Verification.CORROBORATED] * 2
+    assert [r.verification for r in rows[-2:]] == [Verification.UNVERIFIED] * 2
+    assert (rows[-2].consensus_validators, rows[-2].consensus_agree) == (1, 1)
     assert rows[-2].agent_id != rows[-1].agent_id
     # every publish carried an Idempotency-Key and never a lease
     publishes = [

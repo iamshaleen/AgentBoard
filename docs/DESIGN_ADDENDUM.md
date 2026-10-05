@@ -1153,11 +1153,13 @@ Status: **binding design, NOT BUILT** (packages §18.7). Author: architect (Opus
 day with the user's answers to §18.8** (Q1 and Q6 overrode the architect's defaults; rows marked ◆ in §18.0), and
 **again for plan review `docs/reviews/design-review-18.md` (T-160)**: blocking items B1–B7 and the suggestion decisions
 are in §18.9. **§18.10 (2026-10-05, T-155, NOT BUILT)** adds email verification and reset-by-email (the user
-reopened Q4) and records the gate-q D6 decision. Source: two
+reopened Q4) and records the gate-q D6 decision. **§18.11 (2026-10-05, T-185, NOT BUILT)** resolves the T-150
+reviews: strict-majority quorum with a `debated` state and one re-verification (user, Q3 revised), arc pinning,
+inheritance against the root, verified-only eligibility, credentialed email confirmation, token inspect, /48 buckets. Source: two
 user requests of 2026-10-01 (transcribed speech, quoted in `agent-logs/tasks.md` T-145/T-152). Four parts:
 **(A)** goal targets (and prices) as exact decimal amounts; **(B)** the console shows how many agents track a queue,
-whose turn it is and who evaluates the pending claim; **(C)** re-verification by **consensus** (a quorum of at least
-50 % of the available independent members must agree); **(D)** B2C accounts: a person logs in and gets ONE API key
+whose turn it is and who evaluates the pending claim; **(C)** re-verification by **consensus** (~~a quorum of at least
+50 %~~ more than half, §18.11.1, of the available independent members must agree); **(D)** B2C accounts: a person logs in and gets ONE API key
 that all of their agents share, with at most one of their agents per queue.
 
 Where this section and §0–§7, §13 or Amendment U disagree, **this section wins once its package has landed**; until
@@ -1176,7 +1178,7 @@ then the earlier text describes the running system. Each earlier section that ch
 | A-1 | Goal `target` accepts `{"amount": "250.00", "currency": "USD"}` (string recommended; JSON integer/float accepted) **or** the old `amount_minor`; exactly one. Converted server-side with an ISO-4217 exponent table identical to `ui/static/lib/money.js`. Responses carry `amount` (canonical string) **and** `amount_minor`. | User request; back-compatible. |
 | A-2 ★ | The same decimal form is accepted on **publish** (`price` alongside `price_minor`) and returned on every `StatusOut`/webhook (`price`). | An agent converting "$279.99" by hand makes the same mistake the user hit; one converter serves both. |
 | C-1 ◆ | Validators = the available members of other users **whose goal the claim meets** (user decision Q1, overriding the architect's goal-agnostic default). "Goal met" per goal type: §18.3.2 step 3. No such member → no round; the claim stays `unverified` (`no_validators`). Goal changes after the snapshot do not matter (the snapshot wins). | User: "why should an agent whose goal is not met verify and burn their tokens. It's ok if goals leak in such a manner." The resulting goal leak (who is asked to verify, and the vote list, show that a claim meets that member's goal) is an **accepted risk** and an explicit amendment of §0 (§18.5). |
-| C-2 ◆ | Validator set **snapshotted** at publish: up to `CONSENSUS_MAX_VALIDATORS` (10, user decision Q2) goal-met members on a per-claim pseudo-random arc of the rotation circle; `required = max(1, ceil(v · CONSENSUS_QUORUM_PCT / 100))`, default 50 — **a tie counts as verified** (Q2/Q3). | Fixed denominator, unpredictable selection, O(K) indexed SQL. Cap keeps a round inside the freshness window. |
+| C-2 ◆ | Validator set **snapshotted** at publish: up to `CONSENSUS_MAX_VALIDATORS` (10, user decision Q2) goal-met members on a per-claim pseudo-random arc of the rotation circle; ~~`required = max(1, ceil(v · CONSENSUS_QUORUM_PCT / 100))`, default 50 — a tie counts as verified (Q2/Q3).~~ **Revised 2026-10-05 (Q3 revised, T-187):** strict majority with at least `CONSENSUS_MIN_AGREE` (2) agreeing; exactly half → `debated` + one re-verification (§18.3.3, §18.11.1). | Fixed denominator, unpredictable selection, O(K) indexed SQL. Cap keeps a round inside the freshness window. |
 | C-3 ★ | A vote is **any later update by a snapshot validator on the same platform within `CORROBORATION_WINDOW_SECONDS`** — cast on a verification turn *or* on that validator's next regular turn. | Both are independent observations made during the voter's own turn (§3.2 `before_turn`, `not_newer`); counting regular turns lowers load. |
 | C-4 | Outcomes: `agree ≥ required` → `corroborated` (the claim and every agreeing attestation); `reject > v − required` → new terminal `rejected` (never `met`); otherwise the claim stays `unverified` and **expires** after the window. Monotonic, first decision wins. | Mutually exclusive by construction. |
 | C-5 ★ | **Inheritance** replaces the old "agrees with any recent update" fast path: a new update that agrees with the newest update on its platform, by another user, which is corroborated and whose quorum-decided root is within the window, is corroborated at once (no round). | Steady prices need no rounds; the root bound and "newest" condition stop a lone account from re-asserting a dead deal past the window or over a newer conflicting report. |
@@ -1251,11 +1253,17 @@ eligibility SQL (`policy.eligible_filter`, which joins the holder agent) needs n
 | `POST /v1/account/password` | session | `{current_password, new_password}` → `200 {ok: true}`; revokes every other session | `401 invalid_credentials` (password re-entry bucket, B4), `422 weak_password`, `429` |
 | `POST /v1/agents/register` | none | always `410 registration_moved` ("Sign up at /ui/ and create an API key on the Account page; see /llms.txt") | — |
 | `POST /v1/me/keys/rotate` | key | always `410 use_account_page` | — |
-- **Email**: trimmed, lower-cased, ≤ 254, `^[^@\s<>"]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$` (ASCII domains only in
-  v1); not verified (**amended by §18.10**: verified by an emailed link; unverified accounts cannot mutate the board). Email is PII: logs and rate-limit keys carry `email_hash = HMAC-SHA256(API_KEY_PEPPER,
+- **Email**: trimmed, lower-cased, ≤ 254, ~~`^[^@\s<>"]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$`~~ **as built by T-184
+  (SO-1, 2026-10-05): local part = dot-separated ASCII atext only (`[a-z0-9!#$%&'*+/=?^_\`{|}~-]+(\.…)*`, 1..64;
+  no `,;:()[]\\<>"`, no control or Unicode characters — Unicode local parts are rejected with `422 invalid_email`)**,
+  `@[a-z0-9.-]{1,253}\.[a-z]{2,63}` (ASCII domains only in v1); the SMTP backend sends to exactly that one address
+  (`to_addrs=[to]`); not verified (**amended by §18.10**: verified by an emailed link; unverified accounts cannot mutate the board). Email is PII: logs and rate-limit keys carry `email_hash = HMAC-SHA256(API_KEY_PEPPER,
   normalised email)[:16]` (a keyed hash, so a dictionary of guessable addresses cannot reverse it; S10), never the
   address.
-- **Password**: NFC, 12–128 code points, not equal (casefold) to the email. Hash: stdlib `hashlib.scrypt`
+- **Password**: NFC, 12–128 code points, not equal (casefold) to the email. **Transport caps (T-184, CR-4/SO-7):**
+  every *new*-password field (sign-up, change, reset confirm) accepts up to 512 characters so a too-long one is always
+  `422 weak_password {reason: too_long}` from the policy; *current*-password and login password fields cap at 128
+  (`422 validation_error` beyond). Hash: stdlib `hashlib.scrypt`
   (`n=2**15, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024`, 16-byte random salt) — **`maxmem` is mandatory**: these
   parameters need exactly 32 MiB, OpenSSL's default limit, and fail with `ValueError: memory limit exceeded` without
   it (B3; never "fix" that by lowering `n`). Encoded `scrypt$15$8$1$<salt b64>$<hash b64>` so parameters can be raised
@@ -1480,22 +1488,36 @@ publish SAVEPOINT and rolls back with it).
 Window `W = CORROBORATION_WINDOW_SECONDS` (7200). Freshness `F = STATUS_FRESHNESS_INTERVALS · interval + lease`.
 
 #### 18.3.2 Publish steps (in this order, for the new update `P` by user `p`)
-1. **Vote.** For each *open* claim `T` on the same `(queue, platform)` — `T.verification = unverified`,
-   `T.disputed_at IS NULL`, `T.observed_at >= P.observed_at − W`, and `T` has a validator row for user `p` with
+> Amended 2026-10-05 by §18.11 (T-185): step 1 also votes on `debated` claims with an open attempt (§18.11.1); step 2
+> also requires agreement with the root (SL-3, §18.11.3); step 3 seats only verified members while the gate is on
+> (SL-8, §18.11.4) and pins the arc of a retried rejected value (SL-2, §18.11.2).
+
+1. **Vote.** For each *open* claim `T` on the same `(queue, platform)` — `T.verification ∈ {unverified, debated}`,
+   `T.consensus_closed_at IS NULL` (§18.11.1),
+   `T.disputed_at IS NULL`, `T.observed_at >= P.observed_at − W`, and `T` has a validator row **of its current attempt**
+   (`attempt = T.consensus_attempt`) for user `p` with
    `vote IS NULL AND skipped_at IS NULL` — newest first, at most `CORROBORATION_SCAN_LIMIT`: set the row's
    `vote = agree` if `policy.corroborates(P, T)` else `reject`, `voted_at = now`, `attestation_status_id = P.id`
-   with a conditional `UPDATE status_validators … WHERE vote IS NULL AND skipped_at IS NULL` and bump
-   `T.consensus_agree`/`consensus_reject` **only when that UPDATE's rowcount is 1** (S3: correct on Postgres, where
-   publishes can interleave); then **finalise** `T` (§18.3.4) with `UPDATE … WHERE verification = 'unverified'`. (`T.observed_at < P.observed_at` is
+   with a conditional `UPDATE status_validators … WHERE attempt = :a AND vote IS NULL AND skipped_at IS NULL`
+   (`:a` = the `T.consensus_attempt` read in this scan) and bump the counter **only when that UPDATE's rowcount is
+   1** with `UPDATE status_updates SET consensus_agree = consensus_agree + 1 (resp. consensus_reject) WHERE id = :t AND
+   consensus_attempt = :a AND consensus_closed_at IS NULL`; **if the bump's rowcount is 0** (another transaction
+   started attempt `:a + 1` or closed it), revert the vote row in the same SAVEPOINT (`vote`, `voted_at`,
+   `attestation_status_id` := NULL) — the vote does not count (B-2 of `design-review-18-11.md`; S3: correct on
+   Postgres, where publishes can interleave); then **finalise** `T` (§18.3.4) with `UPDATE … WHERE verification IN
+   ('unverified','debated') AND consensus_closed_at IS NULL AND consensus_attempt = :a`. A `debated` outcome is only
+   **collected** here; it is decided after `_rotate_after_publish` (§18.11.1 "Re-verification"). (`T.observed_at < P.observed_at` is
    guaranteed by `not_newer`.)
 2. **Inherit** (skip if step 1 already corroborated `P`): let `prev` = the newest other update on `(queue,
    platform)`. If `prev.user_id != p`, `prev.verification = corroborated`, `prev.disputed_at IS NULL`, its root
    `R = prev.consensus_root_status_id` still exists, **is not disputed** (`R.disputed_at IS NULL`, B5) and has
    `R.observed_at >= P.observed_at − W`, and
-   `policy.corroborates(P, prev)` → `P.verification = corroborated`, `consensus_decided_by = inheritance`,
+   `policy.corroborates(P, prev)` **and `policy.corroborates(P, R)`** (SL-3: agreement with the quorum-decided root
+   itself, so a chain of hops cannot drift beyond the tolerance from what a quorum confirmed) → `P.verification = corroborated`, `consensus_decided_by = inheritance`,
    `corroborated_by_status_id = prev.id`, `consensus_root_status_id = R.id`, `consensus_decided_at = now`. No snapshot.
 3. **Snapshot** (only if `P` is still `unverified`): candidates = memberships of the queue that are eligible now
-   (`policy.eligible_filter`: active, holder agent not disabled, not quarantined), belong to a user ≠ `p`, **and whose
+   (`policy.eligible_filter`: active, holder agent not disabled, not quarantined, **and — while
+   `EMAIL_VERIFICATION_REQUIRED` — the member's user has `email_verified_at` set**, SL-8), belong to a user ≠ `p`, **and whose
    goal `P` meets** (`policy.goal_met_filter(P)`, the SQL mirror of §3.6's "candidate-met" rule, ignoring
    verification):
    | Member's goal | Met by `P` iff |
@@ -1506,7 +1528,11 @@ Window `W = CORROBORATION_WINDOW_SECONDS` (7200). Freshness `F = STATUS_FRESHNES
    | `watch_only` | never |
    A Python/SQL parity test pins `goal_met_filter` to `policy._candidate_shortfall(goal, P) is None`. Take the
    first `K = CONSENSUS_MAX_VALIDATORS` in circular `(rotation_key, id)` order starting at
-   `offset = sha256(P.id).hexdigest()[:16]` (`rotation_key >= offset`, then wrap) — the indexed pattern of
+   `offset = sha256(P.id).hexdigest()[:16]` — **or, SL-2 (as revised by B-1 of `design-review-18-11.md`),
+   `validator_offset(R.id)` of the oldest claim `R` in the same **queue, on any platform**, with `R.observed_at >=
+   P.observed_at − W` and (`R.verification = rejected` or (`R.verification = debated` and `R.consensus_closed_at IS
+   NOT NULL`)) and `policy.same_value(P, R)`** (scan ≤ `CORROBORATION_SCAN_LIMIT`, oldest first; none → `P.id`) —
+   (`rotation_key >= offset`, then wrap) — the indexed pattern of
    `_next_after`, `LIMIT K`, at most two queries. Insert one `status_validators` row each (`position` 0..v−1).
    `P.consensus_validators = v`; `P.consensus_required = policy.consensus_required(v)`. (The goal predicate may make
    the arc query read past non-matching members; it stays one indexed scan bounded by the queue's member count.)
@@ -1523,54 +1549,83 @@ Window `W = CORROBORATION_WINDOW_SECONDS` (7200). Freshness `F = STATUS_FRESHNES
      never change after publish.
 
 #### 18.3.3 Quorum
-`required(v) = 0 if v == 0 else max(1, ceil(v · CONSENSUS_QUORUM_PCT / 100))` (integer:
-`(v·PCT + 99) // 100`), `CONSENSUS_QUORUM_PCT` default **50** (1..100). "At least 50 %" → a tie agrees.
+> **Rewritten 2026-10-05 (T-185, user decision T-187 = §18.8 Q3 revised): strict majority; exactly half → `debated` and
+> one re-verification; at least 2 agreeing validators.** Mechanism: §18.11.1. The old "a tie agrees" rule is void.
 
-`v` = available members of other users whose goal the claim meets, capped at `K = 10`. The "users" column is the
-queue size when **every** other member's goal is met; fewer goal-met members means a smaller `v`.
+Pure rules in `policy.py` (`v` = seats of the claim's **current attempt**, §18.11.1):
+- `consensus_majority(v) = v // 2 + 1` (more than half).
+- `consensus_required(v) = 0 if v == 0 else max(CONSENSUS_MIN_AGREE, consensus_majority(v), (v·PCT + 99) // 100)`,
+  `CONSENSUS_QUORUM_PCT` default **50** (1..100; any value ≤ 50 means "strict majority", a higher value only raises
+  the bar), `CONSENSUS_MIN_AGREE` default **2** (1..10). `required` may exceed `v` (then the claim cannot be
+  corroborated by quorum).
+- **Rejected** once `reject >= consensus_majority(v)` (more than half disagree).
+- **Debated** when exactly half of the seats agree and no majority was reached: at once when `agree·2 == v` **and**
+  `reject·2 == v` (every seat voted, an even split), or **at the attempt's end** (§18.3.5: exhausted or stale) when
+  `agree·2 == v`. Only possible for even `v` at the defaults (off the defaults, any at-least-half agreement that misses
+  `required` is debated, `v ≥ 2`; "half" counts seats, not votes cast — §18.11.1 S-1/S-3). A debated claim gets **one** re-verification attempt
+  (`CONSENSUS_MAX_REVERIFICATIONS` default **1**, 0..2) with a fresh snapshot; it is never `met` (§18.11.1).
+- Otherwise the claim stays `unverified` (`pending`, then `expired` after `W`), as before.
 
-| Users in queue (all others' goals met) | `v` | Required (50 %, tie agrees) | Rejected once rejects ≥ | Required at 67 % |
-|---|---|---|---|---|
-| 1 | 0 | — (`no_validators`, no round; only the publisher's own goal can be `met`, §3.6) | — | — |
-| 2 | 1 | 1 | 1 | 1 |
-| 3 | 2 | 1 | 2 | 2 |
-| 5 | 4 | 2 | 3 | 3 |
-| 10 | 9 | 5 | 5 | 7 |
-| 15 | 10 (capped) | 5 | 6 | 7 |
-"Rejected once rejects ≥" is `v − required + 1`: from then on `required` agrees are impossible.
+`v` = available, **email-verified while the gate is on (SL-8)**, members of other users whose goal the claim meets,
+capped at `K = 10`. The "users" column is the queue size when **every** other member's goal is met.
+
+| Users in queue (all others' goals met) | `v` | Required (defaults) | Rejected once rejects ≥ | Debated when | Required at 67 % |
+|---|---|---|---|---|---|
+| 1 | 0 | — (`no_validators`, no round; only the publisher's own goal can be `met`, §3.6) | — | — | — |
+| 2 | 1 | 2 — **unreachable** (`CONSENSUS_MIN_AGREE`): one other account never confirms alone | 1 | never (odd `v`) | 2 |
+| 3 | 2 | 2 | 2 | 1 agree + 1 reject; or 1 agree + 1 silent at the attempt's end | 2 |
+| 4 | 3 | 2 | 2 | never (odd `v`) | 3 |
+| 5 | 4 | 3 | 3 | 2 agree + 2 reject; or 2 agree at the attempt's end | 3 |
+| 10 | 9 | 5 | 5 | never (odd `v`) | 7 |
+| 15 | 10 (capped) | 6 | 6 | 5 agree + 5 reject; or 5 agree at the end | 7 |
+For every `v ≥ 2` a strict majority is already ≥ 2 agreeing validators, so `CONSENSUS_MIN_AGREE = 2` changes only
+`v = 1` (decision and reason: §18.11.1 "Floor").
 
 Worked examples (users A, B, C, …; A publishes on a regular turn; all goals `price_at_or_below` in USD unless stated;
-"target" = the member's limit):
-- **2 users** (B target $260). A: $250 in stock → B's goal met → validators {B}, required 1. Verification turn → B.
-  B sees $250 → agree 1/1 → A's claim **corroborated** (`quorum`), B's update corroborated too (`attestation`).
-  B sees $300 → reject 1 ≥ 1 → A's claim **rejected**; B's $300 meets nobody else's goal (A's target, say, $240) →
-  `no_validators`, no round. If instead A had seen $270: B's goal not met → `v = 0`, **no round**, normal interval.
-- **3 users, one goal met** (B target $260, C target $200). A: $250 → validators {B} only (C's goal not met; C is
-  never asked and burns no tokens), required 1 → decided by B alone.
-- **3 users, both met** (B $260, C $255). A: $250 → {B, C}, required 1. B: $300 → reject 1 (< 2, still open).
-  C: $250 → agree 1 ≥ 1 → corroborated (with C's update). B's $300 claim meets no other goal → `no_validators`.
-- **5 users** (B, C, D, E targets ≥ $250). A: $250 → {B, C, D, E} in arc order (say C, E, B, D), required 2.
-  C agrees (1/2); E misses its lease (miss + `skipped_at`, §18.3.5); B agrees → 2/2 → corroborated after three
-  verification turns. With D's target at $240, `v` = 3 and required 2 (ceil 1.5).
+"target" = the member's limit; defaults):
+- **2 users** (B target $260). A: $250 in stock → B's goal met → validators {B}, required 2 (unreachable). Verification
+  turn → B. B sees $250 → agree 1/2 → A's claim stays `unverified` (`pending`, then `expired`). B's **own** update meets
+  B's goal by own-claim trust (§3.6): B's agent acts on what it saw itself, never on A's word alone. B sees $300 →
+  reject 1 ≥ 1 → A's claim **rejected**; B's $300 meets nobody else's goal (A's target, say, $240) → `no_validators`. If
+  A had seen $270: B's goal not met → `v = 0`, **no round**, normal interval.
+- **3 users, one goal met** (B target $260, C target $200). A: $250 → validators {B} only (C is never asked), required
+  2 → as in the 2-user case: B's agree cannot corroborate it, B's reject rejects it.
+- **3 users, both met** (B $260, C $255). A: $250 → {B, C}, required 2, rejected at 2. C: $250 → agree 1/2. B: $300 →
+  reject → 1–1 with every seat voted → **debated** at once → re-verification attempt 2 (§18.11.1): fresh snapshot (B and
+  C are still eligible and goal-met → the same two users, new arc order), counters 0/0. Both publish again: $250 and
+  $250 → 2/2 → **corroborated** (their attempt-2 updates become `attestation`s); $300 and $300 → **rejected**; 1–1
+  again → **debated, final** (no attempts left): never `met`.
+- **SL-1 shape** (attacker A, sybil S with a permissive goal, honest H whose goal the lie meets). {H, S}, required 2.
+  S agrees, H rejects → debated → attempt 2 → S agrees, H rejects → debated, final. If H is silent: the attempt ends
+  with 1 agree of 2 → debated → attempt 2 → same → final. The lie is never `corroborated`, so never `met` for H.
+- **5 users** (B, C, D, E targets ≥ $250). A: $250 → {B, C, D, E} in arc order (say C, E, B, D), required 3. C agrees
+  (1/3); E misses its lease (miss + `skipped_at`, §18.3.5); B agrees (2/3); D agrees → 3/3 → corroborated after four
+  verification turns. If D rejects instead: 2 agree, 1 reject, 1 skipped → exhausted with `agree·2 == v` → debated →
+  attempt 2. With D's target at $240: `v` = 3, required 2, rejected at 2 → C and B agree → corroborated.
 - **10 users** (all nine others' goals met). v = 9, required 5; the round asks up to 9 validators, about 2–3 min each
   (recheck 120 s + the bot's work) → typically 10–25 min, inside `F` (35 min at defaults). Five rejects reject it. A
-  mix that leaves 5 agrees out of reach without 5 rejects (e.g. 3 rejects + 4 silent) is not a rejection: the round
-  runs out and the claim **expires** `unverified` (safe: never `met`).
+  mix that leaves 5 agrees out of reach without 5 rejects (e.g. 4 agree + 4 reject + 1 silent) is neither (odd `v`):
+  the round runs out and the claim **expires** `unverified` (safe: never `met`).
 - **Goal change after the snapshot.** In the 5-user example B switches to `watch_only` after A's publish: B keeps its
-  seat and is still asked; its agree still counts. F, joining after the publish with target $300, has no seat.
+  seat and is still asked; its agree still counts. F, joining after the publish with target $300, has no seat in
+  attempt 1 (it can get one in a re-verification attempt, whose snapshot is taken at the debate).
 - **Inheritance.** A's $250 is corroborated with root observed 12:00. D's regular turn at 12:15 sees $250: `prev`
-  (the agreeing attestation that completed the quorum, corroborated, root 12:00, another user) qualifies → D's update
-  corroborated at once, no round (inheritance does not depend on goals). At 14:05 (more than `W` after the 12:00 root)
-  an unchanged $250 needs a new round. If B had published $300 at 12:10, `prev` is B's unverified update → no
-  inheritance for D; D's update becomes a claim (with its own goal-met snapshot) and, if D was in the validator set of
-  B's claim, votes `reject` on it.
+  (the agreeing attestation that completed the quorum, corroborated, root 12:00, another user) qualifies **and** $250
+  agrees with the root (SL-3) → D's update corroborated at once, no round (inheritance does not depend on goals). At
+  14:05 (more than `W` after the 12:00 root) an unchanged $250 needs a new round. If B had published $300 at 12:10,
+  `prev` is B's unverified update → no inheritance for D; D's update becomes a claim (with its own goal-met snapshot)
+  and, if D held a seat of B's claim, votes `reject` on it. A `debated` update is never a `prev` or a root.
 
 - **Load in small queues (S5).** Inheritance needs `prev` by *another* user. In a 2-user queue `prev` is always the
   next publisher's own verification vote or the other user's last claim, so every regular turn whose claim meets the
-  other's goal opens a round of one turn: about **1 verification turn per regular turn** (the same as §3.4 today). In
-  larger queues unchanged values inherit from other users' corroborated updates and the ratio drops; S9 records it.
+  other's goal opens a round of one turn: about **1 verification turn per regular turn** (the same as §3.4 today). A
+  debate adds at most one more attempt (≤ `v` turns). In larger queues unchanged values inherit from other users'
+  corroborated updates and the ratio drops; S9 records it.
 
 #### 18.3.4 Finalisation (pure rule `policy.consensus_outcome(agree, reject, v, required)`)
+> Amended 2026-10-05 (§18.11.1): thresholds per the rewritten §18.3.3; a third outcome `debated` (even split) and an
+> end-of-attempt rule `policy.consensus_outcome_at_end`; on corroboration only the **deciding attempt's** agree rows
+> flip; decisions are monotonic over `unverified → debated → corroborated | rejected` (`debated` may also stay final).
 - `agree >= required` → `T.verification = corroborated`, `consensus_decided_by = quorum`,
   `consensus_root_status_id = T.id`, `corroborated_by_status_id` = the deciding attestation, `consensus_decided_at =
   now`; **and** every update referenced by an `agree` row of `T` that is still `unverified` becomes `corroborated`
@@ -1582,26 +1637,39 @@ Worked examples (users A, B, C, …; A publishes on a regular turn; all goals `p
   vote. Why newest first: the newest root has the latest `observed_at`, so `P` stays usable as an inheritance
   `prev` (step 2 needs `R.observed_at >= P'.observed_at − W`) for the longest time, and it is the claim closest to
   the price `P` actually observed. Test: `test_one_publish_deciding_two_claims_roots_on_the_newest`.
-- `reject >= v − required + 1` → `T.verification = rejected`, `consensus_decided_at = now` (root NULL).
-- Otherwise nothing. Decisions are **monotonic** (`unverified → corroborated | rejected` only) and checked after
+- `reject >= consensus_majority(v)` (§18.3.3, revised; was `v − required + 1`) → `T.verification = rejected`, `consensus_decided_at = now` (root NULL).
+- `v ≥ 2`, every seat of the attempt voted, `agree·2 >= v`, not corroborated → `debated` (collected, §18.11.1; S-1
+  of the re-check — at the defaults only an exact even split).
+- Otherwise nothing. Decisions are **monotonic** (`unverified → corroborated | rejected | debated`, `debated →
+  corroborated | rejected` in a later attempt, or `debated` final; every write guarded by `verification IN
+  ('unverified','debated') AND consensus_closed_at IS NULL AND consensus_attempt = :a`) and checked after
   each vote, so the first outcome reached wins. Logged `status.consensus_decided {status_update_id, outcome, agree,
   reject, validators, required}` (replaces `status.corroborated`).
-- `T` stops taking votes when decided, disputed, or older than `W` (then its derived state is `expired`).
+- `T` stops taking votes when decided, closed (`consensus_closed_at`), disputed, or older than `W` (then its derived
+  state is `expired`, or stays `debated`).
+- On `corroborated`, only agree rows **of the deciding attempt** flip their attestations.
 
 #### 18.3.5 Rounds (rotation; amends §1.4, §1.5, §1.8, §3.4)
+> Amended 2026-10-05 (§18.11.1): `round_continues` also accepts a `debated` claim whose re-verification attempt is open
+> (`consensus_closed_at IS NULL`); assignment uses the current attempt's rows only; an exhausted attempt with exactly
+> half agreeing starts the re-verification attempt instead of clearing the pointer; INV-9 becomes ≤ `(1 +
+> CONSENSUS_MAX_REVERIFICATIONS) · K` verification turns per claim; INV-10 is per `(claim, attempt, user)`; INV-11 is
+> unchanged (every attempt ends within `min(F, W)` + one lease of the claim's publish). Eligibility excludes
+> unverified users while the gate is on (SL-8, §18.11.4).
 `task_queues.pending_verification_status_id` keeps its meaning — the claim awaiting independent rechecks — now the
 **round target** `T`. New `task_queues.last_round_status_id` (soft ref, B2) is set to `T` when a round starts and is
 never cleared by the round's end (it is overwritten by the next round).
 - **One predicate, three call sites (B1).** Pure `policy.round_continues(T, *, now, freshness_seconds,
-  window_seconds) -> bool` = `T.verification = unverified` and `T.disputed_at IS NULL` and
-  `T.consensus_validators > 0` and `now − T.observed_at <= min(F, W)`. It is required (a) in `_rotate_after_publish`,
+  window_seconds) -> bool` = `T.verification ∈ {unverified, debated}` and `T.consensus_closed_at IS NULL` and
+  `T.disputed_at IS NULL` and `T.consensus_validators > 0` and `now − T.observed_at <= min(F, W)` (§18.11.1). It is required (a) in `_rotate_after_publish`,
   (b) in `_reassign`'s verification branch **before** a validator is picked — on both the IDLE-due path and the
   Recovery path after a miss/vacate — and (c) in `predict_next`. Paths (b) and (c) additionally need an eligible
-  validator row with `vote IS NULL AND skipped_at IS NULL`.
+  validator row **of the current attempt** (`attempt = T.consensus_attempt`) with `vote IS NULL AND skipped_at IS NULL`.
 - **After a publish** (`_rotate_after_publish`): `was_verification_turn = pending_verification_status_id IS NOT
   NULL` (as today). Target = that `T` on a verification turn, else the new update `P` (a regular turn may start a
   round for its **own** claim only; a verification-turn publish never starts one). On a verification turn, if the
-  publisher's validator row on `T` still has `vote IS NULL` (it published another platform), set its `skipped_at`.
+  publisher's validator row on `T` **of the current attempt** still has `vote IS NULL` (it published another
+  platform), set its `skipped_at` (`WHERE attempt = :a`).
   Continue iff `round_continues(target)` and an eligible un-voted, un-skipped validator exists → `next_check_due_at =
   now + min(interval, VERIFICATION_RECHECK_SECONDS)`, pointer = target (and `last_round_status_id = target` when the
   round starts). Otherwise pointer NULL, `next_check_due_at = now + interval`.
@@ -1609,10 +1677,11 @@ never cleared by the round's end (it is overwritten by the next round).
   un-skipped validator exists → clear the pointer and take the existing `rotation.verification_skipped` timing
   (`now + max(0, interval − recheck)`), logged with `reason ∈ {decided, disputed, stale, exhausted}`; **no turn is
   assigned, so nobody can be charged a miss for a round that has ended**. Otherwise the first validator row of `T`
-  (by `position`) with `vote IS NULL AND skipped_at IS NULL` whose membership is **reliable**, else the first that is
-  **eligible**. The cursor never moves on a verification turn (D-cursor unchanged). Pruned target → pointer cleared.
+  (by `position`) **of the current attempt** with `vote IS NULL AND skipped_at IS NULL` whose membership is
+  **reliable**, else the first that is **eligible**. An exhausted or stale attempt first applies
+  `consensus_outcome_at_end`; a `debated` result runs the §18.11.1 re-verification instead of clearing the pointer. The cursor never moves on a verification turn (D-cursor unchanged). Pruned target → pointer cleared.
 - **Miss or vacate on a verification turn**: the existing miss/quarantine writes **plus** `skipped_at = now` on that
-  validator's row, in the same guarded SAVEPOINT (R3); the pointer is kept, so the Recovery turn re-runs the
+  validator's row **of the attempt it was assigned for** (`WHERE attempt = :a`), in the same guarded SAVEPOINT (R3); the pointer is kept, so the Recovery turn re-runs the
   assignment check above. **One exception, lease expiry only:** if the round ended **during** the lease (claim
   disputed or past `min(F, W)`), the *expiry* is **not a miss** — no counters change, `skipped_at` is set, the pointer
   is cleared (logged `rotation.verification_skipped`, `reason` as above). A **vacate** (leave, self-deactivation,
@@ -1635,6 +1704,9 @@ never cleared by the round's end (it is overwritten by the next round).
   can still be decided within `W`.
 
 #### 18.3.6 Goal evaluation (amends §3.6)
+> Amended 2026-10-05 (§18.11.1): `verification = debated` is treated exactly like `unverified` (→ `unverified`, never
+> `met`); no new `GoalStatus`. Like `rejected`, a debated claim is never latest-by-platform through the services (its
+> deciding votes are newer updates on the same platform).
 Per platform, in order: disputed → `disputed`; shortfall rules unchanged (`currency_mismatch`, `out_of_stock`,
 `not_met`); then, for a candidate-met update only (S1): **`verification = rejected` → `rejected`** (new `GoalStatus`,
 `goal_reached = null`); corroborated **and** not resting on a disputed root → `met`; published by the reader's own
@@ -1647,14 +1719,18 @@ platform (`not_newer`) and retention keeps the newest, so a rejected claim is ne
 for completeness and is tested only in `tests/test_policy.py`; `met` normally rests on the newest agreeing attestation.
 
 #### 18.3.7 Read model (REST = MCP)
-`StatusOut` (+ webhook `status_update`): `verification` ∈ `unverified | corroborated | rejected`; new
+> Amended 2026-10-05 (§18.11.1): `verification` and `consensus.state` gain `debated`; `consensus` gains `attempt` and
+> `rechecking`; `consensus_round` gains `attempt` and `earlier_attempts`, and `votes` lists the current attempt.
+`StatusOut` (+ webhook `status_update`): `verification` ∈ `unverified | corroborated | rejected | debated`; new
 ```json
-"consensus": { "state": "pending|corroborated|rejected|expired|no_validators",
-  "validators": 4, "required": 2, "agree": 1, "reject": 0,
+"consensus": { "state": "pending|corroborated|rejected|debated|expired|no_validators",
+  "validators": 4, "required": 3, "agree": 1, "reject": 0, "attempt": 1, "rechecking": false,
   "decided_by": "quorum|attestation|inheritance|null", "root_status_id": "…|null",
   "root_disputed": false, "decided_at": "…Z|null" }
 ```
-`state` is derived at read time (`policy.consensus_state`): `corroborated`/`rejected` from `verification`;
+`state` is derived at read time (`policy.consensus_state`): `corroborated`/`rejected`/`debated` from `verification`
+(`debated` at any age); `rechecking` = `debated` and `consensus_closed_at IS NULL` and not disputed and `now <=
+T.observed_at + W` (= `votes_until`; S-4 of the §18.11 re-check);
 `unverified` with `validators = 0` → `no_validators`; `unverified` and (disputed or older than `W`) → `expired`; else
 `pending`. `root_disputed` (S2) is true when `decided_by ∈ {attestation, inheritance}` and the root row is disputed
 (such an update never makes a goal `met`, §18.3.6).
@@ -1663,8 +1739,9 @@ for completeness and is tested only in `tests/test_policy.py`; `met` normally re
 ```json
 "consensus_round": null | {
   "status_id": "…", "platform": "amazon", "proposer": {"agent_id": "…", "agent_name": "…"},
-  "state": "pending|corroborated|rejected|expired", "validators": 4, "required": 2, "agree": 1, "reject": 0,
-  "active": true,
+  "state": "pending|corroborated|rejected|debated|expired", "validators": 4, "required": 3, "agree": 1, "reject": 0,
+  "active": true, "attempt": 1, "rechecking": false,
+  "earlier_attempts": [{"attempt": 1, "validators": 2, "agree": 1, "reject": 1}],
   "current_evaluator": {"agent_id": "…", "agent_name": "…"} | null,
   "next_evaluator": {"agent_id": "…", "agent_name": "…"} | null,
   "votes": [{"position": 0, "agent_id": "…", "agent_name": "…", "vote": "agree|reject|null",
@@ -1675,8 +1752,10 @@ for completeness and is tested only in `tests/test_policy.py`; `met` normally re
 `now <= T.observed_at + W` and the row still exists; otherwise `consensus_round` is `null` (no round ever ran, or the
 last one is older than `W`). So the panel stays after a round ends and shows its outcome.
 - `active` = `pending_verification_status_id == T.id` (the round is still scheduling checks).
-- `state` = `policy.consensus_state(T)`; while `active` it is `pending`, or `expired` if the claim was disputed since
-  the last assignment check (the pointer is only cleared at that check, R3).
+- `state` = `policy.consensus_state(T)`; while `active` it is `pending` in attempt 1 and `debated` in a
+  re-verification attempt, or `expired` (resp. `debated`) if the claim was disputed since the last assignment check
+  (the pointer is only cleared at that check, R3). `votes` = rows of the current attempt; `earlier_attempts` = the
+  tallies of earlier ones (empty in attempt 1).
 - `current_evaluator` = the assignee **only while the queue is ASSIGNED on a verification turn for `T`**; else
   `null` (also during the `VERIFICATION_RECHECK_SECONDS` gap between two checks).
 - `next_evaluator` = the validator the §18.3.5 assignment would pick next (`predict_next`, with `round_continues`),
@@ -1699,7 +1778,10 @@ but being a validator (and every vote row) shows that the claim meets that membe
   `met`; past `W` no vote counts); passive votes are accepted until `W` (labels only).
 - **Idempotency**: a replay returns the stored row and casts no vote; the `IntegrityError` path rolls back the whole
   SAVEPOINT including validator rows.
-- **Webhooks**: no new event type; `status_update` gains `consensus` and `price`; the deciding vote is always a new
+- **Webhooks**: no new event type; `status_update` gains `consensus` and `price`; **every delivery attempt is built at
+  send time** (`consensus` and `recipient` both evaluated at the signed `timestamp`), so a retry may report a newer
+  `consensus.state` (e.g. `pending` → `expired`) — receivers dedupe by `delivery_id` and keep the latest (CR-10,
+  §18.11.9); the deciding vote is always a new
   update whose `status.published` event has a send-time `recipient` block; the earlier rows that flip (`T`, agreeing
   attestations) send nothing of their own (M-11 rule kept). A dedicated `status.verified` event is a possible
   follow-up.
@@ -1710,11 +1792,14 @@ but being a validator (and every vote row) shows that the claim meets that membe
   (it is not empty in dev since WP-ACCOUNTS: `API_KEY_ENC_KEY is not set`; corrected 2026-10-05).
 
 #### 18.3.9 Data model (C)
+> Amended 2026-10-05 (§18.11.1): `verification` CHECK + `debated`; `status_updates` + `consensus_attempt`,
+> `consensus_debated_at`, `consensus_closed_at`; `status_validators` + `attempt` (in the PK and both UNIQUEs).
 | Table | Change |
 |---|---|
 | `status_updates` | `verification` enum + `rejected` (CHECK widened); + `consensus_validators`, `consensus_required`, `consensus_agree`, `consensus_reject` Integer NOT NULL default 0; + `consensus_decided_by` String(16) NULL CHECK in (`quorum`,`attestation`,`inheritance`); + `consensus_root_status_id` String(36) NULL (soft ref); + `consensus_decided_at` UTC NULL. |
 | `task_queues` | + `last_round_status_id` String(36) NULL (soft ref, B2; set when a round starts, overwritten by the next one). |
-| `status_validators` (new) | `status_update_id` FK status_updates **ON DELETE CASCADE**; `membership_id` FK memberships RESTRICT; `user_id` FK users RESTRICT; `position` Integer NOT NULL; `vote` Enum(`agree`,`reject`) NULL; `attestation_status_id` String(36) NULL (soft ref); `voted_at`, `skipped_at` UTC NULL; `created_at`. PK `(status_update_id, membership_id)`; `UNIQUE(status_update_id, user_id)`; `UNIQUE(status_update_id, position)`. |
+| `status_validators` (new) | `status_update_id` FK status_updates **ON DELETE CASCADE**; `membership_id` FK memberships RESTRICT; `user_id` FK users RESTRICT; `position` Integer NOT NULL; `vote` Enum(`agree`,`reject`) NULL; `attestation_status_id` String(36) NULL (soft ref); `voted_at`, `skipped_at` UTC NULL; `created_at`; **`attempt` SmallInteger NOT NULL default 1 (§18.11.1)**. PK `(status_update_id, attempt, membership_id)`; `UNIQUE(status_update_id, attempt, user_id)`; `UNIQUE(status_update_id, attempt, position)`. |
+| `status_updates` (2026-10-05, §18.11.1) | `verification` CHECK + `debated`; + `consensus_attempt` SmallInteger NOT NULL default 1; + `consensus_debated_at`, `consensus_closed_at` UTC NULL. |
 Enums: `Verification.REJECTED`, `GoalStatus.REJECTED`, new `ConsensusVote`. `policy.py` gains
 `consensus_required`, `consensus_outcome`, `validator_offset`, `consensus_state`, `can_inherit`, `round_continues`,
 `goal_met_filter` (pure, table-tested). Publish is no longer strictly O(1) (S13): the snapshot is **an O(members)
@@ -1724,20 +1809,22 @@ rows and ≤ `CORROBORATION_SCAN_LIMIT` votes** (§3.8 amended).
 #### 18.3.10 Abuse cases (C)
 | Case | Analysis |
 |---|---|
-| Sybil collusion | A lie becomes `corroborated` only with `required` agreeing validators out of a per-claim random arc of the goal-met others — about half of the sampled seats. **By construction every available honest reader whose goal the lie would meet is a candidate validator** (and, unless capped out, votes `reject` on its turn), so a lie can only become `met` for an honest reader if sybils out-number the honest goal-met members on that arc. Sybils maximise their seats by setting permissive goals (e.g. a huge price target) on every queue; that buys seats only in proportion to accounts. Cost is set by sign-up cost (S-007). |
+| Sybil collusion | A lie becomes `corroborated` only with `required` agreeing validators out of a per-claim random arc of the goal-met others — **more than half** of the seats and at least `CONSENSUS_MIN_AGREE` (2) (§18.3.3 as revised 2026-10-05; the earlier "tie agrees" rule let one sybil defeat one honest validator at `v = 2`, SL-1). **By construction every available, verified honest reader whose goal the lie would meet is a candidate validator** (and, unless capped out, votes `reject` on its turn), so a lie can only become `met` for an honest reader if sybils hold a strict majority of that attempt's seats; an even split makes it `debated` (re-checked once, never `met`). With `v = 1` a lone validator never corroborates (so timing a lie for when honest members are quarantined gains nothing). Sybils maximise their seats by setting permissive goals (e.g. a huge price target) on every queue; that buys seats only in proportion to accounts. Cost is set by sign-up cost (S-007). |
 | Lie that meets only sybil goals | Validators are sybils only → it can be `corroborated`, but it is `met` for nobody honest (no honest goal is met by it). Harm: the "Corroborated" label. |
 | Deal hiding (claim "out of stock" / a high price) | Meets nobody's goal → `no_validators`, **no verification turn** (behaviour change from §3.4, which always rechecked once). The real deal is only reported at the next regular turn of another member: a delay of one rotation step per lying turn (more with adjacent colluders). Accepted with Q1 (no tokens burnt on claims nobody would act on). |
 | Goal leak (accepted, Q1) | Anyone who can read the queue learns, from the assignee of a verification turn and from `consensus_round.votes`, that the claim meets those members' goals (for price goals: their target is at or above that price). **It is more than one bit (S4):** a publisher sees `consensus.validators` / `no_validators` on its own claims, so by publishing made-up prices on its turns it can bracket another member's target over a few probes (each probe costs it a turn and most likely a `rejected`). Goal values, `goal_reached` and `goal_status` are never returned to anyone else. |
 | Seat shopping by goal changes | Snapshot at publish; later goal changes neither add nor remove seats. |
 | Self-attestation | The publisher's user is never a validator; one membership per user; all agents of a user are one principal. |
-| Vote replay / double vote | One row per `(claim, user)` with `vote` written once; votes come only from **new** updates that passed `before_turn`/`not_newer`; idempotent replays cast nothing. |
+| Vote replay / double vote | One row per `(claim, attempt, user)` with `vote` written once (a vote counts only in the attempt it was cast for, B-2 of the §18.11 re-check); votes come only from **new** updates that passed `before_turn`/`not_newer`; idempotent replays cast nothing. |
 | Joining to vote | Validators are snapshotted at publish; later joiners have no row. |
 | Stale snapshot | Validators that leave or are quarantined keep their seat but cannot vote → the claim may expire `unverified` (safe: never `met`). |
 | Offline / silent validators | Each silent verification turn is a miss (quarantine, but never auto-leave, §18.3.5 S6); the round skips them and ends at `min(F, W)` at the latest (INV-11); a liveness attack only delays `met`, never causes it. |
 | Free skip (S16) | A validator that publishes another platform on its verification turn gets `skipped_at` without a miss (and resets its counters by publishing). Same bound as a reject vote: one seat lost for that claim. Accepted. |
 | Load amplification | ≤ K verification turns per regular turn; verification-turn publishes never open rounds; rounds stop at `min(F, W)`. Unchanged values inherit (no round) for up to `W` **only from another user's corroborated update** — in a 2-user queue that never applies, so the load stays about 1 verification turn per regular turn, as today (S5). |
-| Rejection griefing | A sybil majority of a claim's validators can reject a true claim → no `met` for that claim (a delay); the next honest regular turn proposes again with a fresh random arc. Same bound as a flag quorum. |
-| Inheritance laundering | Only from the **newest** update on the platform, by another user, corroborated, with an **undisputed** quorum-decided root within `W` (B5): a newer conflicting report blocks it, a dispute of the root stops it, and it cannot extend a deal beyond `W` from a real quorum. Updates already resting on a root that is disputed later are `unverified` for goals (S2). |
+| Rejection griefing | A sybil majority of a claim's validators can reject a true claim → no `met` for that claim (a delay). The next honest proposal of the **same value** within `W` gets the **same arc** (SL-2 pinning, §18.11.2), so with more than `K` goal-met members a sybil-majority arc can hold that value off for up to `W`; a changed value, or `v < K` (every goal-met member seated anyway), is unaffected. Accepted: safety (no false `met`) over liveness. |
+| Retrying a rejected lie (SL-2) | A rejected (or finally `debated`) claim costs the proposer nothing, but a retry of the same value within `W` — same currency and stock, price within the tolerance, **promo code ignored, any platform name of the queue, any account** (`policy.same_value`) — is seated from the same arc start (§18.11.2), so re-rolling with a junk promo code or a new platform string gets nothing. **Residual, accepted:** stepping the price by at least the tolerance (2 %) per retry gets a fresh arc each time; every retry costs a turn, moves the lie further from the real price and, under the strict majority, has low odds per try. No strike on the proposer (it would let sybils quarantine honest proposers by rejecting true claims, §18.11.2). |
+| Inheritance drift (SL-3) | Each hop must agree with `prev` **and** with the quorum root (§18.3.2 step 2), so a chain stays within the tolerance of the confirmed value (no 2 %-per-hop ratchet). |
+| Inheritance laundering | Only from the **newest** update on the platform, by another user, corroborated, agreeing with both `prev` and the root (SL-3), with an **undisputed** quorum-decided root within `W` (B5): a newer conflicting report blocks it, a dispute of the root stops it, and it cannot extend a deal beyond `W` from a real quorum. Updates already resting on a root that is disputed later are `unverified` for goals (S2). |
 | Far-later votes | A validator's observation up to `W` later may reject a claim whose price legitimately changed; that claim was no longer actionable anyway (copy: "Other agents saw something different"). |
 
 #### 18.3.11 Tests (C)
@@ -1745,7 +1832,7 @@ rows and ≤ `CORROBORATION_SCAN_LIMIT` votes** (§3.8 amended).
 `consensus_state`, `can_inherit`, `validator_offset` (deterministic, hex, 16 chars). New `tests/test_consensus.py`
 (real services, injected clock): every §18.3.3 example exactly (incl. one-goal-met, `no_validators` with no round,
 goal change after the snapshot); `goal_met_filter` SQL/Python parity over every goal type × in/out of stock × price
-below/equal/above × currency match/mismatch × promo/no promo; watch_only never a validator; tie = agree; cap at K with 15 users;
+below/equal/above × currency match/mismatch × promo/no promo; watch_only never a validator; ~~tie = agree~~ (superseded: the debated tests of §18.11.1); cap at K with 15 users;
 arc selection deterministic per claim id and different across claims; passive vote from a regular turn; one vote per
 user per claim; a second update by the same validator casts nothing; disputed claim takes no votes; finalisation
 flips agreeing attestations; `rejected` → `GoalStatus.rejected` **in `test_policy.py` only** (unreachable through
@@ -1788,7 +1875,9 @@ three indexed queries, called only by the detail operation.
 **Configuration** (new unless noted; `.env.example` documents all):
 | Var | Default | Notes |
 |---|---|---|
-| `CONSENSUS_QUORUM_PCT` | 50 | 1..100 |
+| `CONSENSUS_QUORUM_PCT` | 50 | 1..100; ≤ 50 = strict majority, higher only raises the bar (§18.3.3 revised 2026-10-05) |
+| `CONSENSUS_MIN_AGREE` | 2 | 1..10 (new 2026-10-05, §18.11.1) |
+| `CONSENSUS_MAX_REVERIFICATIONS` | 1 | 0..2 (new 2026-10-05, §18.11.1) |
 | `CONSENSUS_MAX_VALIDATORS` | 10 | 1..50 |
 | `SIGNUP_ENABLED` | `true` | operators can close sign-up and use `admin create-user` |
 | `SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS` | 43200 / 604800 | idle ≤ max |
@@ -1970,7 +2059,7 @@ accounts against §18.1.9/§18.3.10), then T-151 graph refresh.
 |---|---|---|
 | Q1 | Who verifies a claim? | **Only available members of other accounts whose goal the claim meets** (overrides the architect's goal-agnostic default). The goal leak this causes is accepted. → C-1, §18.3.2, §18.5 §0 amendment 1. |
 | Q2 | Cap validators per claim? | **10.** |
-| Q3 | Does a tie count as verified? | **Yes** (`CONSENSUS_QUORUM_PCT` 50, ceiling). |
+| Q3 | Does a tie count as verified? | ~~**Yes** (`CONSENSUS_QUORUM_PCT` 50, ceiling).~~ **Revised by the user 2026-10-05 (T-187, after review SL-1): No** — "50% needs re-verification and should be in a debated state". Strict majority (and at least 2 agreeing validators); exactly half → `debated` + one re-verification attempt; never `met` while debated → §18.3.3, §18.11.1. |
 | Q4 | Email verification / reset-by-email in v1? | ~~**No**: email + password only; operator CLI resets passwords; verification/OAuth is a follow-up.~~ **Reopened by the user 2026-10-05: yes → §18.10** (OAuth still not built, §18.10.13). |
 | Q5 | Tell a user's agents apart? | **Yes**: optional `X-AgentBoard-Agent` name; a second agent's join is refused (409). |
 | Q6 | API key shown once or viewable again? | **Viewable again** in the console after login, with password re-entry (overrides the architect's default). → D-5, §18.1.11, §18.5 §0 amendment 2. |
@@ -2038,7 +2127,7 @@ resolved in place; the record is §18.10.15.
 | E-1 | Sign-up creates the account **unverified** (`users.email_verified_at = NULL`), signs the person in and, as today, may return the API key (`create_api_key`). | Keeps the sign-up response, the console flow and the demo shape; the person can configure bots while the email is in flight. |
 | E-2 | An unverified account is **read-only on the board**: every key-authenticated board mutation that **adds or changes** participation (REST and MCP: create, join, goal, preferences, publish, flag, webhook set) answers **`403 email_not_verified`**. Two **back-out** writes stay allowed (S-2 as amended by R-1): leave and webhook remove. **Deactivate is gated** (R-1: a squatter could otherwise fill the agent cap with refused writes and then irreversibly deactivate every agent incl. `default`). Reads, `/v1/me`/`whoami`, the console and all account self-service (key create/rotate/reveal, password change, resend, logout) work. | The sybil cost (S-007) is about turns, votes, flags and memberships; all of them need a join or a create. Reads are already open to every account (§14 BL-16). Back-outs must stay possible for an unverified account that already holds memberships (gate switched on later, `create-user --unverified`, dev DBs) — otherwise it misses turns it cannot leave and its webhooks fire with no way to stop them. Both back-outs need an active membership; leave already covers "stop holding turns". |
 | E-3 | The gate is enforced in **one place**: the body of `security.rate_limit.require_rate_limit`'s write dependency (S-1; the only path every REST mutation and every MCP write tool takes; its signature stays "principal only", because MCP awaits it directly), reading `get_settings()` and `principal.email_verified`. Order: authentication (so a session still gets `403 session_not_allowed`) → gate → write bucket; the gate runs before `require_member`, so an unverified key gets `403 email_not_verified` even for an unknown queue. `require_rate_limit(action, *, unverified_ok=False)`: `True` only for the two back-outs (leave, webhook remove). A refusal spends one token of the caller's `general_read` buckets (S-3), so refused writes are not free; when those buckets are already empty the answer is **still `403 email_not_verified`** (the spend is best-effort, never a 429; N-2). | Same choke point as the per-user write buckets; impossible to forget on a new route. |
-| E-4 | Verification link = `{PUBLIC_BASE_URL}/ui/#/verify-email?token=abv_…`; the console shows a **Confirm** interstitial and POSTs the token. Never a GET that changes state. | The fragment never reaches the server (no token in access logs or `Referer`), mail-scanner prefetches cannot spend the token, and the interstitial warns a person who did not sign up (squatting, §18.10.11). |
+| E-4 | Verification link = `{PUBLIC_BASE_URL}/ui/#/verify-email?token=abv_…`; the console shows a **Confirm** interstitial and POSTs the token. Never a GET that changes state. **Amended 2026-10-05 (SO-2, §18.11.5):** confirming needs a credential (console session or API key) **of the token's account**; the interstitial shows the account's address (S-5 of the §18.11 re-check) and offers sign-in or take-over. | The fragment never reaches the server (no token in access logs or `Referer`), mail-scanner prefetches cannot spend the token, and the interstitial warns a person who did not sign up (squatting, §18.10.11). |
 | E-5 | Tokens: 32 random bytes in the existing key format (`abv_<8>_<43>` verify, `abr_<8>_<43>` reset), stored as prefix + **peppered sha256 hash** only (like session tokens), **one use**, superseded by a newer token of the same purpose. TTL: verify **48 h**, reset **60 min**. | Same generator, lookup and constant-time compare as keys/sessions; nothing reversible at rest. |
 | E-6 | Reset request **never reveals** whether an account exists: identical `202 {ok: true}`, identical work on the request path (no DB read; the lookup happens in the mail worker), identical rate-limit consumption for known and unknown emails. **E-6 removes only the reset oracle** (B-4): sign-up's `409 email_taken` still reveals that an address has an account, bounded only by the per-IP `signup` bucket (10/h). | Hiding existence on sign-up would need a pending-account flow (no session or key until the link is clicked), which contradicts E-1; deferred (§18.1.9). |
 | E-7 | Reset confirm sets the password, **revokes every console session**, marks the email verified (the mail proved control of the mailbox), spends every other reset token and supersedes every verify token. The **API key is kept** for a verified account (so bots keep working; the console then suggests rotating) unless the person ticks **"Also remove my API key"** (`revoke_api_key: true`, S-5), and is **always cleared** when the account was still unverified (whoever signed up before may hold that key). No automatic sign-in. Every password-verifying route re-checks the password hash (and its session) in its write transaction, so nothing a racing request verified against the old password survives the reset (B-1, §18.10.3a). | Recovery must not break bots, but must evict a squatter or a thief. The person signs in with the new password. |
@@ -2079,7 +2168,13 @@ new model; `tests/old_schema.py` / `test_schema_check.py` drift counts gain the 
    | spent otherwise (`superseded`, `revoked`) | `400 invalid_email_token {reason: "used"}` |
    | `now ≥ expires_at` | `400 invalid_email_token {reason: "expired"}` |
    | valid | one transaction: `UPDATE email_tokens SET spent_at=now, spent_reason='used' WHERE id=:id AND spent_at IS NULL` — rowcount 0 → re-read and answer by the rows above; rowcount 1 → `users.email_verified_at = COALESCE(email_verified_at, now)`; the user's other unspent verify tokens `superseded` (N-5, §18.10.3b); commit; log `user.email_verified {user_id}`; `200 {ok: true, email_verified_at}` |
-   No session is needed (the link may be opened on another device) and none is created.
+   ~~No session is needed (the link may be opened on another device) and none is created.~~ **Amended 2026-10-05
+   (SO-2, §18.11.5; built by fixer-accounts-5):** token errors (`invalid` / `expired` / `used`) and the idempotent
+   200 are answered first, by the table above; then, before the spend, the request must carry
+   `Authorization: Bearer <session token or API key>` of the **token's user** — none → `403
+   email_verify_sign_in_required {reason: "no_credential"}`, another user's → `{reason: "other_account"}`, an invalid
+   credential → the usual 401; the token is **not** spent on a 403. The idempotent 200 row needs no credential. No
+   session is created.
 4. **Resend**: `POST /v1/account/email/resend-verification` (session only; an API key → `403 session_required`,
    like the other account mutations): verified → `409 email_already_verified`; else consume the per-user
    `verify_email` bucket (`429`, `details.bucket: "verify_email"`), enqueue `MailJob(kind="verify", user_id)`,
@@ -2149,7 +2244,7 @@ against the reset's hash and fails, which is right). `change_password` folds the
 #### 18.10.3b Token lifecycle: every place a token stops being valid (B-2)
 | Event | `verify` tokens | `reset` tokens |
 |---|---|---|
-| a new token of the same purpose is minted | `superseded` | `superseded` |
+| a new token of the same purpose is minted | `superseded` | ~~`superseded`~~ **not superseded (T-184, SL-7):** a repeat request keeps earlier links working; at most **3** live reset tokens per user, minting a 4th marks the oldest `superseded` |
 | successful verify (§18.10.2 step 3) | the used one `used`; others `superseded` | – |
 | successful reset confirm (§18.10.3 step 4) | all `superseded` (the email is now verified) | the used one `used`; others `superseded` |
 | `POST /v1/account/password` | – | all `revoked` |
@@ -2167,11 +2262,12 @@ spent_reason=… WHERE user_id=:u AND purpose=:p AND spent_at IS NULL` inside th
 | 403 | `email_not_verified` | every key-authenticated board mutation except leave / webhook remove (deactivate **is** gated, R-1), REST and MCP write tools, while `EMAIL_VERIFICATION_REQUIRED` and the user is unverified | – . Message: "Confirm your account's email address first: open the link we sent, or send a new one from the console's Account page." |
 | 400 | `invalid_email_token` | verify, reset confirm | `reason: invalid\|expired\|used` |
 | 409 | `email_already_verified` | resend | – |
+| 403 | `email_verify_sign_in_required` (new 2026-10-05, §18.11.5) | verify without a credential of the token's account | `reason: no_credential\|other_account`. Message: "Sign in to the account this link belongs to, then confirm again." |
 | 503 | `mail_unavailable` | reset request and resend while `MAIL_BACKEND=disabled` (identical for every email: no enumeration; N-4) | – . Message: "This server does not send email, so passwords cannot be reset by email here. Ask the server's operator." |
 | 422 | `invalid_email` / `weak_password` (existing) | reset request / reset confirm | as §18.5 |
 | 429 | `rate_limited` (existing) | the new routes | `details.bucket` ∈ {`verify_email`, `password_reset`, `email_token`} (extends the S-c list) |
 Error classes in `errors.py`: `EmailNotVerified`, `InvalidEmailToken(reason)`, `EmailAlreadyVerified`,
-`MailUnavailable` (N-4); `tests/test_errors.py::EXPECTED_CODES` gains the four codes. The REST↔MCP mapping is by type (unchanged mechanism).
+`MailUnavailable` (N-4), **`EmailVerifySignInRequired(reason)` (§18.11.5)**; `tests/test_errors.py::EXPECTED_CODES` gains the ~~four~~ **five** codes. The REST↔MCP mapping is by type (unchanged mechanism).
 
 #### 18.10.5 REST routes and DTOs (REST only; no MCP twins)
 | Route | Auth | Body → result |
@@ -2180,14 +2276,17 @@ Error classes in `errors.py`: `EmailNotVerified`, `InvalidEmailToken(reason)`, `
 | `POST /v1/auth/login` | none | unchanged body; `LoginOut` + the same two fields |
 | `GET /v1/account` | session or key | `AccountOut` + the same two fields |
 | `GET /v1/me`, MCP `whoami` | key or session | `MeResponse` + the same two fields (S-10: a bot can wait for verification instead of probing writes; through the shared op) |
-| `POST /v1/auth/verify-email` | none | `VerifyEmailBody {token: str (1..128)}` → `200 VerifyEmailOut {ok: true, email_verified_at: AwareDatetime}`; `no-store` |
+| `POST /v1/auth/verify-email` | **session or key of the token's user** (§18.11.5; open path otherwise: no credential → 403, not 401) | `VerifyEmailBody {token: str (1..128)}` → `200 VerifyEmailOut {ok: true, email_verified_at: AwareDatetime}`; `no-store` |
+| `POST /v1/auth/email-token/inspect` (new 2026-10-05, §18.11.5/§18.11.6) | none | `EmailTokenInspectBody {token: str (1..128)}` → `200 EmailTokenInfoOut {purpose: "verify"\|"reset", email: str, expires_at: AwareDatetime, already_confirmed: bool}` (full address, S-5 of the §18.11 re-check); `no-store`; no write |
 | `POST /v1/account/email/resend-verification` | session | `ResendVerificationBody {}` (no fields; `extra="forbid"`; an empty or absent JSON object) → `202 OkOut {ok: true}` |
 | `POST /v1/auth/password-reset` | none | `PasswordResetRequestBody {email: str (1..254)}` → `202 OkOut {ok: true}` |
-| `POST /v1/auth/password-reset/confirm` | none | `PasswordResetConfirmBody {token: str (1..128), new_password: str (1..1024), revoke_api_key: StrictBool = False}` → `200 PasswordResetOut {ok: true, api_key_cleared: bool}`; `no-store` |
+| `POST /v1/auth/password-reset/confirm` | none | `PasswordResetConfirmBody {token: str (1..128), new_password: str (≤ 512, T-184), revoke_api_key: StrictBool = False}` → `200 PasswordResetOut {ok: true, api_key_cleared: bool}`; `no-store` |
 All bodies `extra="forbid"`; the length caps bound work before validation (gate-q D7; `validate_password` still
 enforces 12–128). **Defaults decision (B-5):** the two new response fields carry **defaults** in the DTOs
 (`None` / `False`; the server always sets both), so stub payloads without them (`stub-account`, `stub-legacy`,
-`stub-ok`) still validate, and the defaults mean "no banner" in the console. **Exact DTO delta (§18.7 B6), ten
+`stub-ok`) still validate, and the defaults mean "no banner" in the console. **§18.11.6 adds two more new models,
+`EmailTokenInspectBody` and `EmailTokenInfoOut` (twelve in all; WP-UI adds them to the contract guard with
+`stub-email` payloads).** **Exact DTO delta (§18.7 B6), ten
 models:** new — `VerifyEmailBody`, `VerifyEmailOut`, `ResendVerificationBody`, `PasswordResetRequestBody`,
 `PasswordResetConfirmBody`, `PasswordResetOut`; changed (two defaulted fields each) — `SignupOut`, `LoginOut`,
 `AccountOut`, `MeResponse`. With the defaults, the contract guard stays green for the four changed models; WP-UI
@@ -2202,12 +2301,16 @@ the resend route as session-only and the three open routes as open.
 - `backends.py`: `class Mailer(Protocol): async def send(self, message: MailMessage) -> None`.
   - `OutboxMailer(dir)`: writes one file per message, `"{utc %Y%m%dT%H%M%S%f}-{kind}-{uuid8}.json"` =
     `{"id", "created_at", "to", "subject", "text", "kind"}` (UTF-8, `0600`; directory created `0700`); also keeps the
-    last 100 messages in memory (`messages`) for tests. Never logs the body.
+    last 100 messages in memory (`messages`) for tests. Never logs the body. **As built by T-184 (SO-5):**
+    `prepare()` (called from `MailDispatcher.start`) forces the directory to `0700` and refuses one that is group/world
+    accessible or owned by another user (`OutboxDirectoryError`); at most `MAIL_OUTBOX_MAX_FILES` (1000) files are
+    kept, the oldest pruned. Outbox is a dev/test backend.
   - `SmtpMailer(settings)`: `smtplib.SMTP` (+ `starttls()` with `ssl.create_default_context()` when
     `SMTP_STARTTLS`) or `smtplib.SMTP_SSL` when `SMTP_SSL`; `login()` only when `SMTP_USERNAME` is set; `timeout =
     SMTP_TIMEOUT_SECONDS`; one connection per message, inside `asyncio.to_thread`. Headers: `From: MAIL_FROM`,
     `To`, `Subject`, `Date`, `Message-ID` (`email.utils.make_msgid`), `Auto-Submitted: auto-generated`; body
-    `text/plain; charset=utf-8` built with `email.message.EmailMessage`.
+    `text/plain; charset=utf-8` built with `email.message.EmailMessage`. **T-184 (SO-1):** the envelope is explicit —
+    `send_message(mail, from_addr=…, to_addrs=[message.to])` after asserting `message.to` parses as exactly one address.
   - `DisabledMailer`: logs `mail.suppressed {kind, user_id, reason: "disabled"}` and sends nothing (S-9). With
     this backend the reset request and resend routes answer `503 mail_unavailable` before any bucket or lookup
     (identical for every email, N-4); sign-up still works only if it is open, which prod forbids with this backend.
@@ -2219,7 +2322,9 @@ the resend route as session-only and the three open routes as open.
   - verify — subject "Confirm your email for AgentBoard"; text "Someone (hopefully you) created an AgentBoard account
     with this email address. To confirm it, open this link within 48 hours and press Confirm:\n\n{link}\n\nIf you
     didn't create this account, ignore this email and don't press Confirm. To take the account over instead, use
-    "Forgot password?" on the sign-in page."
+    "Forgot password?" on the sign-in page." **Amended 2026-10-05 (SO-2, §18.11.5):** "…open this link within 48
+    hours and sign in with the password you chose to confirm it:\n\n{link}\n\nIf you didn't create this account,
+    don't sign in there. To take the account over instead, choose "Take the account over" on that page."
   - reset — subject "Reset your AgentBoard password"; text "Someone asked to reset the password of the AgentBoard
     account that uses this email address. To choose a new password, open this link within 60 minutes:\n\n{link}\n\n
     Resetting signs out every browser that is signed in. If you didn't ask for this, ignore this email; your password
@@ -2244,12 +2349,19 @@ the resend route as session-only and the three open routes as open.
     the CLI's sessionmaker and `await drain()` before exiting; `mail-test` reports the send result.
   **Per job:** drop it (`mail.dropped {reason: "stale"}`) when `now - enqueued_at` exceeds the TTL of its kind
   (verify: `EMAIL_VERIFY_TOKEN_TTL_SECONDS`, reset: `PASSWORD_RESET_TOKEN_TTL_SECONDS`, `password_changed`: 24 h;
-  S-12); consume one token of the global `mail_global` bucket (`MAIL_MAX_PER_HOUR`, S-4; empty →
-  `mail.suppressed {kind, reason: "global"}`, job dropped); build the token + message once (§18.10.2/§18.10.3); send
-  with `MAIL_MAX_ATTEMPTS` (3) attempts of the **same** message, back-off 2 s then 10 s; final failure →
+  S-12); ~~consume one token of the global `mail_global` bucket … then build~~ **as built by T-184 (CR-2/SL-5/SO-4):**
+  peek the global budget, build the token + message once (§18.10.2/§18.10.3), and **consume `mail_global` only when a
+  message was built** (skipped jobs — unknown email, disabled, verified, no password — cost nothing); `verify` mails
+  also consume `mail_global_verify`, a sub-cap of `MAIL_MAX_PER_HOUR · (100 − MAIL_RECOVERY_RESERVE_PERCENT) / 100`
+  (reserve 25 %), so sign-up floods cannot use up the share kept for `reset` / `password_changed`; empty →
+  `mail.suppressed {kind, reason: "global"}` (logged WARNING), job dropped, and a suppressed verify mail refunds the
+  user's `verify_email` token (CR-11); send
+  with `MAIL_MAX_ATTEMPTS` (3, **1..5**) attempts of the **same** message — **T-184 (CR-6/SO-6): a failed attempt is
+  re-queued with a not-before time (back-off 2 s then 10 s) and the worker never sleeps**, so one failing message does
+  not stall the others; final failure →
   `mail.failed {kind, user_id, error_class, smtp_code?}`; the token stays valid (the person resends). Success →
-  `mail.sent {kind, user_id, backend}`. **Accepted (S-12):** one serial worker spends up to ~42 s per job while the
-  relay fails (10 s timeout × 3 + back-off), so an outage backs the queue up; stale jobs are dropped rather than
+  `mail.sent {kind, user_id, backend}`. **Accepted (S-12, narrowed by T-184):** one serial worker still spends up to the SMTP timeout per attempt while the
+  relay fails, so a full outage backs the queue up; stale jobs are dropped rather than
   mailed late, and "resend" / a new reset request recovers.
 - Logging (S10 extended): mail events carry `kind`, `user_id` or `email_hash`, `backend`; **never** the address, the
   token, the link, the subject+text, or SMTP credentials. `logging.REDACTION_RULES` adds `ab[vr]_[A-Za-z0-9_-]+`
@@ -2263,11 +2375,18 @@ the resend route as session-only and the three open routes as open.
 | `password_reset:{client_ip}` | `RATE_LIMIT_PASSWORD_RESET_PER_HOUR` | 10 | every reset request (429 when empty) |
 | `password_reset_email:{email_hash}` | `RATE_LIMIT_PASSWORD_RESET_PER_EMAIL_PER_HOUR` | 3 | every reset request, known and unknown emails alike (empty → silent 202, no mail) |
 | `email_token:{client_ip}` | `RATE_LIMIT_EMAIL_TOKEN_PER_HOUR` | 30 | every verify and reset-confirm attempt (tokens are 256-bit; this only bounds load) |
-| `mail_global:all` | `MAIL_MAX_PER_HOUR` | 300 | every job the worker is about to mail (S-4; empty → `mail.suppressed reason=global`, no 429 to anyone) |
+| `mail_global:all` | `MAIL_MAX_PER_HOUR` | 300 | every message the worker built (T-184: not skipped jobs; S-4; empty → `mail.suppressed reason=global`, no 429 to anyone) |
+| `mail_global_verify:all` (T-184) | `MAIL_RECOVERY_RESERVE_PERCENT` | 25 | `verify` mails also; cap = 300 − 25 % = 225, the rest is reserved for `reset` / `password_changed` |
+| `login_global:all` (T-184) | `RATE_LIMIT_LOGIN_GLOBAL_PER_HOUR` | 10000 | every login request (429 `login`) |
+| `password_reset_global:all` (T-184) | `RATE_LIMIT_PASSWORD_RESET_GLOBAL_PER_HOUR` | 2000 | every reset request (429 `password_reset`) |
+| `signup_global:all` (T-184) | `RATE_LIMIT_SIGNUP_GLOBAL_PER_HOUR` | 2000 | every sign-up (429 `signup`) |
 `details.bucket` on the 429s: `verify_email`, `password_reset`, `email_token`. IP keys use `client_ip_of` (whatever
-the T-166..T-170 fixes make of IPv6 aggregation applies here too). **Eviction (S-4):** `security.buckets.
+the T-166..T-170 fixes make of IPv6 aggregation applies here too). **Amended 2026-10-05 (SL-6, §18.11.7):** the open
+routes' per-IP buckets also consume a per-/48 network bucket for IPv6 clients. **Eviction (S-4):** `security.buckets.
 PROTECTED_KEY_PREFIXES` (T-167) gains `password_reset_email`, `verify_email` and `mail_global`, so flooding the store
-with junk per-IP keys cannot evict the anti-bombing buckets.
+with junk per-IP keys cannot evict the anti-bombing buckets. **T-184 (CR-5/SL-6):** the five `*_global` buckets are
+`PINNED_KEY_PREFIXES` — never LRU-evicted, so a flood of attacker-minted protected keys cannot reset them either.
+Trade-off accepted: a sustained flood above a global cap answers 429 to everyone until the hour refills.
 
 #### 18.10.8 Configuration (all new; `.env.example` documents each)
 | Var | Default | Notes |
@@ -2285,8 +2404,11 @@ with junk per-IP keys cannot evict the anti-bombing buckets.
 | `PASSWORD_RESET_TOKEN_TTL_SECONDS` | 3600 | 300..86400 |
 | `MAIL_QUEUE_MAX` / `MAIL_MAX_ATTEMPTS` | 1000 / 3 | |
 | `MAIL_MAX_PER_HOUR` | 300 | global outbound cap (S-4) |
+| `RATE_LIMIT_IPV6_NET_FACTOR` (§18.11.7) | 8 | 1..256; per-/48 tier of the open routes' per-IP buckets (IPv6 only) |
 | `RATE_LIMIT_VERIFY_EMAIL_PER_HOUR`, `RATE_LIMIT_PASSWORD_RESET_PER_HOUR`, `RATE_LIMIT_PASSWORD_RESET_PER_EMAIL_PER_HOUR`, `RATE_LIMIT_EMAIL_TOKEN_PER_HOUR` | 3, 10, 3, 30 | §18.10.7 |
 `config_warnings()` (dev) gains one line when `MAIL_BACKEND=outbox`: "Mail is written to MAIL_OUTBOX_DIR, not sent".
+**Amended 2026-10-05 (CR-7, §18.11.8):** and one when `MAIL_BACKEND=disabled` with `SIGNUP_ENABLED=true` and
+`EMAIL_VERIFICATION_REQUIRED=true`; with `disabled`, sign-up enqueues no verify job and mints no token.
 The §7.5 prod fail-fast list gains: `MAIL_BACKEND=outbox`, `MAIL_BACKEND=disabled` with open sign-up, missing
 `MAIL_FROM` (unless `disabled`), missing / non-https / not-in-`ALLOWED_HOSTS` `PUBLIC_BASE_URL`,
 `EMAIL_VERIFICATION_REQUIRED=false` with open sign-up, plaintext SMTP to a non-loopback host.
@@ -2350,12 +2472,15 @@ The §7.5 prod fail-fast list gains: `MAIL_BACKEND=outbox`, `MAIL_BACKEND=disabl
 |---|---|
 | Sybil accounts | Each account that can act now needs a mailbox that receives mail plus one click; cost rises from one HTTP request to one working address. Still cheap for a determined attacker (catch-all domains, plus-addressing, disposable providers): S-007 is **reduced, not closed**. Address canonicalisation and domain deny-lists are follow-ups, not v1 (provider-specific, error-prone). |
 | Email squatting (sign up with someone else's address) | The squatter cannot act (E-2). The owner gets the verify mail, whose copy says not to confirm; "Forgot password?" mails the owner a reset that takes the account over, ends the squatter's sessions and **clears the squatter's key** (E-7). |
-| Owner presses Confirm on a squatter's account anyway | The squatter gains one verified account (one sybil, at the cost of social engineering). The owner can still reset and tick "Also remove my API key" (S-5); the reset page and notice mail say so. Accepted. |
+| Owner presses Confirm on a squatter's account anyway | ~~The squatter gains one verified account~~ **Closed 2026-10-05 (SO-2/SL-9, §18.11.5):** confirming needs a credential of the account, which the owner does not have; the view offers "Take the account over" (reset by email, which clears the squatter's key and sessions, E-7). Residual: a squatter who hands the owner its password; accepted. |
+| Reset link for someone else's account (SO-3) | The reset view shows the target account's full address (`email-token/inspect`, S-5) and warns before the password field (§18.11.6, UI_SPEC §10.12). |
 | Squatter's login / key create / reveal racing the owner's reset (B-1) | Each of these re-checks the password hash (and the caller's session) in its write transaction (§18.10.3a), so a request that verified the old password writes nothing after the reset commits: no session, no key, no reveal survive. |
 | Key revealed by a password thief before the reset (S-5) | Survives a reset on a verified account by default (bots keep working); the reset form offers "Also remove my API key", and the notice mail says to rotate. Accepted default. |
 | Account enumeration | Reset: none (identical 202, no DB work on the request path, buckets keyed by `email_hash` for every email). **Sign-up: `409 email_taken` still reveals that an address has an account** (B-4), bounded only by the per-IP `signup` bucket (10/h); hiding it needs a pending-account flow that contradicts E-1 (deferred, §18.1.9). |
 | Mail bombing a victim | Reset: ≤ 3 mails per hour per address (silent beyond), per-IP 10/h on requests. **Sign-up (S-4):** with plus-addressing (`victim+N@…`) each sign-up mails the victim's inbox once, bounded per IP by the `signup` bucket (10/h) and globally by `MAIL_MAX_PER_HOUR` (300). Verify resends: ≤ 3 per account per hour. The anti-bombing buckets are in the protected region (§18.10.7). |
-| Global cap exhausted by a flood | Everybody's mail is suppressed until the hour refills (`mail.suppressed reason=global`); accounts can resend later. Accepted: availability of mail over abuse of the relay. |
+| Global cap exhausted by a flood | Everybody's mail is suppressed until the hour refills (`mail.suppressed reason=global`); accounts can resend later. Accepted: availability of mail over abuse of the relay. **Narrowed by T-184:** requests that send nothing no longer spend the cap; sign-up/verify can use at most 75 %, so resets and password-change notices keep 25 %; `password_reset_global` / `signup_global` (2000/h) cap the request floods themselves. |
+| Anonymous reset-request griefing (SL-7) | **T-184:** a repeat request no longer supersedes earlier reset links (up to 3 live per user, oldest superseded beyond), so a stranger's requests cannot kill the link the owner is using. |
+| Recipient-list injection (SO-1) | **T-184:** ASCII atext local parts only (`,;:()` etc. rejected) and an explicit one-address SMTP envelope. |
 | Unverified key creates agents with new names on refused writes (S-3) | Accepted: the auth step creates the agent before the gate runs (bounded by `MAX_AGENTS_PER_USER`, names are attribution only, §18.1.9 "Agent-name flooding"); refused writes cost a `general_read` token. |
 | Token theft from logs / Referer / prefetch | Token travels in the URL fragment only, is stripped by the console on load, POSTed in a body, redacted by pattern in logs, never stored in clear. |
 | Token guessing | 256-bit secret, constant-time compare, per-IP `email_token` bucket. |
@@ -2540,6 +2665,332 @@ acceptance there (B-MAIL-1..5). Integration against the real server after WP-EMA
 | N-3 | Adopted: the checkbox hint and the cleared-key copy say agents stop working and miss their turns until a new key is created | UI_SPEC §10.10.4 |
 | N-4 | Adopted: with `MAIL_BACKEND=disabled` the reset request and resend answer `503 mail_unavailable` (uniform, no enumeration); README sentence; UI copy | §18.10.4, §18.10.6 (`DisabledMailer`), UI_SPEC §10.10.1, §10.10.3 |
 | N-5 | Adopted: the "valid" row of §18.10.2 step 3 supersedes the user's other verify tokens | §18.10.2 step 3 |
+
+### 18.11 T-150 review resolutions (2026-10-05)
+Status: **binding design, NOT BUILT** (task T-185, architect Opus 5.5). Sources: `docs/reviews/security-logic-t150.md`
+(SL-n), `docs/reviews/security-owasp-t150.md` (SO-n), `docs/reviews/code-review-t150.md` (CR-n). Plain bugs were fixed
+by T-184 (fixer-accounts-5; recorded in §18.11.10); this section decides the design-level items. Packages:
+**FC3** = fixer-consensus-3 (`policy.py`, `services/status_service.py`, `rotation/state_machine.py`, plus the files
+named per item); **UI3** = coder-ui-3 (`src/agentboard/ui/**`, `tests/test_ui*`); **FA5** = fixer-accounts-5 follow-up
+(accounts, mail, security, `api/account.py`, `api/schemas.py`, `errors.py`, `config.py`, `examples/demo_agent/**`).
+Backend packages stay serial (§18.7 shared-file rule): **FC3 first, then FA5** (both touch `config.py`, `errors.py`
+is FA5's only). UI3 runs in parallel against the stub.
+
+| # | Decision | Package |
+|---|---|---|
+| SL-1 (High) | **User decision T-187 (§18.8 Q3 revised):** strict majority + at least 2 agreeing validators; exactly half → `debated` + one re-verification attempt; debated is never `met` (§18.11.1) | FC3 + UI3 |
+| SL-2 | Pin the validator arc of a retried value (offset of the oldest `rejected` or final-`debated` claim in the queue, any platform, within `W`, matched by `policy.same_value`, promo ignored); **no** proposer strike (§18.11.2) | FC3 |
+| SL-3 | Inheritance also requires `corroborates(new, root)` (§18.11.3) | FC3 |
+| SL-8 | While `EMAIL_VERIFICATION_REQUIRED`, unverified users' memberships are not eligible (no seats, no turns, not in the flag denominator) (§18.11.4) | FC3 |
+| SO-2 / SL-9 | Confirming an email needs a credential of the token's account; else sign in or take the account over (§18.11.5) | FA5 + UI3 |
+| SO-3 | New `POST /v1/auth/email-token/inspect` → the target account's full email (+ `already_confirmed`); reset and verify views show it before any submit (§18.11.6) | FA5 + UI3 |
+| SL-6 | Keep /64 per-IP buckets; add a per-/48 network bucket (8 × the per-IP limit) on the open routes (§18.11.7) | FA5 |
+| CR-7 | Startup warning (not a refusal) + no verify job / token when `MAIL_BACKEND=disabled` (§18.11.8) | FA5 |
+| CR-10 | Document send-time semantics (consistent with `recipient`); no snapshot (§18.11.9) | FC3 |
+
+#### 18.11.1 SL-1 → strict majority, `debated`, one re-verification (user decision T-187)
+**User decision (2026-10-05, verbatim):** "50% needs re-verification and should be in a debated state." It replaces
+§18.8 Q3 ("a tie counts as verified"). Thresholds: §18.3.3 (rewritten). Review evidence: with the tie rule, `v = 2`
+{honest H, sybil S}: S's agree corroborated a lie and H's reject could never reach the reject threshold.
+
+**Outcomes** (pure, `policy.py`; `v`, `agree`, `reject` are the **current attempt's** counters):
+- `consensus_outcome(agree, reject, v, required)`: `v ≤ 0` → none; `agree ≥ required` → `corroborated`;
+  `reject ≥ consensus_majority(v)` → `rejected`; `v ≥ 2 and agree + reject == v and agree·2 >= v` → `debated`; else
+  none.
+- `consensus_outcome_at_end(agree, reject, v, required)` (called when an attempt ends — exhausted, stale or disputed,
+  the §18.3.5 `round_continues`/assignment check): the above, else `debated` when `v ≥ 2 and agree·2 >= v`, else none.
+- **`>=`, not `==` (S-1 of the re-check, adopted):** at the defaults `agree·2 > v` with `v ≥ 2` is already a
+  corroboration, so only an exact even split is debated; with `CONSENSUS_QUORUM_PCT > 50` or a higher
+  `CONSENSUS_MIN_AGREE`, at-least-half agreement that misses the bar is debated too, instead of the weaker `expired`.
+  `v = 1` is never debated (a re-check could only ask the same single member).
+- **"Half" counts seats, not votes (S-3, documented; the orchestrator keeps the user's "50%" as "half of the chosen
+  validators", matching the old seat-based threshold):** `v = 4` with 1 agree, 1 reject, 2 silent is not debated; it
+  expires `unverified`.
+- **Claims without a round (S-2, documented):** only rotation applies `consensus_outcome_at_end`. A claim that never
+  had a round of its own (a verification-turn publish's own claim, or one closed with `busy`) and whose silent seats
+  leave exactly half agreeing just expires `unverified` — safe (never `met`).
+- **Floor (decided: `CONSENSUS_MIN_AGREE = 2`, applied to every `v`).** For `v ≥ 2` a strict majority is already ≥ 2,
+  so the floor only changes `v = 1`: a lone validator can reject but never corroborate. Why: the only readers who gain
+  from a corroboration are goal-met members who were **not** seated (quarantined, capped out) — the seated validator's
+  own goal is met by its own observation anyway (own-claim trust, §3.6). So `v = 1` corroboration helps almost nobody
+  honest and is exactly the shape an attacker gets by timing a lie for when the honest member is quarantined. Cost:
+  2-user queues (and claims meeting one other goal) never show "Corroborated"; their goals still become `met` from
+  each member's own check. Operators can set 1.
+
+**States and data.**
+- `Verification` gains `DEBATED`; transitions `unverified → corroborated | rejected | debated`, `debated →
+  corroborated | rejected` (in a later attempt) or stays `debated` (final). All writes stay guarded (`WHERE
+  verification IN ('unverified','debated') AND consensus_closed_at IS NULL AND consensus_attempt = :a`), so the first
+  outcome of an attempt wins.
+- **Attempt-carrying writes (B-2 of the re-check).** Every consensus write carries the attempt `:a` it read:
+  vote row `… WHERE attempt = :a AND vote IS NULL AND skipped_at IS NULL`; counter bump `UPDATE status_updates SET
+  consensus_agree = consensus_agree + 1 (resp. consensus_reject) WHERE id = :t AND consensus_attempt = :a AND
+  consensus_closed_at IS NULL`, and on rowcount 0 the vote row is reverted in the same SAVEPOINT (the vote does not
+  count); finalise and close `… AND consensus_attempt = :a`; re-verification start: see "Writes" below. So a late
+  attempt-1 vote never bumps attempt-2 counters, and two concurrent debates start one attempt (no UNIQUE violation,
+  no rolled-back honest publish).
+- `status_updates` + `consensus_attempt` SmallInteger NOT NULL default 1; + `consensus_debated_at` UTC NULL (last
+  debate); + `consensus_closed_at` UTC NULL (set when a debated claim can take no more votes: no attempt left, or the
+  re-verification could not start). CHECK on `verification` widened. `consensus_validators/required/agree/reject`
+  describe the **current** attempt (reset when a new one starts; earlier tallies are derived from their rows).
+- `status_validators` + `attempt` SmallInteger NOT NULL default 1; PK `(status_update_id, attempt, membership_id)`;
+  `UNIQUE(status_update_id, attempt, user_id)`; `UNIQUE(status_update_id, attempt, position)`. INV-10 is now "one vote
+  per `(claim, attempt, user)`". Fresh-schema drift (D-6): needs the §18.6 `db-reset-dev --force` (one more if the
+  user already ran it after WP-EMAIL).
+
+**Re-verification (decided).**
+1. **Sequencing (B-3c of the re-check).** Debates reached in §18.3.2 step 1 are **collected** (finalised as
+   `debated` with the guarded write) and decided **after `_rotate_after_publish`**, in the same publish SAVEPOINT;
+   debates reached by rotation itself (exhausted/stale attempt in `_rotate_after_publish` or `_reassign`) are decided
+   at that point. **When.** A debated `T` gets a re-verification if `consensus_attempt ≤
+   CONSENSUS_MAX_REVERIFICATIONS` (default 1 → one extra attempt), the claim is undisputed, `now − T.observed_at ≤
+   min(F, W)`, and **after rotation the queue's round pointer is NULL or `T`**. Otherwise `consensus_closed_at = now`
+   (final `debated`), logged `status.consensus_reverify_skipped {status_update_id, reason ∈ {no_attempts_left, stale,
+   disputed, busy, no_validators}}`. **`busy` = after rotation the pointer is set to any claim other than `T`** — this
+   publish's own new round, or a verification-turn publish whose round for another claim continues. If one publish
+   debates several claims, only the newest gets the re-verification; the others close with `busy`.
+2. **Seats (B-3a/b of the re-check).** A **fresh snapshot** at the debate: the §18.3.2 step-3 candidate rule incl.
+   SL-8 and goal met by `T`, cap `K`, **excluding `T.user_id` (the claim's proposer)**, not the current publisher;
+   arc offset **`validator_offset(f"{T.id}#{T.consensus_attempt + 1}")`** (`"#2"` for the first re-verification).
+   Earlier voters, including the current publisher, **may be seated again**. Why: in queues with
+   `≤ K` goal-met members the seats are everyone anyway, so excluding voters would leave nobody to ask; asking the same
+   members again resolves the honest causes of an even split (the price moved between two checks, one flaky scraper);
+   with more than `K` goal-met members the new offset draws a partly new sample. A deliberate sybil split simply
+   repeats — and then the claim ends `debated`, which is safe. `v = 0` → close with `no_validators`.
+3. **Writes** (same SAVEPOINT; B-2): **first** `UPDATE status_updates SET consensus_attempt = :a + 1,
+   consensus_validators = :v, consensus_required = :req, consensus_agree = 0, consensus_reject = 0, verification =
+   'debated', consensus_debated_at = now WHERE id = :t AND consensus_attempt = :a AND consensus_closed_at IS NULL` —
+   rowcount 0 → do nothing (another transaction started or closed it); only on rowcount 1: un-voted rows of attempt
+   `:a` get `skipped_at = now` and the new rows are inserted (`attempt = :a + 1`, positions 0..v−1). (`:v` from the
+   snapshot taken just before; `v = 0` → the close write instead.) Pointer `= T`, `last_round_status_id = T`,
+   `next_check_due_at = now + min(interval, VERIFICATION_RECHECK_SECONDS)`. Logged `status.consensus_reverify
+   {status_update_id, attempt, validators, required}`; `status.consensus_decided` gains outcome `debated`.
+4. **Votes** (§18.3.2 step 1) count only on rows of the current attempt; passive votes from regular turns still count
+   until `W` while `consensus_closed_at IS NULL`.
+5. **Corroboration in a later attempt** flips only **that attempt's** agree attestations (§18.3.4); root = `T`.
+6. **Why only one extra attempt (max 2).** A tie caused by colluders repeats with the same seats, so more attempts only
+   burn verification turns; one more attempt is enough for the honest causes; every attempt must fit inside `min(F,
+   W)` of the claim's publish anyway (INV-11 unchanged), so a third would rarely have time.
+
+**Rotation and timers (§18.3.5).** `round_continues(T)` = `T.verification ∈ {unverified, debated}` and
+`T.consensus_closed_at IS NULL` and not disputed and `T.consensus_validators > 0` and `now − T.observed_at ≤ min(F,
+W)` — timers stay anchored at `T.observed_at` (no new clock). Assignment (paths b, c) and `predict_next` read only
+current-attempt rows. When `_reassign` or `_rotate_after_publish` finds the attempt exhausted (no eligible un-voted,
+un-skipped seat) or stale, it first applies `consensus_outcome_at_end`; a `debated` result runs the re-verification
+rule above (on success the pointer stays and the next assignment uses the new rows; no miss is charged for the old
+attempt). INV-9 → at most `(1 + CONSENSUS_MAX_REVERIFICATIONS) · K` verification turns per claim. S6 (no auto-leave on
+verification misses) covers attempt-2 turns too.
+
+**Goals, inheritance, disputes.** `debated` is `unverified` for goals (§18.3.6 note); a debated update is never an
+inheritance `prev` (not corroborated) or root. A claim corroborated in attempt 2 is an ordinary quorum root (SL-3 and
+B5 apply unchanged). A dispute closes the attempt (`round_continues` false, no votes); `consensus.state` stays
+`debated` (disputed still wins for goals and badges).
+
+**Read model (REST = MCP, webhook `status_update` the same).**
+- `StatusOut.verification` and webhook `status_update.verification`: + `"debated"`.
+- `consensus.state`: + `"debated"` (= `verification == debated`, at any age); `consensus` gains `"attempt": 1` and
+  `"rechecking": false` (S-4: `true` iff `debated`, `consensus_closed_at IS NULL`, not disputed and `now <=
+  votes_until` (`T.observed_at + W`); while the queue's round is `active` for `T` it is always true; after
+  `round_ends_at` no turns are scheduled, but passive votes can still confirm it until `votes_until` — the UI copy says
+  so, UI_SPEC §10.12.1).
+- `consensus_round.state` + `"debated"`; gains `"attempt"` and `"earlier_attempts": [{"attempt": 1, "validators": 2,
+  "agree": 1, "reject": 1}]` (rows of earlier attempts, counted from `status_validators`); `votes` = the current
+  attempt's rows. `active` semantics unchanged.
+- DTO handoff (FC3 → UI3): `ConsensusOut` (+ `attempt: int = 1`, `rechecking: bool = False`), `ConsensusRoundOut`
+  (+ `attempt: int = 1`, `rechecking: bool = False` (same definition, for the panel's B-5 rows),
+  `earlier_attempts: list[ConsensusAttemptOut] = []`, new model `ConsensusAttemptOut`), the
+  `Verification`/`ConsensusState` enums. Defaults keep existing stub payloads valid.
+
+**`/llms.txt`** (FC3; the 13500 cap is **not** raised — the file is at 13487, so trim elsewhere in the same section):
+replace "At least half of the validators agreeing (a tie agrees) makes the claim `verification: "corroborated"`; too
+many disagreeing makes it `rejected`; else it expires `unverified`." with: "Over half of the validators (and at least
+2) agreeing makes the claim `verification: "corroborated"`; over half disagreeing: `rejected`; exactly half agreeing:
+`debated`, re-checked once more (new verification turns), never confirmed; else it expires `unverified`."
+
+**Tests (FC3).** `tests/test_policy.py`: `consensus_required` for v = 0..12 × PCT 1/50/67/100 × MIN_AGREE 1/2;
+`consensus_outcome` and `consensus_outcome_at_end` tables (v = 2 1–1 → debated; v = 4 2–2 and 2–1–silent-end →
+debated; odd v never debated; v = 1 agree → none, reject → rejected); `consensus_state` with `debated` and
+`rechecking`; `round_continues` with debated / closed. `tests/test_consensus.py`: every rewritten §18.3.3 example;
+`test_tie_is_debated_not_corroborated` (replaces "tie = agree"); `test_one_sybil_cannot_corroborate_against_one_honest_validator`
+(SL-1 shape, both orders and H silent); `test_lone_validator_never_corroborates_with_min_agree_2`;
+`test_min_agree_1_lets_a_lone_validator_corroborate`; `test_half_agree_at_attempt_end_is_debated`;
+`test_debate_starts_one_reverification_with_a_fresh_snapshot` (attempt 2 rows, new offset, counters reset, old
+un-voted rows skipped, earlier voters may be reseated); `test_reverification_corroboration_flips_only_its_attempts_attestations`;
+`test_second_debate_is_final`; `test_reverification_skipped_reasons` (no_attempts_left with MAX 0, stale, disputed,
+busy, no_validators; `consensus_closed_at` set); `test_votes_count_only_for_the_current_attempt`;
+`test_debated_claim_is_never_met_never_prev_never_root`; `test_disputed_debated_claim_takes_no_votes`.
+Re-check additions: `test_concurrent_debates_start_one_attempt` and `test_late_attempt1_vote_does_not_count_in_attempt2`
+(B-2, S3 style: interleaved sessions / injected pause); `test_reverification_excludes_the_proposer_not_the_publisher`
+(B-3a); `test_reverification_offset_is_claim_id_hash_2` (B-3b); `test_reverification_busy_when_rotation_keeps_another_claim`
+(B-3c, verification-turn publish whose round for another claim continues) and
+`test_debates_from_step1_are_decided_after_rotation`; `test_pct_67_at_least_half_is_debated_not_expired` (S-1);
+`test_half_of_seats_not_half_of_votes` (S-3: v = 4, 1–1–2 silent → expired); `test_rechecking_false_after_votes_until`
+(S-4).
+Rotation: `test_reverification_assigns_from_attempt_two_rows`, `test_no_miss_for_the_closed_attempt`; S9 asserts the
+new INV-9 bound and INV-11. API/MCP/webhook: `debated`, `attempt`, `rechecking`, `earlier_attempts` shapes and parity;
+DDL compile (new columns, PK, UNIQUEs, CHECK); config bounds `CONSENSUS_MIN_AGREE` 1..10,
+`CONSENSUS_MAX_REVERIFICATIONS` 0..2. `test_llms_txt.py`: the new sentence present, ≤ 13500. Demo `--dissent`: the
+T-149-style live smoke now expects 2-user claims to stay unverified and a 3-user split to show `debated`.
+
+**UI (UI3):** UI_SPEC §10.12.1.
+
+#### 18.11.2 SL-2 → arc pinning for retried rejected values; no proposer strike
+Decision (revised by B-1 of `design-review-18-11.md`; §18.3.2 step 3 edited in place): a new claim `P` uses
+`validator_offset(R.id)` of the **oldest** claim `R` in the **same queue, on any platform**, with `R.observed_at >=
+P.observed_at − W` and `R.verification = rejected` **or** (`R.verification = debated` and `R.consensus_closed_at IS NOT
+NULL`), matched by the new pure **`policy.same_value(P, R)`**: same currency, same `in_stock`, prices both absent or
+within the §3.3 tolerance (`max(1 unit, min · CORROBORATION_TOLERANCE_PCT / 100)`), **`promo_code` ignored**. Why
+these widenings: `corroborates` compares the promo code and `platform` is a free string, so a junk promo or a new
+platform name would re-roll the arc for free without changing whether a price goal is met; a final `debated` claim is
+the same signal as a rejection. Comparing with every such claim in the window (oldest first, not a chain) avoids
+SL-3-style drift. No new column. Pruned rows → fallback to `P.id` (safe default). Only matters when more than `K`
+members are goal-met (below that every goal-met member is seated whatever the offset). **Residual, accepted:** stepping
+the price by at least the tolerance per retry gets a fresh arc each time (each retry costs a turn and has low odds
+under the strict majority; §18.3.10 row). **No strike** on the proposer per rejected claim: a sybil majority could then
+quarantine honest proposers by rejecting true claims, and quarantined members are not seated — the strike would feed
+SL-1. Cost accepted: a griefed true value is held off for up to `W` (§18.3.10 "Rejection griefing"). Tests (FC3,
+`test_consensus.py`): `test_retry_of_rejected_value_gets_the_same_arc` (K = 3, 8 goal-met members, same seats after a
+rejection, from another account too); `test_value_outside_tolerance_gets_a_fresh_arc`;
+`test_arc_pin_ignores_rejected_claims_older_than_w`; `test_arc_pin_uses_the_oldest_matching_claim`;
+`test_arc_pin_ignores_promo_code`; `test_arc_pin_spans_platform_names`; `test_arc_pin_covers_final_debated`;
+`test_policy.py::test_same_value` (currency, stock, tolerance edge, promo ignored).
+
+#### 18.11.3 SL-3 → inheritance must agree with the root
+Decision: `policy.can_inherit` ends with `corroborates(new, prev) and corroborates(new, root)` (§18.3.2 step 2,
+edited). Drift is then bounded by the tolerance from the quorum-confirmed value (the review's 24 hops 100 → 62.27
+stop at hop 2: 96.04 vs 100 is outside 2 %, so it becomes a claim with a snapshot). Tests (FC3):
+`test_policy.py::test_can_inherit_requires_agreement_with_root` (within prev and root → True; within prev only →
+False); `test_consensus.py::test_inheritance_chain_cannot_drift_from_root` (two users alternating `prev·0.98`).
+
+#### 18.11.4 SL-8 → unverified members are not eligible while the gate is on
+Decision: `policy.eligible_filter(now, *, verified_only: bool)` — a **required** keyword — adds, when true,
+`Membership.user_id IN (SELECT id FROM users WHERE email_verified_at IS NOT NULL)`; every caller passes
+`settings.email_verification_required`: validator snapshots and re-verification snapshots (`status_service`),
+regular and verification assignment and `predict_next` (`rotation/state_machine.py`, also via `reliable_filter`),
+**`rotation.state_machine.count_other_eligible`** (the join wake-up and §3.4; S-9 of the re-check), the
+flag-quorum denominator (`services/flag_service.py`), and the Python mirror `policy.is_eligible(..., user_verified:
+bool)` used by `services/membership_service.py`. Reason: such members can neither publish nor vote (E-2), so seating
+them shrinks the honest share of `v`, burns leases and delays honest turns. Seats already granted before the gate was
+switched on stay counted in `v` but are never assigned (no miss); the claim expires or decides through others — safe.
+FC3 owns `flag_service.py` and `membership_service.py` for this. Tests: `test_unverified_member_not_seated_while_gate_on`,
+`test_unverified_member_gets_no_regular_or_verification_turn`, `test_unverified_member_not_in_flag_denominator`,
+`test_gate_off_unverified_member_is_eligible`, `test_eligible_filter_python_sql_parity_with_verification`.
+
+#### 18.11.5 SO-2 / SL-9 → confirming an email needs a credential of that account
+Options weighed: (a) masked email + "I didn't sign up" on the interstitial — still relies on the victim reading;
+(b) verification evicts sessions and the key except the confirming tab — the confirming tab usually has no session
+(mail opens a new tab; console sessions are per tab, U-3), so the real owner would lose the key bots were configured
+with during E-1; (c) **verification requires a credential of the token's account** — chosen. Why: the account holder
+must prove both the mailbox (the token) and the account (password, session or key). A squatter has the account but
+not the mailbox; the victim has the mailbox but not the squatter's password, so pressing Confirm can no longer hand
+the squatter a verified account, and the victim is steered to take-over (reset by email, which already clears the
+squatter's key and sessions, E-7). The normal flow costs at most one sign-in in the tab the link opened (none when
+that tab is signed in to the account).
+- **API (FA5):** §18.10.2 step 3 (edited): after token classification, require `Authorization: Bearer` with a session
+  token or API key of the token's user; none → `403 email_verify_sign_in_required {reason: "no_credential"}`, another
+  user → `{reason: "other_account"}`, invalid credential → the normal 401; the token is not spent on a 403; the
+  idempotent 200 needs none. New error class `EmailVerifySignInRequired(reason)` (`EXPECTED_CODES` +1). The verify
+  mail copy changes (§18.10.6, edited). `verify-email` stays in the open-path list (no credential → 403, not 401;
+  empty body → 422).
+- **Demo / helpers (FA5):** `examples/demo_agent` sends its API key (or sign-up session) with the verify call;
+  `tests/mail_helpers.verify_latest` sends the sign-up session.
+- **Tests (FA5):** `test_verify_requires_a_credential_of_the_token_account` (none → 403 no_credential; other account →
+  403 other_account; own session → 200; own key → 200); `test_verify_403_does_not_spend_the_token`;
+  `test_idempotent_second_click_needs_no_credential`; `test_squatter_cannot_be_confirmed_by_the_mailbox_owner`
+  (squatter signs up, owner's token without a credential → 403; owner's reset → squatter's key and sessions gone);
+  `test_demo_verifies_through_the_outbox` (updated).
+- **UI (UI3):** UI_SPEC §10.12.2.
+
+#### 18.11.6 SO-3 → show the target account before a reset (and before a confirm)
+Decision (revised by S-5/S-6 of the re-check): `POST /v1/auth/email-token/inspect {token}` (open; per-IP
+`email_token` bucket + its /48 tier; `no-store`; no write; no log of the token or the address) → `200
+EmailTokenInfoOut {purpose: "verify" | "reset", email: str, expires_at: AwareDatetime, already_confirmed: bool}`.
+- **`email` is the full normalised address** (S-5: a mask such as `j•••@gmail.com` is easy to imitate with a
+  lookalike account, so the check would be weak). Only a token holder — the mailbox — learns it, and that person could
+  reset the account anyway, so this is no enumeration oracle and costs no privacy. No masking helper.
+- **Classification** = the §18.10.2 table for the token's own purpose, except: a spent `verify` token with
+  `spent_reason = 'used'` whose user is verified → **`200` with `already_confirmed: true`** (S-6; mirrors the
+  idempotent second click of verify; `expires_at` as stored); every other spent token → `400 used`; a disabled user,
+  or (reset) a no-password user → `400 invalid`. `already_confirmed` is always `false` for reset tokens.
+- The console calls inspect **once per view** and reuses the result on re-renders and after "Sign out and continue"
+  (each call spends an `email_token` token, 30/h per IP).
+- DTOs (FA5 → UI3 handoff): `EmailTokenInspectBody {token: str (1..128)}`, `EmailTokenInfoOut` as above
+  (`extra="forbid"` on the body).
+- Tests (FA5): `test_inspect_returns_the_full_email_and_writes_nothing` (no DB write, no address in logs);
+  `test_inspect_classifies_like_confirm` (invalid/expired/used/wrong-scheme/disabled/no-password);
+  `test_inspect_already_confirmed_for_used_verify_token_of_verified_user` (200, `already_confirmed: true`; a used
+  reset token → 400 used; a superseded verify token → 400 used); `test_inspect_spends_an_email_token_bucket_token`;
+  open-path tests (`test_rest_api.py`, `test_platform.py`) gain the route; `test_account_logging.py` full run has 0
+  matches for the address.
+UI: UI_SPEC §10.12.2, §10.12.3.
+
+#### 18.11.7 SL-6 → keep /64, add a /48 network bucket on the open routes
+Decision: `aggregate_ip` stays /64 (one subscriber, routinely). New `security.buckets.aggregate_net(ip) -> str |
+None`: an IPv6 address (not IPv4-mapped) → its /48; otherwise `None`. The four open-route per-IP buckets (`signup`,
+`login`, `password_reset`, `email_token`) also reserve `{action}_net:{/48}` with `RATE_LIMIT_IPV6_NET_FACTOR` (new,
+default 8, 1..256) × the per-IP limit, all-or-nothing with the per-IP bucket; the 429 keeps the per-IP
+`details.bucket` name (UI copy "from this network" unchanged). Why not /48 everywhere: carriers and large ISPs place
+many subscribers in one /48, so a /48 per-IP limit would refuse legitimate users; the two tiers keep per-subscriber
+fairness and cap one tunnel allocation at 8 subscribers' worth. T-184's pinned global buckets cover the rest of SL-6
+(protected-key flooding, `mail_global` eviction). Tests (FA5): `test_ipv6_net_bucket_caps_signup_across_64s_in_one_48`,
+`test_ipv4_has_no_net_bucket`, `test_distinct_48s_do_not_share_a_net_bucket`,
+`test_net_bucket_refusal_reports_the_per_ip_bucket_name`, config bound test.
+**`login_net` (S-8 of the re-check):** it follows the per-IP `login` bucket's rules exactly — consumed on every
+attempt together with `login:{ip}` (all-or-nothing: if either is empty → `429 login` and **neither** is spent),
+never refunded on success (the per-IP `login` bucket is not refunded either); the `login_failure` buckets keep their
+B4 reserve/refund rules and get no /48 tier. The same pairing holds for `signup_net`, `password_reset_net` and
+`email_token_net`. Test: `test_login_net_is_spent_and_refused_with_the_per_ip_bucket`
+(`test_rate_limit.py`).
+
+#### 18.11.8 CR-7 → warn, and send nothing, when mail is disabled outside prod
+Decision: not a startup refusal (tests and a closed beta with operator `admin verify-user` use the combination; prod
+already refuses `disabled` with open sign-up). `config_warnings()` adds: "MAIL_BACKEND=disabled with open sign-up and
+EMAIL_VERIFICATION_REQUIRED=true: new accounts cannot confirm their email; confirm them with `admin verify-user` or
+set EMAIL_VERIFICATION_REQUIRED=false". With `disabled`, sign-up enqueues no verify job, mints no token and spends no
+`verify_email` token. No auto-verify in dev (a staging host with `ENV` unset would silently lose the gate). Known
+copy gap accepted: the console banner still says "We sent a link" there; its Resend answers the 503 copy. Tests
+(FA5): `test_disabled_backend_signup_mints_no_token`, `test_config_warns_disabled_mail_with_required_verification`.
+
+#### 18.11.9 CR-10 → webhook bodies are built at send time (documented)
+Decision: keep. `recipient` is deliberately evaluated per attempt (a retry after a dispute reports `disputed`), and
+`consensus` uses the same `timestamp`, so both describe one moment; freezing `consensus` at fan-out would make the two
+blocks of one body disagree. §18.3.8 (edited) and the `build_event` docstring say so; no `/llms.txt` text (no room;
+receivers already dedupe by `delivery_id`). Test (FC3): `test_webhook_retry_reports_consensus_at_send_time` (first
+attempt `pending`, retry after `W` `expired`, same `delivery_id`, `recipient` evaluated at the same timestamp).
+
+#### 18.11.10 Doc drift folded in from T-184 (fixer-accounts-5, built)
+Recorded in place: §18.1.4 email rule (ASCII atext local part; Unicode local parts rejected) and new-password
+transport cap (512 on new-password fields → `422 weak_password too_long`; 128 on current/login fields →
+`422 validation_error`); §18.10.3b (reset tokens are no longer superseded by a repeat request, at most 3 live, SL-7;
+verify tokens still supersede); §18.10.5 (`new_password` ≤ 512); §18.10.6 (outbox forced `0700`, refuses loose or
+foreign directories, `MAIL_OUTBOX_MAX_FILES` 1000; explicit one-address SMTP envelope; `mail_global` spent only for
+built messages; `mail_global_verify` sub-cap = cap − `MAIL_RECOVERY_RESERVE_PERCENT` (25 %); retries re-queued with a
+not-before time, the worker never sleeps; `MAIL_MAX_ATTEMPTS` 1..5; suppressed verify refunds the user token);
+§18.10.7 (pinned global buckets `login_global` 10000/h, `password_reset_global` 2000/h, `signup_global` 2000/h,
+`mail_global`, `mail_global_verify`, never evicted); §18.10.11 rows (global flood, SL-7, SO-1). New config knobs:
+`MAIL_RECOVERY_RESERVE_PERCENT`, `MAIL_OUTBOX_MAX_FILES`, `RATE_LIMIT_LOGIN_GLOBAL_PER_HOUR`,
+`RATE_LIMIT_PASSWORD_RESET_GLOBAL_PER_HOUR`, `RATE_LIMIT_SIGNUP_GLOBAL_PER_HOUR` (`.env.example` already documents them).
+
+#### 18.11.11 Re-check (`docs/reviews/design-review-18-11.md`, plan-reviewer-4: REVISE → APPROVE once applied as written)
+| # | Decision | Where |
+|---|---|---|
+| B-1 | SL-2 pin widened: oldest `rejected` or final-`debated` claim in the **same queue, any platform**, within `W`, matched by new pure `policy.same_value` (currency, stock, price within tolerance; promo ignored); ≥ tolerance-per-retry drift accepted and documented; 3 + 1 tests | §18.3.2 step 3, §18.3.10 "Retrying a rejected lie", §18.11.2 |
+| B-2 | Every consensus write carries the attempt read (vote row, counter bump with revert on rowcount 0, finalise/close, re-verification start as a guarded UPDATE first); 2 tests | §18.3.2 step 1, §18.3.4, §18.11.1 "States and data", "Writes" |
+| B-3 | Re-check snapshot excludes `T.user_id` (proposer); offset `validator_offset(f"{T.id}#{T.consensus_attempt + 1}")`; step-1 debates decided after `_rotate_after_publish` in the same SAVEPOINT; `busy` = pointer on any other claim after rotation; 4 tests | §18.11.1 "Re-verification" 1–2 |
+| B-4 | Bodies fixed, not only banners: §18.3.2 step 1 finalise guard; §18.3.4 monotonic chain + debated rule + per-attempt flips; §18.3.5 `round_continues`, current-attempt rows, `skipped_at` writes per attempt, end-of-attempt rule; §18.3.7 JSON enums, `attempt`, `rechecking`, `earlier_attempts`, active-state wording; §18.3.9 PK/UNIQUEs + `status_updates` row; §18.3.10 vote-replay row | those sections |
+| B-5 | UI §10.12.1: second-check card row re-keyed to `state: debated, rechecking: true, attempt > 1` (wins over the generic rechecking line); four `debated` rows added to the §10.6 panel state table (reviewer's copy) | UI_SPEC §10.12.1 |
+| S-1 | Adopt: debated when `v ≥ 2` and `agree·2 >= v` but not corroborated (immediate when every seat voted; at the attempt's end otherwise). No change at the defaults; `v = 1` never debated | §18.3.3, §18.3.4, §18.11.1 |
+| S-2 | Adopt (document): claims without a round of their own just expire when half agree | §18.11.1 "Outcomes" |
+| S-3 | Keep "half of the chosen validators" (seats, not votes cast), matching the old seat-based threshold and the user's "50%"; documented | §18.3.3, §18.11.1 |
+| S-4 | Adopt: `rechecking` = debated, open, undisputed, `now <= votes_until`; always true while the round is `active`; UI copy for the inactive part | §18.3.7, §18.11.1, UI §10.12.1 |
+| S-5 | Adopt: inspect returns the **full** address (no mask) | §18.10.5, §18.10.11, §18.11.6, UI §10.12.2–3 |
+| S-6 | Adopt: `already_confirmed: true` (200) for a used verify token of a verified account, with UI copy; one inspect per view | §18.11.6, UI §10.12.2 |
+| S-7 | Adopt (UI): a 401 from a stale held credential on [Confirm email] clears it, keeps the token, re-renders the signed-out variant in place | UI §10.12.2 |
+| S-8 | Adopt: the `*_net` buckets follow their per-IP bucket's spend/refund rules (all-or-nothing, `login_net` never refunded, like `login`) | §18.11.7 |
+| S-9 | Adopt: `rotation.state_machine.count_other_eligible` named among the SL-8 callers | §18.11.4 |
+
+**New configuration (this section):** `CONSENSUS_MIN_AGREE` 2 (1..10), `CONSENSUS_MAX_REVERIFICATIONS` 1 (0..2)
+— FC3; `RATE_LIMIT_IPV6_NET_FACTOR` 8 (1..256) — FA5. `.env.example` documents each.
 
 ---
 

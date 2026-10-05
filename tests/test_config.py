@@ -302,7 +302,9 @@ class TestConfigWarnings:
     def test_no_warnings_with_the_defaults(self, settings_factory: SettingsFactory) -> None:
         assert (
             settings_factory(
-                api_key_enc_key=_fernet_key(), mail_backend="disabled"
+                api_key_enc_key=_fernet_key(),
+                mail_backend="disabled",
+                email_verification_required=False,
             ).config_warnings()
             == []
         )
@@ -311,7 +313,9 @@ class TestConfigWarnings:
         self, settings_factory: SettingsFactory
     ) -> None:
         """§18.1.11: dev starts without `API_KEY_ENC_KEY` and says so (one warning)."""
-        (warning,) = settings_factory(mail_backend="disabled").config_warnings()
+        (warning,) = settings_factory(
+            mail_backend="disabled", email_verification_required=False
+        ).config_warnings()
         assert warning.startswith("API_KEY_ENC_KEY is not set")
         assert "cannot be shown again" in warning
 
@@ -319,7 +323,10 @@ class TestConfigWarnings:
         self, settings_factory: SettingsFactory
     ) -> None:
         s = settings_factory(
-            api_key_enc_key=_fernet_key(), mail_backend="disabled", **self.FAST_DEMO
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            **self.FAST_DEMO,
         )
         assert s.config_warnings() == []
         assert effective_params([30], s) == (30, 30)
@@ -328,6 +335,7 @@ class TestConfigWarnings:
         s = settings_factory(
             api_key_enc_key=_fernet_key(),
             mail_backend="disabled",
+            email_verification_required=False,
             queue_min_interval_seconds=30,
             default_check_interval_seconds=30,
         )
@@ -341,6 +349,7 @@ class TestConfigWarnings:
         s = settings_factory(
             api_key_enc_key=_fernet_key(),
             mail_backend="disabled",
+            email_verification_required=False,
             corroboration_window_seconds=3000,
         )
         (warning,) = s.config_warnings()
@@ -351,7 +360,10 @@ class TestConfigWarnings:
         self, settings_factory: SettingsFactory
     ) -> None:
         s = settings_factory(
-            api_key_enc_key=_fernet_key(), mail_backend="disabled", rotation_tick_seconds=30
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            rotation_tick_seconds=30,
         )
         (warning,) = s.config_warnings()
         assert warning.startswith(
@@ -369,7 +381,10 @@ class TestConfigWarnings:
         self, settings_factory: SettingsFactory, overrides: dict[str, int]
     ) -> None:
         (warning,) = settings_factory(
-            api_key_enc_key=_fernet_key(), mail_backend="disabled", **overrides
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            **overrides,
         ).config_warnings()
         assert warning == (
             "WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host "
@@ -382,6 +397,7 @@ class TestConfigWarnings:
         monkeypatch.setenv("WEBHOOK_HOST_MAX_INFLIGHT", "2")
         monkeypatch.setenv("API_KEY_ENC_KEY", _fernet_key())
         monkeypatch.setenv("MAIL_BACKEND", "disabled")
+        monkeypatch.setenv("EMAIL_VERIFICATION_REQUIRED", "false")
         s = Settings(_env_file=None)
         assert len(s.config_warnings()) == 1
 
@@ -396,6 +412,7 @@ class TestConfigWarnings:
         monkeypatch.setenv("WEBHOOK_HOST_RATE_PER_MINUTE", "60")
         monkeypatch.setenv("API_KEY_ENC_KEY", _fernet_key())
         monkeypatch.setenv("MAIL_BACKEND", "disabled")
+        monkeypatch.setenv("EMAIL_VERIFICATION_REQUIRED", "false")
         get_settings.cache_clear()
         try:
             with caplog.at_level(logging.WARNING, logger="agentboard.config"):

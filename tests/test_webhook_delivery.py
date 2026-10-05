@@ -633,6 +633,8 @@ class TestDeliverySuccess:
             "root_status_id",
             "root_disputed",
             "decided_at",
+            "attempt",
+            "rechecking",
         }
         assert set(payload["recipient"]) == {
             "goal_reached",
@@ -682,6 +684,7 @@ class TestDeliverySuccess:
             consensus_required=0,
             consensus_agree=0,
             consensus_reject=0,
+            consensus_attempt=1,
         )
         delivery = WebhookDelivery(id="d-1", event_type=WebhookEventType.STATUS_PUBLISHED)
         body = sender.build_event(
@@ -706,7 +709,47 @@ class TestDeliverySuccess:
             "root_status_id": None,
             "root_disputed": False,
             "decided_at": None,
+            "attempt": 1,
+            "rechecking": False,
         }
+
+    def test_webhook_retry_reports_consensus_at_send_time(self) -> None:
+        """CR-10 (§18.11.9): every attempt builds its body at its own signed timestamp, so the
+        `consensus` block of a retry can be newer than the first attempt's (same delivery id)."""
+        now = utcnow()
+        update = StatusUpdate(
+            id="s-2",
+            queue_id="q-1",
+            agent_id="a-1",
+            platform="amazon",
+            price_minor=1000,
+            currency="USD",
+            in_stock=True,
+            observed_at=now,
+            created_at=now,
+            flags_count=0,
+            verification=Verification.UNVERIFIED,
+            consensus_validators=2,
+            consensus_required=2,
+            consensus_agree=1,
+            consensus_reject=0,
+            consensus_attempt=1,
+        )
+        delivery = WebhookDelivery(id="d-2", event_type=WebhookEventType.STATUS_PUBLISHED)
+        recipient = sender.Recipient(
+            goal_reached=None, goal_status="unverified", goal_evidence_status_id=None
+        )
+        first_at = int(now.timestamp()) + 60
+        retry_at = first_at + 7200 + 60  # after the corroboration window W
+        bodies = [
+            sender.build_event(
+                delivery, update, timestamp=at, recipient=recipient, observed_age_seconds=0
+            )
+            for at in (first_at, retry_at)
+        ]
+        assert [b["status_update"]["consensus"]["state"] for b in bodies] == ["pending", "expired"]
+        assert bodies[0]["delivery_id"] == bodies[1]["delivery_id"] == "d-2"
+        assert [b["timestamp"] for b in bodies] == [first_at, retry_at]
 
     async def test_payload_carries_no_secret_material_or_internal_ids(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings

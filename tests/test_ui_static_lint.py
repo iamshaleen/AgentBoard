@@ -55,7 +55,7 @@ BANNED = [
     "'DELETE'",
     '"DELETE"',
 ]
-# POST is allowed in api.js only (UI_SPEC 10.1 + 10.10, the ten account routes): test_only_account_mutations
+# POST only in api.js, the eleven account routes (UI_SPEC 10.1, 10.10, 10.12)
 POST_TOKENS = ["'POST'", '"POST"']
 ACCOUNT_POSTS = {
     "/v1/auth/signup",
@@ -68,6 +68,7 @@ ACCOUNT_POSTS = {
     "/v1/auth/password-reset",
     "/v1/auth/password-reset/confirm",
     "/v1/account/email/resend-verification",
+    "/v1/auth/email-token/inspect",
 }
 SVG_NS = "http://www.w3.org/2000/svg"
 STRING_TIMER = re.compile(r"set(?:Timeout|Interval)\(\s*['\"`]")
@@ -107,7 +108,7 @@ LITERAL_PATH_RE = re.compile(r"""['"`](/v1/(?:auth|account)[^'"`]*)['"`]""")
 
 
 def test_only_account_mutations() -> None:
-    """UI_SPEC 10.1: a non-GET request exists only in api.js and only for the ten account paths (UI_SPEC 10.1, 10.10)."""
+    """UI_SPEC 10.1, 10.10: non-GET requests exist only in api.js, for the eleven account paths."""
     for path in JS_FILES:
         if path.name == "api.js":
             continue
