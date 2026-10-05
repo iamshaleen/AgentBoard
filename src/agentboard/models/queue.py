@@ -96,6 +96,9 @@ class TaskQueue(Base):
     )
     #: Soft reference (no FK) to the update awaiting an independent recheck (§3.4).
     pending_verification_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    #: Soft reference (no FK) to the claim of the most recent verification round (§18.3.5, B2):
+    #: set when a round starts, never cleared by its end, overwritten by the next round.
+    last_round_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     #: The creating account (§18.1.2): the open-queue quota counts by user.
     created_by_user_id: Mapped[str | None] = mapped_column(
         sa.String(36),

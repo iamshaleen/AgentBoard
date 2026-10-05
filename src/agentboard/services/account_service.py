@@ -439,7 +439,13 @@ async def _create_user_rows(
     settings: Settings,
     now: datetime,
 ) -> SignupResult:
-    user = User(email=email, password_hash=password_hash, created_at=now)
+    # A sign-up that opens a session is a sign-in (T-169, gate-q D5: "last sign-in never").
+    user = User(
+        email=email,
+        password_hash=password_hash,
+        created_at=now,
+        last_login_at=now if open_session else None,
+    )
     try:
         async with session.begin_nested():
             session.add(user)

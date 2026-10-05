@@ -215,14 +215,28 @@ test('account view: panels, agents table, key facts, "Last shown", sign-ins plur
   const h = accountHarness();
   await tick();
   const t = h.container.textContent;
-  for (const s of ['Account', 'Your account', 'ok@example.test', 'Account id', 'Your agents (2)', 'API key', 'Key ab_stubKEY1… created', 'rotated —', 'Last shown', 'Show key', 'Rotate key', 'Rotating stops the current key at once. Give every agent the new key.', 'Password', 'Change password', 'Signed in on 2 devices or tabs.', 'Sign out everywhere']) {
+  for (const s of ['Account', 'Your account', 'ok@example.test', 'Account id', 'Your agents (2)', 'API key', 'Key ab_stubKEY1… created', 'Last shown Sep', ' · last sign-in', 'Show key', 'Rotate key', 'Rotating stops the current key at once. Give every agent the new key.', 'Password', 'Change password', 'Signed in on 2 devices or tabs.', 'Sign out everywhere']) {
     assert.ok(t.includes(s), s);
   }
   assert.equal(by(h.container, 'th[scope=col]').length, 5);
   assert.deepEqual(by(h.container, 'td').filter((c) => /Active|Disabled/.test(c.textContent)).map((c) => c.textContent), ['Active', 'Disabled']);
-  assert.ok(!t.includes('Last shown never'));
+  // T-169: nothing is printed for a value the server has not set
+  for (const s of ['rotated', 'never', 'Last shown never', 'Last shown: not yet']) assert.ok(!t.includes(s), s);
   assert.equal(h.container.getAttribute('aria-busy'), null);
   assert.ok(by(h.container, 'h1')[0].textContent === 'Account');
+});
+
+test('T-169: "last sign-in" only when last_login_at is set; "rotated" only when rotated_at is set', async () => {
+  let h = accountHarness({ acct: account({ last_login_at: null }) });
+  await tick();
+  let t = h.container.textContent;
+  assert.match(t, /Created [A-Z][a-z]{2} \d/);
+  assert.ok(!t.includes('last sign-in') && !t.includes('never') && !t.includes('—'.repeat(2)));
+  h = accountHarness({ acct: account({ key: { key_prefix: 'ab_stubKEY2', created_at: '2026-09-28T00:00:00Z', rotated_at: '2026-09-30T00:00:00Z', revealed_at: null, viewable: true } }) });
+  await tick();
+  t = h.container.textContent;
+  assert.match(t, /Key ab_stubKEY2… created [^·]*· rotated /);
+  assert.ok(t.includes('Last shown: not yet'));
 });
 
 test('account view: key facts for no key / not viewable / key sign-in', async () => {
@@ -235,7 +249,8 @@ test('account view: key facts for no key / not viewable / key sign-in', async ()
   assert.equal(button(h.container, 'Show key'), undefined);
   assert.ok(button(h.container, 'Rotate key'));
   assert.ok(h.container.textContent.includes(S.acct.notViewable));
-  assert.ok(h.container.textContent.includes('Last shown never'));
+  assert.ok(h.container.textContent.includes('Last shown: not yet'));
+  assert.ok(!h.container.textContent.includes('never'));
   h = accountHarness({ kind: 'key', acct: account({ session: null }) });
   await tick();
   assert.ok(h.container.textContent.includes(S.acct.needSession));

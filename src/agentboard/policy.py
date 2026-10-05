@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple, Protocol
@@ -24,7 +24,13 @@ import sqlalchemy as sa
 from agentboard.config import Settings
 from agentboard.db import to_aware_utc
 from agentboard.models.agent import Agent
-from agentboard.models.enums import GoalStatus, GoalType, Verification
+from agentboard.models.enums import (
+    ConsensusDecidedBy,
+    ConsensusState,
+    GoalStatus,
+    GoalType,
+    Verification,
+)
 from agentboard.models.membership import Membership
 
 __all__ = [
@@ -33,13 +39,19 @@ __all__ = [
     "MemberState",
     "PollInput",
     "UpdateLike",
+    "can_inherit",
     "clamp_requested_interval",
+    "consensus_outcome",
+    "consensus_required",
+    "consensus_state",
+    "consensus_view",
     "corroborates",
     "dispute_threshold",
     "effective_params",
     "eligible_filter",
     "evaluate_goal",
     "freshness_seconds",
+    "goal_met_filter",
     "is_eligible",
     "is_reliable",
     "latest_by_platform",
@@ -50,7 +62,10 @@ __all__ = [
     "recheck_due_at",
     "rejoin_allowed_at",
     "reliable_filter",
+    "rests_on_disputed_root",
     "rotation_key",
+    "round_continues",
+    "validator_offset",
 ]
 
 #: Doubling stops mattering long before this (the cap is a config value); it only
@@ -110,6 +125,12 @@ class UpdateLike(Protocol):
     def verification(self) -> Verification: ...
     @property
     def disputed_at(self) -> datetime | None: ...
+    @property
+    def consensus_validators(self) -> int: ...
+    @property
+    def consensus_decided_by(self) -> ConsensusDecidedBy | None: ...
+    @property
+    def consensus_root_status_id(self) -> str | None: ...
 
 
 # --- §1 rotation ------------------------------------------------------------------------
@@ -326,6 +347,168 @@ def corroborates(a: UpdateLike, b: UpdateLike, settings: Settings) -> bool:
     return promo_a == promo_b
 
 
+def consensus_required(validators: int, settings: Settings) -> int:
+    """Agreeing votes needed out of `validators` seats (§18.3.3): `0` for no validators, else
+    `max(1, ceil(v * CONSENSUS_QUORUM_PCT / 100))` in integers, so "at least 50 %" lets a tie
+    agree."""
+    if validators <= 0:
+        return 0
+    return max(1, (validators * settings.consensus_quorum_pct + 99) // 100)
+
+
+def consensus_outcome(
+    agree: int, reject: int, validators: int, required: int
+) -> Verification | None:
+    """The decision after a vote (§18.3.4): `corroborated` once `agree >= required`, `rejected`
+    once `required` agrees are out of reach (`reject >= v - required + 1`), else `None`. Callers
+    only ask for claims with seats (`validators >= 1`)."""
+    if validators <= 0:
+        return None
+    if agree >= required:
+        return Verification.CORROBORATED
+    if reject >= validators - required + 1:
+        return Verification.REJECTED
+    return None
+
+
+def validator_offset(status_id: str) -> str:
+    """Where on the circle a claim's validator arc starts (§18.3.2 step 3):
+    `sha256(status_id)` hex, 16 characters, comparable with `Membership.rotation_key`."""
+    return hashlib.sha256(status_id.encode()).hexdigest()[:16]
+
+
+class ClaimLike(Protocol):
+    """The claim attributes the consensus rules read (a `StatusUpdate` satisfies it)."""
+
+    @property
+    def verification(self) -> Verification: ...
+    @property
+    def disputed_at(self) -> datetime | None: ...
+    @property
+    def observed_at(self) -> datetime: ...
+    @property
+    def consensus_validators(self) -> int: ...
+    @property
+    def consensus_required(self) -> int: ...
+    @property
+    def consensus_agree(self) -> int: ...
+    @property
+    def consensus_reject(self) -> int: ...
+    @property
+    def consensus_decided_at(self) -> datetime | None: ...
+
+
+def consensus_state(claim: ClaimLike, *, now: datetime, window_seconds: int) -> ConsensusState:
+    """The derived consensus state of a claim at `now` (§18.3.7)."""
+    if claim.verification == Verification.CORROBORATED:
+        return ConsensusState.CORROBORATED
+    if claim.verification == Verification.REJECTED:
+        return ConsensusState.REJECTED
+    if claim.consensus_validators <= 0:
+        return ConsensusState.NO_VALIDATORS
+    if claim.disputed_at is not None or _age_seconds(claim, now) > window_seconds:
+        return ConsensusState.EXPIRED
+    return ConsensusState.PENDING
+
+
+class ConsensusLike(UpdateLike, Protocol):
+    """An update with its consensus counters (a `StatusUpdate` satisfies it)."""
+
+    @property
+    def consensus_required(self) -> int: ...
+    @property
+    def consensus_agree(self) -> int: ...
+    @property
+    def consensus_reject(self) -> int: ...
+    @property
+    def consensus_decided_at(self) -> datetime | None: ...
+
+
+def consensus_view(
+    update: ConsensusLike, *, now: datetime, window_seconds: int, root_disputed: bool
+) -> dict[str, Any]:
+    """The `consensus` block of `StatusOut` and the webhook `status_update` (§18.3.7), as plain
+    values (callers format `decided_at`). `root_disputed` (S2) is passed in: it needs a lookup of
+    the root row, which this pure module cannot do."""
+    decided_by = update.consensus_decided_by
+    return {
+        "state": consensus_state(update, now=now, window_seconds=window_seconds),
+        "validators": update.consensus_validators,
+        "required": update.consensus_required,
+        "agree": update.consensus_agree,
+        "reject": update.consensus_reject,
+        "decided_by": decided_by,
+        "root_status_id": update.consensus_root_status_id,
+        "root_disputed": root_disputed,
+        "decided_at": update.consensus_decided_at,
+    }
+
+
+def _age_seconds(claim: ClaimLike, now: datetime) -> float:
+    return (to_aware_utc(now) - to_aware_utc(claim.observed_at)).total_seconds()
+
+
+def round_continues(
+    claim: ClaimLike, *, now: datetime, freshness_seconds: int, window_seconds: int
+) -> bool:
+    """Whether a verification round for `claim` may still schedule checks (§18.3.5, B1): it is
+    undecided and undisputed, has seats, and is younger than `min(F, W)` (past `F` it can no
+    longer make anyone's goal `met`; past `W` no vote counts). The one predicate behind
+    `_rotate_after_publish`, `_reassign` (both paths) and `predict_next`."""
+    return (
+        claim.verification == Verification.UNVERIFIED
+        and claim.disputed_at is None
+        and claim.consensus_validators > 0
+        and _age_seconds(claim, now) <= min(freshness_seconds, window_seconds)
+    )
+
+
+def can_inherit(
+    new: UpdateLike,
+    prev: UpdateLike,
+    root: UpdateLike | None,
+    *,
+    window_seconds: int,
+    settings: Settings,
+) -> bool:
+    """Whether `new` inherits `prev`'s corroboration without a round (§18.3.2 step 2, B5):
+    `prev` is another user's undisputed corroborated update that agrees with `new`, and its
+    quorum `root` still exists, is undisputed and is at most `W` older than `new`."""
+    if (
+        prev.user_id == new.user_id
+        or prev.verification != Verification.CORROBORATED
+        or prev.disputed_at is not None
+        or root is None
+        or root.disputed_at is not None
+    ):
+        return False
+    oldest = to_aware_utc(new.observed_at) - timedelta(seconds=window_seconds)
+    if to_aware_utc(root.observed_at) < oldest:
+        return False
+    return corroborates(new, prev, settings)
+
+
+def goal_met_filter(update: UpdateLike) -> sa.ColumnElement[bool]:
+    """SQL mirror of `_candidate_shortfall(goal, update) is None` over `Membership` rows (§18.3.2
+    step 3): the members whose goal `update` meets, ignoring verification. `watch_only` never
+    matches. Built from the update's own values, so the expression is a plain OR of at most
+    three goal-type cases."""
+    if not update.in_stock:
+        return sa.false()
+    clauses: list[sa.ColumnElement[bool]] = [Membership.goal_type == GoalType.IN_STOCK]
+    if update.promo_code is not None:
+        clauses.append(Membership.goal_type == GoalType.ANY_PROMO)
+    if update.price_minor is not None and update.currency is not None:
+        clauses.append(
+            sa.and_(
+                Membership.goal_type == GoalType.PRICE_AT_OR_BELOW,
+                Membership.target_currency == update.currency,
+                Membership.target_price_minor >= update.price_minor,
+            )
+        )
+    return sa.or_(*clauses)
+
+
 def freshness_seconds(interval_seconds: int, lease_seconds: int, settings: Settings) -> int:
     """How old an observation may be and still count for goals (§3.6)."""
     return settings.status_freshness_intervals * interval_seconds + lease_seconds
@@ -378,6 +561,7 @@ _PRECEDENCE: Final[tuple[GoalStatus, ...]] = (
     GoalStatus.UNVERIFIED,
     GoalStatus.NOT_MET,
     GoalStatus.OUT_OF_STOCK,
+    GoalStatus.REJECTED,
     GoalStatus.DISPUTED,
     GoalStatus.CURRENCY_MISMATCH,
 )
@@ -420,16 +604,41 @@ def _candidate_shortfall(goal: GoalLike, update: UpdateLike) -> GoalStatus | Non
     return GoalStatus.NOT_MET
 
 
-def _classify(goal: GoalLike, update: UpdateLike, *, reader_user_id: str) -> GoalStatus:
-    """Outcome for one platform's latest fresh update (§3.6)."""
+def rests_on_disputed_root(update: UpdateLike, disputed_root_ids: Collection[str]) -> bool:
+    """S2 (§18.3.6): an attestation- or inheritance-corroborated update whose quorum root has
+    been disputed since. Such an update is `unverified` for goals and reads `root_disputed`."""
+    return (
+        update.consensus_decided_by
+        in {ConsensusDecidedBy.ATTESTATION, ConsensusDecidedBy.INHERITANCE}
+        and update.consensus_root_status_id is not None
+        and update.consensus_root_status_id in disputed_root_ids
+    )
+
+
+def _classify(
+    goal: GoalLike,
+    update: UpdateLike,
+    *,
+    reader_user_id: str,
+    disputed_root_ids: Collection[str] = frozenset(),
+) -> GoalStatus:
+    """Outcome for one platform's latest fresh update (§3.6, §18.3.6): disputed; the shortfall
+    rules; then, for a candidate-met update only, `rejected`; corroborated and not resting on a
+    disputed root -> `met`; the reader's own account's claim -> `met`; else `unverified`."""
     if update.disputed_at is not None:
         return GoalStatus.DISPUTED
     shortfall = _candidate_shortfall(goal, update)
     if shortfall is not None:
         return shortfall
-    # Candidate-met: needs corroboration by another user, or be the reader's own claim (D-1:
+    if update.verification == Verification.REJECTED:
+        return GoalStatus.REJECTED
+    # Candidate-met: needs corroboration by other users, or be the reader's own claim (D-1:
     # "own" means the same account, whichever of its agents published it).
-    if update.verification == Verification.CORROBORATED or update.user_id == reader_user_id:
+    if update.verification == Verification.CORROBORATED and not rests_on_disputed_root(
+        update, disputed_root_ids
+    ):
+        return GoalStatus.MET
+    if update.user_id == reader_user_id:
         return GoalStatus.MET
     return GoalStatus.UNVERIFIED
 
@@ -449,6 +658,7 @@ def evaluate_goal(
     reader_user_id: str,
     now: datetime,
     freshness_seconds: int,
+    disputed_root_ids: Collection[str] = frozenset(),
 ) -> GoalEvaluation:
     """Evaluate one reader's goal over the latest update of each platform (§3.6).
 
@@ -473,7 +683,13 @@ def evaluate_goal(
     ]
     if not fresh:
         return GoalEvaluation(None, GoalStatus.STALE, None)
-    outcomes = [(_classify(goal, u, reader_user_id=reader_user_id), u) for u in fresh]
+    outcomes = [
+        (
+            _classify(goal, u, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids),
+            u,
+        )
+        for u in fresh
+    ]
     for status in _PRECEDENCE:
         matching = [u for outcome, u in outcomes if outcome == status]
         if matching:

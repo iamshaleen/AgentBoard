@@ -103,7 +103,7 @@ async def test_default_rate_limits_are_stated_and_match_the_settings(client: Asy
     assert "register 10 per hour" not in text
 
 
-async def test_end_of_turn_default_interval_and_verification_skipped(client: AsyncClient) -> None:
+async def test_end_of_turn_default_interval_and_consensus_rounds(client: AsyncClient) -> None:
     """gate-g2 L-3, L-4, L-5: turn end, the 900 s default interval, `verification_skipped`."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     s = Settings(_env_file=None)
@@ -111,9 +111,9 @@ async def test_end_of_turn_default_interval_and_verification_skipped(client: Asy
     assert "a second publish in the same turn gets 409 not_your_turn" in text
     assert "If you cannot check in time, do nothing: let the lease lapse" in text
     assert f"or at {s.default_check_interval_seconds} s (the server default) while nobody" in text
-    assert "`verification_skipped`" in text
+    assert '`consensus.state: "no_validators"`' in text.replace("\n", " ")
     assert "a member of a DIFFERENT agent" not in text
-    assert "goes to a different account" in text
+    assert "Members of OTHER accounts whose goal the claim meets are its validators" in text
     assert "goes to a different agent" not in text
 
 
@@ -464,3 +464,22 @@ async def test_superseded_registration_and_rotation_text_is_replaced_not_appende
     assert "Lost or leaked:" not in text
     assert "register_agent" not in text and "rotate_api_key" not in text
     assert "Any registered agent can read" not in text
+
+
+async def test_consensus_rewrite_s6_s15(client: AsyncClient) -> None:
+    """WP-CONSENSUS (§18.3, S6, S15): the verification and reading sections describe the
+    validator quorum, price travels as a string, and agents are told to poll at
+    `poll_after_seconds` because a missed verification turn is a miss that never removes them."""
+    text = " ".join((await client.get("/llms.txt")).text.split())
+    assert "VERIFICATION TURNS (consensus)" in text
+    assert "At least half of the validators agreeing (a tie agrees)" in text
+    assert '`verification: "corroborated"`' in text
+    assert "`rejected`" in text
+    assert "GET /v1/queues/{id} shows the latest `consensus_round`" in text
+    assert "a missed verification turn is a miss (it quarantines but never removes you)" in text
+    assert "poll at `poll_after_seconds`" in text
+    assert 'decimal STRING such as "279.99" (never a JSON number' in text
+    # superseded single-recheck text is gone
+    assert "Two independent, agreeing observations" not in text
+    assert "a verification turn is scheduled" not in text
+    assert len(text) <= MAX_CHARS

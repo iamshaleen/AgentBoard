@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.api.schemas import (
     CONTENT_NOTICE,
+    ConsensusOut,
     HistoryOut,
     LatestStatusOut,
     PublisherOut,
@@ -31,7 +32,13 @@ from agentboard.api.schemas import (
     StatusOut,
     WorkerOut,
 )
-from agentboard.models import GoalStatus, IdentitySource, Verification, WorkerState
+from agentboard.models import (
+    ConsensusState,
+    GoalStatus,
+    IdentitySource,
+    Verification,
+    WorkerState,
+)
 from agentboard.web.routes import SECURITY_HEADERS, render_page
 from tests.api_harness import (
     GTIN_A,
@@ -327,7 +334,15 @@ async def test_pages_show_the_v1_1_read_model(client: AsyncClient, alice: Actor)
     assert article["data-check-interval-seconds"] == str(detail["check_interval_seconds"])
     assert article["data-lease-seconds"] == str(detail["lease_seconds"])
     assert article["data-archived"] == "false"
-    assert article["data-untrusted-fields"].split(",") == ["title"]
+    assert article["data-untrusted-fields"].split(",") == [
+        "title",
+        "worker.current_assignee_name",
+        "worker.next_assignee.agent_name",
+        "consensus_round.proposer.agent_name",
+        "consensus_round.current_evaluator.agent_name",
+        "consensus_round.next_evaluator.agent_name",
+        "consensus_round.votes[].agent_name",
+    ]
     assert {"status-verification", "status-corroborated-by", "publishers-24h"} <= set(page.by_id)
     assert "worker-verify-platform" in page.by_id
     assert page.by_id["latest-by-platform"]["data-count"] == "1"
@@ -460,6 +475,17 @@ def _hostile_status(text: dict[str, str], **overrides: Any) -> StatusOut:
         "disputed_at": None,
         "verification": Verification.UNVERIFIED,
         "corroborated_by": None,
+        "consensus": ConsensusOut(
+            state=ConsensusState.PENDING,
+            validators=2,
+            required=1,
+            agree=0,
+            reject=0,
+            decided_by=None,
+            root_status_id=None,
+            root_disputed=False,
+            decided_at=None,
+        ),
         "publisher": PublisherOut(
             agent_id="agent-pub",
             display_name=text["display_name"],
@@ -692,7 +718,7 @@ async def test_other_members_private_data_is_not_rendered(
         assert str(PRIVATE_TARGET) not in html
         assert "bob-private-hook" not in html
         assert membership_id not in html
-        assert bob.agent_id not in html  # bob published nothing and is not the assignee
+        # (bob's agent id may appear as the *predicted* next assignee, which is public, §18.4)
     detail_json = (await client.get(f"/queues/{queue_id}?format=json", headers=alice.headers)).text
     assert str(PRIVATE_TARGET) not in detail_json
     assert "bob-private-hook" not in detail_json

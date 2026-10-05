@@ -10,20 +10,26 @@ and the real `rotation.tick.run_tick_once`. The clock jumps from event to event 
 action or the next tick-grid instant at which the queue is due), so 48 simulated hours cost a
 few thousand SQL statements.
 
-`_sim_publish` is the publish-success transition of §1.3 / §3.4 / §3.8 written out with the
-shared `policy` helpers and the real `guarded_queue_update` (FX-4 owns
-`status_service.publish`; it is exercised against these same rules by FX-4's own tests). The
-simulation must not depend on another wave-2 package landing, so it inlines the transition.
+`_sim_publish` calls the **real** `status_service.publish` (B7, DESIGN_ADDENDUM §18.3.11): the
+payload is the bot's observation, `observed_at` is the simulated clock and there is no
+idempotency key, so every scenario runs the §18 consensus rules (validator snapshot, votes,
+rounds, the S6 auto-leave exemption). Scenarios whose bots have no goal (the default,
+`watch_only`) never seat a validator, hence never open a round; S9 gives every bot a price goal
+that every claim meets and records the verification turns per regular turn.
 
 Every scenario runs twice: with the production defaults (interval 900 s / lease 300 s, rejoin
 cooldown 900 s) and with the ORIGINAL low minimums (`interval 30 s / lease 10 s`, no rejoin
 cooldown, quarantine scaled to keep the same ratio to the interval), so the rotation logic
 itself is exercised at the original speed without help from the cooldown or the interval floor.
 
-Invariants asserted (§1.8): INV-1 liveness / never assigned to an ineligible member, INV-2 one
-turn per cycle, INV-3 reliable members never skipped, INV-4 bounded honest gap, INV-5 bounded
-delinquent budget, INV-6 no free exit, INV-7 no reset fallback. INV-8 (race safety) is covered
-by the concurrency tests in `test_rotation.py` / `test_membership.py`.
+Invariants asserted (§1.8, restated in §18.3.5): INV-1 liveness / never assigned to an
+ineligible member, INV-2 one turn per cycle (verification turns excluded), INV-3 reliable members
+never skipped on regular turns, INV-4 bounded honest gap (wider when a round intervenes), INV-5
+bounded delinquent budget, INV-6 no free exit, INV-7 no reset fallback, INV-8 (race safety) is
+covered by the concurrency tests in `test_rotation.py` / `test_membership.py`; new: INV-9 at most
+`K` verification turns per regular turn, INV-11 every round ends within `min(F, W)` plus one
+lease of its claim's publish (INV-10, one vote per user and claim, is a DB constraint tested in
+`test_consensus.py`).
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import sqlalchemy as sa
@@ -46,19 +53,28 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agentboard import policy
 from agentboard.config import Settings
 from agentboard.db import build_engine
-from agentboard.errors import RejoinCooldown
+from agentboard.errors import (
+    LeaseExpired,
+    NotAMember,
+    NotYourTurn,
+    RejoinCooldown,
+    StaleObservation,
+)
 from agentboard.models import (
     Agent,
     Base,
+    GoalType,
     Membership,
     StatusUpdate,
     TaskQueue,
     Verification,
     WorkerState,
 )
-from agentboard.rotation.state_machine import count_other_eligible, guarded_queue_update
+from agentboard.rotation.state_machine import count_other_eligible
 from agentboard.rotation.tick import run_tick_once
-from agentboard.services import agent_service, membership_service, queue_service
+from agentboard.services import agent_service, membership_service, queue_service, status_service
+from agentboard.services.membership_service import GoalInput
+from agentboard.services.status_service import StatusPublishInput
 from tests.factories import make_agent
 
 T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
@@ -111,81 +127,45 @@ def seeded_uuids(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
     return seed
 
 
-# --- the publish-success transition (§1.3, §3.4, §3.8) ---------------------------------------
+# --- the publish (real service) ---------------------------------------------------------------
+
+BASE_PRICE_MINOR = 1999
 
 
 async def _sim_publish(
-    session: AsyncSession, *, queue_id: str, membership_id: str, now: datetime, settings: Settings
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    membership_id: str,
+    now: datetime,
+    settings: Settings,
+    price_minor: int = BASE_PRICE_MINOR,
 ) -> bool:
-    """Publish as the current assignee: insert the update, corroborate a pending one, apply
-    `policy.publish_success_updates`, schedule the verification recheck when another eligible
-    agent exists, and move the queue to IDLE through the guarded UPDATE. Returns `False`
-    (nothing written) when the caller is not the assignee or the lease expired."""
+    """Publish as the current assignee through the real `status_service.publish` (B7): payload
+    from the bot's observation, `observed_at` = the simulated clock, no idempotency key. Returns
+    `False` (nothing written) when the caller is not the assignee or the lease expired."""
     queue = await session.get(TaskQueue, queue_id, populate_existing=True)
     member = await session.get(Membership, membership_id, populate_existing=True)
     assert queue is not None
     assert member is not None
-    lease_end = queue.lease_expires_at
-    if (
-        queue.worker_state != WorkerState.ASSIGNED
-        or queue.current_assignee_id != membership_id
-        or lease_end is None
-        or now >= lease_end
-    ):
-        return False
-    pending_id = queue.pending_verification_status_id
-    update = StatusUpdate(
-        queue_id=queue_id,
-        membership_id=membership_id,
-        user_id=member.user_id,
-        agent_id=member.agent_id,
-        platform="amazon",
-        price_minor=1999,
-        currency="USD",
-        in_stock=True,
-        observed_at=now,
-        created_at=now,
-    )
-    session.add(update)
-    await session.flush()
-    if pending_id is not None:  # a verification turn: independent agreement corroborates
-        update.verification = Verification.CORROBORATED
-        await session.execute(
-            sa.update(StatusUpdate)
-            .where(StatusUpdate.id == pending_id)
-            .values(verification=Verification.CORROBORATED, corroborated_by_status_id=update.id)
-        )
-    async with session.begin_nested():
-        await session.execute(
-            sa.update(Membership)
-            .where(Membership.id == membership_id)
-            .values(**policy.publish_success_updates(member, now=now))
-            .execution_options(synchronize_session="fetch")
-        )
-        others = await count_other_eligible(
-            session, queue_id, exclude_user_id=member.user_id, now=now
-        )
-        interval = queue.check_interval_seconds
-        if pending_id is None and others > 0:
-            due = policy.recheck_due_at(now, interval, settings)
-            new_pending: str | None = update.id
-        else:
-            due = now + timedelta(seconds=interval)
-            new_pending = None
-        ok = await guarded_queue_update(
+    try:
+        await status_service.publish(
             session,
-            queue,
-            {
-                "worker_state": WorkerState.IDLE,
-                "current_assignee_id": None,
-                "lease_expires_at": None,
-                "assigned_at": None,
-                "next_check_due_at": due,
-                "pending_verification_status_id": new_pending,
-            },
+            queue=queue,
+            membership=member,
+            payload=StatusPublishInput(
+                platform="amazon",
+                in_stock=True,
+                price_minor=price_minor,
+                currency="USD",
+                observed_at=now,
+            ),
+            settings=settings,
+            now=now,
         )
-        assert ok, "no concurrent writer in a sequential simulation"
-    await session.commit()
+    except (NotYourTurn, LeaseExpired, NotAMember, StaleObservation):
+        await session.rollback()
+        return False
     return True
 
 
@@ -214,6 +194,8 @@ class Bot:
     rotation_key: str = ""
     assignments: list[datetime] = field(default_factory=list)
     publishes: list[datetime] = field(default_factory=list)
+    #: The publishes made on a *regular* turn (the others were verification turns).
+    regular_publishes: list[datetime] = field(default_factory=list)
     refused_rejoins: int = 0
     rejoin_snapshot: tuple[Any, ...] | None = None
     disabled_at: datetime | None = None
@@ -264,7 +246,15 @@ class Simulation:
         settings: Settings,
         profile: Profile,
         kinds: list[str],
+        *,
+        goal: GoalInput | None = None,
+        price_for: Callable[[datetime], int] | None = None,
     ) -> None:
+        self.goal = goal
+        self.price_for = price_for or (lambda _now: BASE_PRICE_MINOR)
+        #: `(time, claim_id)` of every verification assignment, `(time)` of every regular one.
+        self.verify_assignments: list[tuple[datetime, str]] = []
+        self.regular_assignments: list[datetime] = []
         self.sm = sessionmaker
         self.settings = settings
         self.profile = profile
@@ -307,6 +297,7 @@ class Simulation:
                         identifiers={"gtin": GTIN},
                         creator=bot_agent,
                         check_interval_seconds=vote,
+                        goal=self.goal,
                         settings=self.settings,
                         now=moment,
                     )
@@ -318,6 +309,7 @@ class Simulation:
                         session,
                         queue=queue_row,
                         agent=bot_agent,
+                        goal=self.goal,
                         requested_interval_seconds=vote,
                         settings=self.settings,
                         now=moment,
@@ -406,6 +398,7 @@ class Simulation:
             raise AssertionError(event.action)
 
     async def _publish(self, bot: Bot) -> None:
+        verification_turn = (await self.queue()).pending is not None
         async with self.sm() as session:
             done = await _sim_publish(
                 session,
@@ -413,9 +406,12 @@ class Simulation:
                 membership_id=bot.membership_id,
                 now=self.now,
                 settings=self.settings,
+                price_minor=self.price_for(self.now),
             )
         if done:
             bot.publishes.append(self.now)
+            if not verification_turn:
+                bot.regular_publishes.append(self.now)
 
     async def _member_row(self, bot: Bot) -> Membership:
         async with self.sm() as session:
@@ -501,15 +497,18 @@ class Simulation:
         before = await self._member_row(bot)
         q = await self.queue()
         was_assignee = q.state == WorkerState.ASSIGNED and q.assignee == bot.membership_id
-        async with self.sm() as session:
-            await agent_service.set_disabled(
-                session,
-                agent_id=bot.agent_id,
-                disabled=True,
-                reason="simulation",
-                actor="operator",
-                settings=self.settings,
-            )
+        # `set_disabled` reads the wall clock; the simulation lives in its own time, and the real
+        # publish checks the turn window, so the operator action runs at the simulated instant.
+        with patch.object(agent_service, "utcnow", lambda: self.now):
+            async with self.sm() as session:
+                await agent_service.set_disabled(
+                    session,
+                    agent_id=bot.agent_id,
+                    disabled=True,
+                    reason="simulation",
+                    actor="operator",
+                    settings=self.settings,
+                )
         bot.disabled_at = self.now
         self.disable_events.append(self.now)
         after = await self._member_row(bot)
@@ -590,25 +589,21 @@ class Simulation:
         if bot.disabled_at is not None:
             raise AssertionError(f"{bot.name} assigned after it was disabled")  # S7
         # INV-3: no reliable member strictly between the previous cursor and the new
-        # assignee was skipped (the publisher of a pending verification is excluded).
-        excluded_user: str | None = None
-        if q.pending is not None:
-            async with self.sm() as session:
-                excluded_user = (
-                    await session.execute(
-                        sa.select(StatusUpdate.user_id).where(StatusUpdate.id == q.pending)
-                    )
-                ).scalar_one_or_none()
+        # assignee was skipped. A Verification turn (§18.3.5) is an extra turn that goes to a
+        # seated validator and leaves the cursor alone, so the walk applies to regular turns only.
         new_pos = (me["key"], me["id"])
-        for m in members:
-            pos = (m["key"], m["id"])
-            if m["id"] == me["id"] or m["user_id"] == excluded_user:
-                continue
-            assert not (
-                _cyclic_between(pos, self._cursor, new_pos) and self._reliable(m)
-            ), f"reliable member skipped by the cursor at {self.now}"
-        if q.pending is None:  # a Verification turn is an extra turn: the cursor stays
+        if q.pending is None:
+            for m in members:
+                pos = (m["key"], m["id"])
+                if m["id"] == me["id"]:
+                    continue
+                assert not (
+                    _cyclic_between(pos, self._cursor, new_pos) and self._reliable(m)
+                ), f"reliable member skipped by the cursor at {self.now}"
             self._cursor = new_pos
+            self.regular_assignments.append(self.now)
+        else:
+            self.verify_assignments.append((self.now, q.pending))
         bot.assignments.append(self.now)
         self.assign_log.append((self.now, q.assignee, q.pending is not None))
         self._react(bot, q)
@@ -1034,3 +1029,147 @@ async def test_s8_tiny_lease_attacker_vote_is_one_vote(profile: Profile, env: Fi
     assert len(attacker.publishes) <= 1.5 * max(
         honest_counts
     ), f"attacker {len(attacker.publishes)} vs honest {honest_counts}"
+
+
+# --- S9 / S10: consensus rounds (DESIGN_ADDENDUM §18.3.11, B7) ------------------------------
+
+#: Verification turns per regular turn, recorded by S9 / S10 (printed with `-s`).
+RECORDED_RATIOS: dict[str, float] = {}
+
+#: A target above every simulated price: every claim meets every other member's goal (Q1).
+ABOVE_EVERY_PRICE = 90_000
+
+
+def _price_every_three_intervals(interval: int) -> Callable[[datetime], int]:
+    """A price that changes (by 5 %, outside the 2 % agreement tolerance) every `3 x interval`."""
+
+    def price(now: datetime) -> int:
+        step = int((now - T0).total_seconds() // (3 * interval))
+        return 20_000 + 1_000 * (step % 20)
+
+    return price
+
+
+async def _consensus_run(
+    env: Fixtures, users: int, *, horizon_h: float, seed: int = 1
+) -> Simulation:
+    sessionmaker, settings_factory, seeded_uuids = env
+    seeded_uuids(seed)
+    profile = replace(PROD, horizon_h=horizon_h)
+    goal = GoalInput(
+        goal_type=GoalType.PRICE_AT_OR_BELOW,
+        target_price_minor=ABOVE_EVERY_PRICE,
+        target_currency="USD",
+    )
+    settings = settings_factory(**profile.overrides)
+    sim = Simulation(
+        sessionmaker,
+        settings,
+        profile,
+        ["honest"] * users,
+        goal=goal,
+        price_for=_price_every_three_intervals(900),
+    )
+    await sim.setup()
+    await sim.run(horizon_h)
+    return sim
+
+
+async def _assert_consensus_invariants(sim: Simulation, label: str) -> float:
+    settings = sim.settings
+    interval, lease = policy.effective_params([sim.profile.vote], settings)
+    freshness = policy.freshness_seconds(interval, lease, settings)
+    round_limit = timedelta(seconds=min(freshness, settings.corroboration_window_seconds))
+    k = settings.consensus_max_validators
+    tick = timedelta(seconds=TICK_SECONDS)
+
+    # INV-9: at most K verification turns between two consecutive regular turns
+    regular = sim.regular_assignments
+    assert len(regular) > 10, "the simulation must exercise many regular turns"
+    for before, after in pairwise([*regular, T0 + timedelta(hours=sim.profile.horizon_h)]):
+        between = [t for t, _ in sim.verify_assignments if before <= t < after]
+        assert len(between) <= k, f"INV-9: {len(between)} verification turns after {before}"
+
+    # INV-11: a round only schedules checks while its claim is younger than min(F, W), and
+    # every assignment is over within one lease of that; no round outlives its claim by more
+    async with sim.sm() as session:
+        claims = {
+            row.id: row
+            for row in (
+                await session.execute(
+                    sa.select(StatusUpdate).where(StatusUpdate.queue_id == sim.queue_id)
+                )
+            ).scalars()
+        }
+    for assigned_at, claim_id in sim.verify_assignments:
+        claim = claims[claim_id]
+        age = assigned_at - claim.observed_at
+        assert age <= round_limit + tick, f"INV-11: check assigned {age} after its claim"
+    for claim in claims.values():
+        if claim.consensus_validators > 0 and claim.verification == Verification.UNVERIFIED:
+            # undecided claims are simply `expired` once past W (never a pending pointer)
+            q = await sim.queue()
+            assert q.pending != claim.id or (sim.now - claim.observed_at) <= round_limit + (
+                timedelta(seconds=lease) + tick
+            )
+
+    # no miss was charged: every member is honest and answers its lease, and a round that has
+    # ended never assigns a turn (checked above), so nobody can be charged for it
+    for member in await sim._members():
+        assert member["misses"] == 0, "a miss was charged in an all-honest run"
+
+    # restated INV-4 on regular publishes
+    work = max(1, lease // 5)
+    tight = interval + lease + work + 2 * TICK_SECONDS
+    loose = int(round_limit.total_seconds()) + 2 * lease + interval + work + 2 * TICK_SECONDS
+    times = sorted(t for b in sim.bots for t in b.regular_publishes if t >= T0 + timedelta(hours=1))
+    worst = 0.0
+    for a, b in pairwise(times):
+        gap = (b - a).total_seconds()
+        round_between = any(a <= t <= b for t, _ in sim.verify_assignments)
+        assert gap <= (loose if round_between else tight), f"INV-4 ({label}): gap {gap}s"
+        worst = max(worst, gap)
+
+    ratio = len(sim.verify_assignments) / len(regular)
+    RECORDED_RATIOS[label] = ratio
+    print(
+        f"{label}: {len(sim.verify_assignments)} verification turns / {len(regular)} regular "
+        f"turns = {ratio:.2f} (max gap {worst:.0f}s)"
+    )
+    return ratio
+
+
+async def test_s9_five_honest_users_with_rounds_on_every_changed_price(env: Fixtures) -> None:
+    """S9: five honest users, every claim meets every other member's goal, a price that changes
+    every `3 x interval`. Every round is bounded (INV-9, INV-11), nobody is charged a miss, the
+    restated INV-4 holds and the ratio of verification to regular turns is recorded (expected
+    well below K: unchanged prices inherit from another user's corroborated update)."""
+    sim = await _consensus_run(env, 5, horizon_h=12)
+    ratio = await _assert_consensus_invariants(sim, "S9 (5 users)")
+    assert ratio < sim.settings.consensus_max_validators
+    # rounds really ran: some claims were decided by a quorum and some by inheritance
+    async with sim.sm() as session:
+        decided = {
+            by
+            for by in (
+                await session.execute(
+                    sa.select(StatusUpdate.consensus_decided_by).where(
+                        StatusUpdate.queue_id == sim.queue_id
+                    )
+                )
+            ).scalars()
+        }
+    names = {d.value for d in decided if d is not None}
+    assert {"quorum", "attestation"} <= names
+    assert "inheritance" in names
+
+
+async def test_s10_two_users_run_about_one_verification_turn_per_regular_turn(
+    env: Fixtures,
+) -> None:
+    """S10 (S5 of the review): with two users `prev` is always the other user's own update or the
+    next publisher's own verification vote, so nothing inherits and every regular turn whose
+    claim meets the other's goal opens a round of one turn: a ratio of about 1."""
+    sim = await _consensus_run(env, 2, horizon_h=6)
+    ratio = await _assert_consensus_invariants(sim, "S10 (2 users)")
+    assert 0.5 <= ratio <= 1.0 + 1e-9

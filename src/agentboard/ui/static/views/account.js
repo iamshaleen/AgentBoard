@@ -18,6 +18,7 @@ import { icon } from '../components/icon.js';
 import { keepFocus } from '../components/focus.js';
 import { errorBlock } from './board.js';
 import { lockout, newPasswordProblem, passwordField } from './signin.js';
+import { emailStateLine } from './mail.js';
 
 const A = S.acct;
 const REVEAL_MS = 60000;
@@ -129,6 +130,7 @@ export function mount(container, ctx) {
       out,
       h('div', { class: 'row-actions' }, copyBtn, copied),
       r.mode === 'new' ? h('p', {}, A.revealBody) : null,
+      r.mode === 'new' && ctx.mailPending && ctx.mailPending() ? h('p', {}, S.mail.keyAfter) : null,
       h('p', { class: 'muted small reveal-left' }, fmt(A.hidesIn, { s: Math.max(0, Math.ceil((r.deadline - Date.now()) / 1000)) })),
       h('div', { class: 'row-actions' }, done));
     return revealRoot;
@@ -211,13 +213,13 @@ export function mount(container, ctx) {
   }
 
   // ---- panels
-  const when = (/** @type {number|null} */ ms, /** @type {string} */ none) => (ms === null ? none : formatLocal(ms, { withDate: true }));
   function renderWho() {
     const a = account;
     replace(boxes.who, panel({ title: A.yourAccount, children: [
       h('p', {}, h('strong', {}, a.email ?? S.app.none)),
       a.userId ? h('p', {}, A.accountId, ' ', idChip({ value: a.userId, copy: ctx.copy, head: 8, tail: 4 })) : null,
-      h('p', { class: 'muted' }, fmt(A.created, { created: a.createdAt === null ? S.app.none : formatLocal(a.createdAt, { dateOnly: true }), login: a.lastLoginAt === null ? A.never : formatLocal(a.lastLoginAt, { withDate: true }) })),
+      h('p', { class: 'muted' }, fmt(A.created, { created: a.createdAt === null ? S.app.none : formatLocal(a.createdAt, { dateOnly: true }) }) + (a.lastLoginAt === null ? '' : fmt(A.lastSignIn, { login: formatLocal(a.lastLoginAt, { withDate: true }) }))),
+      emailStateLine(a, isSession ? { api: ctx.api, now: ctx.now, ticker: ctx.ticker, onAlready: () => load(false).then(renderAll) } : null),
     ] }));
   }
   function renderAgents() {
@@ -242,9 +244,8 @@ export function mount(container, ctx) {
         kids.push(h('p', {}, A.noKey));
       } else {
         kids.push(h('ul', { class: 'plain' },
-          h('li', { class: 'mono' }, fmt(A.keyLine, { prefix: k.prefix ?? '—', created: k.createdAt === null ? S.app.none : formatLocal(k.createdAt, { dateOnly: true }) })),
-          h('li', {}, fmt(A.rotatedLine, { when: k.rotatedAt === null ? '—' : formatLocal(k.rotatedAt, { dateOnly: true }) })),
-          h('li', {}, fmt(A.lastShown, { when: when(k.revealedAt, A.never) }))));
+          h('li', { class: 'mono' }, fmt(A.keyLine, { prefix: k.prefix ?? '—', created: k.createdAt === null ? S.app.none : formatLocal(k.createdAt, { dateOnly: true }) }) + (k.rotatedAt === null ? '' : ' · ' + fmt(A.rotatedLine, { when: formatLocal(k.rotatedAt, { dateOnly: true }) }))),
+          h('li', {}, k.revealedAt === null ? A.lastShownNone : fmt(A.lastShown, { when: formatLocal(k.revealedAt, { withDate: true }) }))));
       }
       if (!isSession) {
         kids.push(h('p', { class: 'muted' }, A.needSession));
@@ -378,6 +379,7 @@ export function mount(container, ctx) {
       const { body } = await ctx.api.getAccount(ctx.signal);
       account = readAccount(body);
       loadErr = null;
+      if (ctx.noteAccount) ctx.noteAccount(body);
     } catch (e) {
       const err = /** @type {any} */ (e);
       if (err && err.name === 'AbortError') return;

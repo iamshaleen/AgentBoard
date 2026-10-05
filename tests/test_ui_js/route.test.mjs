@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHash, buildHash } from '../../src/agentboard/ui/static/lib/route.js';
+import { parseHash, buildHash, takeMailToken } from '../../src/agentboard/ui/static/lib/route.js';
 
 test('parse/build round trips', () => {
   assert.deepEqual(parseHash(''), { name: 'board', params: {}, query: {} });
@@ -38,4 +38,33 @@ test('values trimmed and capped at 200; built hashes satisfy the href allow-list
   assert.equal(p.query.q.length, 200);
   assert.equal(parseHash('#/?q=%20%20').query.q, undefined);
   assert.match(buildHash('board', {}, { q: "it's (a) *test*!" }), /^#\/[A-Za-z0-9/_\-?=&%.~]*$/);
+});
+
+test('mail-link routes parse without the token and build as the bare route', () => {
+  for (const name of ['verify-email', 'reset-password']) {
+    assert.deepEqual(parseHash('#/' + name), { name, params: {}, query: {} });
+    assert.deepEqual(parseHash(`#/${name}?token=abv_stubVALID_0123456789abcdefghij`), { name, params: {}, query: {} });
+    assert.equal(buildHash(name, {}, { token: 'abv_x' }), '#/' + name);
+  }
+});
+
+test('takeMailToken strips the token from the address at once (UI_SPEC 10.10)', () => {
+  const TOK = 'abv_stubVALID_0123456789abcdefghij';
+  const loc = { hash: '#/verify-email?token=' + TOK };
+  const calls = [];
+  const hist = { replaceState: (state, title, url) => { calls.push([state, title, url]); loc.hash = url; } };
+  assert.deepEqual(takeMailToken(loc, hist), { name: 'verify-email', token: TOK });
+  assert.deepEqual(calls, [[null, '', '#/verify-email']]);
+  assert.ok(!loc.hash.includes('token') && !loc.hash.includes(TOK));
+  // a second call (the same route again) finds nothing to take and does not touch history
+  assert.deepEqual(takeMailToken(loc, hist), { name: 'verify-email', token: null });
+  assert.equal(calls.length, 1);
+  // any extra query on a mail route is dropped with it; the reset route works the same way
+  const loc2 = { hash: '#/reset-password?x=1&token=abr_zzzzzzzzzzzzzzzzzzzzzzzz&y=2' };
+  assert.equal(takeMailToken(loc2, { replaceState: (a, b, url) => { loc2.hash = url; } }).token, 'abr_zzzzzzzzzzzzzzzzzzzzzzzz');
+  assert.equal(loc2.hash, '#/reset-password');
+  // other routes are never touched, whatever their query holds
+  const other = { hash: '#/?token=abv_x' };
+  assert.equal(takeMailToken(other, { replaceState() { throw new Error('must not run'); } }), null);
+  assert.equal(takeMailToken({ hash: '' }, { replaceState() { throw new Error('must not run'); } }), null);
 });

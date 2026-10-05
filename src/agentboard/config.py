@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     corroboration_tolerance_pct: int = Field(default=2, ge=0, le=100)
     corroboration_scan_limit: int = Field(default=10, gt=0)
     verification_recheck_seconds: int = Field(default=120, gt=0)
+    #: Consensus (§18.3.3): the share of seated validators that must agree (integer ceiling, a tie
+    #: agrees at 50) and the cap `K` on seats per claim.
+    consensus_quorum_pct: int = Field(default=50, ge=1, le=100)
+    consensus_max_validators: int = Field(default=10, ge=1, le=50)
     status_freshness_intervals: int = Field(default=2, ge=1)
     latest_by_platform_max: int = Field(default=20, gt=0)
     flag_dispute_min_flags: int = Field(default=2, ge=1)

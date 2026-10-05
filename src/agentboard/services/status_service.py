@@ -10,11 +10,13 @@ Trust rules, in one place (the numbers live in `agentboard.policy`, never here):
 - Time is UTC everywhere; `observed_at` must fall inside the publisher's own turn and be
   strictly newer than the last one for that `(queue, platform)` (§3.2), which is what
   kills freshness laundering and replay of old genuine observations.
-- A claim is `unverified` until a *different user* (account, D-1) independently reports the
-  same thing (§3.3); an unverified claim can delay a purchase by one recheck but never
-  trigger one (§3.6, `policy.evaluate_goal`).
-- Publish is O(1): no per-member work, no webhook fan-out (the delivery worker fans out
-  from the `fanned_out_at` markers, §6.3).
+- Every new update is a **claim** (§18.3): it is `unverified` until a quorum of the validators
+  snapshotted at publish (available members of *other users* whose goal it meets) vote on it
+  with their own later observations, or it inherits another user's corroborated update. An
+  unverified claim can delay a purchase but never trigger one (§3.6, `policy.evaluate_goal`).
+- Publish is bounded work: a vote scan (<= `CORROBORATION_SCAN_LIMIT` claims), a validator
+  snapshot (<= `CONSENSUS_MAX_VALIDATORS` rows) and no webhook fan-out (the delivery worker
+  fans out from the `fanned_out_at` markers, §6.3).
 
 Commit ownership: `publish`, `flag_service.flag` and `prune_history` commit on success
 (and only then). `evaluate_goal`, `latest`, `history`, `publishers_24h` never write.
@@ -26,12 +28,13 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import sqlalchemy as sa
+from sqlalchemy import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -55,9 +58,12 @@ from agentboard.errors import (
 )
 from agentboard.models import (
     Agent,
+    ConsensusDecidedBy,
+    ConsensusVote,
     GoalStatus,
     Membership,
     StatusUpdate,
+    StatusValidator,
     TaskQueue,
     Verification,
     WebhookDelivery,
@@ -155,6 +161,10 @@ def _validate_price_currency(payload: StatusPublishInput) -> tuple[int | None, s
         return None, None
     currency = (payload.currency or "").upper()
     if payload.price is not None:
+        if isinstance(payload.price, int) and not isinstance(payload.price, bool):
+            # S15: a JSON integer is accepted as whole major units, but agents that mean cents
+            # are a common mistake; leave a trace for operators ("send `price` as a string").
+            logger.info("publish.price_integer", extra={"field": "price", "currency": currency})
         return to_minor(payload.price, currency, field="price"), currency
     price_minor = payload.price_minor
     if price_minor is None or not (0 <= price_minor <= MAX_AMOUNT_MINOR):
@@ -282,50 +292,322 @@ def _check_observation(
         raise StaleObservation("not_newer")
 
 
-async def _corroborate(
-    session: AsyncSession, update: StatusUpdate, *, settings: Settings
-) -> StatusUpdate | None:
-    """§3.3: find the first (newest) recent update by a *different user* for the same
-    `(queue, platform)` that agrees with `update`; mark both `corroborated`, each
-    pointing at the other (the earlier row only if it was still unverified). Returns
-    the corroborating row, or `None`.
+@dataclass(frozen=True, slots=True)
+class _Decision:
+    """A consensus decision reached inside the publish SAVEPOINT, logged after the commit."""
 
-    Disputed candidates are skipped: a flag-quorum'd claim must not vouch for anything
-    (§3.5 "a disputed update can never produce goal_reached = true").
-    """
-    window = timedelta(seconds=settings.corroboration_window_seconds)
-    stmt = (
-        sa.select(StatusUpdate)
-        .where(
-            StatusUpdate.queue_id == update.queue_id,
-            StatusUpdate.platform == update.platform,
-            StatusUpdate.user_id != update.user_id,
-            StatusUpdate.observed_at >= update.observed_at - window,
-            StatusUpdate.disputed_at.is_(None),
+    status_update_id: str
+    outcome: str
+    decided_by: str | None
+    agree: int
+    reject: int
+    validators: int
+    required: int
+    queue_id: str
+
+
+def _rowcount(result: Any) -> int:
+    return int(cast(CursorResult[Any], result).rowcount)
+
+
+async def _reload(session: AsyncSession, status_id: str) -> StatusUpdate | None:
+    """A fresh copy of `status_id` (identity-map entities included; asyncio-safe)."""
+    return (
+        await session.execute(
+            sa.select(StatusUpdate)
+            .where(StatusUpdate.id == status_id)
+            .execution_options(populate_existing=True)
         )
-        .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
-        .limit(settings.corroboration_scan_limit)
+    ).scalar_one_or_none()
+
+
+async def _finalise(
+    session: AsyncSession,
+    claim: StatusUpdate,
+    *,
+    attestation: StatusUpdate,
+    now: datetime,
+) -> _Decision | None:
+    """§18.3.4: decide `claim` after a vote if the counters say so. Monotonic: every write is
+    guarded with `verification = 'unverified'`, so the first outcome reached wins (also across
+    interleaved publishes on Postgres). Returns the decision, or `None`."""
+    outcome = policy.consensus_outcome(
+        claim.consensus_agree,
+        claim.consensus_reject,
+        claim.consensus_validators,
+        claim.consensus_required,
     )
-    for candidate in (await session.execute(stmt)).scalars():
-        if not policy.corroborates(update, candidate, settings):
-            continue
-        update.verification = Verification.CORROBORATED
-        update.corroborated_by_status_id = candidate.id
-        if candidate.verification == Verification.UNVERIFIED:
+    if outcome is None:
+        return None
+    claim_id = claim.id
+    if outcome == Verification.REJECTED:
+        values: dict[str, Any] = {
+            "verification": Verification.REJECTED,
+            "consensus_decided_at": now,
+        }
+    else:
+        values = {
+            "verification": Verification.CORROBORATED,
+            "consensus_decided_by": ConsensusDecidedBy.QUORUM,
+            "consensus_root_status_id": claim_id,
+            "corroborated_by_status_id": attestation.id,
+            "consensus_decided_at": now,
+        }
+    won = _rowcount(
+        await session.execute(
+            sa.update(StatusUpdate)
+            .where(
+                StatusUpdate.id == claim_id, StatusUpdate.verification == Verification.UNVERIFIED
+            )
+            .values(**values)
+            .execution_options(synchronize_session="fetch")
+        )
+    )
+    if won != 1:
+        return None
+    decision = _Decision(
+        status_update_id=claim_id,
+        outcome=outcome.value,
+        decided_by=(
+            ConsensusDecidedBy.QUORUM.value if outcome == Verification.CORROBORATED else None
+        ),
+        agree=claim.consensus_agree,
+        reject=claim.consensus_reject,
+        validators=claim.consensus_validators,
+        required=claim.consensus_required,
+        queue_id=claim.queue_id,
+    )
+    if outcome == Verification.CORROBORATED:
+        # Every update that cast an `agree` on this claim and is still unverified is now
+        # corroborated by this claim's quorum (their own open snapshots stop counting).
+        agreeing = (
+            (
+                await session.execute(
+                    sa.select(StatusValidator.attestation_status_id).where(
+                        StatusValidator.status_update_id == claim_id,
+                        StatusValidator.vote == ConsensusVote.AGREE,
+                        StatusValidator.attestation_status_id.is_not(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if agreeing:
             await session.execute(
                 sa.update(StatusUpdate)
                 .where(
-                    StatusUpdate.id == candidate.id,
+                    StatusUpdate.id.in_(list(agreeing)),
                     StatusUpdate.verification == Verification.UNVERIFIED,
                 )
                 .values(
                     verification=Verification.CORROBORATED,
-                    corroborated_by_status_id=update.id,
+                    consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+                    consensus_root_status_id=claim_id,
+                    corroborated_by_status_id=claim_id,
+                    consensus_decided_at=now,
                 )
                 .execution_options(synchronize_session="fetch")
             )
-        return candidate
-    return None
+    return decision
+
+
+async def _cast_votes(
+    session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
+) -> list[_Decision]:
+    """§18.3.2 step 1: `update` is a vote on every open claim of the same `(queue, platform)`
+    that seated its publisher's user as a validator and has not heard from it yet. Newest first,
+    at most `CORROBORATION_SCAN_LIMIT`. The vote row is written with a conditional UPDATE and the
+    counter is bumped only when it matched one row (S3, INV-10)."""
+    window = timedelta(seconds=settings.corroboration_window_seconds)
+    stmt = (
+        sa.select(StatusUpdate.id, StatusValidator.membership_id)
+        .join(StatusValidator, StatusValidator.status_update_id == StatusUpdate.id)
+        .where(
+            StatusUpdate.queue_id == update.queue_id,
+            StatusUpdate.platform == update.platform,
+            StatusUpdate.id != update.id,
+            StatusUpdate.verification == Verification.UNVERIFIED,
+            StatusUpdate.disputed_at.is_(None),
+            StatusUpdate.observed_at >= update.observed_at - window,
+            StatusValidator.user_id == update.user_id,
+            StatusValidator.vote.is_(None),
+            StatusValidator.skipped_at.is_(None),
+        )
+        .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
+        .limit(settings.corroboration_scan_limit)
+    )
+    open_claims = [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+    decisions: list[_Decision] = []
+    for claim_id, membership_id in open_claims:
+        claim = await _reload(session, claim_id)
+        if claim is None or claim.verification != Verification.UNVERIFIED:
+            continue
+        agrees = policy.corroborates(update, claim, settings)
+        vote = ConsensusVote.AGREE if agrees else ConsensusVote.REJECT
+        cast_vote = await session.execute(
+            sa.update(StatusValidator)
+            .where(
+                StatusValidator.status_update_id == claim_id,
+                StatusValidator.membership_id == membership_id,
+                StatusValidator.vote.is_(None),
+                StatusValidator.skipped_at.is_(None),
+            )
+            .values(vote=vote, voted_at=now, attestation_status_id=update.id)
+            .execution_options(synchronize_session=False)
+        )
+        if _rowcount(cast_vote) != 1:
+            continue  # another publish interleaved and wrote this seat first: count once (S3)
+        counter = StatusUpdate.consensus_agree if agrees else StatusUpdate.consensus_reject
+        await session.execute(
+            sa.update(StatusUpdate)
+            .where(StatusUpdate.id == claim_id)
+            .values({counter.key: counter + 1})
+            .execution_options(synchronize_session=False)
+        )
+        fresh = await _reload(session, claim_id)
+        if fresh is None:  # pragma: no cover - the claim cannot vanish inside the SAVEPOINT
+            continue
+        decision = await _finalise(session, fresh, attestation=update, now=now)
+        if decision is not None:
+            decisions.append(decision)
+    return decisions
+
+
+async def _try_inherit(
+    session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
+) -> _Decision | None:
+    """§18.3.2 step 2: `update` inherits the corroboration of the newest other update on its
+    `(queue, platform)` when `policy.can_inherit` allows it (another user, corroborated,
+    undisputed, undisputed in-window root, agreeing values). No snapshot, no round."""
+    prev = (
+        await session.execute(
+            sa.select(StatusUpdate)
+            .where(
+                StatusUpdate.queue_id == update.queue_id,
+                StatusUpdate.platform == update.platform,
+                StatusUpdate.id != update.id,
+            )
+            .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if prev is None or prev.user_id == update.user_id:
+        return None
+    root = (
+        await session.get(StatusUpdate, prev.consensus_root_status_id, populate_existing=True)
+        if prev.consensus_root_status_id is not None
+        else None
+    )
+    if not policy.can_inherit(
+        update,
+        prev,
+        root,
+        window_seconds=settings.corroboration_window_seconds,
+        settings=settings,
+    ):
+        return None
+    assert root is not None  # noqa: S101  # can_inherit is False without a root
+    update.verification = Verification.CORROBORATED
+    update.consensus_decided_by = ConsensusDecidedBy.INHERITANCE
+    update.corroborated_by_status_id = prev.id
+    update.consensus_root_status_id = root.id
+    update.consensus_decided_at = now
+    return _Decision(
+        status_update_id=update.id,
+        outcome=Verification.CORROBORATED.value,
+        decided_by=ConsensusDecidedBy.INHERITANCE.value,
+        agree=0,
+        reject=0,
+        validators=0,
+        required=0,
+        queue_id=update.queue_id,
+    )
+
+
+async def _snapshot_validators(
+    session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
+) -> int:
+    """§18.3.2 step 3: seat the claim's validators and record `v` / `required`. Candidates are the
+    queue's members that are eligible now, belong to another user and whose goal `update`
+    meets; the first `K` in circular `(rotation_key, id)` order from `validator_offset`
+    (the indexed pattern of `_next_after`, at most two queries). Returns `v`."""
+    offset = policy.validator_offset(update.id)
+    cap = settings.consensus_max_validators
+    base = (
+        sa.select(Membership.id, Membership.user_id)
+        .join(Agent, Agent.id == Membership.agent_id)
+        .where(
+            Membership.queue_id == update.queue_id,
+            Membership.user_id != update.user_id,
+            policy.eligible_filter(now),
+            policy.goal_met_filter(update),
+        )
+        .order_by(Membership.rotation_key, Membership.id)
+    )
+    chosen = [
+        (row[0], row[1])
+        for row in (
+            await session.execute(base.where(Membership.rotation_key >= offset).limit(cap))
+        ).all()
+    ]
+    if len(chosen) < cap:
+        chosen += [
+            (row[0], row[1])
+            for row in (
+                await session.execute(
+                    base.where(Membership.rotation_key < offset).limit(cap - len(chosen))
+                )
+            ).all()
+        ]
+    for position, (membership_id, user_id) in enumerate(chosen):
+        session.add(
+            StatusValidator(
+                status_update_id=update.id,
+                membership_id=membership_id,
+                user_id=user_id,
+                position=position,
+                created_at=now,
+            )
+        )
+    update.consensus_validators = len(chosen)
+    update.consensus_required = policy.consensus_required(len(chosen), settings)
+    await session.flush()
+    return len(chosen)
+
+
+async def _consensus_on_publish(
+    session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
+) -> list[_Decision]:
+    """The three consensus steps of §18.3.2, in order, for the new update `update`."""
+    decisions = await _cast_votes(session, update, now=now, settings=settings)
+    refreshed = await _reload(session, update.id)
+    if refreshed is not None and refreshed.verification == Verification.CORROBORATED:
+        return decisions  # step 1 flipped `update` itself: it agreed with a claim that decided
+    inherited = await _try_inherit(session, update, now=now, settings=settings)
+    if inherited is not None:
+        decisions.append(inherited)
+        return decisions
+    await _snapshot_validators(session, update, now=now, settings=settings)
+    return decisions
+
+
+async def _has_open_validator(session: AsyncSession, claim_id: str, *, now: datetime) -> bool:
+    """Whether an eligible validator of `claim_id` has neither voted nor been skipped."""
+    stmt = (
+        sa.select(sa.literal(1))
+        .select_from(StatusValidator)
+        .join(Membership, Membership.id == StatusValidator.membership_id)
+        .join(Agent, Agent.id == Membership.agent_id)
+        .where(
+            StatusValidator.status_update_id == claim_id,
+            StatusValidator.vote.is_(None),
+            StatusValidator.skipped_at.is_(None),
+            policy.eligible_filter(now),
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
 
 
 async def _rotate_after_publish(
@@ -333,30 +615,53 @@ async def _rotate_after_publish(
     *,
     queue: TaskQueue,
     publisher_user_id: str,
-    update_id: str,
-    unverified: bool,
+    update: StatusUpdate,
     now: datetime,
     settings: Settings,
 ) -> bool:
-    """The queue transition after a successful publish (§3.4, §3.8) — the single
-    coupling point to FX-3's rotation module (`count_other_eligible`,
-    `guarded_queue_update`). Returns whether the `rotation_version` guard held.
+    """The queue transition after a successful publish (§3.8, §18.3.5) — the single coupling
+    point to the rotation module (`guarded_queue_update`). Returns whether the
+    `rotation_version` guard held.
 
-    Back to IDLE with no assignee. After an `unverified` publish from a *regular* turn,
-    if some eligible member of another user exists, the next turn is due after
-    `min(interval, VERIFICATION_RECHECK_SECONDS)` and is a verification turn
-    (`pending_verification_status_id` = this update); otherwise the normal interval.
+    Back to IDLE with no assignee. The round target is the pointed-at claim on a verification
+    turn, else the new update itself (a regular turn may start a round for its own claim; a
+    verification-turn publish never starts one). On a verification turn a validator that
+    published another platform loses its seat (`skipped_at`, S16). The round continues iff
+    `policy.round_continues` holds for the (freshly read) target and an eligible un-voted,
+    un-skipped validator is left (B1): the next check is due after
+    `min(interval, VERIFICATION_RECHECK_SECONDS)`; otherwise the normal interval.
     """
-    was_verification_turn = queue.pending_verification_status_id is not None
-    recheck = (
-        unverified
-        and not was_verification_turn
-        and await state_machine.count_other_eligible(
-            session, queue.id, exclude_user_id=publisher_user_id, now=now
-        )
-        > 0
-    )
+    pointer = queue.pending_verification_status_id
+    was_verification_turn = pointer is not None
     interval = queue.check_interval_seconds
+    freshness = policy.freshness_seconds(interval, queue.lease_seconds, settings)
+    target: StatusUpdate | None
+    if was_verification_turn:
+        assert pointer is not None  # noqa: S101
+        await session.execute(
+            sa.update(StatusValidator)
+            .where(
+                StatusValidator.status_update_id == pointer,
+                StatusValidator.user_id == publisher_user_id,
+                StatusValidator.vote.is_(None),
+                StatusValidator.skipped_at.is_(None),
+            )
+            .values(skipped_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        target = await _reload(session, pointer)
+    else:
+        target = await _reload(session, update.id)
+    continues = (
+        target is not None
+        and policy.round_continues(
+            target,
+            now=now,
+            freshness_seconds=freshness,
+            window_seconds=settings.corroboration_window_seconds,
+        )
+        and await _has_open_validator(session, target.id, now=now)
+    )
     updates: dict[str, Any] = {
         "current_assignee_id": None,
         "lease_expires_at": None,
@@ -364,11 +669,13 @@ async def _rotate_after_publish(
         "worker_state": WorkerState.IDLE,
         "next_check_due_at": (
             policy.recheck_due_at(now, interval, settings)
-            if recheck
+            if continues
             else now + timedelta(seconds=interval)
         ),
-        "pending_verification_status_id": update_id if recheck else None,
+        "pending_verification_status_id": target.id if continues and target is not None else None,
     }
+    if continues and target is not None and not was_verification_turn:
+        updates["last_round_status_id"] = target.id
     return await state_machine.guarded_queue_update(session, queue, updates)
 
 
@@ -575,7 +882,7 @@ async def _publish_new(
         async with session.begin_nested():
             session.add(update)
             await session.flush()
-            corroborator = await _corroborate(session, update, settings=settings)
+            decisions = await _consensus_on_publish(session, update, now=moment, settings=settings)
             await session.execute(
                 sa.update(Membership)
                 .where(Membership.id == membership_id)
@@ -586,8 +893,7 @@ async def _publish_new(
                 session,
                 queue=fresh_queue,
                 publisher_user_id=user_id,
-                update_id=update.id,
-                unverified=corroborator is None,
+                update=update,
                 now=moment,
                 settings=settings,
             )
@@ -624,13 +930,18 @@ async def _publish_new(
             "verification": update.verification.value,
         },
     )
-    if corroborator is not None:
+    for decision in decisions:
         logger.info(
-            "status.corroborated",
+            "status.consensus_decided",
             extra={
-                "queue_id": queue_id,
-                "status_update_id": update.id,
-                "corroborated_by_status_id": corroborator.id,
+                "queue_id": decision.queue_id,
+                "status_update_id": decision.status_update_id,
+                "outcome": decision.outcome,
+                "decided_by": decision.decided_by,
+                "agree": decision.agree,
+                "reject": decision.reject,
+                "validators": decision.validators,
+                "required": decision.required,
             },
         )
     return PublishResult(update, replayed=False)
@@ -710,6 +1021,25 @@ async def _latest_per_platform_rows(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def disputed_root_ids(session: AsyncSession, updates: Iterable[StatusUpdate]) -> set[str]:
+    """The quorum roots (S2) that `updates` rest on (attestation / inheritance) and that have
+    been disputed since: one batched primary-key lookup, at most `LATEST_BY_PLATFORM_MAX`
+    ids. An update resting on such a root reads `root_disputed` and is `unverified` for goals."""
+    roots = {
+        u.consensus_root_status_id
+        for u in updates
+        if u.consensus_decided_by
+        in {ConsensusDecidedBy.ATTESTATION, ConsensusDecidedBy.INHERITANCE}
+        and u.consensus_root_status_id is not None
+    }
+    if not roots:
+        return set()
+    stmt = sa.select(StatusUpdate.id).where(
+        StatusUpdate.id.in_(roots), StatusUpdate.disputed_at.is_not(None)
+    )
+    return set((await session.execute(stmt)).scalars().all())
+
+
 async def evaluate_goal(
     session: AsyncSession,
     *,
@@ -738,18 +1068,20 @@ async def evaluate_goal(
     freshness = policy.freshness_seconds(
         queue.check_interval_seconds, queue.lease_seconds, settings
     )
+    fresh = [
+        u
+        for u in policy.latest_by_platform(rows)
+        if (moment - to_aware_utc(u.observed_at)).total_seconds() <= freshness
+    ]
+    disputed_roots = await disputed_root_ids(session, fresh)
     result = policy.evaluate_goal(
         reader,
         rows,
         reader_user_id=reader_user_id,
         now=moment,
         freshness_seconds=freshness,
+        disputed_root_ids=disputed_roots,
     )
-    fresh = [
-        u
-        for u in policy.latest_by_platform(rows)
-        if (moment - to_aware_utc(u.observed_at)).total_seconds() <= freshness
-    ]
     return GoalEvaluation(result.reached, result.status, result.evidence_status_id, fresh)
 
 

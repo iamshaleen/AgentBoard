@@ -10,10 +10,10 @@ session or a key. Responses that carry a secret (`session.token`, `api_key`) are
 `Cache-Control: no-store`.
 
 Rate limiting (see `security.rate_limit`): login consumes the per-IP `login` bucket on every
-attempt and peeks the two failure buckets (keyed by the **email hash**, known and unknown emails
-alike) before verifying; wrong passwords on the key/reveal/password routes consume only the
-per-session and per-user `password_reentry` buckets, never the login buckets (B4). Every `429`
-here carries `details.bucket`.
+attempt and reserves a token of each of the two failure buckets (keyed by the **email hash**, known
+and unknown emails alike) before verifying, refunding it on success (T-166); wrong passwords on
+the key/reveal/password routes consume only the per-session and per-user `password_reentry`
+buckets, never the login buckets (B4). Every `429` here carries `details.bucket`.
 
 **Hashing discipline (B3).** The session-authenticated password routes commit the authentication
 dependency's transaction before the service verifies a password, so SQLite's write lock is never
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
@@ -48,6 +49,7 @@ from agentboard.api.schemas import (
 )
 from agentboard.config import get_settings
 from agentboard.errors import InvalidCredentials, InvalidEmail
+from agentboard.security.auth import Principal
 from agentboard.security.events import log_event
 from agentboard.security.passwords import email_hash, normalise_email
 from agentboard.security.rate_limit import (
@@ -58,10 +60,10 @@ from agentboard.security.rate_limit import (
     enforce_signup_limit,
     peek_key_reveal,
     peek_key_rotation,
-    peek_login_failures,
-    peek_password_reentry,
-    record_login_failure,
-    record_password_reentry_failure,
+    refund_login_failure,
+    refund_password_reentry,
+    reserve_login_failure,
+    reserve_password_reentry,
 )
 from agentboard.services import account_service
 
@@ -81,6 +83,23 @@ def _reentry_failed(principal_user_id: str, route: str) -> None:
         user_id=principal_user_id,
         route=route,
     )
+
+
+@contextlib.contextmanager
+def _password_attempt(principal: Principal, route: str) -> Iterator[None]:
+    """Reserve one re-entry token **before** the password is verified (T-166, gate-q D1: a
+    parallel burst cannot all pass a peek while scrypt runs). A wrong password keeps the token
+    spent; a right one, or an error that is not a credential failure, gives it back."""
+    reserve_password_reentry(principal)
+    try:
+        yield
+    except InvalidCredentials:
+        _reentry_failed(principal.user_id, route)
+        raise
+    except BaseException:
+        refund_password_reentry(principal)
+        raise
+    refund_password_reentry(principal)
 
 
 @router.post(
@@ -132,11 +151,10 @@ async def login(
     except InvalidEmail:  # still metered under its own hash: no enumeration oracle
         address = body.email.strip().lower()[:254]
     ehash = email_hash(address, pepper=settings.api_key_pepper)
-    peek_login_failures(ip, ehash)
+    reserve_login_failure(ip, ehash)  # spent up front; refunded on success (T-166)
     try:
         result = await account_service.login(session, email=body.email, password=body.password)
     except account_service.LoginFailed as exc:
-        record_login_failure(ip, ehash)
         log_event(
             "auth.login_failed",
             level=logging.WARNING,
@@ -145,6 +163,7 @@ async def login(
             email_hash=ehash,
         )
         raise
+    refund_login_failure(ip, ehash)
     return LoginOut(
         user_id=result.user_id,
         email=result.email,
@@ -224,17 +243,12 @@ async def create_key(
     body: PasswordBody, response: Response, principal: SessionPrincipal, session: Session
 ) -> KeyCreatedOut:
     _no_store(response)
-    peek_password_reentry(principal)
     peek_key_rotation(principal)
-    await session.commit()  # B3: no transaction (no SQLite write lock) while scrypt runs
-    try:
+    with _password_attempt(principal, "/v1/account/key"):
+        await session.commit()  # B3: no transaction (no SQLite write lock) while scrypt runs
         issued = await account_service.create_or_rotate_key(
             session, user_id=principal.user_id, password=body.password
         )
-    except InvalidCredentials:
-        record_password_reentry_failure(principal)
-        _reentry_failed(principal.user_id, "/v1/account/key")
-        raise
     with contextlib.suppress(HTTPException):  # accounted after the fact; the peek gated it
         consume_key_rotation(principal)
     return KeyCreatedOut(
@@ -251,17 +265,12 @@ async def reveal_key(
     body: PasswordBody, response: Response, principal: SessionPrincipal, session: Session
 ) -> KeyRevealedOut:
     _no_store(response)
-    peek_password_reentry(principal)
     peek_key_reveal(principal)
-    await session.commit()  # B3
-    try:
+    with _password_attempt(principal, "/v1/account/key/reveal"):
+        await session.commit()  # B3
         revealed = await account_service.reveal_key(
             session, user_id=principal.user_id, password=body.password
         )
-    except InvalidCredentials:
-        record_password_reentry_failure(principal)
-        _reentry_failed(principal.user_id, "/v1/account/key/reveal")
-        raise
     with contextlib.suppress(HTTPException):
         consume_key_reveal(principal)
     return KeyRevealedOut(
@@ -280,9 +289,8 @@ async def reveal_key(
 async def change_password(
     body: ChangePasswordBody, principal: SessionPrincipal, session: Session
 ) -> OkOut:
-    peek_password_reentry(principal)
-    await session.commit()  # B3
-    try:
+    with _password_attempt(principal, "/v1/account/password"):
+        await session.commit()  # B3
         await account_service.change_password(
             session,
             user_id=principal.user_id,
@@ -290,8 +298,4 @@ async def change_password(
             current_password=body.current_password,
             new_password=body.new_password,
         )
-    except InvalidCredentials:
-        record_password_reentry_failure(principal)
-        _reentry_failed(principal.user_id, "/v1/account/password")
-        raise
     return OkOut()

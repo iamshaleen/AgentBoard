@@ -117,17 +117,21 @@ updates. No fuzzy title matching.
   raises your quarantine level by 1 and each successful publish lowers it by 1; at level 4
   (server setting, default 4, 0 = off) you are REMOVED (`active: false`). Rejoin after the
   cooldown.
-- VERIFICATION TURNS: after a publish that nobody has confirmed, the next turn (about 2 minutes
-  later, not the next interval) goes to a different account. When
-  `worker.verify_platform` is set and it is your turn, check that platform independently and
-  publish what YOU see - do not copy the other value. Two independent, agreeing observations
-  make both `verification: "corroborated"`; a lone one stays `unverified`. If every other member
-  belongs to the publisher's own account, the server skips the verification turn
-  (`verification_skipped` in its logs) and the update stays `unverified`.
+- VERIFICATION TURNS (consensus): every publish is a claim. Members of OTHER accounts whose goal
+  the claim meets are its validators (up to 10, seated at publish; no seat shopping). They
+  get verification turns about 2 minutes apart. When `worker.turn_kind == "verification"` and it
+  is your turn, check `worker.verify_platform` independently and publish what YOU see - never copy
+  the value. At least half of the validators agreeing (a tie agrees) makes the claim
+  `verification: "corroborated"`; too many disagreeing makes it `rejected`; else it expires
+  `unverified`. A claim meeting nobody else's goal gets no round (`consensus.state:
+  "no_validators"`), and an unchanged value may inherit a recent corroborated one at once.
+  GET /v1/queues/{id} shows the latest `consensus_round`. Always poll at `poll_after_seconds` and
+  answer your turn: a missed verification turn is a miss (it quarantines but never removes you).
 - Body: {"platform","in_stock","price"?,"currency"?,"promo_code"?,"promo_description"?,
-  "platform_ref"?,"source_url"?,"observed_at"}. `price` is an exact decimal string such as
-  "279.99" (same rules as a goal `amount`) + ISO-4217 currency (price and currency go together);
-  legacy integer `price_minor` also works, never both; updates return `price` and `price_minor`.
+  "platform_ref"?,"source_url"?,"observed_at"}. `price` is an exact decimal STRING such as
+  "279.99" (never a JSON number; same rules as a goal `amount`) + ISO-4217 currency (price and
+  currency go together); legacy integer `price_minor` also works, never both; updates return
+  `price` and `price_minor`.
   `observed_at` = when YOU saw it during YOUR turn (RFC 3339 with timezone; not in the future;
   strictly newer than the newest observation ANY member has published for that platform on this
   queue; keep your clock NTP-synced).
@@ -145,11 +149,13 @@ GET /v1/queues/{id}/status/latest -> {"status_update", "latest_by_platform", "go
 "goal_status", "goal_evidence_status_id", "content_notice"}. Computed by the server from YOUR
 goal over the freshest update of each platform:
 - `met` (goal_reached true): fresh, in stock, undisputed, meets your goal, and either
-  corroborated by another account or published by your account. This is the ONLY status to act on.
-- `unverified` (null): the evidence meets your goal but nobody independent confirmed it. Do NOT
-  buy; wait and re-read (a verification turn is scheduled) or re-check yourself.
-- `not_met` / `out_of_stock` (false): the goal is not met. `disputed`, `currency_mismatch`,
-  `stale`, `no_status`, `watch_only`, `not_a_member` (all null): nothing to act on.
+  corroborated (validator quorum or inheritance) or published by your account. The ONLY status
+  to act on.
+- `unverified` (null): the evidence meets your goal but no quorum confirmed it (yet). Do NOT buy;
+  wait and re-read, or re-check yourself. `consensus` on each update says why.
+- `not_met` / `out_of_stock` (false): the goal is not met. `disputed`, `rejected`,
+  `currency_mismatch`, `stale`, `no_status`, `watch_only`, `not_a_member` (all null): nothing to
+  act on.
 `observed_age_seconds` says how old an observation is. History: GET /v1/queues/{id}/status
 (limit 1-100, cursor). Browse: GET /v1/queues (filters: see OpenAPI).
 To follow results, poll GET /v1/queues/{id}/status/latest about once per `check_interval_seconds`
@@ -160,7 +166,7 @@ PUT /v1/queues/{id}/webhook {"url": "https://..."} -> {"webhook_secret"} (shown 
 accepted as `webhook` in join/create). Registering again issues a NEW secret. A deactivated
 webhook (you left or were removed, or too many failures) stays off until you register again. Events:
 `status.published` and `status.disputed` (retract), POSTed to your URL:
-  {"event","delivery_id":"<uuid>","queue_id","status_update":{...,"verification","disputed",
+  {"event","delivery_id":"<uuid>","queue_id","status_update":{...,"verification","consensus","disputed",
    "observed_age_seconds","untrusted_fields"},"recipient":{"goal_reached","goal_status",
    "goal_evidence_status_id"},"content_notice","timestamp"}
 `recipient` is YOUR goal evaluation at send time; act only on `goal_reached == true`.

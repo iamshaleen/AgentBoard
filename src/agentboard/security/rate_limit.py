@@ -65,6 +65,7 @@ from agentboard.security.buckets import (
     check_rate_limit,
     get_default_store,
     peek_rate_limit,
+    refund_rate_limit,
     resolve_client_ip,
 )
 from agentboard.security.events import log_event
@@ -89,6 +90,11 @@ __all__ = [
     "peek_password_reentry",
     "peek_rate_limit",
     "record_login_failure",
+    "refund_login_failure",
+    "refund_password_reentry",
+    "refund_rate_limit",
+    "reserve_login_failure",
+    "reserve_password_reentry",
     "record_password_reentry_failure",
     "require_html_read",
     "require_rate_limit",
@@ -152,6 +158,39 @@ def _consume_or_429(
         raise _refusal(exc, bucket=bucket) from exc
 
 
+def _refund(action: str, key: str) -> None:
+    limit = action_limit(get_settings(), action)
+    refund_rate_limit(
+        get_default_store(),
+        key,
+        capacity=limit.capacity,
+        period_seconds=limit.period_seconds,
+    )
+
+
+def _reserve_all(
+    pairs: tuple[tuple[str, str], ...],
+    *,
+    bucket: str,
+    user_id: str | None = None,
+    client_ip: str | None = None,
+) -> None:
+    """Consume one token from every `(action, key)` pair **before** a password is verified
+    (T-166, gate-q D1): a parallel burst cannot all pass a peek while the scrypt runs, because
+    each request has already paid. All-or-nothing: if a later bucket is empty the earlier
+    reservations are given back and the `429` is raised (the caller is refused, not charged).
+    The caller refunds the reservation when the password turns out to be right."""
+    taken: list[tuple[str, str]] = []
+    for action, key in pairs:
+        try:
+            _consume_or_429(action, key, bucket=bucket, user_id=user_id, client_ip=client_ip)
+        except HTTPException:
+            for done_action, done_key in taken:
+                _refund(done_action, done_key)
+            raise
+        taken.append((action, key))
+
+
 def _peek_or_429(
     action: str,
     key: str,
@@ -212,6 +251,28 @@ def peek_login_failures(client_ip: str, email_hash: str) -> None:
     )
 
 
+def _login_failure_pairs(client_ip: str, email_hash: str) -> tuple[tuple[str, str], ...]:
+    return (
+        (LOGIN_FAILURE_ACTION, f"{LOGIN_FAILURE_ACTION}:{email_hash}:{client_ip}"),
+        (LOGIN_FAILURE_EMAIL_ACTION, f"{LOGIN_FAILURE_EMAIL_ACTION}:{email_hash}"),
+    )
+
+
+def reserve_login_failure(client_ip: str, email_hash: str) -> None:
+    """Before verifying a login: spend one token of each failure bucket up front (`429`,
+    `details.bucket = "login_failure"` when either is empty). Known and unknown emails are treated
+    identically (B4). A correct password calls `refund_login_failure`."""
+    _reserve_all(
+        _login_failure_pairs(client_ip, email_hash), bucket="login_failure", client_ip=client_ip
+    )
+
+
+def refund_login_failure(client_ip: str, email_hash: str) -> None:
+    """The login succeeded: give the reservation back."""
+    for action, key in _login_failure_pairs(client_ip, email_hash):
+        _refund(action, key)
+
+
 def record_login_failure(client_ip: str, email_hash: str) -> None:
     """After a failed verification: spend one token of each failure bucket (an already empty
     bucket just stays empty; the next attempt's peek answers 429)."""
@@ -243,6 +304,26 @@ def peek_password_reentry(principal: Principal) -> None:
         bucket="password_reentry",
         user_id=principal.user_id,
     )
+
+
+def _reentry_pairs(principal: Principal) -> tuple[tuple[str, str], ...]:
+    return (
+        (PASSWORD_REENTRY_ACTION, f"{PASSWORD_REENTRY_ACTION}:{principal.session_id}"),
+        (PASSWORD_REENTRY_USER_ACTION, f"{PASSWORD_REENTRY_USER_ACTION}:{principal.user_id}"),
+    )
+
+
+def reserve_password_reentry(principal: Principal) -> None:
+    """Before verifying a password on a session route: spend one token of the session and the
+    per-user re-entry buckets up front (`429`, `details.bucket = "password_reentry"` when either
+    is empty). A correct password calls `refund_password_reentry`."""
+    _reserve_all(_reentry_pairs(principal), bucket="password_reentry", user_id=principal.user_id)
+
+
+def refund_password_reentry(principal: Principal) -> None:
+    """The password was right: give the reservation back."""
+    for action, key in _reentry_pairs(principal):
+        _refund(action, key)
 
 
 def record_password_reentry_failure(principal: Principal) -> None:

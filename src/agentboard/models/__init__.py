@@ -11,6 +11,9 @@ from agentboard.db import Base
 from agentboard.models.agent import Agent
 from agentboard.models.console_session import ConsoleSession
 from agentboard.models.enums import (
+    ConsensusDecidedBy,
+    ConsensusState,
+    ConsensusVote,
     FlagReason,
     GoalStatus,
     GoalType,
@@ -27,6 +30,7 @@ from agentboard.models.queue_param_refresh import QueueParamRefresh
 from agentboard.models.server_heartbeat import ROTATION_HEARTBEAT, ServerHeartbeat
 from agentboard.models.status_flag import StatusFlag
 from agentboard.models.status_update import StatusUpdate
+from agentboard.models.status_validator import StatusValidator
 from agentboard.models.user import User
 from agentboard.models.webhook_delivery import WebhookDelivery
 from agentboard.models.webhook_subscription import WebhookSubscription
@@ -35,6 +39,9 @@ __all__ = [
     "ROTATION_HEARTBEAT",
     "Agent",
     "Base",
+    "ConsensusDecidedBy",
+    "ConsensusState",
+    "ConsensusVote",
     "ConsoleSession",
     "FlagReason",
     "GoalStatus",
@@ -45,6 +52,7 @@ __all__ = [
     "ServerHeartbeat",
     "StatusFlag",
     "StatusUpdate",
+    "StatusValidator",
     "TaskQueue",
     "User",
     "Verification",

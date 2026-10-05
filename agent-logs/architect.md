@@ -370,3 +370,50 @@
 - T-163: UI_SPEC §4.1 (~L785) and §4.5 (~L908) now describe the ref'd setTimeout + own AbortController with
   `DOMException('The operation timed out.', 'TimeoutError')` (checked against `ui/static/api.js:51-61`).
 - §18.9 gains a "Re-check text fixes" paragraph. Docs only; no stash/checkout/reset.
+
+## Session 2026-10-05 — T-155 email verification + reset-by-email, T-170 D6, T-169 copy (Opus 5.5)
+Model (actually ran): claude-opus-5-5
+
+- Graphify: `graphify explain "account_service.py"` (useful: imports/callers incl. admin.py, api/account.py, agent_service),
+  `graphify query "sign_up login console_session User last_login_at" --budget 3000` (useful: located login/signup in
+  api/account.py + services, ConsoleSession, auth.resolve_session, factories), `graphify query "mcp tools/list auth"
+  --budget 2000` (partly useful: pointed at tests/test_mcp_tools.py and test_llms_txt.py; the open-path facts came from
+  Read of §7.0/§7.2/§14 and `_OPEN_MCP`). Verified everything against source (account_service, api/account.py,
+  security/auth.py, rate_limit.py, config.py, mcp_server/server.py, models/user.py, tests/api_harness.py). Note: the
+  query CLI touched `graphify-out/cache/last_query_stamp` (tool's own cache; nothing else written there).
+- **DESIGN_ADDENDUM §18.10** (after §18.9): decisions E-1..E-14; data model (`users.email_verified_at`, new
+  `email_tokens`); sign-up/verify/resend; reset request (no enumeration: identical 202, no DB on the request path, mail
+  worker does the lookup) and confirm (B3 order, one-use conditional spend, revoke all sessions, verify email, keep key
+  if verified / clear key if unverified); errors `email_not_verified` 403, `invalid_email_token` 400
+  {invalid|expired|used}, `email_already_verified` 409; routes + DTOs; mail package (outbox/SMTP, async dispatcher,
+  templates, redaction); four buckets; config + prod refusals; MCP/llms.txt (≤ 300 chars net)/admin/demo/maintenance
+  impact; back-compat (factory verified by default, outbox test helper, demo `--mail-outbox`); abuse table; D6
+  decision (allow, pin with one test); OAuth not built + what it takes; WP-EMAIL owned files, named tests, acceptance.
+- Pointers: §18 status line, D-4 superseded, §18.8 Q4 reopened, §18.1.3 `/mcp` wording (tool calls), §18.1.4 email
+  "not verified" amended, §18.1.9 Sybil row, §7.0 banner (3 new open routes), §18.6 reset moved after WP-EMAIL.
+- **UI_SPEC §10.10** (new; old open questions renumbered §10.11): banner, confirm-email view (interstitial, token
+  stripped from the fragment before render), forgot form (identical 202 copy), reset view (both `api_key_cleared`
+  variants), Account panel state, stub `stub-email`, B-MAIL-1..5; §10.1 allowed non-GET list → ten paths.
+  **T-169 / gate-q D5 copy in §10.4**: "last sign-in" clause only when `last_login_at` non-null; "rotated" only when
+  `rotated_at` non-null (never "rotated —"); "Last shown: not yet"; mockup updated.
+- INDEX.md rows 4 and 6 updated. Docs only; no code, no tasks.md/orchestrator.md edits, no stash/checkout/reset.
+  Graph stale for docs (graphify-runner refresh later).
+
+### Revision 2026-10-05 (claude-opus-5-5) — plan review REVISE (`docs/reviews/design-review-18-10.md`)
+- B-1 §18.10.3a (hash + session re-check in the write transaction of login / key create / reveal / password change;
+  conditional UPDATE; 4 race tests); B-2 §18.10.3b revocation table + `spend_tokens`; B-3 dispatcher built in
+  `wiring.configure_app`, lifespan starts/stops only, CLI drains (E-9, §18.10.6); B-4 §18.1.9 row reason + E-6 +
+  §18.10.11 + UI §10.2 409 copy; B-5 ten-model delta with defaulted fields (§18.10.5).
+- S-1..S-12 all adopted (S-5 as opt-in `revoke_api_key` = clear, not rotate). Record: new §18.10.15.
+- WP-EMAIL set grows: `api/{operations,queues,agents,webhooks}.py`, `services/agent_service.py`,
+  `mcp_server/server.py` (T-183 `read_only` for 7 read tools + `unverified_ok` for 3 back-outs), `.gitignore`,
+  named tests in `test_rest_api.py`, `test_platform.py`, `test_rate_limit.py`, `test_parity.py`, `api_harness.py`.
+- UI_SPEC deltas: §10.2 409 copy; §10.10.1 banner source (`/v1/me`); §10.10.2 200 copy (S-11); §10.10.4 checkbox +
+  three 200 rows + credential re-check; §10.10.6 stub (`revoke_api_key`, `/v1/me` fields), contract-guard text,
+  B-MAIL-4; `confirmPasswordReset(token, newPassword, revokeApiKey)`. Docs only.
+
+### Re-check fixes 2026-10-05 (claude-opus-5-5) — plan-reviewer-3 R-1/R-2 (+ N-1..N-5)
+- R-1 deactivate gated again (E-2, E-3, §18.10.4, §18.10.9, tests, S-2 row); R-2 `read_only` only on plain
+  `authenticate`/`_principal_for_token`/`_resolve_agent`, MCP `run()` calls `authenticate` (§18.10.9, owned list,
+  `test_read_only_is_not_a_query_parameter`). N-1 guard UPDATE first (§18.10.3a); N-2 (E-3); N-3/N-4 UI copy +
+  `503 mail_unavailable` (§18.10.4, §18.10.6); N-5 (§18.10.2). Recorded in §18.10.15 "Re-check". Docs only.

@@ -716,6 +716,7 @@ SEC-21, CR-20, CR-21. Supersedes ARCH §2 "Composition" (guarded imports), §10 
 
 ### 7.0 Unauthenticated paths (complete list, amended 2026-09-30, DR-14)
 > **Amended by §18.1.3/§18.1.4/§18.1.8 (sign-up and login are open; register answers 410; console session tokens) (T-145/T-152, 2026-10-01; NOT BUILT yet — this text describes the running system until the package lands).**
+> **Amended by §18.10.5 (T-155, 2026-10-05, NOT BUILT): `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset` and `POST /v1/auth/password-reset/confirm` are open too; MCP `initialize`/`tools/list` stay open (§18.10.12).**
 No board data is served without a key. These paths are open by design: `POST /v1/agents/register`
 (per-IP limited), `GET /healthz`, `GET /llms.txt` (ARCH §20 A-1), `GET|HEAD /ui`, `/ui/`,
 `/ui/static/**` (console assets, Amendment U-4; `src/agentboard/ui/routes.py:134-147`), `GET /openapi.json`
@@ -1151,7 +1152,8 @@ T-116 (DR-3) and T-117 (DR-8) are built (M-21..M-23).
 Status: **binding design, NOT BUILT** (packages §18.7). Author: architect (Opus 5.5), 2026-10-01. **Revised the same
 day with the user's answers to §18.8** (Q1 and Q6 overrode the architect's defaults; rows marked ◆ in §18.0), and
 **again for plan review `docs/reviews/design-review-18.md` (T-160)**: blocking items B1–B7 and the suggestion decisions
-are in §18.9. Source: two
+are in §18.9. **§18.10 (2026-10-05, T-155, NOT BUILT)** adds email verification and reset-by-email (the user
+reopened Q4) and records the gate-q D6 decision. Source: two
 user requests of 2026-10-01 (transcribed speech, quoted in `agent-logs/tasks.md` T-145/T-152). Four parts:
 **(A)** goal targets (and prices) as exact decimal amounts; **(B)** the console shows how many agents track a queue,
 whose turn it is and who evaluates the pending claim; **(C)** re-verification by **consensus** (a quorum of at least
@@ -1168,7 +1170,7 @@ then the earlier text describes the running system. Each earlier section that ch
 | D-1 | Principal = **user** (account). "Independent", "other", "own" in every rule (verification exclusion, corroboration, consensus, flags, own-claim trust, `publishers_24h`, quotas, rate limits) mean *a different user*. | With a shared key the server can only see the user; one person's bots are not independent of each other. |
 | D-2 ★ | "One agent per user per task" is enforced **strongly** as one membership per `(queue, user)` (DB `UNIQUE`) and **advisorily** per agent: agents are named by an optional header `X-AgentBoard-Agent`; the membership records its *holder* agent; another agent of the same user gets `409 membership_held_by_other_agent` on join and on every mutation of that membership. | A shared key cannot tell one process from another; the name is self-declared. The fairness guarantee (one turn, one vote, one flag per person) comes from the `(queue, user)` constraint, which no key holder can bypass; the holder check stops a user's own bots from colliding by accident. |
 | D-3 ★ | Console login = **email + password → bearer session token** (`abs_…`), held exactly like the key today (memory, optional `sessionStorage`). **No cookies, no CSRF surface** (§0 and U-1 keep holding). Session tokens are console-scoped: reads + account self-service only; every board mutation and MCP refuse them. | Cookies would add CSRF defences and weaken a §0 control; a scoped, expiring, revocable token is strictly better than typing the all-powerful key into the page. |
-| D-4 ◆ | No email sending in v1: no address verification, no reset-by-email (operator CLI resets passwords) — confirmed by the user (Q4). Sign-up stays as cheap as today's register, so **sybil resistance (S-007) does not improve** until sign-up gets a cost. | Honest feasibility statement. |
+| D-4 ◆ | **Superseded by §18.10 (user reopened Q4, 2026-10-05): email verification + reset-by-email.** Original text: No email sending in v1: no address verification, no reset-by-email (operator CLI resets passwords) — confirmed by the user (Q4). Sign-up stays as cheap as today's register, so **sybil resistance (S-007) does not improve** until sign-up gets a cost. | Honest feasibility statement. |
 | D-5 ◆ | The API key is **viewable again** on the console Account page after re-entering the password (user decision Q6). It is stored twice: a peppered hash for authentication (unchanged) and a Fernet ciphertext under a **dedicated** setting `API_KEY_ENC_KEY` (§18.1.11). Creating, rotating and revealing require the password. Agents can no longer rotate the key over REST/MCP (Q7: one bot rotating the shared key would break all the user's bots); agent self-registration is removed (`410`). | The user wants to retrieve the key later. Accepted risk: a leak of the database **and** `API_KEY_ENC_KEY` exposes every key (§18.1.11). |
 | D-6 | No data migration (v1 rule: `create_all` on a fresh DB). Old databases are refused by the startup schema check (T-130); the documented path is `python -m agentboard.admin db-reset-dev --force` (backup kept). | No deployed data exists. |
 | A-1 | Goal `target` accepts `{"amount": "250.00", "currency": "USD"}` (string recommended; JSON integer/float accepted) **or** the old `amount_minor`; exactly one. Converted server-side with an ISO-4217 exponent table identical to `ui/static/lib/money.js`. Responses carry `amount` (canonical string) **and** `amount_minor`. | User request; back-compatible. |
@@ -1225,7 +1227,8 @@ eligibility SQL (`policy.eligible_filter`, which joins the holder agent) needs n
   `MAX_SESSIONS_PER_USER` (10) live sessions (the oldest is revoked on login).
 - **Scope of session tokens** (enforced in one dependency, tested over the full route table): accepted on every
   `GET` under `/v1`, on `/v1/account*` and `POST /v1/auth/logout`; refused with `403 session_not_allowed` on every
-  other `/v1` method (join, leave, goal, preferences, publish, flag, webhook, create, deactivate) and on `/mcp`;
+  other `/v1` method (join, leave, goal, preferences, publish, flag, webhook, create, deactivate) and on `/mcp`
+  tool calls (`initialize`/`tools/list` stay open, §7.0; gate-q D6, §18.10.12);
   refused on the HTML pages `/`, `/queues/{id}` (`401`, keys only, unchanged).
   Conversely the session-only routes (`POST /v1/account/key`, `POST /v1/account/key/reveal`, `POST /v1/account/password`,
   `POST /v1/auth/logout`)
@@ -1249,7 +1252,7 @@ eligibility SQL (`policy.eligible_filter`, which joins the holder agent) needs n
 | `POST /v1/agents/register` | none | always `410 registration_moved` ("Sign up at /ui/ and create an API key on the Account page; see /llms.txt") | — |
 | `POST /v1/me/keys/rotate` | key | always `410 use_account_page` | — |
 - **Email**: trimmed, lower-cased, ≤ 254, `^[^@\s<>"]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$` (ASCII domains only in
-  v1); not verified. Email is PII: logs and rate-limit keys carry `email_hash = HMAC-SHA256(API_KEY_PEPPER,
+  v1); not verified (**amended by §18.10**: verified by an emailed link; unverified accounts cannot mutate the board). Email is PII: logs and rate-limit keys carry `email_hash = HMAC-SHA256(API_KEY_PEPPER,
   normalised email)[:16]` (a keyed hash, so a dictionary of guessable addresses cannot reverse it; S10), never the
   address.
 - **Password**: NFC, 12–128 code points, not equal (casefold) to the email. Hash: stdlib `hashlib.scrypt`
@@ -1359,14 +1362,14 @@ eligibility SQL (`policy.eligible_filter`, which joins the holder agent) needs n
 #### 18.1.9 Abuse cases (D)
 | Case | Outcome |
 |---|---|
-| Sybil accounts | Each account = one membership per queue, one vote, one flag: the attack needs accounts, and accounts cost what sign-up costs. v1: as cheap as today (S-007 open). Follow-up: email verification or OAuth (Q4). |
+| Sybil accounts | Each account = one membership per queue, one vote, one flag: the attack needs accounts, and accounts cost what sign-up costs. v1: as cheap as today (S-007 open). **Amended by §18.10: an account can act only after its email is verified (S-007 reduced, not closed; §18.10.11).** |
 | Shared-key misuse (a user lends the key, or two bots pick the same name) | Any key holder can act as any agent name of that user; it cannot add a membership, a vote or a turn. Agent names are attribution, not authentication (documented in `/llms.txt`). |
 | One bot rotates the shared key | Not possible over REST/MCP (410); console requires the password. |
 | Stolen session token | Read access + account page; cannot mint or reveal a key (password re-entry each time), cannot mutate board state, expires (idle 12 h / max 7 d), revocable by logout-all or password change. |
 | Stolen session token **and** password | Can reveal the current key silently (rotation would at least break the user's bots and be noticed). Mitigations: `key_revealed_at` ("Last shown …") on the Account page, `user.key_revealed` event, `RATE_LIMIT_KEY_REVEAL_PER_HOUR`. Accepted with Q6. |
 | Database dump alone | Keys stay safe: the hash is peppered (`API_KEY_PEPPER`) and the ciphertext needs `API_KEY_ENC_KEY`. |
 | Database **and** `API_KEY_ENC_KEY` leak | **Every API key is exposed** (accepted risk, Q6). Response: rotate `API_KEY_ENC_KEY` is not enough — rotate every user's key (`admin rotate-user-key`, or a mass rotation) and tell users. Keep the setting out of the database host's backups where possible. |
-| Credential stuffing / brute force | Per-IP login bucket, per-(email, IP) and per-email failure buckets keyed by `email_hash` for known and unknown emails alike; uniform 401; scrypt cost; dummy hash for unknown emails. Email enumeration via `409 email_taken` on sign-up is accepted in v1 (no verification flow exists to hide it). |
+| Credential stuffing / brute force | Per-IP login bucket, per-(email, IP) and per-email failure buckets keyed by `email_hash` for known and unknown emails alike; uniform 401; scrypt cost; dummy hash for unknown emails. Email enumeration via `409 email_taken` on sign-up is accepted (amended by §18.10, B-4: sign-up signs the person in and can return a key at once (E-1), so hiding whether an address has an account would need a pending-account flow — deferred; the oracle is bounded only by the per-IP `signup` bucket, 10/h; §18.10 removes the reset oracle only). |
 | Targeted login lockout (B4) | Failures from the attacker's IP block only that IP for the email; the per-email ceiling (100/h) needs many IPs and only delays; a live session's key rotation/reveal never shares these buckets. Operator `rotate-user-key` as fallback. |
 | Agent-name flooding | `MAX_AGENTS_PER_USER`; names are slugs (no free text, no markup). |
 | CSRF / login CSRF | No cookies → not applicable. |
@@ -1862,6 +1865,7 @@ holds (no cookies, no CORS, webhook secrets shown once, uniform 401s, SSRF guard
   strict check lists the drift). Dev path: stop the server, `uv run python -m agentboard.admin db-reset-dev --force`
   (moves the DB to a timestamped backup), restart, sign up again. Recommend the user resets **once, after
   WP-CONSENSUS** (a follow-up task like T-129); between packages only the coders' temporary databases are affected.
+  **Amended by §18.10 (E-12):** WP-EMAIL also changes tables, so the one reset moves to after WP-EMAIL.
 - `/llms.txt`, README (quickstart: sign up at `/ui/`, create a key; operator section: new CLI commands; trust
   section: consensus), demo agent and `.env.example` change with their packages.
 
@@ -1959,7 +1963,7 @@ accounts against §18.1.9/§18.3.10), then T-151 graph refresh.
 | Q1 | Who verifies a claim? | **Only available members of other accounts whose goal the claim meets** (overrides the architect's goal-agnostic default). The goal leak this causes is accepted. → C-1, §18.3.2, §18.5 §0 amendment 1. |
 | Q2 | Cap validators per claim? | **10.** |
 | Q3 | Does a tie count as verified? | **Yes** (`CONSENSUS_QUORUM_PCT` 50, ceiling). |
-| Q4 | Email verification / reset-by-email in v1? | **No**: email + password only; operator CLI resets passwords; verification/OAuth is a follow-up. |
+| Q4 | Email verification / reset-by-email in v1? | ~~**No**: email + password only; operator CLI resets passwords; verification/OAuth is a follow-up.~~ **Reopened by the user 2026-10-05: yes → §18.10** (OAuth still not built, §18.10.13). |
 | Q5 | Tell a user's agents apart? | **Yes**: optional `X-AgentBoard-Agent` name; a second agent's join is refused (409). |
 | Q6 | API key shown once or viewable again? | **Viewable again** in the console after login, with password re-entry (overrides the architect's default). → D-5, §18.1.11, §18.5 §0 amendment 2. |
 | Q7 | Bots may not rotate the shared key? | **Yes** (console with password, or operator). |
@@ -2009,6 +2013,525 @@ next assignment check (§18.3.7). R4 auto-leave evaluated only when `pending_ver
 **Gate-o decisions.** D-4: keep — the currency is a code and is trimmed/upper-cased (as publish always did); the
 amount is a number and any whitespace is `format` (§18.2.2). D-5: raise `MAX_CHARS` once to 13500 in WP-ACCOUNTS;
 WP-CONSENSUS trims to fit and may not raise it again (§18.7).
+
+### 18.10 Email verification and reset-by-email (T-155; user 2026-10-05)
+
+Status: **binding design, NOT BUILT** (package **WP-EMAIL**, §18.10.14). Author: architect (Opus 5.5), 2026-10-05.
+The user reopened §18.8 Q4 ("No in v1") on 2026-10-05: sign-up gets an email-verification step and a forgotten
+password can be reset by email. This section **supersedes** D-4, §18.8 Q4 and the "Sybil accounts" / "email
+enumeration" rows of §18.1.9 where they say "no email". Everything else in §18.1 holds (no cookies, bearer tokens,
+B3 hashing discipline, B4 buckets, S10 `email_hash`, uniform 401s). Also records the gate-q D6 decision (§18.10.12).
+**Revised the same day for plan review `docs/reviews/design-review-18-10.md` (REVISE):** B-1..B-5 and S-1..S-12 are
+resolved in place; the record is §18.10.15.
+
+#### 18.10.0 Decisions
+| # | Decision | Why |
+|---|---|---|
+| E-1 | Sign-up creates the account **unverified** (`users.email_verified_at = NULL`), signs the person in and, as today, may return the API key (`create_api_key`). | Keeps the sign-up response, the console flow and the demo shape; the person can configure bots while the email is in flight. |
+| E-2 | An unverified account is **read-only on the board**: every key-authenticated board mutation that **adds or changes** participation (REST and MCP: create, join, goal, preferences, publish, flag, webhook set) answers **`403 email_not_verified`**. Two **back-out** writes stay allowed (S-2 as amended by R-1): leave and webhook remove. **Deactivate is gated** (R-1: a squatter could otherwise fill the agent cap with refused writes and then irreversibly deactivate every agent incl. `default`). Reads, `/v1/me`/`whoami`, the console and all account self-service (key create/rotate/reveal, password change, resend, logout) work. | The sybil cost (S-007) is about turns, votes, flags and memberships; all of them need a join or a create. Reads are already open to every account (§14 BL-16). Back-outs must stay possible for an unverified account that already holds memberships (gate switched on later, `create-user --unverified`, dev DBs) — otherwise it misses turns it cannot leave and its webhooks fire with no way to stop them. Both back-outs need an active membership; leave already covers "stop holding turns". |
+| E-3 | The gate is enforced in **one place**: the body of `security.rate_limit.require_rate_limit`'s write dependency (S-1; the only path every REST mutation and every MCP write tool takes; its signature stays "principal only", because MCP awaits it directly), reading `get_settings()` and `principal.email_verified`. Order: authentication (so a session still gets `403 session_not_allowed`) → gate → write bucket; the gate runs before `require_member`, so an unverified key gets `403 email_not_verified` even for an unknown queue. `require_rate_limit(action, *, unverified_ok=False)`: `True` only for the two back-outs (leave, webhook remove). A refusal spends one token of the caller's `general_read` buckets (S-3), so refused writes are not free; when those buckets are already empty the answer is **still `403 email_not_verified`** (the spend is best-effort, never a 429; N-2). | Same choke point as the per-user write buckets; impossible to forget on a new route. |
+| E-4 | Verification link = `{PUBLIC_BASE_URL}/ui/#/verify-email?token=abv_…`; the console shows a **Confirm** interstitial and POSTs the token. Never a GET that changes state. | The fragment never reaches the server (no token in access logs or `Referer`), mail-scanner prefetches cannot spend the token, and the interstitial warns a person who did not sign up (squatting, §18.10.11). |
+| E-5 | Tokens: 32 random bytes in the existing key format (`abv_<8>_<43>` verify, `abr_<8>_<43>` reset), stored as prefix + **peppered sha256 hash** only (like session tokens), **one use**, superseded by a newer token of the same purpose. TTL: verify **48 h**, reset **60 min**. | Same generator, lookup and constant-time compare as keys/sessions; nothing reversible at rest. |
+| E-6 | Reset request **never reveals** whether an account exists: identical `202 {ok: true}`, identical work on the request path (no DB read; the lookup happens in the mail worker), identical rate-limit consumption for known and unknown emails. **E-6 removes only the reset oracle** (B-4): sign-up's `409 email_taken` still reveals that an address has an account, bounded only by the per-IP `signup` bucket (10/h). | Hiding existence on sign-up would need a pending-account flow (no session or key until the link is clicked), which contradicts E-1; deferred (§18.1.9). |
+| E-7 | Reset confirm sets the password, **revokes every console session**, marks the email verified (the mail proved control of the mailbox), spends every other reset token and supersedes every verify token. The **API key is kept** for a verified account (so bots keep working; the console then suggests rotating) unless the person ticks **"Also remove my API key"** (`revoke_api_key: true`, S-5), and is **always cleared** when the account was still unverified (whoever signed up before may hold that key). No automatic sign-in. Every password-verifying route re-checks the password hash (and its session) in its write transaction, so nothing a racing request verified against the old password survives the reset (B-1, §18.10.3a). | Recovery must not break bots, but must evict a squatter or a thief. The person signs in with the new password. |
+| E-8 | Mail goes through a small **mail package** with three backends: `MAIL_BACKEND=outbox` (dev/test default; JSON files in `MAIL_OUTBOX_DIR`), `smtp` (stdlib `smtplib` in `asyncio.to_thread`, STARTTLS or implicit TLS) and `disabled` (jobs are dropped and logged; S-9). **`ENV=prod` refuses `outbox`**, and allows `disabled` only with `SIGNUP_ENABLED=false` (operator-only accounts; then no reset by email) (§7.5 list). No new dependency. | Testable without a network; production with open sign-up needs a real relay. |
+| E-9 | Sending is **asynchronous**: routes put a `MailJob` on a bounded in-process queue. The `MailDispatcher` (queue + mailer) is **built in `wiring.configure_app`** and stored on `app.state.mail`; the lifespan only **starts/stops its worker task**; `enqueue` without a running worker just queues; tests and the admin CLI call `drain()` (B-3). The worker creates the token, renders and sends, with 3 attempts. | SMTP latency or failure never sits on the request path, which is also what makes E-6's timing identical. ASGI test transports do not run lifespans, so the queue must exist without one. Single process (`UVICORN_WORKERS=1`) makes an in-process queue sufficient; a job lost on restart is recovered by "resend". |
+| E-10 | Links are built **only** from `PUBLIC_BASE_URL`, never from the request's `Host`/`X-Forwarded-*`. Prod requires it to be an `https://` origin. | Host-header injection would otherwise mail attacker-controlled reset links. |
+| E-11 | `EMAIL_VERIFICATION_REQUIRED` (default `true`) switches the E-2 gate. Mails are sent and verification is recorded either way. Prod refuses `false` while `SIGNUP_ENABLED=true`. Operator-created users (`admin create-user`) are **verified at creation**; `admin verify-user` marks one verified. | Scratch servers and old test fixtures can opt out; an open production sign-up cannot. |
+| E-12 | **No data migration** (D-6 holds): `users.email_verified_at` and `email_tokens` are schema drift; the user's one-time `db-reset-dev --force` (§18.6) moves to **after WP-EMAIL** lands. | WP-CONSENSUS already forces a reset; one reset instead of two. |
+| E-13 | **OAuth sign-up is NOT built** (needs a real provider client id/secret from the user). What it would take: §18.10.13. | Recorded decision. |
+| E-14 | gate-q D6: MCP `initialize` / `tools/list` **stay open** without credentials; credentials sent with them are ignored. No code change (§18.10.12). | Already decided (SEC-19, §7.0, §7.2, §14); tool metadata equals `/llms.txt` and `/openapi.json`. |
+
+#### 18.10.1 Data model (fresh schema; §9 style)
+| Table | Change |
+|---|---|
+| `users` | + `email_verified_at` UTC NULL (NULL = unverified). |
+| `email_tokens` (new) | `id` String(36) PK; `user_id` String(36) NOT NULL FK users RESTRICT; `purpose` String(8) NOT NULL, CHECK `purpose IN ('verify','reset')` (name `ck_email_tokens_purpose`); `token_prefix` String(16) NOT NULL UNIQUE; `token_hash` String(64) NOT NULL; `created_at` UTC NOT NULL; `expires_at` UTC NOT NULL; `spent_at` UTC NULL; `spent_reason` String(16) NULL (`used` \| `superseded` \| `revoked`); CHECK `(spent_at IS NULL) = (spent_reason IS NULL)` (name `ck_email_tokens_spent_pair`); index `ix_email_tokens_user_purpose (user_id, purpose, spent_at)`. Model file `models/email_token.py`, class `EmailToken`. |
+Never stored: the token, the link, the mail body. `admin db-reset-dev` and the schema check need no change beyond the
+new model; `tests/old_schema.py` / `test_schema_check.py` drift counts gain the column and the table.
+
+#### 18.10.2 Sign-up and verification
+1. `POST /v1/auth/signup` (unchanged route, body and errors; §18.1.4) creates the user with `email_verified_at =
+   NULL`, the agent `default`, the session and the optional key, commits, then **enqueues** `MailJob(kind="verify",
+   user_id)` and consumes one token of the per-user `verify_email` bucket (§18.10.7; a full bucket cannot happen on a
+   new user). The response gains two fields (§18.10.5).
+2. The **mail worker** (§18.10.6) loads the user; skips (logs `mail.skipped {kind, user_id, reason}`) if the user is
+   gone, disabled or already verified; otherwise, in one short transaction, marks every unspent `verify` token of the
+   user `spent_reason='superseded'`, inserts a new token (`expires_at = now + EMAIL_VERIFY_TOKEN_TTL_SECONDS`;
+   prefix collision → regenerate, at most `_MAX_TOKEN_ATTEMPTS` (5) like `_issue_key`/`_open_session`, S-7),
+   commits, renders the **verify** mail (§18.10.6) with the link of E-4 and sends it. Send retries reuse that same
+   message (and token); a token is minted once per job, never per attempt (S-7).
+3. `POST /v1/auth/verify-email {token}` (open; per-IP `email_token` bucket consumed on **every** attempt): parse the
+   prefix (`abv_` scheme; anything else → `invalid`), load the row by `token_prefix`, `hmac.compare_digest` the
+   peppered hash, require `purpose='verify'`. Then:
+   | Row state | Result |
+   |---|---|
+   | unknown, hash mismatch, wrong purpose, user disabled | `400 invalid_email_token {reason: "invalid"}` |
+   | `spent_reason='used'` and the user is verified | `200` with the same body as a success (idempotent second click) |
+   | spent otherwise (`superseded`, `revoked`) | `400 invalid_email_token {reason: "used"}` |
+   | `now ≥ expires_at` | `400 invalid_email_token {reason: "expired"}` |
+   | valid | one transaction: `UPDATE email_tokens SET spent_at=now, spent_reason='used' WHERE id=:id AND spent_at IS NULL` — rowcount 0 → re-read and answer by the rows above; rowcount 1 → `users.email_verified_at = COALESCE(email_verified_at, now)`; the user's other unspent verify tokens `superseded` (N-5, §18.10.3b); commit; log `user.email_verified {user_id}`; `200 {ok: true, email_verified_at}` |
+   No session is needed (the link may be opened on another device) and none is created.
+4. **Resend**: `POST /v1/account/email/resend-verification` (session only; an API key → `403 session_required`,
+   like the other account mutations): verified → `409 email_already_verified`; else consume the per-user
+   `verify_email` bucket (`429`, `details.bucket: "verify_email"`), enqueue `MailJob(kind="verify", user_id)`,
+   `202 {ok: true}`. The new token supersedes the old one when the worker runs.
+5. **Login** is allowed for unverified accounts (that is how the person reaches "resend"). Changing the email
+   address is not a feature in v1; if it is added it must reset `email_verified_at` and re-verify.
+
+#### 18.10.3 Reset by email
+1. `POST /v1/auth/password-reset {email}` (open). Request path, identical for every syntactically valid email:
+   consume the per-IP `password_reset` bucket (`429`, `details.bucket: "password_reset"`); normalise the email
+   (malformed → `422 invalid_email`, which says nothing about accounts); compute `email_hash`; consume the per-email
+   `password_reset_email` bucket keyed by `email_hash` — **when it is empty, answer `202` anyway and enqueue nothing**
+   (log `mail.suppressed {kind:"reset", email_hash, reason:"rate"}`; this bounds mail-bombing a victim without telling
+   the requester); enqueue `MailJob(kind="reset", email=<normalised>)` (queue full → still `202`, log
+   `mail.dropped`); answer **`202 {ok: true}`**. No database access on this path.
+2. The worker looks the user up by email; skips silently (`mail.skipped`, reason `unknown_email` \| `disabled` \|
+   `no_password`) when there is no user, the user is disabled, or `password_hash IS NULL` (a CLI key-only account:
+   the operator chose "no console login", so a mailbox must not create one). Otherwise: supersede unspent `reset`
+   tokens of the user, insert one (`expires_at = now + PASSWORD_RESET_TOKEN_TTL_SECONDS`; same collision retry and
+   one-token-per-job rule as §18.10.2 step 2), commit, send the **reset** mail with
+   `{PUBLIC_BASE_URL}/ui/#/reset-password?token=abr_…`. Unverified accounts **do** get the mail (E-7).
+3. `POST /v1/auth/password-reset/confirm {token, new_password, revoke_api_key?}` (open; per-IP `email_token` bucket
+   on every attempt). B3 order — never hash inside a transaction:
+   1. read the token row and its user (`email`, `disabled`, `password_hash IS NULL`, `email_verified_at`) and **end
+      the transaction**; classify with the §18.10.2 table (`purpose='reset'`; a spent reset token is always
+      `used` — no idempotent 200 here; a disabled or no-password user → `invalid`);
+   2. `validate_password(new_password, email=user.email)` → `422 weak_password {reason}` (**the token is not spent**,
+      so the person can retry);
+   3. `hash_password` (semaphore + `to_thread`);
+   4. one short transaction: conditional spend `UPDATE … WHERE id=:id AND spent_at IS NULL AND expires_at > now`
+      (rowcount 0 → `400 invalid_email_token {reason: "used"}`, nothing else written); **re-read the user in this
+      transaction** (`email_verified_at`, `disabled`, `password_hash IS NULL`; S-6): disabled or no password now →
+      roll back, `400 invalid_email_token {reason: "invalid"}`; set `password_hash`;
+      `email_verified_at = COALESCE(email_verified_at, now)`; **clear the key when `email_verified_at` was NULL in
+      this read, or when `revoke_api_key` is true** (`key_prefix`, `key_hash`, `key_enc`, `key_created_at`,
+      `key_rotated_at`, `key_revealed_at` := NULL; log `user.key_cleared {user_id, reason: "reset_unverified" |
+      "reset_requested"}`); `api_key_cleared` = a key existed and was cleared; `revoke_sessions(user)` (all of them);
+      spend the user's other unspent reset tokens (`superseded`) and every unspent verify token (`superseded`, B-2);
+      commit; log `user.password_reset {user_id, key_cleared}`; enqueue `MailJob(kind="password_changed", user_id)`;
+   5. `200 {ok: true, api_key_cleared: bool}`.
+4. Effects summary: every console session ends (an attacker's included); verified accounts keep their API key (bots
+   keep working) unless the person asked to remove it; the console tells the person to rotate it if the reset was
+   because something looked wrong (UI_SPEC §10.10). `POST /v1/account/password` (§18.1.4) and `admin set-password`
+   also enqueue `password_changed` (a notice to the owner; no link, no token).
+
+#### 18.10.3a Password-verifying routes re-check in their write transaction (B-1)
+The B3 pattern (read hash → end transaction → scrypt → write) leaves a window in which a reset can commit. A request
+that verified the **old** password must not write after the reset. So `account_service.login`,
+`create_or_rotate_key`, `reveal_key` and `change_password` keep the `password_hash` they verified (`verified_hash`)
+and, in their **write transaction**, before any other write:
+- the **first statement** is the guard `UPDATE users SET password_hash = password_hash WHERE id=:id AND
+  password_hash=:verified_hash AND disabled = false` (N-1): rowcount 1 required. It compares the stored encoding
+  exactly and takes the user-row lock (SQLite: the database write lock of `BEGIN IMMEDIATE`; Postgres: the row lock,
+  which reset confirm also needs because it updates the same row), so the checks and writes that follow are atomic
+  with respect to a reset on both engines;
+- the three session routes also re-read the caller's `console_sessions` row: proceed only if `revoked_at IS NULL`
+  and it has not expired;
+- otherwise roll back and raise `InvalidCredentials` (`401 invalid_credentials`; login logs `auth.login_failed
+  {reason: "changed"}`; the session routes log `auth.password_reentry_failed {reason: "changed"}` and **refund** the
+  re-entry reservation (it was not a wrong password)).
+`change_password` writes with `UPDATE users SET password_hash=:new WHERE id=:id AND password_hash=:verified_hash AND
+disabled = false` (rowcount 0 → the same 401). `admin set-password` and `rotate-user-key` (operator, no password) are unchanged.
+Reset confirm itself needs no hash check (its one-use token spend is the guard; a later password change re-checks
+against the reset's hash and fails, which is right). `change_password` folds the guard into its conditional UPDATE
+(that UPDATE is its first statement).
+
+#### 18.10.3b Token lifecycle: every place a token stops being valid (B-2)
+| Event | `verify` tokens | `reset` tokens |
+|---|---|---|
+| a new token of the same purpose is minted | `superseded` | `superseded` |
+| successful verify (§18.10.2 step 3) | the used one `used`; others `superseded` | – |
+| successful reset confirm (§18.10.3 step 4) | all `superseded` (the email is now verified) | the used one `used`; others `superseded` |
+| `POST /v1/account/password` | – | all `revoked` |
+| `admin set-password` | – | all `revoked` |
+| `admin verify-user` | all `superseded` | – |
+| user disabled (`agent_service.set_user_disabled`, i.e. `admin disable-user`) | all `revoked` | all `revoked` |
+| expiry | answered `expired` (row left; pruned after 7 days) | same |
+Enabling a user again never revives a token. All marks are one `UPDATE email_tokens SET spent_at=now,
+spent_reason=… WHERE user_id=:u AND purpose=:p AND spent_at IS NULL` inside the event's own transaction (new helper
+`email_service.spend_tokens(session, user_id, purpose, reason)`, never commits).
+
+#### 18.10.4 Errors (§12 additions)
+| HTTP | Code | Where | details |
+|---|---|---|---|
+| 403 | `email_not_verified` | every key-authenticated board mutation except leave / webhook remove (deactivate **is** gated, R-1), REST and MCP write tools, while `EMAIL_VERIFICATION_REQUIRED` and the user is unverified | – . Message: "Confirm your account's email address first: open the link we sent, or send a new one from the console's Account page." |
+| 400 | `invalid_email_token` | verify, reset confirm | `reason: invalid\|expired\|used` |
+| 409 | `email_already_verified` | resend | – |
+| 503 | `mail_unavailable` | reset request and resend while `MAIL_BACKEND=disabled` (identical for every email: no enumeration; N-4) | – . Message: "This server does not send email, so passwords cannot be reset by email here. Ask the server's operator." |
+| 422 | `invalid_email` / `weak_password` (existing) | reset request / reset confirm | as §18.5 |
+| 429 | `rate_limited` (existing) | the new routes | `details.bucket` ∈ {`verify_email`, `password_reset`, `email_token`} (extends the S-c list) |
+Error classes in `errors.py`: `EmailNotVerified`, `InvalidEmailToken(reason)`, `EmailAlreadyVerified`,
+`MailUnavailable` (N-4); `tests/test_errors.py::EXPECTED_CODES` gains the four codes. The REST↔MCP mapping is by type (unchanged mechanism).
+
+#### 18.10.5 REST routes and DTOs (REST only; no MCP twins)
+| Route | Auth | Body → result |
+|---|---|---|
+| `POST /v1/auth/signup` | none | unchanged body; `SignupOut` **+ `email_verified_at: AwareDatetime \| None = None`** (always `null` here) **+ `email_verification_required: bool = False`** |
+| `POST /v1/auth/login` | none | unchanged body; `LoginOut` + the same two fields |
+| `GET /v1/account` | session or key | `AccountOut` + the same two fields |
+| `GET /v1/me`, MCP `whoami` | key or session | `MeResponse` + the same two fields (S-10: a bot can wait for verification instead of probing writes; through the shared op) |
+| `POST /v1/auth/verify-email` | none | `VerifyEmailBody {token: str (1..128)}` → `200 VerifyEmailOut {ok: true, email_verified_at: AwareDatetime}`; `no-store` |
+| `POST /v1/account/email/resend-verification` | session | `ResendVerificationBody {}` (no fields; `extra="forbid"`; an empty or absent JSON object) → `202 OkOut {ok: true}` |
+| `POST /v1/auth/password-reset` | none | `PasswordResetRequestBody {email: str (1..254)}` → `202 OkOut {ok: true}` |
+| `POST /v1/auth/password-reset/confirm` | none | `PasswordResetConfirmBody {token: str (1..128), new_password: str (1..1024), revoke_api_key: StrictBool = False}` → `200 PasswordResetOut {ok: true, api_key_cleared: bool}`; `no-store` |
+All bodies `extra="forbid"`; the length caps bound work before validation (gate-q D7; `validate_password` still
+enforces 12–128). **Defaults decision (B-5):** the two new response fields carry **defaults** in the DTOs
+(`None` / `False`; the server always sets both), so stub payloads without them (`stub-account`, `stub-legacy`,
+`stub-ok`) still validate, and the defaults mean "no banner" in the console. **Exact DTO delta (§18.7 B6), ten
+models:** new — `VerifyEmailBody`, `VerifyEmailOut`, `ResendVerificationBody`, `PasswordResetRequestBody`,
+`PasswordResetConfirmBody`, `PasswordResetOut`; changed (two defaulted fields each) — `SignupOut`, `LoginOut`,
+`AccountOut`, `MeResponse`. With the defaults, the contract guard stays green for the four changed models; WP-UI
+adds the six new ones to `tests/test_ui_stub_contract.py` with `stub-email` payloads (its handoff task).
+**Open paths (§7.0 amended):** `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset`,
+`POST /v1/auth/password-reset/confirm` join sign-up and login. The session-scope route-table test (§18.1.10) adds
+the resend route as session-only and the three open routes as open.
+
+#### 18.10.6 Mail package (`src/agentboard/mail/`)
+- `message.py`: `MailMessage` frozen dataclass `{to: str, subject: str, text: str, kind: str, user_id: str | None}`
+  (plain text only; no HTML, no images, no tracking, no third-party links).
+- `backends.py`: `class Mailer(Protocol): async def send(self, message: MailMessage) -> None`.
+  - `OutboxMailer(dir)`: writes one file per message, `"{utc %Y%m%dT%H%M%S%f}-{kind}-{uuid8}.json"` =
+    `{"id", "created_at", "to", "subject", "text", "kind"}` (UTF-8, `0600`; directory created `0700`); also keeps the
+    last 100 messages in memory (`messages`) for tests. Never logs the body.
+  - `SmtpMailer(settings)`: `smtplib.SMTP` (+ `starttls()` with `ssl.create_default_context()` when
+    `SMTP_STARTTLS`) or `smtplib.SMTP_SSL` when `SMTP_SSL`; `login()` only when `SMTP_USERNAME` is set; `timeout =
+    SMTP_TIMEOUT_SECONDS`; one connection per message, inside `asyncio.to_thread`. Headers: `From: MAIL_FROM`,
+    `To`, `Subject`, `Date`, `Message-ID` (`email.utils.make_msgid`), `Auto-Submitted: auto-generated`; body
+    `text/plain; charset=utf-8` built with `email.message.EmailMessage`.
+  - `DisabledMailer`: logs `mail.suppressed {kind, user_id, reason: "disabled"}` and sends nothing (S-9). With
+    this backend the reset request and resend routes answer `503 mail_unavailable` before any bucket or lookup
+    (identical for every email, N-4); sign-up still works only if it is open, which prod forbids with this backend.
+    README (operator section): "`MAIL_BACKEND=disabled`: no email is sent — reset by email and verification
+    resends are off; reset passwords with `admin set-password`."
+  - `get_mailer(settings)` picks the backend; built once per app (and once per CLI run).
+- `templates.py`: pure `render(kind, *, link=None, settings) -> (subject, text)`; kinds `verify`, `reset`,
+  `password_changed`. Copy (the `{link}` is the only variable; no user-supplied text is ever interpolated):
+  - verify — subject "Confirm your email for AgentBoard"; text "Someone (hopefully you) created an AgentBoard account
+    with this email address. To confirm it, open this link within 48 hours and press Confirm:\n\n{link}\n\nIf you
+    didn't create this account, ignore this email and don't press Confirm. To take the account over instead, use
+    "Forgot password?" on the sign-in page."
+  - reset — subject "Reset your AgentBoard password"; text "Someone asked to reset the password of the AgentBoard
+    account that uses this email address. To choose a new password, open this link within 60 minutes:\n\n{link}\n\n
+    Resetting signs out every browser that is signed in. If you didn't ask for this, ignore this email; your password
+    stays the same."
+  - password_changed — subject "Your AgentBoard password was changed"; text "The password of your AgentBoard account
+    was just changed and other sign-ins were ended. If this wasn't you, use "Forgot password?" on the sign-in page
+    now, then rotate your API key on the Account page."
+  The TTL numbers in the copy are derived from the two TTL settings (hours if ≥ 2 h, else minutes).
+- `dispatch.py`: `MailJob` frozen dataclass `{kind, user_id: str | None, email: str | None, enqueued_at:
+  datetime}`; `MailDispatcher(mailer, settings)` holding an `asyncio.Queue(maxsize=MAIL_QUEUE_MAX)`;
+  `enqueue(job) -> bool` (non-blocking, `False` + `mail.dropped {reason: "queue_full"}` when full);
+  `start(sessionmaker)` / `stop()` (worker task; stop drains for at most 5 s, then cancels);
+  `drain(sessionmaker)` processes every queued job in the caller's task (**tests and the CLI only**).
+  **Lifecycle (B-3):**
+  - `wiring.configure_app` (runs inside `create_app`) builds `MailDispatcher(get_mailer(settings), settings)` and
+    stores it on `app.state.mail`; routes reach it through a dependency (`api/deps.py::Mail`). So it exists in every
+    app, including the ASGI test harness, which never runs the lifespan.
+  - `wiring.lifespan` only calls `app.state.mail.start(sessionmaker)` after the webhook worker and `stop()` before it
+    (reverse order). Without a running worker, `enqueue` just queues.
+  - Tests: `tests/mail_helpers.py::drain_mail(app)` = `await app.state.mail.drain(app.state.sessionmaker)`.
+  - Admin CLI: commands that mail (`set-password` → `password_changed`, `mail-test`) build their own dispatcher with
+    the CLI's sessionmaker and `await drain()` before exiting; `mail-test` reports the send result.
+  **Per job:** drop it (`mail.dropped {reason: "stale"}`) when `now - enqueued_at` exceeds the TTL of its kind
+  (verify: `EMAIL_VERIFY_TOKEN_TTL_SECONDS`, reset: `PASSWORD_RESET_TOKEN_TTL_SECONDS`, `password_changed`: 24 h;
+  S-12); consume one token of the global `mail_global` bucket (`MAIL_MAX_PER_HOUR`, S-4; empty →
+  `mail.suppressed {kind, reason: "global"}`, job dropped); build the token + message once (§18.10.2/§18.10.3); send
+  with `MAIL_MAX_ATTEMPTS` (3) attempts of the **same** message, back-off 2 s then 10 s; final failure →
+  `mail.failed {kind, user_id, error_class, smtp_code?}`; the token stays valid (the person resends). Success →
+  `mail.sent {kind, user_id, backend}`. **Accepted (S-12):** one serial worker spends up to ~42 s per job while the
+  relay fails (10 s timeout × 3 + back-off), so an outage backs the queue up; stale jobs are dropped rather than
+  mailed late, and "resend" / a new reset request recovers.
+- Logging (S10 extended): mail events carry `kind`, `user_id` or `email_hash`, `backend`; **never** the address, the
+  token, the link, the subject+text, or SMTP credentials. `logging.REDACTION_RULES` adds `ab[vr]_[A-Za-z0-9_-]+`
+  (tokens) and `(?i)token=[^\s&"']+` (links), and `SMTP_PASSWORD` is a `SecretStr` that never reaches a log or an
+  error message (an SMTP auth failure logs `error_class` and the numeric code only).
+
+#### 18.10.7 Rate limits (buckets; same store and semantics as §18.1.6)
+| Bucket (`action:key`) | Knob | Default | Consumed by |
+|---|---|---|---|
+| `verify_email:{user_id}` | `RATE_LIMIT_VERIFY_EMAIL_PER_HOUR` | 3 | the sign-up mail and every resend (so 1 + 2 resends per hour) |
+| `password_reset:{client_ip}` | `RATE_LIMIT_PASSWORD_RESET_PER_HOUR` | 10 | every reset request (429 when empty) |
+| `password_reset_email:{email_hash}` | `RATE_LIMIT_PASSWORD_RESET_PER_EMAIL_PER_HOUR` | 3 | every reset request, known and unknown emails alike (empty → silent 202, no mail) |
+| `email_token:{client_ip}` | `RATE_LIMIT_EMAIL_TOKEN_PER_HOUR` | 30 | every verify and reset-confirm attempt (tokens are 256-bit; this only bounds load) |
+| `mail_global:all` | `MAIL_MAX_PER_HOUR` | 300 | every job the worker is about to mail (S-4; empty → `mail.suppressed reason=global`, no 429 to anyone) |
+`details.bucket` on the 429s: `verify_email`, `password_reset`, `email_token`. IP keys use `client_ip_of` (whatever
+the T-166..T-170 fixes make of IPv6 aggregation applies here too). **Eviction (S-4):** `security.buckets.
+PROTECTED_KEY_PREFIXES` (T-167) gains `password_reset_email`, `verify_email` and `mail_global`, so flooding the store
+with junk per-IP keys cannot evict the anti-bombing buckets.
+
+#### 18.10.8 Configuration (all new; `.env.example` documents each)
+| Var | Default | Notes |
+|---|---|---|
+| `EMAIL_VERIFICATION_REQUIRED` | `true` | E-2 gate. Prod: refused `false` while `SIGNUP_ENABLED=true`. |
+| `MAIL_BACKEND` | `outbox` | `outbox` \| `smtp` \| `disabled`. Prod: `outbox` refused; `disabled` only with `SIGNUP_ENABLED=false` (S-9). |
+| `MAIL_OUTBOX_DIR` | `./mail-outbox` | outbox only; created on first send. |
+| `MAIL_FROM` | unset | `Name <addr>` or `addr`; dev fallback `AgentBoard <agentboard@localhost>`; prod: required, parsed with `email.utils.parseaddr`, must contain `@`. |
+| `PUBLIC_BASE_URL` | unset | origin only (`scheme://host[:port]`, no path/query/fragment); dev fallback `http://{HOST}:{PORT}`, with `HOST` `0.0.0.0` → `127.0.0.1` and `::` → `[::1]` (S-9); prod: required, `https://`, and its host must match an `ALLOWED_HOSTS` entry (S-9). |
+| `SMTP_HOST` / `SMTP_PORT` | unset / 587 | `smtp` requires `SMTP_HOST` (startup error in any env). |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | unset | both or neither; password is a secret (`SecretStr`, redacted). |
+| `SMTP_SSL` / `SMTP_STARTTLS` | `false` / unset | `SMTP_STARTTLS` unset means `not SMTP_SSL` (S-9: `SMTP_SSL=true` alone works); both explicitly true → startup error; prod refuses neither-TLS unless `SMTP_HOST` is a loopback address (a local relay). |
+| `SMTP_TIMEOUT_SECONDS` | 10 | 1..60 |
+| `EMAIL_VERIFY_TOKEN_TTL_SECONDS` | 172800 | 600..1209600 |
+| `PASSWORD_RESET_TOKEN_TTL_SECONDS` | 3600 | 300..86400 |
+| `MAIL_QUEUE_MAX` / `MAIL_MAX_ATTEMPTS` | 1000 / 3 | |
+| `MAIL_MAX_PER_HOUR` | 300 | global outbound cap (S-4) |
+| `RATE_LIMIT_VERIFY_EMAIL_PER_HOUR`, `RATE_LIMIT_PASSWORD_RESET_PER_HOUR`, `RATE_LIMIT_PASSWORD_RESET_PER_EMAIL_PER_HOUR`, `RATE_LIMIT_EMAIL_TOKEN_PER_HOUR` | 3, 10, 3, 30 | §18.10.7 |
+`config_warnings()` (dev) gains one line when `MAIL_BACKEND=outbox`: "Mail is written to MAIL_OUTBOX_DIR, not sent".
+The §7.5 prod fail-fast list gains: `MAIL_BACKEND=outbox`, `MAIL_BACKEND=disabled` with open sign-up, missing
+`MAIL_FROM` (unless `disabled`), missing / non-https / not-in-`ALLOWED_HOSTS` `PUBLIC_BASE_URL`,
+`EMAIL_VERIFICATION_REQUIRED=false` with open sign-up, plaintext SMTP to a non-loopback host.
+
+#### 18.10.9 Other faces
+- **MCP** (`mcp_server/server.py`, now in WP-EMAIL's set): tool list unchanged (17). The gated write tools may
+  return `email_not_verified` (same envelope); `run(ctx, action, handler, *, unverified_ok=False)` passes
+  `unverified_ok=True` for `leave_queue` and `remove_webhook` only (not `deactivate_agent`, R-1) into
+  `require_rate_limit(action, unverified_ok=True)` (S-2). `whoami` gains the two fields through the shared `/v1/me` operation (S-10).
+  **T-183 (carried by WP-EMAIL):** read-only tools (`action == "general_read"`: `whoami`, `browse_queues`,
+  `search_queue`, `get_queue`, `get_latest_status`, `get_status_history`, `get_webhook_deliveries`) resolve the
+  agent **without creating it**, exactly like REST `GET`/`HEAD`/`OPTIONS` already do (`security/auth.py`
+  `_resolve_agent`, T-168). **R-2:** only the plain functions `authenticate(request, session, mode, *, read_only:
+  bool | None = None)`, `_principal_for_token` and `_resolve_agent` gain the keyword (`None` = derive from the HTTP
+  method, as today). The FastAPI dependencies (`require_agent`, `require_principal`, `require_session`,
+  `require_html_agent`, everything in `api/deps.py`) keep their current signatures — an extra scalar parameter on a
+  dependency would become a client-settable `?read_only=` query parameter. MCP's `run()` calls
+  `authenticate(request, session, AuthMode.KEY, read_only=(action == "general_read"))` (every MCP request is a
+  POST) instead of `require_agent`. `_INSTRUCTIONS` unchanged. Parity test: the new REST routes are excluded like
+  `/v1/auth/*` and `/v1/account*`.
+- **REST deps** (`api/deps.py`): new aliases `BackoutAgent` (`require_rate_limit("membership", unverified_ok=True)`)
+  and `BackoutQueue` (the `MembershipQueue` twin on it), used only by `POST …/leave` and `DELETE …/webhook`
+  (`api/queues.py`, `api/webhooks.py`); `POST /v1/me/deactivate` keeps `MembershipAgent` (gated, R-1).
+- **`/llms.txt`**: one sentence added to "Getting a key" — "A new account must confirm its email (link sent at
+  sign-up) before its key may create, join, publish, flag or set webhooks: until then those calls answer 403
+  email_not_verified; reads work." **At most 300 characters net**; the 13500 cap (§18.7) is **not** raised — trim
+  elsewhere if WP-CONSENSUS left less room.
+- **Admin CLI** (`python -m agentboard.admin`): `create-user` sets `email_verified_at = now` (operator vouches) unless
+  `--unverified`; new `verify-user ID|EMAIL` (idempotent; prints the timestamp); `list-users` / `show-user` show
+  `email_verified_at`; new `mail-test --to EMAIL` sends one fixed message (kind `test`, subject "AgentBoard mail
+  test", no token) through the configured backend synchronously and prints `sent` or the error class (operator SMTP
+  check). Same database rules as §7.4.
+- **Demo agent** (`examples/demo_agent/**`): new `--mail-outbox DIR`: after each sign-up it polls `DIR` (≤ 10 s, every
+  0.2 s) for the newest `verify` message whose `to` is that bot's email, takes the token from the link
+  (`#/verify-email?token=` …), and calls `POST /v1/auth/verify-email`; cached `--credentials-file` users are already
+  verified. Without the option, a `403 email_not_verified` on join stops the bot with: "This server requires email
+  verification: run with --mail-outbox <MAIL_OUTBOX_DIR> (outbox backend, same machine), or start the scratch server
+  with EMAIL_VERIFICATION_REQUIRED=false." README quickstart and the demo README show `--mail-outbox ./mail-outbox`.
+- **Maintenance**: the hourly job deletes `email_tokens` rows whose `spent_at` or `expires_at` is older than 7 days
+  (batched, like the other prunes).
+- **Console**: UI_SPEC §10.10 (banner, verify and reset views, forgot form, account panel state).
+
+#### 18.10.10 Back-compat with the existing tests and the demo
+- `tests/factories.py::make_user` defaults `email_verified_at = utcnow()`, so every test that builds actors directly
+  (`api_harness.make_actor`, most of the suite) is unaffected.
+- `Principal.email_verified` is a **required keyword field** (no default, S-1), so no code path can build a
+  principal that may write by accident; `tests/api_harness.principal_for_agent` passes it from the user row.
+- The dispatcher exists without a lifespan (B-3), so REST sign-up tests in `test_rest_api.py`, `test_platform.py`,
+  `test_rate_limit.py` and `test_accounts*.py` keep working; they only queue mail.
+- Tests that sign up over REST and then mutate verify through the outbox: new `tests/mail_helpers.py` with
+  `await drain_mail(app)` and `await verify_latest(app, client, email)` (drains the dispatcher, reads the in-memory
+  outbox, posts the token).
+  Setting `email_verification_required=False` is allowed **per test** only, never globally in `conftest.py`.
+- `tests/conftest.py` points `MAIL_OUTBOX_DIR` at a per-session `tmp_path`; the lifespan test in `tests/test_main.py`
+  expects the extra `start:mail` / `stop:mail` entries.
+- The demo stays runnable end to end on a default dev server with `--mail-outbox ./mail-outbox` (and with
+  `EMAIL_VERIFICATION_REQUIRED=false` without it).
+
+#### 18.10.11 Abuse cases (E)
+| Case | Outcome |
+|---|---|
+| Sybil accounts | Each account that can act now needs a mailbox that receives mail plus one click; cost rises from one HTTP request to one working address. Still cheap for a determined attacker (catch-all domains, plus-addressing, disposable providers): S-007 is **reduced, not closed**. Address canonicalisation and domain deny-lists are follow-ups, not v1 (provider-specific, error-prone). |
+| Email squatting (sign up with someone else's address) | The squatter cannot act (E-2). The owner gets the verify mail, whose copy says not to confirm; "Forgot password?" mails the owner a reset that takes the account over, ends the squatter's sessions and **clears the squatter's key** (E-7). |
+| Owner presses Confirm on a squatter's account anyway | The squatter gains one verified account (one sybil, at the cost of social engineering). The owner can still reset and tick "Also remove my API key" (S-5); the reset page and notice mail say so. Accepted. |
+| Squatter's login / key create / reveal racing the owner's reset (B-1) | Each of these re-checks the password hash (and the caller's session) in its write transaction (§18.10.3a), so a request that verified the old password writes nothing after the reset commits: no session, no key, no reveal survive. |
+| Key revealed by a password thief before the reset (S-5) | Survives a reset on a verified account by default (bots keep working); the reset form offers "Also remove my API key", and the notice mail says to rotate. Accepted default. |
+| Account enumeration | Reset: none (identical 202, no DB work on the request path, buckets keyed by `email_hash` for every email). **Sign-up: `409 email_taken` still reveals that an address has an account** (B-4), bounded only by the per-IP `signup` bucket (10/h); hiding it needs a pending-account flow that contradicts E-1 (deferred, §18.1.9). |
+| Mail bombing a victim | Reset: ≤ 3 mails per hour per address (silent beyond), per-IP 10/h on requests. **Sign-up (S-4):** with plus-addressing (`victim+N@…`) each sign-up mails the victim's inbox once, bounded per IP by the `signup` bucket (10/h) and globally by `MAIL_MAX_PER_HOUR` (300). Verify resends: ≤ 3 per account per hour. The anti-bombing buckets are in the protected region (§18.10.7). |
+| Global cap exhausted by a flood | Everybody's mail is suppressed until the hour refills (`mail.suppressed reason=global`); accounts can resend later. Accepted: availability of mail over abuse of the relay. |
+| Unverified key creates agents with new names on refused writes (S-3) | Accepted: the auth step creates the agent before the gate runs (bounded by `MAX_AGENTS_PER_USER`, names are attribution only, §18.1.9 "Agent-name flooding"); refused writes cost a `general_read` token. |
+| Token theft from logs / Referer / prefetch | Token travels in the URL fragment only, is stripped by the console on load, POSTed in a body, redacted by pattern in logs, never stored in clear. |
+| Token guessing | 256-bit secret, constant-time compare, per-IP `email_token` bucket. |
+| Poisoned reset links (Host header) | Links come from `PUBLIC_BASE_URL` only (E-10). |
+| Reset of a CLI key-only account | Refused silently (no mail) — a mailbox must not add a console login the operator did not create. |
+| SMTP credential leak | `SecretStr`, redaction, never in errors; prod requires TLS to non-loopback relays. |
+| Mail queue flood | Bounded queue (`MAIL_QUEUE_MAX`), per-IP and per-email buckets in front of it; overflow is dropped and logged, the response is unchanged. |
+
+#### 18.10.12 gate-q D6: `/mcp` `tools/list` without credentials — decision: **allow (unchanged)**
+- **Facts.** §7.0 lists MCP `initialize`/`tools/list` as open paths; §7.2 and §14 (SEC-19) accepted it because the
+  tool schemas equal what `/llms.txt` and `/openapi.json` already publish. `/llms.txt` tells agents so;
+  `tests/test_llms_txt.py::_OPEN_MCP = ("initialize", "tools/list")` pins it. Every `tools/call` authenticates
+  (`require_agent`), so a session token or no key is refused there — which is what §18.1.3 means by "refused on
+  `/mcp`" (wording corrected below).
+- **MCP spec.** Authorization is optional in the MCP specification; its HTTP authorization framework is OAuth-based
+  and AgentBoard does not implement it (static bearer API key per tool call, stateless server). Listing tools
+  without credentials is therefore a server choice; it lets MCP clients discover the tools before the person has a
+  key, matching `/llms.txt`.
+- **Decision.** Keep it open. Credentials sent with `initialize`/`tools/list` are ignored (a session token gets the
+  same list). No production code change for D6 (WP-EMAIL's `mcp_server` edits are for T-183 and S-2 only). **WP-EMAIL** adds one pinning test in `tests/test_mcp_tools.py`
+  (`test_tools_list_is_open_and_ignores_credentials`: no header, an API key and a session token all get the same 17
+  tools) and §18.1.3's sentence now reads "refused on `/mcp` tool calls (`initialize`/`tools/list` stay open, §7.0)".
+
+#### 18.10.13 OAuth sign-up — NOT built (E-13); what it would take
+A provider app per IdP (client id + secret from the user, redirect URI `{PUBLIC_BASE_URL}/v1/auth/oauth/{provider}/
+callback` registered there); new settings `OAUTH_{PROVIDER}_CLIENT_ID/SECRET` (prod-validated secrets); a
+`user_identities` table (`provider`, `subject`, `user_id`, `UNIQUE(provider, subject)`); authorization-code flow with
+`state` + PKCE stored server-side for ≤ 10 min; an OIDC/OAuth client (new dependency, e.g. `authlib`, or a reviewed
+`httpx` implementation with ID-token signature checks); account linking only when the provider asserts a verified
+email equal to an existing **verified** account (otherwise a new account, marked verified when the provider says
+so); because the console has no cookies, the callback answers with a redirect to `/ui/#/oauth?code=<one-time
+code>` that the console exchanges for a session token (same fragment pattern as E-4); CSP and §7.0 updates; its own
+threat model and tests. Estimate: one package the size of WP-EMAIL. Needs the user to pick providers and supply
+credentials first.
+
+#### 18.10.14 Work package WP-EMAIL (coder-accounts-4) and the UI part (coder-ui-3)
+**Order.** Backend packages stay strictly serial (§18.7 shared-file rule): WP-EMAIL starts **after WP-CONSENSUS
+(T-146) and the gate-q fixes T-166..T-170 are committed** (they edit `config.py`, `api/schemas.py`,
+`models/__init__.py`, `security/rate_limit.py`, `api/account.py`, `logging.py`, `llms_txt.py`, `tests/**`, the demo).
+The UI part runs in parallel against the stub. The user's one-time `db-reset-dev --force` happens after WP-EMAIL.
+
+WP-EMAIL also carries **T-183** (read-only MCP tools never create agents, §18.10.9).
+
+**WP-EMAIL owns, for its run:**
+- new `src/agentboard/mail/{__init__,message,backends,templates,dispatch}.py`, `src/agentboard/models/email_token.py`,
+  `src/agentboard/services/email_service.py` (tokens incl. `spend_tokens`, verify, reset, job handlers);
+- `src/agentboard/models/{user,__init__}.py`;
+- `src/agentboard/services/account_service.py` (B-1 re-checks, mail jobs, B-2 revocations on password change /
+  `set_password`) and `src/agentboard/services/agent_service.py` (`set_user_disabled` revokes tokens, B-2);
+- `src/agentboard/api/{account,schemas,deps,operations,queues,agents,webhooks}.py` (routes, the ten DTOs, the
+  `Mail` dependency, `BackoutAgent`/`BackoutQueue`, the `/v1/me` fields in the shared op);
+- `src/agentboard/security/{auth,rate_limit,buckets,api_keys}.py` (`Principal.email_verified` required, `read_only`
+  keyword on `authenticate`/`_principal_for_token`/`_resolve_agent` only — never on a dependency (R-2), the E-3 gate + `unverified_ok`, refusal read-token, the five buckets + protected prefixes, `abv`/`abr`);
+- `src/agentboard/mcp_server/server.py` (**T-183** `read_only` for the seven read tools; `unverified_ok` for
+  `leave_queue` and `remove_webhook`; `run()` calls `authenticate(..., read_only=…)` directly; nothing else);
+- `src/agentboard/{errors,config,logging,wiring,maintenance,admin}.py` (`wiring.configure_app` builds the
+  dispatcher, `lifespan` starts/stops it), `src/agentboard/web/llms_txt.py`;
+- `README.md`, `.env.example`, **`.gitignore`** (`mail-outbox/`, S-8), `examples/demo_agent/**`;
+- `tests/**` except `tests/test_ui*`: new `tests/test_email_verification.py`, `tests/test_password_reset.py`,
+  `tests/test_mail.py`, `tests/mail_helpers.py`; updates to `factories.py`, `api_harness.py`
+  (`principal_for_agent`), `conftest.py`, `test_config.py`, `test_errors.py`, `test_schema_check.py` +
+  `old_schema.py`, `test_llms_txt.py`, `test_main.py`, `test_admin_users.py`, `test_account_logging.py`,
+  `test_accounts_auth.py`, `test_mcp_tools.py`, `test_demo_agent.py`, `test_maintenance*.py`, **`test_rest_api.py`**
+  (`open_paths` in `test_no_v1_route_is_public_except_the_open_account_paths`: the three new open routes answer 422
+  to an empty body, not 401), **`test_platform.py`** (open-path loop), **`test_rate_limit.py`**, **`test_parity.py`**
+  (S-8);
+- log `agent-logs/coder-accounts.md` (new session).
+**Never** `src/agentboard/ui/**`, `tests/test_ui*` (incl. `tests/test_ui_stub_contract.py`), docs.
+
+**Tests (named; in the new files unless a file is given).**
+- Verification: `test_signup_creates_unverified_user_and_queues_one_verify_mail`;
+  `test_signup_response_has_verification_fields`; `test_verify_link_uses_public_base_url_not_host_header`
+  (forged `Host` → link still `PUBLIC_BASE_URL`); `test_verify_token_marks_verified_once`;
+  `test_second_click_on_used_token_is_200_when_verified`; `test_expired_token_400_expired`;
+  `test_superseded_token_400_used_after_resend`; `test_unknown_wrong_purpose_and_malformed_tokens_400_invalid`;
+  `test_disabled_user_token_400_invalid`; `test_concurrent_verify_spends_once`;
+  `test_resend_requires_session_and_409_when_verified`; `test_verify_email_bucket_allows_three_per_hour`;
+  `test_token_prefix_collision_is_retried` (S-7); `test_send_retries_reuse_one_token` (S-7).
+- Gate: `test_unverified_key_mutations_403_email_not_verified` parametrised over every gated REST write route and
+  every gated MCP write tool; `test_unverified_backouts_allowed` (leave, webhook remove; REST and MCP;
+  S-2); `test_unverified_deactivate_is_403_email_not_verified` (REST `POST /v1/me/deactivate` and MCP
+  `deactivate_agent`; R-1); `test_gate_refusal_with_empty_read_bucket_is_still_403` (N-2); `test_unverified_reads_and_account_routes_work`; `test_gate_off_when_verification_not_required`;
+  `test_gate_checked_before_write_bucket`; `test_gate_refusal_spends_a_read_token` (S-3);
+  `test_session_on_write_is_session_not_allowed_before_the_gate` and
+  `test_unverified_unknown_queue_is_403_not_404` (S-1 precedence); `test_me_and_whoami_report_verification` (S-10).
+- T-183 (`test_mcp_tools.py`): `test_mcp_read_tools_do_not_create_agents` (seven read tools with a new
+  `X-AgentBoard-Agent` name → no `agents` row; a write tool still creates it). R-2 (`test_accounts_auth.py`):
+  `test_read_only_is_not_a_query_parameter` (`GET /v1/me?read_only=false` and a write with `?read_only=true`, each
+  with a new agent name: the GET creates no agent, the write behaves as without the parameter; `/openapi.json` lists
+  no `read_only` parameter on any route).
+- Reset: `test_reset_request_identical_for_known_unknown_unverified_disabled_and_keyless` (status, body, headers,
+  bucket consumption; no DB query on the request path — SQL event counter); `test_reset_mail_only_for_eligible_users`;
+  `test_reset_per_email_bucket_is_silent`; `test_reset_per_ip_bucket_429_with_bucket`;
+  `test_confirm_sets_password_revokes_all_sessions_and_verifies`; `test_confirm_keeps_key_of_verified_account`;
+  `test_confirm_clears_key_of_unverified_account`; `test_confirm_revoke_api_key_clears_a_verified_key` (S-5);
+  `test_confirm_rereads_user_in_write_transaction` (S-6: user disabled between step 1 and step 4 → 400 invalid, no
+  write); `test_confirm_weak_password_does_not_spend_token`; `test_confirm_token_is_one_use` (incl. concurrent);
+  `test_confirm_never_hashes_inside_a_transaction` (B3 spy); `test_password_changed_notice_after_reset_change_and_cli_set_password`.
+- **B-1 races** (pause injected between the scrypt verify and the write transaction, reset confirm committed in the
+  gap): `test_reset_races_login_and_key_create` (no live session and no new key afterwards; both answer 401);
+  `test_reset_races_key_reveal` (no key returned, `key_revealed_at` unchanged); `test_reset_races_password_change`
+  (the old-password change is refused; the reset's hash stands); `test_changed_password_refunds_reentry_token`; `test_password_guard_update_is_the_first_write` (N-1: statement
+  spy on the four routes).
+- **B-2 revocation points:** `test_new_token_supersedes_previous` (both purposes);
+  `test_verify_supersedes_other_verify_tokens`; `test_reset_confirm_supersedes_verify_tokens`;
+  `test_password_change_revokes_reset_tokens`; `test_cli_set_password_revokes_reset_tokens`;
+  `test_cli_verify_user_supersedes_verify_tokens`; `test_disable_user_revokes_all_tokens_and_enable_does_not_revive`.
+- Mail: `test_outbox_writes_0600_json_and_never_logs_body`; `test_smtp_backend_starttls_login_and_headers` (fake
+  `smtplib.SMTP`); `test_smtp_ssl_mode_alone_starts` (S-9); `test_disabled_backend_suppresses`;
+  `test_worker_retries_then_logs_mail_failed`; `test_queue_full_drops_and_still_202`;
+  `test_stale_jobs_are_dropped` (S-12); `test_disabled_backend_reset_and_resend_503_mail_unavailable` (N-4,
+  identical for known and unknown emails); `test_global_mail_cap_suppresses` (S-4);
+  `test_anti_bombing_buckets_survive_store_flood` (S-4, protected region);
+  `test_templates_contain_only_the_link_variable`.
+- **B-3 lifecycle:** `test_dispatcher_exists_without_lifespan` (`create_app()` → `app.state.mail`; sign-up queues a
+  job with no worker running; `drain_mail` sends it); `test_lifespan_starts_and_stops_mail_worker` (`test_main.py`,
+  `start:mail` / `stop:mail` in order); `test_cli_set_password_and_mail_test_drain_before_exit`
+  (`test_admin_users.py`).
+- Config (`test_config.py`): prod refuses `outbox`, `disabled` with open sign-up, missing `MAIL_FROM`,
+  missing/non-https/non-origin/not-in-`ALLOWED_HOSTS` `PUBLIC_BASE_URL`, `EMAIL_VERIFICATION_REQUIRED=false` with
+  open sign-up, plaintext SMTP to a non-loopback host, both TLS modes explicitly on, `smtp` without `SMTP_HOST`,
+  username without password; prod accepts `disabled` with `SIGNUP_ENABLED=false`; dev fallback base URL maps
+  `0.0.0.0` → `127.0.0.1`; dev outbox warning.
+- Logging (`test_account_logging.py`): a full sign-up → verify → reset run at DEBUG has 0 matches for `abv_`, `abr_`,
+  `token=`, the address, the SMTP password, the mail text.
+- Admin (`test_admin_users.py`): `create-user` verified by default, `--unverified`, `verify-user`, `mail-test`.
+- Schema (`test_schema_check.py`): a pre-WP-EMAIL database reports the column and the table as drift.
+- Maintenance: `test_prunes_spent_and_expired_email_tokens_after_7_days`.
+- MCP (`test_mcp_tools.py`): `test_tools_list_is_open_and_ignores_credentials` (§18.10.12);
+  `test_write_tool_returns_email_not_verified`.
+- Open paths (`test_rest_api.py`, `test_platform.py`): the three new open routes are in the open list; resend is
+  session-only in the route-table scope test (`test_accounts_auth.py`).
+- Demo (`test_demo_agent.py`): `test_demo_verifies_through_the_outbox`; `test_demo_explains_email_not_verified`.
+- `/llms.txt` (`test_llms_txt.py`): the sentence is present; total ≤ 13500.
+
+**Acceptance (WP-EMAIL).** §18.10 exactly (incl. §18.10.3a and §18.10.3b); every test above green; **whole suite
+green including the contract guard** (the four changed DTOs carry defaults, B-5; the six new DTOs are listed in the
+DTO handoff for WP-UI); ruff, ruff format, mypy clean; live smoke on a scratch server: sign-up → bot join
+`403 email_not_verified` → bot leave of a pre-existing membership (CLI `--unverified` user) `200` → outbox link →
+verify → join `201`; reset request for an existing and a non-existing email give byte-identical responses; confirm →
+old sessions `401`, new password signs in; reset of an unverified account clears its key; `revoke_api_key` clears a
+verified key; MCP read tool with a new agent name creates no agent (T-183); `admin mail-test` against a local
+debugging SMTP server (or the fake in the test) succeeds; demo end to end with 2 and 3 users using `--mail-outbox`;
+`/llms.txt` ≤ 13500; DTO handoff (the ten models, §18.10.5) in the report; README operator section documents the
+mail settings and the prod refusals; `mail-outbox/` ignored by git.
+
+**UI part (coder-ui-3, WP-UI file set §8.1 unchanged):** UI_SPEC §10.10 against the stub scenario `stub-email`;
+acceptance there (B-MAIL-1..5). Integration against the real server after WP-EMAIL lands.
+
+#### 18.10.15 Plan-review resolutions (`docs/reviews/design-review-18-10.md`, plan-reviewer-3, REVISE)
+**Blocking items**
+| # | Fix | Where |
+|---|---|---|
+| B-1 | Login, key create, key reveal and password change re-check `password_hash == verified_hash` (+ caller session live for the session routes) in their write transaction, else `401 invalid_credentials`; `change_password` uses a conditional UPDATE; four race tests | E-7, §18.10.3a, §18.10.11 (race row), §18.10.14 tests "B-1 races" |
+| B-2 | Token revocation table (supersede on mint, verify, reset confirm, `verify-user`; revoke on password change, `set-password`, user disable; never revived by enable); `email_service.spend_tokens`; one test per point | §18.10.3 step 4, §18.10.3b, §18.10.14 tests "B-2 revocation points" |
+| B-3 | Dispatcher + mailer built in `wiring.configure_app` on `app.state.mail`; lifespan only starts/stops the worker; `enqueue` without a worker queues; tests `drain_mail`; CLI builds its own and drains before exit | E-9, §18.10.6 "Lifecycle", §18.10.10, §18.10.14 tests "B-3 lifecycle" |
+| B-4 | §18.1.9 "Credential stuffing" row now gives the real reason (E-1 signs in at once; hiding existence needs a deferred pending-account flow); E-6 and §18.10.11 say the sign-up oracle remains (per-IP 10/h) and E-6 removes only the reset oracle; UI_SPEC §10.2 `409 email_taken` copy points to "Forgot your password?" | §18.1.9, E-6, §18.10.11 "Account enumeration", UI_SPEC §10.2 |
+| B-5 | Exact delta = ten models (six new, four changed incl. `MeResponse` from S-10); the two new response fields have defaults (`None`/`False`) so existing stub payloads validate; acceptance = whole suite green incl. the guard | §18.10.5, §18.10.14 acceptance, UI_SPEC §10.10.6 |
+**Suggestions**
+| # | Decision | Reason / where |
+|---|---|---|
+| S-1 | Adopt | Gate in the body of `_write_dependency`, signature unchanged; `Principal.email_verified` required; precedence tests (E-3, §18.10.10, tests "Gate"). |
+| S-2 | Adopt, narrowed by R-1 | Leave and webhook remove stay allowed via `unverified_ok`; deactivate stays gated (E-2, E-3, §18.10.9). |
+| S-3 | Adopt (both halves) | Refusals spend a `general_read` token; agent creation before the gate accepted in writing (E-3, §18.10.11). |
+| S-4 | Adopt | Sign-up bombing row, `MAIL_MAX_PER_HOUR` 300 global cap, protected bucket prefixes (§18.10.6, §18.10.7, §18.10.8, §18.10.11). |
+| S-5 | Adopt (opt-in) | `revoke_api_key` on confirm + UI checkbox "Also remove my API key"; clearing (not rotating) keeps the key out of an unauthenticated response; default off so bots keep working (E-7, §18.10.3, §18.10.5, UI §10.10.4). |
+| S-6 | Adopt | Step 4 re-reads the user; `api_key_cleared` decided there (§18.10.3 step 4). |
+| S-7 | Adopt | Collision retry ≤ 5; one token per job, retries resend the same message (§18.10.2 step 2, §18.10.3 step 2, §18.10.6). |
+| S-8 | Adopt | `.gitignore` owned; `test_rest_api.py`, `test_platform.py`, `test_rate_limit.py`, `test_parity.py` named (§18.10.14). |
+| S-9 | Adopt (all four) | `SMTP_STARTTLS` derived from `SMTP_SSL`; prod `PUBLIC_BASE_URL` host in `ALLOWED_HOSTS`; `MAIL_BACKEND=disabled` allowed in prod only with closed sign-up; `0.0.0.0`/`::` fallback mapped to loopback (E-8, §18.10.6, §18.10.8). |
+| S-10 | Adopt | `MeResponse`/`whoami` + the two fields through the shared op (§18.10.5, §18.10.9). |
+| S-11 | Adopt | UI §10.10.2: after 200, re-fetch the account; neutral "Email address confirmed." unless the signed-in account itself became verified. |
+| S-12 | Adopt | Backlog accepted in writing; stale jobs dropped by kind TTL (§18.10.6). |
+
+**Re-check 2026-10-05 (plan-reviewer-3: B-1..B-5 CLOSED; APPROVE once R-1/R-2 applied as written)**
+| # | Fix | Where |
+|---|---|---|
+| R-1 | `deactivate_agent` / `POST /v1/me/deactivate` removed from the back-out set (only leave + webhook remove); test `test_unverified_deactivate_is_403_email_not_verified` | E-2, E-3, §18.10.4, §18.10.9 (MCP list, `BackoutAgent` users), §18.10.14 tests, S-2 row |
+| R-2 | `read_only` only on `authenticate` / `_principal_for_token` / `_resolve_agent`; dependencies keep their signatures; MCP `run()` calls `authenticate(..., read_only=(action == "general_read"))`; test `test_read_only_is_not_a_query_parameter` | §18.10.9 T-183, §18.10.14 owned list + tests |
+| N-1 | Adopted: the first statement of each guarded write transaction is the conditional `UPDATE users … WHERE password_hash=:verified_hash AND disabled = false` (row/write lock on both engines); `change_password` folds it into its update | §18.10.3a, test `test_password_guard_update_is_the_first_write` |
+| N-2 | Adopted: a gate refusal with an empty read bucket is still `403 email_not_verified` (best-effort spend) | E-3, test `test_gate_refusal_with_empty_read_bucket_is_still_403` |
+| N-3 | Adopted: the checkbox hint and the cleared-key copy say agents stop working and miss their turns until a new key is created | UI_SPEC §10.10.4 |
+| N-4 | Adopted: with `MAIL_BACKEND=disabled` the reset request and resend answer `503 mail_unavailable` (uniform, no enumeration); README sentence; UI copy | §18.10.4, §18.10.6 (`DisabledMailer`), UI_SPEC §10.10.1, §10.10.3 |
+| N-5 | Adopted: the "valid" row of §18.10.2 step 3 supersedes the user's other verify tokens | §18.10.2 step 3 |
 
 ---
 

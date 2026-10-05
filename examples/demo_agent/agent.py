@@ -46,7 +46,7 @@ import sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -92,6 +92,12 @@ class StepResult:
     note: str = ""
 
 
+def dissent_price_minor(price_minor: int) -> int:
+    """The price a dissenting bot reports: the true one x 1.10, rounded half up to the minor unit
+    (integer arithmetic, so it is deterministic)."""
+    return (price_minor * 110 + 50) // 100
+
+
 @dataclass(slots=True)
 class DemoAgent:
     """One member agent. Construct with a client whose `base_url` is the AgentBoard server."""
@@ -116,6 +122,9 @@ class DemoAgent:
     password: str | None = None
     #: `X-AgentBoard-Agent` header value (the agent's name within the account).
     agent_name: str = DEMO_AGENT_NAME
+    #: Deterministic dissent (`--dissent N`): this bot reports the mock price x 1.10, rounded to
+    #: the currency's minor unit, on every check, so a live run shows a `rejected` claim.
+    dissent: bool = False
     clock: Clock = lambda: datetime.now(UTC)
     sleep: Sleep = asyncio.sleep
     log: Log = _LOGGER.info
@@ -262,7 +271,12 @@ class DemoAgent:
 
     async def setup(self, *, seed: int = 0, index: int = 0) -> str:
         await self.register(seed=seed, index=index)
-        return await self.find_or_create_queue()
+        queue_id = await self.find_or_create_queue()
+        # A read never creates an agent: the id `register()` saw for a brand-new name is a
+        # placeholder. The create/join above did create it, so ask again for the real id.
+        me = await self._request("GET", "/v1/me")
+        self.agent_id = str(me["agent_id"])
+        return queue_id
 
     # ------------------------------------------------------------------ loop
     async def step(self) -> StepResult:
@@ -311,6 +325,10 @@ class DemoAgent:
         kind = f"verification of {platform}" if verify_platform else platform
         self._say(f"my turn: running the mock check ({kind})")
         observation = self.retailer.check(str(queue["product_key"]), platform)
+        if self.dissent and observation.price_minor is not None:
+            observation = replace(
+                observation, price_minor=dissent_price_minor(observation.price_minor)
+            )
         lease = worker["lease_expires_at"]
         if lease is not None and self.clock() >= datetime.fromisoformat(lease):
             result.note = "lease expired before I could publish; skipping"
@@ -480,6 +498,7 @@ async def run_swarm(
     target: str = "275.00",
     check_interval_seconds: int | None = None,
     price_hold_seconds: float | None = None,
+    dissent: int | None = None,
     poll_interval: float = 5.0,
     max_steps: int = 720,
     log: Log = _LOGGER.info,
@@ -512,6 +531,7 @@ async def run_swarm(
                 gtin=gtin,
                 target=target,
                 check_interval_seconds=check_interval_seconds,
+                dissent=dissent == i + 1,
                 log=log,
             )
             if i < len(api_keys):
@@ -593,6 +613,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="seconds between mock price drops (default: twice the effective check interval)",
     )
+    parser.add_argument(
+        "--dissent",
+        type=int,
+        default=None,
+        metavar="N",
+        help="bot N (1-based) reports the mock price x 1.10, rounded to the currency's minor "
+        "unit, on every check, so the run shows claims the other bots reject",
+    )
     parser.add_argument("--poll-interval", type=float, default=5.0)
     parser.add_argument("--max-steps", type=int, default=720)
     parser.add_argument(
@@ -625,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
             target=args.target,
             check_interval_seconds=args.check_interval,
             price_hold_seconds=args.price_hold,
+            dissent=args.dissent,
             poll_interval=args.poll_interval,
             max_steps=args.max_steps,
             api_keys=args.api_keys,

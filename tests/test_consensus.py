@@ -1,0 +1,1293 @@
+# ruff: noqa: PLR2004  # the §18.3.3 worked examples assert literal prices and counts
+"""Consensus verification end to end at the service layer (DESIGN_ADDENDUM §18.3).
+
+Every §18.3.3 worked example is a literal test; the rest cover the §18.3.11 list: SQL/Python goal
+parity, the validator arc, passive votes, one vote per user and claim, finalisation, inheritance,
+disputed roots (B5, S2), the concurrent vote write (S3), the rounds (B1, B2) and the auto-leave
+exemption (S6). Real services, an injected clock, a file-backed engine (CR-11).
+
+Helper conventions: ``World.pub`` starts a turn for a named member by hand (the queue's pending
+round pointer is left as the services set it, so a publish while the pointer is set is a
+verification turn); ``advance`` / ``act`` drive the real rotation.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agentboard import policy
+from agentboard.api import operations as ops
+from agentboard.config import Settings
+from agentboard.models import (
+    Agent,
+    ConsensusDecidedBy,
+    ConsensusState,
+    ConsensusVote,
+    GoalType,
+    Membership,
+    StatusUpdate,
+    StatusValidator,
+    TaskQueue,
+    Verification,
+    WorkerState,
+)
+from agentboard.rotation.state_machine import advance_rotation
+from agentboard.services import status_service
+from agentboard.services.status_service import StatusPublishInput
+from tests.test_status_service import (
+    INTERVAL,
+    LEASE,
+    T0,
+    World,
+    make_world,
+)
+
+MINUTE = timedelta(minutes=1)
+WINDOW = 7200
+FRESHNESS = 2 * INTERVAL + LEASE  # 2100 s: min(F, W) at the test queue's timings
+
+
+def price_goal(target: int, currency: str = "USD") -> dict[str, Any]:
+    return {
+        "goal_type": GoalType.PRICE_AT_OR_BELOW,
+        "target_price_minor": target,
+        "target_currency": currency,
+    }
+
+
+STOCK: dict[str, Any] = {"goal_type": GoalType.IN_STOCK}
+
+
+@pytest.fixture
+def settings(settings_factory: Callable[..., Settings]) -> Settings:
+    return settings_factory()
+
+
+# --- helpers ----------------------
+
+
+def name_of(world: World, membership_id: str | None) -> str | None:
+    for name, actor in world.actors.items():
+        if actor.membership_id == membership_id:
+            return name
+    return None
+
+
+async def seats(world: World, claim_id: str) -> list[tuple[str | None, str | None, bool]]:
+    """`(name, vote, skipped)` per seat, by position."""
+    async with world.sm() as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.select(StatusValidator)
+                    .where(StatusValidator.status_update_id == claim_id)
+                    .order_by(StatusValidator.position)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return [
+        (
+            name_of(world, r.membership_id),
+            r.vote.value if r.vote else None,
+            r.skipped_at is not None,
+        )
+        for r in rows
+    ]
+
+
+async def seat_names(world: World, claim_id: str) -> list[str]:
+    return [str(name) for name, _, _ in await seats(world, claim_id)]
+
+
+async def advance(world: World, now: Any, *, check_assignee: bool = False) -> TaskQueue:
+    async with world.sm() as session:
+        queue = await session.get(TaskQueue, world.queue_id)
+        assert queue is not None
+        queue = await advance_rotation(
+            session, queue, settings=world.settings, now=now, check_assignee=check_assignee
+        )
+        await session.commit()
+        return queue
+
+
+async def act(world: World, now: Any, **fields: Any) -> tuple[str, Any]:
+    """Advance rotation at `now`; the assignee (whoever it is) publishes `fields`."""
+    queue = await advance(world, now)
+    name = name_of(world, queue.current_assignee_id)
+    assert name is not None, "nobody was assigned"
+    defaults: dict[str, Any] = {
+        "platform": "amazon",
+        "in_stock": True,
+        "price_minor": 25000,
+        "currency": "USD",
+        "observed_at": now + timedelta(seconds=5),
+    }
+    defaults.update(fields)
+    result = await world.publish_raw(
+        name, now=now + timedelta(seconds=10), payload=StatusPublishInput(**defaults)
+    )
+    return name, result
+
+
+async def due_at(world: World) -> Any:
+    queue = await world.queue()
+    assert queue.next_check_due_at is not None
+    return queue.next_check_due_at
+
+
+async def seat_membership_of(world: World, name: str) -> Membership:
+    return await world.membership(name)
+
+
+async def set_fields(world: World, status_id: str, **values: Any) -> None:
+    async with world.sm() as session:
+        await session.execute(
+            sa.update(StatusUpdate).where(StatusUpdate.id == status_id).values(**values)
+        )
+        await session.commit()
+
+
+async def set_membership(world: World, name: str, **values: Any) -> None:
+    async with world.sm() as session:
+        await session.execute(
+            sa.update(Membership)
+            .where(Membership.id == world.actors[name].membership_id)
+            .values(**values)
+        )
+        await session.commit()
+
+
+# --- §18.3.3 worked examples ----------------------
+
+
+class TestWorkedExamples:
+    async def test_two_users_the_validator_agrees(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b"],
+            goals={"a": price_goal(24000), "b": price_goal(26000)},
+        )
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        assert (claim.consensus_validators, claim.consensus_required) == (1, 1)
+        assert claim.verification == Verification.UNVERIFIED
+        assert await seat_names(world, claim.id) == ["b"]
+        queue = await world.queue()
+        assert queue.pending_verification_status_id == claim.id
+        assert queue.last_round_status_id == claim.id
+
+        # verification turn -> B
+        b = await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)
+        claim = await world.update(claim.id)
+        assert claim.verification == Verification.CORROBORATED
+        assert claim.consensus_decided_by == ConsensusDecidedBy.QUORUM
+        assert claim.consensus_root_status_id == claim.id
+        assert claim.corroborated_by_status_id == b.status_update.id
+        assert (claim.consensus_agree, claim.consensus_reject) == (1, 0)
+        attestation = await world.update(b.status_update.id)
+        assert attestation.verification == Verification.CORROBORATED
+        assert attestation.consensus_decided_by == ConsensusDecidedBy.ATTESTATION
+        assert attestation.consensus_root_status_id == claim.id
+        assert attestation.corroborated_by_status_id == claim.id
+        assert (await world.queue()).pending_verification_status_id is None
+
+    async def test_two_users_the_validator_rejects_and_the_dissent_meets_nobody(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b"],
+            goals={"a": price_goal(24000), "b": price_goal(26000)},
+        )
+        a = await world.pub("a", at=T0, price_minor=25000)
+        b = await world.pub("b", at=T0 + 3 * MINUTE, price_minor=30000)
+        assert (await world.update(a.status_update.id)).verification == Verification.REJECTED
+        dissent = await world.update(b.status_update.id)
+        # $300 meets nobody else's goal (A's target is $240): no_validators, no round
+        assert dissent.consensus_validators == 0
+        assert dissent.verification == Verification.UNVERIFIED
+        queue = await world.queue()
+        assert queue.pending_verification_status_id is None
+        assert queue.last_round_status_id == a.status_update.id  # the round that ended
+
+    async def test_two_users_a_price_the_validator_cannot_use_has_no_round(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b"],
+            goals={"a": price_goal(24000), "b": price_goal(26000)},
+        )
+        a = await world.pub("a", at=T0, price_minor=27000)
+        claim = await world.update(a.status_update.id)
+        assert claim.consensus_validators == 0
+        queue = await world.queue()
+        assert queue.pending_verification_status_id is None
+        assert queue.last_round_status_id is None
+        assert queue.next_check_due_at == T0 + timedelta(seconds=10 + INTERVAL)  # normal interval
+        assert await seats(world, claim.id) == []
+
+    async def test_three_users_one_goal_met_only_that_member_is_asked(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b", "c"],
+            goals={"a": price_goal(24000), "b": price_goal(26000), "c": price_goal(20000)},
+        )
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        assert await seat_names(world, claim.id) == ["b"]
+        assert (claim.consensus_validators, claim.consensus_required) == (1, 1)
+        await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)
+        assert (await world.update(claim.id)).verification == Verification.CORROBORATED
+
+    async def test_three_users_both_met(self, file_sessionmaker: Any, settings: Any) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b", "c"],
+            goals={"a": price_goal(24000), "b": price_goal(26000), "c": price_goal(25500)},
+        )
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        assert sorted(await seat_names(world, claim.id)) == ["b", "c"]
+        assert (claim.consensus_validators, claim.consensus_required) == (2, 1)
+        first, second = await seat_names(world, claim.id)
+
+        # the first validator rejects: 1 reject < 2, still open
+        low = await world.pub(first, at=T0 + 3 * MINUTE, price_minor=30000)
+        open_claim = await world.update(claim.id)
+        assert (open_claim.verification, open_claim.consensus_reject) == (
+            Verification.UNVERIFIED,
+            1,
+        )
+        assert (await world.queue()).pending_verification_status_id == claim.id
+        # its $300 claim meets nobody else's goal
+        assert (await world.update(low.status_update.id)).consensus_validators == 0
+        # the second agrees: 1 >= 1, corroborated with the second validator's update
+        agree = await world.pub(second, at=T0 + 6 * MINUTE, price_minor=25000)
+        decided = await world.update(claim.id)
+        assert decided.verification == Verification.CORROBORATED
+        assert decided.corroborated_by_status_id == agree.status_update.id
+
+    async def test_five_users_two_of_four_with_a_miss_in_between(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = ["a", "b", "c", "d", "e"]
+        goals = {"a": price_goal(24000), **{n: price_goal(26000) for n in names[1:]}}
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        for name in names[1:]:  # reliable members: a miss is not an instant quarantine
+            await set_membership(world, name, publish_count=3)
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        assert (claim.consensus_validators, claim.consensus_required) == (4, 2)
+        order = await seat_names(world, claim.id)
+        assert sorted(order) == ["b", "c", "d", "e"]
+
+        # seat 0 agrees (1/2)
+        first, result0 = await act(world, await due_at(world), price_minor=25000)
+        assert first == order[0]
+        assert (await world.update(claim.id)).consensus_agree == 1
+        # seat 1 misses its lease: miss + skipped_at, the Recovery turn goes to seat 2
+        due = await due_at(world)
+        queue = await advance(world, due)
+        assert name_of(world, queue.current_assignee_id) == order[1]
+        expiry = due + timedelta(seconds=LEASE + 1)
+        queue = await advance(world, expiry)
+        assert name_of(world, queue.current_assignee_id) == order[2]
+        assert (await world.membership(order[1])).consecutive_misses == 1
+        assert (await seats(world, claim.id))[1] == (order[1], None, True)
+        # seat 2 agrees: 2/2 -> corroborated after three verification turns
+        third = await world.publish_raw(
+            order[2],
+            now=expiry + timedelta(seconds=20),
+            payload=StatusPublishInput(
+                platform="amazon",
+                in_stock=True,
+                price_minor=25000,
+                currency="USD",
+                observed_at=expiry + timedelta(seconds=10),
+            ),
+        )
+        decided = await world.update(claim.id)
+        assert decided.verification == Verification.CORROBORATED
+        assert decided.consensus_decided_by == ConsensusDecidedBy.QUORUM
+        assert decided.corroborated_by_status_id == third.status_update.id
+        # finalisation flips the earlier agreeing attestation too
+        first_att = await world.update(result0.status_update.id)
+        assert first_att.verification == Verification.CORROBORATED
+        assert first_att.consensus_decided_by == ConsensusDecidedBy.ATTESTATION
+        assert first_att.corroborated_by_status_id == claim.id
+        assert first_att.consensus_root_status_id == claim.id
+        assert (await world.queue()).pending_verification_status_id is None
+
+    async def test_five_users_a_lower_target_leaves_three_validators(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        goals = {"a": price_goal(24000), "b": price_goal(26000), "c": price_goal(26000)}
+        goals |= {"d": price_goal(24000), "e": price_goal(26000)}
+        world = await make_world(file_sessionmaker, settings, list("abcde"), goals=goals)
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        assert (claim.consensus_validators, claim.consensus_required) == (3, 2)  # ceil(1.5)
+
+    async def test_ten_users_nine_validators_five_rejects_reject(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = [f"u{i}" for i in range(10)]
+        goals = {n: price_goal(26000) for n in names}
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        for name in names:
+            await set_membership(world, name, publish_count=3)
+        a = await world.pub("u0", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        assert (claim.consensus_validators, claim.consensus_required) == (9, 5)
+        # four rejects: still open (rejects needed = 9 - 5 + 1 = 5)
+        for _ in range(4):
+            await act(world, await due_at(world), price_minor=29000)
+        assert (await world.update(claim.id)).verification == Verification.UNVERIFIED
+        await act(world, await due_at(world), price_minor=29000)
+        assert (await world.update(claim.id)).verification == Verification.REJECTED
+
+    async def test_ten_users_three_rejects_four_silent_expires_unverified(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = [f"u{i}" for i in range(10)]
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: price_goal(26000) for n in names}
+        )
+        for name in names:
+            await set_membership(world, name, publish_count=3)
+        a = await world.pub("u0", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        # three rejects, then every further validator is silent (misses) until the round expires
+        for _ in range(3):
+            await act(world, await due_at(world), price_minor=29000)
+        now = await due_at(world)
+        for _ in range(200):
+            queue = await advance(world, now)
+            if (
+                queue.pending_verification_status_id is None
+                and queue.worker_state == WorkerState.IDLE
+            ):
+                break
+            now += timedelta(seconds=60)
+        assert (await world.queue()).pending_verification_status_id is None
+        expired = await world.update(claim.id)
+        assert expired.verification == Verification.UNVERIFIED  # safe: never `met`
+        assert expired.consensus_reject == 3
+        state = policy.consensus_state(expired, now=now, window_seconds=WINDOW)
+        assert state in {ConsensusState.PENDING, ConsensusState.EXPIRED}
+
+    async def test_goal_change_after_the_snapshot_keeps_the_seat(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = list("abcde")
+        goals = {"a": price_goal(24000), **{n: price_goal(26000) for n in names[1:]}}
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        a = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(a.status_update.id)
+        order = await seat_names(world, claim.id)
+        # B switches to watch_only after the publish: it keeps its seat and its vote counts
+        await set_membership(
+            world, "b", goal_type=GoalType.WATCH_ONLY, target_price_minor=None, target_currency=None
+        )
+        # F joins after the publish with a high target: no seat
+        await world.add_member("f", joined_at=T0 + 10 * MINUTE, **price_goal(30000))
+        assert await seat_names(world, claim.id) == order
+        assert "f" not in order
+        assert (await world.update(claim.id)).consensus_validators == 4
+        # B is still asked on its verification turn and its agree counts
+        queue = None
+        now = await due_at(world)
+        for _ in range(4):
+            queue = await advance(world, now)
+            assigned = name_of(world, queue.current_assignee_id)
+            if assigned == "b":
+                break
+            await world.publish_raw(
+                assigned or "",
+                now=now + timedelta(seconds=10),
+                payload=StatusPublishInput(
+                    platform="amazon",
+                    in_stock=True,
+                    price_minor=29000,
+                    currency="USD",
+                    observed_at=now + timedelta(seconds=5),
+                ),
+            )
+            now = await due_at(world)
+        assert queue is not None
+        assert name_of(world, queue.current_assignee_id) == "b"
+        await world.publish_raw(
+            "b",
+            now=now + timedelta(seconds=10),
+            payload=StatusPublishInput(
+                platform="amazon",
+                in_stock=True,
+                price_minor=25000,
+                currency="USD",
+                observed_at=now + timedelta(seconds=5),
+            ),
+        )
+        assert (await world.update(claim.id)).consensus_agree == 1
+
+    async def test_inheritance_then_a_new_round_after_w(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        goals = {"a": price_goal(24000), "b": price_goal(26000), "d": price_goal(26000)}
+        world = await make_world(file_sessionmaker, settings, ["a", "b", "d"], goals=goals)
+        a = await world.pub("a", at=T0, price_minor=25000)  # validators b, d
+        b = await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)  # agrees: corroborated
+        claim = await world.update(a.status_update.id)
+        assert claim.verification == Verification.CORROBORATED
+        # D's regular turn at +15 min sees the same $250: inherits at once, no round
+        d = await world.pub("d", at=T0 + 15 * MINUTE, price_minor=25000)
+        inherited = await world.update(d.status_update.id)
+        assert inherited.verification == Verification.CORROBORATED
+        assert inherited.consensus_decided_by == ConsensusDecidedBy.INHERITANCE
+        assert inherited.corroborated_by_status_id == b.status_update.id
+        assert inherited.consensus_root_status_id == claim.id
+        assert inherited.consensus_validators == 0
+        assert (await world.queue()).pending_verification_status_id is None
+        # more than W after the root (observed T0+5s) an unchanged $250 needs a new round
+        late = await world.pub("a", at=T0 + timedelta(seconds=WINDOW + 10 * 60), price_minor=25000)
+        fresh = await world.update(late.status_update.id)
+        assert fresh.verification == Verification.UNVERIFIED
+        assert fresh.consensus_validators == 2
+
+
+# --- validators: the snapshot ---------------------------------------------------------------------
+
+
+async def _members(world: World) -> list[Membership]:
+    async with world.sm() as session:
+        return list(
+            (
+                await session.execute(
+                    sa.select(Membership).where(Membership.queue_id == world.queue_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+class TestSnapshot:
+    async def test_watch_only_is_never_a_validator(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b", "w"],
+            goals={"a": STOCK, "b": STOCK, "w": {"goal_type": GoalType.WATCH_ONLY}},
+        )
+        r = await world.pub("a", at=T0)
+        assert await seat_names(world, r.status_update.id) == ["b"]
+
+    async def test_a_tie_agrees(self, file_sessionmaker: Any, settings: Any) -> None:
+        names = list("abcde")
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: STOCK for n in names}
+        )
+        r = await world.pub("a", at=T0)
+        row = await world.update(r.status_update.id)
+        assert (row.consensus_validators, row.consensus_required) == (4, 2)  # 2 of 4 = tie
+
+    async def test_unavailable_members_get_no_seat(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = list("abcd")
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: STOCK for n in names}
+        )
+        await set_membership(world, "b", quarantined_until=T0 + timedelta(days=1))
+        await set_membership(world, "c", active=False, left_at=T0)
+        async with world.sm() as session:
+            await session.execute(
+                sa.update(Agent).where(Agent.id == world.actors["d"].agent_id).values(disabled=True)
+            )
+            await session.commit()
+        r = await world.pub("a", at=T0)
+        assert (await world.update(r.status_update.id)).consensus_validators == 0
+
+    async def test_the_cap_is_k_with_fifteen_users(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = [f"u{i}" for i in range(15)]
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: STOCK for n in names}
+        )
+        r = await world.pub("u0", at=T0)
+        row = await world.update(r.status_update.id)
+        assert (row.consensus_validators, row.consensus_required) == (10, 5)
+        assert len(await seats(world, row.id)) == 10
+
+    async def test_k_is_configurable(
+        self, file_sessionmaker: Any, settings_factory: Callable[..., Settings]
+    ) -> None:
+        names = [f"u{i}" for i in range(6)]
+        world = await make_world(
+            file_sessionmaker,
+            settings_factory(consensus_max_validators=3, consensus_quorum_pct=100),
+            names,
+            goals={n: STOCK for n in names},
+        )
+        r = await world.pub("u0", at=T0)
+        row = await world.update(r.status_update.id)
+        assert (row.consensus_validators, row.consensus_required) == (3, 3)
+
+    async def test_the_arc_is_deterministic_per_claim_id_and_starts_at_the_offset(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = [f"u{i}" for i in range(15)]
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: STOCK for n in names}
+        )
+        members = await _members(world)
+        ordered = sorted(
+            (m for m in members if m.id != world.actors["u0"].membership_id),
+            key=lambda m: (m.rotation_key, m.id),
+        )
+        claims = []
+        for step in range(2):
+            r = await world.pub("u0", at=T0 + step * 2 * INTERVAL * timedelta(seconds=1))
+            claims.append(r.status_update.id)
+        offsets = [policy.validator_offset(c) for c in claims]
+        assert offsets[0] != offsets[1]
+        for claim_id, offset in zip(claims, offsets, strict=True):
+            after = [m for m in ordered if m.rotation_key >= offset]
+            before = [m for m in ordered if m.rotation_key < offset]
+            expected = [m.id for m in (after + before)[:10]]
+            actual = [world.actors[n].membership_id for n in await seat_names(world, claim_id)]
+            assert actual == expected
+
+    async def test_goal_met_filter_matches_the_python_predicate(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        goals: dict[str, dict[str, Any]] = {
+            "usd_low": price_goal(15000),
+            "usd_eq": price_goal(20000),
+            "usd_high": price_goal(25000),
+            "eur": price_goal(25000, "EUR"),
+            "promo": {"goal_type": GoalType.ANY_PROMO},
+            "stock": STOCK,
+            "watch": {"goal_type": GoalType.WATCH_ONLY},
+        }
+        world = await make_world(file_sessionmaker, settings, list(goals), goals=goals)
+        members = {m.id: m for m in await _members(world)}
+        checked = 0
+        combos = [
+            (None, None),
+            *[(p, c) for p in (19000, 20000, 21000) for c in ("USD", "EUR", "JPY")],
+        ]
+        for in_stock in (True, False):
+            for price, currency in combos:
+                for promo in (None, "SAVE"):
+                    if True:
+                        update = StatusUpdate(
+                            id="x",
+                            platform="amazon",
+                            user_id="u",
+                            price_minor=price,
+                            currency=currency,
+                            in_stock=in_stock,
+                            promo_code=promo,
+                        )
+                        async with world.sm() as session:
+                            got = set(
+                                (
+                                    await session.execute(
+                                        sa.select(Membership.id).where(
+                                            Membership.queue_id == world.queue_id,
+                                            policy.goal_met_filter(update),
+                                        )
+                                    )
+                                )
+                                .scalars()
+                                .all()
+                            )
+                        want = {
+                            mid
+                            for mid, m in members.items()
+                            if m.goal_type != GoalType.WATCH_ONLY
+                            and policy._candidate_shortfall(m, update) is None
+                        }
+                        assert got == want, (in_stock, price, currency, promo)
+                        checked += 1
+        assert checked >= 40
+
+
+# --- votes ----------------------
+
+
+async def _five(world_factory: Any, settings: Any) -> tuple[World, StatusUpdate, list[str]]:
+    names = list("abcde")
+    goals = {"a": price_goal(24000), **{n: price_goal(26000) for n in names[1:]}}
+    world = await world_factory(settings, names, goals)
+    r = await world.pub("a", at=T0, price_minor=25000)
+    claim = await world.update(r.status_update.id)
+    return world, claim, await seat_names(world, claim.id)
+
+
+@pytest.fixture
+def five(file_sessionmaker: Any) -> Callable[..., Any]:
+    async def build(settings: Settings) -> tuple[World, StatusUpdate, list[str]]:
+        async def factory(s: Settings, names: list[str], goals: dict[str, Any]) -> World:
+            return await make_world(file_sessionmaker, s, names, goals=goals)
+
+        return await _five(factory, settings)
+
+    return build
+
+
+class TestVotes:
+    async def test_a_passive_vote_from_a_regular_turn(self, five: Any, settings: Any) -> None:
+        world, claim, order = await five(settings)
+        # the round pointer is cleared (as if the recheck wait were over): this is a regular turn
+        async with world.sm() as session:
+            await session.execute(
+                sa.update(TaskQueue)
+                .where(TaskQueue.id == world.queue_id)
+                .values(pending_verification_status_id=None)
+            )
+            await session.commit()
+        await world.pub(order[0], at=T0 + 5 * MINUTE, price_minor=25000)
+        seen = await world.update(claim.id)
+        assert (seen.consensus_agree, seen.consensus_reject) == (1, 0)
+        assert (await seats(world, claim.id))[0] == (order[0], "agree", False)
+
+    async def test_a_reject_vote_counts_and_is_recorded_with_its_attestation(
+        self, five: Any, settings: Any
+    ) -> None:
+        world, claim, order = await five(settings)
+        res = await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=29000)
+        assert (await world.update(claim.id)).consensus_reject == 1
+        async with world.sm() as session:
+            row = (
+                await session.execute(
+                    sa.select(StatusValidator).where(
+                        StatusValidator.status_update_id == claim.id,
+                        StatusValidator.user_id == world.actors[order[0]].user_id,
+                    )
+                )
+            ).scalar_one()
+        assert row.vote == ConsensusVote.REJECT
+        assert row.attestation_status_id == res.status_update.id
+        assert row.voted_at is not None
+
+    async def test_one_vote_per_user_and_claim(self, five: Any, settings: Any) -> None:
+        world, claim, order = await five(settings)
+        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        # a second update by the same validator casts nothing
+        await world.pub(order[0], at=T0 + 20 * MINUTE, price_minor=25000)
+        once = await world.update(claim.id)
+        assert (once.consensus_agree, once.consensus_reject) == (1, 0)
+
+    async def test_a_non_validator_casts_nothing(self, five: Any, settings: Any) -> None:
+        world, claim, _ = await five(settings)
+        await world.pub("a", at=T0 + 20 * MINUTE, price_minor=25000)  # the proposer itself
+        assert (await world.update(claim.id)).consensus_agree == 0
+
+    async def test_a_disputed_claim_takes_no_votes(self, five: Any, settings: Any) -> None:
+        world, claim, order = await five(settings)
+        await set_fields(world, claim.id, disputed_at=T0 + MINUTE)
+        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        row = await world.update(claim.id)
+        assert (row.consensus_agree, row.consensus_reject) == (0, 0)
+        assert (await seats(world, claim.id))[0][1] is None
+
+    async def test_votes_stop_after_w(self, five: Any, settings: Any) -> None:
+        world, claim, order = await five(settings)
+        await world.pub(order[0], at=T0 + timedelta(seconds=WINDOW + 600), price_minor=25000)
+        assert (await world.update(claim.id)).consensus_agree == 0
+
+    async def test_a_decided_claim_takes_no_more_votes(self, five: Any, settings: Any) -> None:
+        world, claim, order = await five(settings)
+        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)
+        assert (await world.update(claim.id)).verification == Verification.CORROBORATED
+        await world.pub(order[2], at=T0 + 9 * MINUTE, price_minor=25000)
+        assert (await world.update(claim.id)).consensus_agree == 2  # unchanged
+
+    async def test_finalisation_flips_the_agreeing_attestations(
+        self, five: Any, settings: Any
+    ) -> None:
+        world, claim, order = await five(settings)
+        first = await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        assert (await world.update(first.status_update.id)).verification == Verification.UNVERIFIED
+        second = await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)
+        for res, by in (
+            (first, ConsensusDecidedBy.ATTESTATION),
+            (second, ConsensusDecidedBy.ATTESTATION),
+        ):
+            row = await world.update(res.status_update.id)
+            assert row.verification == Verification.CORROBORATED
+            assert row.consensus_decided_by == by
+            assert row.consensus_root_status_id == claim.id
+
+    async def test_the_concurrent_vote_write_is_counted_once(
+        self, five: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """S3: an interleaved publish wrote the seat first, so our conditional UPDATE matches no
+        row and the counter must not be bumped a second time."""
+        world, claim, order = await five(settings)
+        original = status_service._reload
+        raced: list[bool] = []
+
+        async def racing(session: AsyncSession, status_id: str) -> StatusUpdate | None:
+            if status_id == claim.id and not raced:
+                raced.append(True)
+                await session.execute(
+                    sa.update(StatusValidator)
+                    .where(
+                        StatusValidator.status_update_id == claim.id,
+                        StatusValidator.user_id == world.actors[order[0]].user_id,
+                    )
+                    .values(vote=ConsensusVote.AGREE, attestation_status_id="competitor")
+                )
+                await session.execute(
+                    sa.update(StatusUpdate)
+                    .where(StatusUpdate.id == claim.id)
+                    .values(consensus_agree=StatusUpdate.consensus_agree + 1)
+                )
+            return await original(session, status_id)
+
+        monkeypatch.setattr(status_service, "_reload", racing)
+        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        row = await world.update(claim.id)
+        assert row.consensus_agree == 1  # the competitor's, not 2
+        assert (await seats(world, claim.id))[0][1] == "agree"
+        async with world.sm() as session:
+            stored = (
+                await session.execute(
+                    sa.select(StatusValidator.attestation_status_id).where(
+                        StatusValidator.status_update_id == claim.id,
+                        StatusValidator.user_id == world.actors[order[0]].user_id,
+                    )
+                )
+            ).scalar_one()
+        assert stored == "competitor"
+
+    async def test_a_replay_casts_no_vote(self, five: Any, settings: Any) -> None:
+        world, claim, order = await five(settings)
+        payload = StatusPublishInput(
+            platform="amazon",
+            in_stock=True,
+            price_minor=25000,
+            currency="USD",
+            observed_at=T0 + 3 * MINUTE + timedelta(seconds=5),
+            idempotency_key="k1",
+        )
+        await world.start_turn(order[0], T0 + 3 * MINUTE)
+        first = await world.publish_raw(
+            order[0], now=T0 + 3 * MINUTE + timedelta(seconds=10), payload=payload
+        )
+        replay = await world.publish_raw(
+            order[0], now=T0 + 3 * MINUTE + timedelta(seconds=20), payload=payload
+        )
+        assert replay.replayed and replay.status_update.id == first.status_update.id
+        assert (await world.update(claim.id)).consensus_agree == 1
+
+
+# --- inheritance, B5, S2 ----------------------
+
+
+async def _corroborated_trio(file_sessionmaker: Any, settings: Any) -> tuple[World, str, str]:
+    goals = {
+        "a": price_goal(24000),
+        "b": price_goal(26000),
+        "d": price_goal(26000),
+        "e": price_goal(26000),
+    }
+    world = await make_world(file_sessionmaker, settings, ["a", "b", "d", "e"], goals=goals)
+    a = await world.pub("a", at=T0, price_minor=25000)
+    order = await seat_names(world, a.status_update.id)
+    # 3 validators, 2 required
+    first = await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+    second = await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)
+    assert (await world.update(a.status_update.id)).verification == Verification.CORROBORATED
+    return world, a.status_update.id, second.status_update.id if first else ""
+
+
+class TestInheritanceBlocked:
+    async def test_the_third_validator_inherits(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        res = await world.pub(order[2], at=T0 + 15 * MINUTE, price_minor=25000)
+        row = await world.update(res.status_update.id)
+        assert (row.consensus_decided_by, row.corroborated_by_status_id) == (
+            ConsensusDecidedBy.INHERITANCE,
+            last,
+        )
+
+    async def test_same_user_does_not_inherit(self, file_sessionmaker: Any, settings: Any) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        res = await world.pub(order[1], at=T0 + 15 * MINUTE, price_minor=25000)  # prev is its own
+        assert (await world.update(res.status_update.id)).verification == Verification.UNVERIFIED
+
+    async def test_a_disputed_prev_blocks(self, file_sessionmaker: Any, settings: Any) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        await set_fields(world, last, disputed_at=T0 + 10 * MINUTE)
+        res = await world.pub(order[2], at=T0 + 15 * MINUTE, price_minor=25000)
+        assert (await world.update(res.status_update.id)).verification == Verification.UNVERIFIED
+
+    async def test_a_disputed_root_blocks(self, file_sessionmaker: Any, settings: Any) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        real_root = (await world.update(last)).consensus_root_status_id
+        assert real_root is not None
+        await set_fields(world, real_root, disputed_at=T0 + 10 * MINUTE)
+        res = await world.pub(order[2], at=T0 + 15 * MINUTE, price_minor=25000)
+        assert (await world.update(res.status_update.id)).verification == Verification.UNVERIFIED
+
+    async def test_a_pruned_root_blocks(self, file_sessionmaker: Any, settings: Any) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        real_root = (await world.update(last)).consensus_root_status_id
+        assert real_root is not None
+        async with world.sm() as session:
+            await session.execute(sa.delete(StatusUpdate).where(StatusUpdate.id == real_root))
+            await session.commit()
+        res = await world.pub(order[2], at=T0 + 15 * MINUTE, price_minor=25000)
+        assert (await world.update(res.status_update.id)).verification == Verification.UNVERIFIED
+
+    async def test_a_root_older_than_w_blocks(self, file_sessionmaker: Any, settings: Any) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        res = await world.pub(order[2], at=T0 + timedelta(seconds=WINDOW + 3600), price_minor=25000)
+        assert (await world.update(res.status_update.id)).verification == Verification.UNVERIFIED
+
+    async def test_a_newer_conflicting_update_blocks(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        await world.pub("a", at=T0 + 10 * MINUTE, price_minor=40000)  # newest on the platform
+        res = await world.pub(order[2], at=T0 + 15 * MINUTE, price_minor=25000)
+        assert (await world.update(res.status_update.id)).verification == Verification.UNVERIFIED
+
+    async def test_an_attestation_on_a_later_disputed_root_is_unverified_for_goals(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """S2: the reader cannot act on an update whose quorum was disputed since."""
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        # the newest update is the second validator's attestation; pick a reader that is a member
+        # and did not publish it
+        publisher = (await world.update(last)).user_id
+        reader = next(n for n in ("b", "d", "e") if world.actors[n].user_id != publisher)
+        before = await world.goal(reader, at=T0 + 8 * MINUTE)
+        assert before.status == GoalStatus_MET
+        real_root = (await world.update(last)).consensus_root_status_id
+        assert real_root is not None
+        await set_fields(world, real_root, disputed_at=T0 + 9 * MINUTE)
+        after = await world.goal(reader, at=T0 + 10 * MINUTE)
+        assert (after.reached, after.status.value) == (None, "unverified")
+        async with world.sm() as session:
+            built = await ops.statuses_out(session, [await session.get(StatusUpdate, last)])  # type: ignore[list-item]
+        assert built[0].consensus.root_disputed is True
+        assert built[0].consensus.decided_by == ConsensusDecidedBy.ATTESTATION
+
+
+GoalStatus_MET = policy.GoalStatus.MET
+
+
+# --- rounds (B1, B2, S6) ----------------------
+
+
+class TestRounds:
+    async def _round(
+        self, file_sessionmaker: Any, settings: Any, n: int = 5
+    ) -> tuple[World, str, list[str]]:
+        names = [f"u{i}" for i in range(n)]
+        goals = {n_: price_goal(26000) for n_ in names}
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        for name in names:
+            await set_membership(world, name, publish_count=3)
+        r = await world.pub("u0", at=T0, price_minor=25000)
+        return world, r.status_update.id, await seat_names(world, r.status_update.id)
+
+    async def test_the_round_assigns_by_position_reliable_first(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        await set_membership(world, order[0], publish_count=0)  # not reliable (never published)
+        queue = await advance(world, await due_at(world))
+        assert name_of(world, queue.current_assignee_id) == order[1]
+        assert queue.last_assigned_membership_id != queue.current_assignee_id  # cursor unmoved
+
+    async def test_a_miss_skips_the_seat_and_the_recovery_turn_goes_on(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        due = await due_at(world)
+        queue = await advance(world, due)
+        assert name_of(world, queue.current_assignee_id) == order[0]
+        queue = await advance(world, due + timedelta(seconds=LEASE + 1))
+        assert name_of(world, queue.current_assignee_id) == order[1]
+        assert queue.pending_verification_status_id == claim
+        assert (await world.membership(order[0])).consecutive_misses == 1
+        assert (await seats(world, claim))[0][2] is True
+
+    async def test_a_vacate_skips_the_seat_and_always_costs_the_miss(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        await set_membership(world, order[0], active=False, left_at=due)
+        queue = await advance(world, due + timedelta(seconds=5), check_assignee=True)
+        assert name_of(world, queue.current_assignee_id) == order[1]
+        assert (await world.membership(order[0])).consecutive_misses == 1
+        assert (await seats(world, claim))[0][2] is True
+        # even after a dispute during the lease, a vacate is still a miss (INV-6)
+        await set_fields(world, claim, disputed_at=due + timedelta(seconds=6))
+        await set_membership(world, order[1], active=False, left_at=due)
+        await advance(world, due + timedelta(seconds=7), check_assignee=True)
+        assert (await world.membership(order[1])).consecutive_misses == 1
+
+    async def test_a_claim_disputed_during_the_recheck_wait_ends_the_round_at_assignment(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        await set_fields(world, claim, disputed_at=T0 + 30 * timedelta(seconds=1))
+        caplog.set_level(logging.INFO, logger="agentboard.rotation")
+        due = await due_at(world)
+        queue = await advance(world, due)
+        assert queue.worker_state == WorkerState.IDLE
+        assert queue.current_assignee_id is None
+        assert queue.pending_verification_status_id is None
+        assert queue.next_check_due_at == due + timedelta(seconds=INTERVAL - 120)
+        skipped = [r for r in caplog.records if r.getMessage() == "rotation.verification_skipped"]
+        assert [r.reason for r in skipped] == ["disputed"]  # type: ignore[attr-defined]
+        for name in order:
+            assert (await world.membership(name)).consecutive_misses == 0
+
+    async def test_a_lease_expiring_after_a_dispute_is_not_a_miss(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        due = await due_at(world)
+        queue = await advance(world, due)
+        assignee = name_of(world, queue.current_assignee_id)
+        await set_fields(world, claim, disputed_at=due + timedelta(seconds=30))
+        caplog.set_level(logging.INFO, logger="agentboard.rotation")
+        queue = await advance(world, due + timedelta(seconds=LEASE + 1))
+        assert queue.worker_state == WorkerState.IDLE
+        assert queue.pending_verification_status_id is None
+        member = await world.membership(assignee or "")
+        assert member.consecutive_misses == 0
+        assert (member.quarantine_level, member.quarantined_until) == (0, None)
+        assert next(s for s in await seats(world, claim) if s[0] == assignee)[2] is True
+        assert any(r.getMessage() == "rotation.verification_skipped" for r in caplog.records)
+
+    async def test_a_chain_of_misses_stops_at_min_f_w(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings, n=11)
+        caplog.set_level(logging.INFO, logger="agentboard.rotation")
+        row = await world.update(claim)
+        now = await due_at(world)
+        end = row.observed_at + timedelta(seconds=FRESHNESS)
+        cleared_at = None
+        for _ in range(400):
+            queue = await advance(world, now)
+            if queue.pending_verification_status_id is None:
+                cleared_at = now
+                break
+            now += timedelta(seconds=30)
+        assert cleared_at is not None
+        assert cleared_at <= end.replace(tzinfo=end.tzinfo) + timedelta(seconds=LEASE + 31)
+        misses_at_end = sum([(await world.membership(n)).consecutive_misses for n in order])
+        # nothing further is charged and nobody is assigned for the finished round
+        queue = await advance(world, cleared_at + timedelta(seconds=LEASE * 3))
+        assert sum([(await world.membership(n)).consecutive_misses for n in order]) == misses_at_end
+        reasons = [
+            r.reason  # type: ignore[attr-defined]
+            for r in caplog.records
+            if r.getMessage() == "rotation.verification_skipped"
+        ]
+        assert reasons == ["stale"]
+
+    async def test_exhaustion_is_logged(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        caplog.set_level(logging.INFO, logger="agentboard.rotation")
+        now = await due_at(world)
+        for _ in range(100):
+            queue = await advance(world, now)
+            if queue.pending_verification_status_id is None:
+                break
+            now += timedelta(seconds=60)
+        reasons = [
+            r.reason  # type: ignore[attr-defined]
+            for r in caplog.records
+            if r.getMessage() == "rotation.verification_skipped"
+        ]
+        assert reasons == ["exhausted"]
+
+    async def test_a_decided_claim_ends_the_round_with_reason_decided(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        await set_fields(world, claim, verification=Verification.CORROBORATED)
+        caplog.set_level(logging.INFO, logger="agentboard.rotation")
+        queue = await advance(world, await due_at(world))
+        assert queue.pending_verification_status_id is None
+        assert [
+            r.reason for r in caplog.records if r.getMessage() == "rotation.verification_skipped"
+        ] == ["decided"]  # type: ignore[attr-defined]
+
+    async def test_a_verification_turn_publish_never_starts_a_round(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        name, result = await act(world, await due_at(world), price_minor=25000)
+        own = await world.update(result.status_update.id)
+        assert own.consensus_validators > 0  # a claim of its own, with seats...
+        queue = await world.queue()
+        assert (
+            queue.pending_verification_status_id == claim
+        )  # ...but the round stays on the original
+        assert queue.last_round_status_id == claim
+
+    async def test_the_regular_turn_starts_a_round_only_for_its_own_claim(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        queue = await world.queue()
+        assert queue.pending_verification_status_id == claim
+        assert queue.next_check_due_at == T0 + timedelta(seconds=10 + 120)
+
+    async def test_a_verification_miss_never_auto_leaves(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """S6/R4: a verification-turn miss reaching the auto-leave level quarantines but the
+        member stays active; the same miss on a regular turn removes it."""
+        world, claim, order = await self._round(file_sessionmaker, settings)
+        level = settings.auto_leave_quarantine_level
+        due = await due_at(world)
+        queue = await advance(world, due)
+        victim = name_of(world, queue.current_assignee_id)
+        assert victim is not None
+        await set_membership(
+            world,
+            victim,
+            consecutive_misses=settings.max_consecutive_misses - 1,
+            quarantine_level=level - 1,
+        )
+        await advance(world, due + timedelta(seconds=LEASE + 1))
+        member = await world.membership(victim)
+        assert member.quarantine_level == level
+        assert member.active is True
+        assert member.quarantined_until is not None
+
+    async def test_a_regular_turn_miss_at_the_level_still_auto_leaves(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = ["a", "b"]
+        world = await make_world(file_sessionmaker, settings, names, goals={"a": STOCK, "b": STOCK})
+        queue = await advance(world, T0)
+        victim = name_of(world, queue.current_assignee_id)
+        assert victim is not None
+        assert queue.pending_verification_status_id is None
+        level = settings.auto_leave_quarantine_level
+        await set_membership(
+            world,
+            victim,
+            publish_count=3,
+            consecutive_misses=settings.max_consecutive_misses - 1,
+            quarantine_level=level - 1,
+        )
+        await advance(world, T0 + timedelta(seconds=LEASE + 1))
+        assert (await world.membership(victim)).active is False
+
+
+# --- read model (B2) ----------------------
+
+
+class TestConsensusRound:
+    async def _detail(self, world: World, now: Any) -> Any:
+        async with world.sm() as session:
+            queue = await session.get(TaskQueue, world.queue_id)
+            assert queue is not None
+            return await ops.get_queue(session, queue, now=now, settings=world.settings)
+
+    async def test_null_when_no_round_ever_ran(self, file_sessionmaker: Any, settings: Any) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a", "b"])
+        detail = await self._detail(world, T0)
+        assert detail.consensus_round is None
+
+    async def test_shape_active_and_after_the_round(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = ["a", "b", "c"]
+        goals = {"a": price_goal(24000), "b": price_goal(26000), "c": price_goal(26000)}
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        r = await world.pub("a", at=T0, price_minor=25000)
+        order = await seat_names(world, r.status_update.id)
+        detail = await self._detail(world, T0 + 30 * timedelta(seconds=1))
+        rnd = detail.consensus_round
+        assert rnd is not None
+        assert (rnd.status_id, rnd.platform, rnd.active) == (r.status_update.id, "amazon", True)
+        assert (rnd.state, rnd.validators, rnd.required, rnd.agree, rnd.reject) == (
+            "pending",
+            2,
+            1,
+            0,
+            0,
+        )
+        assert rnd.proposer.agent_id == world.actors["a"].agent_id
+        assert [v.position for v in rnd.votes] == [0, 1]
+        assert [v.agent_id for v in rnd.votes] == [world.actors[n].agent_id for n in order]
+        assert all(v.vote is None and not v.skipped for v in rnd.votes)
+        assert rnd.current_evaluator is None  # IDLE during the recheck gap
+        assert rnd.next_evaluator is not None
+        assert rnd.next_evaluator.agent_id == world.actors[order[0]].agent_id
+        observed = r.status_update.observed_at
+        assert rnd.round_ends_at == observed + timedelta(seconds=min(FRESHNESS, WINDOW))
+        assert rnd.votes_until == observed + timedelta(seconds=WINDOW)
+        assert detail.worker.next_assignee is not None
+        assert detail.worker.next_assignee.turn_kind == "verification"
+
+        # assigned: the assignee is the current evaluator
+        queue = await advance(world, await due_at(world))
+        detail = await self._detail(world, queue.assigned_at)
+        assert detail.worker.turn_kind == "verification"
+        assert detail.consensus_round is not None
+        assert detail.consensus_round.current_evaluator is not None
+        assert detail.consensus_round.current_evaluator.agent_id == world.actors[order[0]].agent_id
+
+        # decided: the panel stays, with the outcome, via last_round_status_id
+        await world.publish_raw(
+            order[0],
+            now=queue.assigned_at + timedelta(seconds=10),
+            payload=StatusPublishInput(
+                platform="amazon",
+                in_stock=True,
+                price_minor=25000,
+                currency="USD",
+                observed_at=queue.assigned_at + timedelta(seconds=5),
+            ),
+        )
+        later = T0 + 20 * MINUTE
+        detail = await self._detail(world, later)
+        rnd = detail.consensus_round
+        assert rnd is not None
+        assert (rnd.active, rnd.state, rnd.agree) == (False, "corroborated", 1)
+        assert rnd.next_evaluator is None and rnd.current_evaluator is None
+        assert rnd.votes[0].vote == ConsensusVote.AGREE
+        assert rnd.votes[0].attestation_status_id is not None
+        # ...and goes away once the claim is older than W
+        gone = await self._detail(world, T0 + timedelta(seconds=WINDOW + 60))
+        assert gone.consensus_round is None
+
+    async def test_active_and_expired_coexist_until_the_next_assignment_check(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        names = ["a", "b"]
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            names,
+            goals={"a": price_goal(24000), "b": price_goal(26000)},
+        )
+        r = await world.pub("a", at=T0, price_minor=25000)
+        await set_fields(world, r.status_update.id, disputed_at=T0 + 20 * timedelta(seconds=1))
+        detail = await self._detail(world, T0 + 60 * timedelta(seconds=1))
+        rnd = detail.consensus_round
+        assert rnd is not None
+        assert (rnd.active, rnd.state) == (True, "expired")
+        assert rnd.next_evaluator is None  # round_continues fails: no prediction
+
+
+# --- config ----------------------
+
+
+class TestConfig:
+    @pytest.mark.parametrize(
+        ("field", "bad"),
+        [
+            ("consensus_quorum_pct", 0),
+            ("consensus_quorum_pct", 101),
+            ("consensus_max_validators", 0),
+            ("consensus_max_validators", 51),
+        ],
+    )
+    def test_bounds(self, field: str, bad: int) -> None:
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, **{field: bad})
+
+    @pytest.mark.parametrize(
+        ("field", "ok"),
+        [
+            ("consensus_quorum_pct", 1),
+            ("consensus_quorum_pct", 100),
+            ("consensus_max_validators", 1),
+            ("consensus_max_validators", 50),
+        ],
+    )
+    def test_bounds_accept_the_edges(self, field: str, ok: int) -> None:
+        assert getattr(Settings(_env_file=None, **{field: ok}), field) == ok
+
+    def test_defaults_add_no_consensus_warnings(self) -> None:
+        s = Settings(_env_file=None)
+        assert (s.consensus_quorum_pct, s.consensus_max_validators) == (50, 10)
+        assert not [w for w in s.config_warnings() if "CONSENSUS" in w or "VERIFICATION" in w]
+
+
+# --- misc ----------------------
+
+
+class TestPriceInteger:
+    async def test_an_integer_price_logs_an_info_event(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """S15: `price` as a JSON integer is accepted but leaves a trace."""
+        world = await make_world(file_sessionmaker, settings, ["a", "b"])
+        caplog.set_level(logging.INFO, logger="agentboard.services.status")
+        await world.pub("a", at=T0, price_minor=None, price=250)
+        assert any(r.getMessage() == "publish.price_integer" for r in caplog.records)
+        caplog.clear()
+        await world.pub(
+            "b", at=T0 + INTERVAL * timedelta(seconds=1), price_minor=None, price="250.00"
+        )
+        assert not any(r.getMessage() == "publish.price_integer" for r in caplog.records)
+
+
+async def test_rotation_prune_cascades_validators(file_sessionmaker: Any, settings: Any) -> None:
+    world = await make_world(
+        file_sessionmaker, settings, ["a", "b"], goals={"a": STOCK, "b": STOCK}
+    )
+    r = await world.pub("a", at=T0)
+    assert len(await seats(world, r.status_update.id)) == 1
+    async with world.sm() as session:
+        await session.execute(sa.delete(StatusUpdate).where(StatusUpdate.id == r.status_update.id))
+        await session.commit()
+    async with world.sm() as session:
+        count = (
+            await session.execute(sa.select(sa.func.count()).select_from(StatusValidator))
+        ).scalar_one()
+    assert count == 0

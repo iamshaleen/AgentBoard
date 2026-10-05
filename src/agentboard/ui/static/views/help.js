@@ -42,7 +42,7 @@ export function renderHelp(ctx) {
     sec(S.help.badgesH, badges.root),
     sec(S.help.markerH, h('p', {}, S.help.marker)),
     sec(S.help.goalsH, goals.root),
-    sec(S.help.accountsH, h('p', {}, S.help.accounts)),
+    sec(S.help.accountsH, h('p', {}, S.help.accounts), h('p', {}, S.mail.helpLine)),
     sec(S.help.turnsH, h('p', {}, fmt(S.queue.turnsBodyGeneric)), h('h3', {}, S.me.skipHeading), h('ol', {}, S.me.skip.map((x) => h('li', {}, x)))),
     sec(S.help.hooksH, hooks.root),
     sec(S.help.keyH, h('p', {}, S.signin.handlingBody), h('p', {}, S.acct.handlingBody)),

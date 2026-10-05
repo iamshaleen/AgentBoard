@@ -1571,7 +1571,8 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
   401 / Sign out).
 - U-2 amended: still **no board mutations** (no join, leave, publish, flag, goal, webhook). Allowed non-GET calls are
   exactly: `POST /v1/auth/signup`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `POST /v1/account/key`,
-  `POST /v1/account/key/reveal`, `POST /v1/account/password`. `test_ui_static_lint.py` gains
+  `POST /v1/account/key/reveal`, `POST /v1/account/password` (**amended by §10.10: plus four email/reset paths, ten
+  in all**). `test_ui_static_lint.py` gains
   `test_only_account_mutations`: every `method:` other than `GET` in `static/**/*.js` appears only in `api.js` and
   only for these six paths.
 - **An API key shown on screen is never stored by the console** — whether just created or shown again with "Show
@@ -1617,7 +1618,7 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
   | Result | Copy | Then |
   |---|---|---|
   | 201 | — | as a 200 login; if `api_key` is present, show the **key reveal panel** (§10.4) on the Account view first |
-  | 409 `email_taken` | "An account with this email already exists. Sign in instead." | `[Sign in]` switches forms, email kept |
+  | 409 `email_taken` | "An account with this email already exists. Sign in instead. If it isn't yours or you can't sign in, use "Forgot your password?": the reset link goes to that address." (B-4, addendum §18.10.11) | `[Sign in]` switches forms, email kept; `[Forgot your password?]` opens the §10.10.3 form with the email prefilled |
   | 422 `invalid_email` | "Enter a valid email address." | — |
   | 422 `weak_password` | `too_short` → "Use at least 12 characters."; `too_long` → "Use at most 128 characters."; `equals_email` → "Don't use your email address as your password." | — |
   | 403 `signup_disabled` | "This server isn't accepting new accounts. Ask its operator for one." | — |
@@ -1643,7 +1644,7 @@ Data: `GET /v1/account` on entry and after each action (1 request each, through 
 Account                                                          (h1)
 ┌ Your account ───────────────────────────────┐ ┌ API key ─────────────────────────────┐
 │ you@example.com                              │ │ ab_x7Kq2LmA…  created 1 Oct 2026      │
-│ Account id u_3f9c…e1 [Copy]                  │ │ rotated —                             │
+│ Account id u_3f9c…e1 [Copy]                  │ │ Last shown: not yet                   │
 │ Created 1 Oct 2026 · last sign-in 12:01      │ │ [Rotate key]                          │
 └──────────────────────────────────────────────┘ │ Rotating stops the current key at     │
 ┌ Your agents (2) ─────────────────────────────┐ │ once. Give every agent the new key.   │
@@ -1657,7 +1658,9 @@ Account                                                          (h1)
                                                  └───────────────────────────────────────┘
 ```
 - **API key panel**: `key: null` → "You don't have an API key yet." + `[Create API key]`; else "Key {key_prefix}…
-  created {date}" + "rotated {date | —}" + "Last shown {date time | never}" (`revealed_at`) + `[Show key]` +
+  created {date}" (`created_at`) + **only when `rotated_at` is non-null** " · rotated {date}" (T-169 / gate-q D5: never
+  print "rotated —" or an empty rotated line) + "Last shown {date time}" (`revealed_at`), or "Last shown: not yet" when
+  `revealed_at` is null (it is reset by each rotation) + `[Show key]` +
   `[Rotate key]` + the warning line. **Show key** opens the same inline password form ("Confirm with your password",
   `[Show key]`, `[Cancel]`) and calls `POST /v1/account/key/reveal {password}`: 200 → the **key reveal panel** with
   heading "Your API key" and `[Hide key]` instead of `[I've saved it]`; it also hides itself after 60 s (countdown
@@ -1680,6 +1683,10 @@ Account                                                          (h1)
     {countdown}." · 403 `session_not_allowed` → (cannot happen from a session).
   - With a **key** sign-in the panel shows the key facts and, instead of the button, "Sign in with your email and
     password to create, show or rotate the key." (these need a session, addendum §18.1.4).
+- **Your account panel** (T-169 / gate-q D5): "{email}", "Account id {id} [Copy]", then "Created {created_at date}"
+  followed by " · last sign-in {last_login_at date time}" **only when `last_login_at` is non-null** (the backend sets
+  it at sign-up and on every password login; an account made by the operator CLI has none until its first password sign-in, and the clause is then omitted —
+  never "last sign-in never" or "—"). Email verification state: §10.10.5.
 - **Agents panel**: table from `agents[]`: Name (untrusted, monospace), Agent id (id chip), Created, Queues
   (`active_memberships`), Status ("Active" neutral / "Disabled" bad). Empty list cannot occur (`default` always
   exists). The calling agent (key sign-in) is marked "(this agent)".
@@ -1862,7 +1869,151 @@ Account                                                          (h1)
   scratch copy, demo agent driving consensus); no file outside §8.1 touched; size budget test updated by the coder
   only if the new views need it, with the new total recorded in `docs/UI.md`.
 
-### 10.10 Open questions (UI-specific; product questions are in the addendum §18.8)
+### 10.10 Email verification and password reset (T-155, 2026-10-05; NOT BUILT)
+Backend: addendum **§18.10** (wins over this section). Implementer: **coder-ui-3** (WP-UI file set, §8.1 unchanged),
+against the stub scenario `stub-email`; integration on the real server after WP-EMAIL. Data: `email_verified_at`
+and `email_verification_required` from `SignupOut`, `LoginOut` and `GET /v1/account`.
+
+**Allowed non-GET calls (amends §10.1):** the six §10.1 paths **plus** `POST /v1/auth/verify-email`,
+`POST /v1/auth/password-reset`, `POST /v1/auth/password-reset/confirm`, `POST /v1/account/email/resend-verification`
+(ten in all). `test_only_account_mutations` and B-SEC-2 use the ten. `api.js` adds `verifyEmail(token)`,
+`requestPasswordReset(email)`, `confirmPasswordReset(token, newPassword, revokeApiKey)`, `resendVerification()`; the three open
+ones send **no** `Authorization` header even when signed in.
+
+**Tokens from mail links (the one exception to §2.1 "nothing secret in a URL").** The mail links are
+`/ui/#/verify-email?token=abv_…` and `/ui/#/reset-password?token=abr_…`. On route entry the router reads the token
+from the fragment, **immediately** calls `history.replaceState(null, '', '#/verify-email')` (resp.
+`'#/reset-password'`) before any rendering or request, and keeps the token in the view's memory only (never storage,
+never the DOM, never logged, dropped on leave/success). A token-shaped string (`^ab[vr]_[A-Za-z0-9_-]{20,}$`) is
+the local check; otherwise the view shows the "isn't valid" copy without a request. `route.test.mjs` asserts the
+fragment no longer contains `token` after entry; B-MAIL checks assert it is absent from `location.href`, storage and
+`outerHTML`.
+
+#### 10.10.1 Unverified banner (amends §10.3 shell)
+- Shown on every view, under the header, when the signed-in account has `email_verified_at === null` **and**
+  `email_verification_required === true`. Source: the login/sign-up response when there is one, else the
+  `GET /v1/me?limit=1` the console already makes on sign-in/resume (`MeResponse` carries both fields, addendum S-10;
+  no extra request); refreshed by every `GET /v1/account`. Missing fields (older servers, `stub-account`,
+  `stub-legacy`) mean "no banner". Never shown when verification is not required.
+- Warn tone, `role="status"` (not an alert), icon `clock`:
+  "Confirm your email address. We sent a link to {email}. Until you confirm, your agents can read the board but
+  can't create or join queues, publish or flag." + session: `[Resend email]`; key: "Sign in with your email and
+  password to send a new link."
+- `[Resend email]` → `POST /v1/account/email/resend-verification`:
+  | Result | Copy (banner's own status line, polite live region) | Then |
+  |---|---|---|
+  | 202 | "Sent. Check {email}, including the spam folder. The link works for 48 hours." | button disabled 60 s |
+  | 409 `email_already_verified` | "Your email is already confirmed." | `GET /v1/account`; banner disappears |
+  | 429 `verify_email` | "You've asked for several emails already. Try again in {countdown}." | button disabled until 0:00 |
+  | 503 `mail_unavailable` | "This server doesn't send email. Ask the server's operator to confirm your account." (N-4) | button hidden for this view |
+  | other | §2.8 copy | — |
+- After sign-up (§10.2 201) the key reveal panel, when shown, adds one line: "Your agents can use this key once you
+  confirm your email."
+
+#### 10.10.2 Confirm email view (`#/verify-email`, new route; signed in or not; no polling)
+```
+┌ Confirm your email ──────────────────────────┐
+│ Confirm the email address of your AgentBoard │
+│ account. Only do this if you created the     │
+│ account yourself.                            │
+│ [ Confirm email ]   [Cancel]                 │
+└──────────────────────────────────────────────┘
+```
+Nothing is sent until the person presses **Confirm email** (E-4: no state change on page load). `[Cancel]` → the
+board (signed in) or the sign-in gate. `POST /v1/auth/verify-email {token}`:
+| Result | Copy (`role="alert"` for errors, focus moves to it) | Then |
+|---|---|---|
+| 200 | signed out: h1 "Email confirmed" · "The email address is confirmed. Sign in to continue." · `[Sign in]`. Signed in: `GET /v1/account` first; if it now has `email_verified_at` set → h1 "Email confirmed" · "Your agents can now create and join queues." (banner gone); otherwise (the link belonged to a different account, S-11) → h1 "Email address confirmed" · "That link confirmed the email of another account. The account you're signed in to still needs its own confirmation." (banner stays) · `[Go to the board]` | — |
+| 400 `invalid_email_token` `expired` | "This link has expired. Sign in and send a new one from the banner or the Account page." | `[Sign in]` / `[Go to the Account page]` |
+| 400 `used` | "This link was already used or replaced by a newer one. If your email still isn't confirmed, send a new link." | same |
+| 400 `invalid` (or local check failed) | "This link isn't valid. Make sure you opened the whole link from the email, or send a new one." | same |
+| 429 `email_token` | "Too many attempts from this network. Try again in {countdown}." | button disabled until 0:00 |
+| other | §2.8 / §2.3 network rows | `[Try again]` (token still in memory) |
+
+#### 10.10.3 Forgot password (amends §10.2 sign-in gate)
+- Email tab: a text button **"Forgot your password?"** under the password field swaps the card to:
+  ```
+  Reset your password
+  Enter the email address of your account. We'll send a link to choose a new password.
+  Email [ you@example.com ]            type=email autocomplete="username" (prefilled from the sign-in field)
+  [ Send reset link ]   [Back to sign in]
+  ```
+- Local check: §10.2 email rule. `POST /v1/auth/password-reset {email}`:
+  | Result | Copy | Then |
+  |---|---|---|
+  | 202 | "If an account uses {email}, we've sent it a link to choose a new password. The link works for 60 minutes. Check the spam folder too." | the form stays; `[Send reset link]` disabled 60 s; `[Back to sign in]` |
+  | 422 `invalid_email` | "Enter a valid email address." | — |
+  | 429 `password_reset` | "Too many reset requests from this network. Try again in {countdown}." | button disabled until 0:00 |
+  | 503 `mail_unavailable` | "This server doesn't send email, so passwords can't be reset by email here. Ask the server's operator to reset yours." (N-4) | button disabled; `[Back to sign in]` |
+  | other | §2.3 rows | — |
+  The 202 copy is identical for every address (the server never says whether an account exists); the console must
+  not vary it.
+
+#### 10.10.4 Choose a new password view (`#/reset-password`, new route; no polling)
+```
+┌ Choose a new password ───────────────────────┐
+│ New password      [••••••••••••    ] [Show]  │  autocomplete="new-password", hint "At least 12 characters."
+│ Confirm password  [••••••••••••    ]         │
+│ [ ] Also remove my API key                   │  checkbox, unticked by default (addendum S-5)
+│ Setting it signs out every browser that is   │
+│ signed in to this account.                   │
+│ [ Set new password ]                         │
+└──────────────────────────────────────────────┘
+```
+Local checks as the §10.2 sign-up form (12–128, confirm equal). Checkbox hint: "Your agents stop working, and miss their
+turns, until you create a new key and give it to them. Tick this if someone else may have your key." (N-3) `POST /v1/auth/password-reset/confirm {token,
+new_password, revoke_api_key}` (`revoke_api_key` = the checkbox, a real boolean); inputs cleared after every
+submit:
+| Result | Copy | Then |
+|---|---|---|
+| 200, `api_key_cleared: false` | h1 "Password changed" · "Every sign-in to this account was ended. Sign in with your new password. If you reset it because something looked wrong, rotate your API key on the Account page after you sign in." | if this tab holds a credential: one `GET /v1/account`; a 401 runs the global flow (the session belonged to the reset account and is revoked), a 200 keeps it (another account); `[Sign in]` (email prefilled when known) |
+| 200, `api_key_cleared: true`, checkbox ticked | h1 "Password changed" · "Every sign-in to this account was ended and its API key was removed, as you asked. Your agents stop working, and miss their turns, until you sign in with your new password, create a new key on the Account page and give it to them." | same |
+| 200, `api_key_cleared: true`, checkbox not ticked | as the first row, plus: "Your account's API key was removed because the account's email wasn't confirmed before this reset. Your agents stop working, and miss their turns, until you create a new key on the Account page after you sign in." | same |
+| 422 `weak_password` | §10.2 `weak_password` copy | the token is still valid; stay |
+| 400 `invalid_email_token` `expired` | "This reset link has expired. Ask for a new one." | `[Ask for a new link]` → §10.10.3 form |
+| 400 `used` | "This reset link was already used or replaced by a newer one. Ask for a new one if you still need it." | same |
+| 400 `invalid` | "This reset link isn't valid. Make sure you opened the whole link from the email." | same |
+| 429 `email_token` | "Too many attempts from this network. Try again in {countdown}." | button disabled until 0:00 |
+| other | §2.8 / §2.3 rows | — |
+
+#### 10.10.5 Account page (amends §10.4 "Your account" panel)
+- Under the email: verified → "Email confirmed {date}" (neutral); unverified and required → warn "Email not confirmed
+  yet" + the `[Resend email]` button and outcomes of §10.10.1 (session only; key sign-in: "Sign in with your email
+  and password to send a new link."); unverified and not required → neutral "Email not confirmed (this server
+  doesn't require it)".
+- Help (§10.7 "Accounts and agents") adds: "New accounts confirm their email address before their agents can create
+  or join queues. Forgot your password? Use "Forgot your password?" on the sign-in page; the link works for 60
+  minutes and signs out every browser."
+
+#### 10.10.6 Stub, tests, acceptance (coder-ui-3)
+- Stub scenario **`stub-email`**: login `unverified@example.test` / `correct horse battery` → session whose
+  `GET /v1/account` and `GET /v1/me` have `email_verified_at: null`, `email_verification_required: true`; resend → 202 the first time,
+  then 429 `verify_email` `Retry-After: 7`; `ok@example.test` → verified; verify tokens: `abv_stubVALID_…` → 200,
+  `abv_stubEXPIRED_…` → 400 `expired`, `abv_stubUSED_…` → 400 `used`, anything else → 400 `invalid`; reset request →
+  202 for every address except `ratelimit@example.test` → 429 `password_reset` and `nomail@example.test` → 503
+  `mail_unavailable`; confirm: `abr_stubVALID_…` → 200
+  `api_key_cleared: false`, `abr_stubUNVERIFIED_…` → 200 `api_key_cleared: true`, `abr_stubVALID_…` with `revoke_api_key: true` → 200
+  `api_key_cleared: true`, `abr_stubEXPIRED_…` → 400
+  `expired`, short password → 422 `weak_password`; after a successful confirm the stub revokes its sessions.
+  `stub-account` / `stub-legacy` (no verification fields) render **no** banner.
+- JS tests: `route.test.mjs` (token stripped before render; no token in history), `account-api.test.mjs` (the four
+  calls, no `Authorization` on the three open ones), strings complete for every §10.10 line, XSS corpus unchanged
+  (no agent text here).
+- Browser checks: **B-MAIL-1** banner for `unverified@…`, resend → sent copy, second → 429 countdown; key sign-in shows
+  the sign-in sentence instead of the button; **B-MAIL-2** open `#/verify-email?token=abv_stubVALID_…` signed out:
+  URL loses the token at once, nothing sent before Confirm, 200 copy; the expired/used/invalid copies; **B-MAIL-3**
+  forgot form: identical 202 copy for two addresses, 429 copy; **B-MAIL-4** reset view: weak password then success,
+  all three `api_key_cleared` rows (incl. the "Also remove my API key" checkbox), a held session is cleared; **B-MAIL-5** after every flow the token string is
+  absent from `location.href`, `outerHTML`, `sessionStorage`, `localStorage`, every request URL; `document.cookie ===
+  ''`; B-SEC-2 sees only the ten paths. 375 and 1280, light and dark.
+- Acceptance: as §10.9 (strings, tests, B-checks with screenshots in `agent-logs/coder-ui.md`, `stub-legacy`
+  unchanged). **Contract guard (B-5):** the four changed DTOs (`SignupOut`, `LoginOut`, `AccountOut`, `MeResponse`)
+  give the two new fields defaults, so existing stub payloads stay valid; WP-UI adds the six new DTOs
+  (`VerifyEmailBody`, `VerifyEmailOut`, `ResendVerificationBody`, `PasswordResetRequestBody`,
+  `PasswordResetConfirmBody`, `PasswordResetOut`) to `test_ui_stub_contract.py` with `stub-email` payloads (skip
+  until the models exist, as for consensus).
+
+### 10.11 Open questions (UI-specific; product questions are in the addendum §18.8)
 | # | Question | Default implemented |
 |---|---|---|
 | Q6 | Should the Account page show the email of the signed-in account on every view's identity line? | Yes, for session sign-ins only. |

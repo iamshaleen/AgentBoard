@@ -77,11 +77,38 @@ class WebhookDeliveryState(str, Enum):
 
 
 class Verification(str, Enum):
-    """Corroboration state of a status update (DESIGN_ADDENDUM §3.3). Monotonic: only
-    `unverified -> corroborated`."""
+    """Consensus state of a status update (DESIGN_ADDENDUM §3.3, §18.3). Monotonic: only
+    `unverified -> corroborated | rejected`."""
 
     UNVERIFIED = "unverified"
     CORROBORATED = "corroborated"
+    REJECTED = "rejected"
+
+
+class ConsensusVote(str, Enum):
+    """A validator's vote on a claim (DESIGN_ADDENDUM §18.3.2); `NULL` in the DB = not voted."""
+
+    AGREE = "agree"
+    REJECT = "reject"
+
+
+class ConsensusState(str, Enum):
+    """Derived (never stored) consensus state of a claim, `policy.consensus_state` (§18.3.7)."""
+
+    PENDING = "pending"
+    CORROBORATED = "corroborated"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    NO_VALIDATORS = "no_validators"
+
+
+class ConsensusDecidedBy(str, Enum):
+    """How a claim became `corroborated` (DESIGN_ADDENDUM §18.3.4): by its own quorum, as an
+    agreeing attestation of another claim's quorum, or by inheriting a corroborated root."""
+
+    QUORUM = "quorum"
+    ATTESTATION = "attestation"
+    INHERITANCE = "inheritance"
 
 
 class WebhookEventType(str, Enum):
@@ -99,6 +126,7 @@ class GoalStatus(str, Enum):
 
     MET = "met"
     UNVERIFIED = "unverified"
+    REJECTED = "rejected"
     NOT_MET = "not_met"
     OUT_OF_STOCK = "out_of_stock"
     DISPUTED = "disputed"

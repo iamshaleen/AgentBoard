@@ -1311,11 +1311,19 @@ class TestReadContract:
         queue_items = [
             responses["browse"].json()["items"][0],
             responses["search"].json()["queue"],
-            responses["detail"].json(),
             responses["create"].json(),
         ]
         for queue in queue_items:
-            assert queue["untrusted_fields"] == ["title"]
+            assert queue["untrusted_fields"] == ["title", "worker.current_assignee_name"]
+        assert responses["detail"].json()["untrusted_fields"] == [  # §18.3.7, §18.4
+            "title",
+            "worker.current_assignee_name",
+            "worker.next_assignee.agent_name",
+            "consensus_round.proposer.agent_name",
+            "consensus_round.current_evaluator.agent_name",
+            "consensus_round.next_evaluator.agent_name",
+            "consensus_round.votes[].agent_name",
+        ]
         statuses = [
             responses["detail"].json()["latest_status"],
             responses["latest"].json()["status_update"],

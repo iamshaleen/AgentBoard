@@ -714,9 +714,25 @@ class TestPostgresDDL:
             "CHECK (goal_type IN ('price_at_or_below', 'any_promo', 'in_stock', 'watch_only'))"
             in self._ddl("memberships")
         )
-        assert "CHECK (verification IN ('unverified', 'corroborated'))" in self._ddl(
-            "status_updates"
+        status_updates = self._ddl("status_updates")
+        assert (
+            "CHECK (verification IN ('unverified', 'corroborated', 'rejected'))" in status_updates
         )
+        assert (
+            "CHECK (consensus_decided_by IN ('quorum', 'attestation', 'inheritance'))"
+            in status_updates
+        )
+        validators = self._ddl("status_validators")  # §18.3.9
+        assert "CHECK (vote IN ('agree', 'reject'))" in validators
+        assert "FOREIGN KEY(status_update_id) REFERENCES status_updates (id) ON DELETE CASCADE" in (
+            validators
+        )
+        assert "FOREIGN KEY(membership_id) REFERENCES memberships (id) ON DELETE RESTRICT" in (
+            validators
+        )
+        assert "PRIMARY KEY (status_update_id, membership_id)" in validators
+        assert "UNIQUE (status_update_id, user_id)" in validators
+        assert "UNIQUE (status_update_id, position)" in validators
         deliveries = self._ddl("webhook_deliveries")
         assert "CHECK (event_type IN ('status.published', 'status.disputed'))" in deliveries
         assert "CHECK (state IN ('PENDING', 'DELIVERING', 'DELIVERED', 'FAILED'))" in deliveries

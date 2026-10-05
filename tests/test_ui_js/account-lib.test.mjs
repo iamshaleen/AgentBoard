@@ -287,7 +287,7 @@ test('section 10 copy: exact lines and plurals', () => {
   assert.equal(S.acct.invalidCredentials, "That email and password don't match an account.");
   assert.equal(fmt(S.acct.loginRate, { countdown: '0:07' }), 'Too many sign-in attempts. Try again in 0:07.');
   assert.equal(fmt(S.acct.signupRate, { countdown: '0:07' }), 'Too many new accounts from this network. Try again in 0:07.');
-  assert.equal(S.acct.emailTaken, 'An account with this email already exists. Sign in instead.');
+  assert.equal(S.acct.emailTaken, 'An account with this email already exists. Sign in instead. If it isn\'t yours or you can\'t sign in, use "Forgot your password?": the reset link goes to that address.');
   assert.equal(S.acct.signupDisabled, "This server isn't accepting new accounts. Ask its operator for one.");
   assert.equal(S.acct.wrongPassword, 'Wrong password.');
   assert.equal(S.acct.currentWrong, 'Your current password is wrong.');

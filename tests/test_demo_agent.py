@@ -204,13 +204,14 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
 
     prices: list[int] = []
     checkers: list[tuple[str, bool]] = []  # (agent name, was a verification turn)
-    # Three shop prices: two above the goal, then one below it. Each price is checked twice
-    # (a regular turn and the verification turn a different agent takes ~2 minutes later).
+    # Three shop prices: two above the goal, then one below it. A claim that meets nobody's goal
+    # gets no verification turn (§18.3.2); the price below the goal is checked twice (a regular
+    # turn and the verification turn the other agent takes ~2 minutes later).
     for price_round in range(3):
         if price_round:
             retailer.advance()
         prices.append(retailer.current_price_minor)
-        for phase_name in ("regular", "verification"):
+        for phase_name in ("regular", "verification") if price_round == 2 else ("regular",):  # noqa: PLR2004
             first, second = await run_phase(agents, db_sessionmaker, queue_id)
             agent, step = next(
                 (a, r) for a, r in zip(agents, first, strict=True) if r.role == "checker"
@@ -225,15 +226,14 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
             else:
                 check_goal_price_phase(agents, agent, step, second, phase_name)
 
-    # verification turns alternate with regular turns and go to a *different* agent
-    for regular, verification in zip(checkers[0::2], checkers[1::2], strict=True):
-        assert regular[1] is False and verification[1] is True
-        assert regular[0] != verification[0]
-    # exactly two publishes (two retailer visits) per price, never more, never fewer
-    assert retailer.checks_made == len(checkers) == 6  # noqa: PLR2004
-    assert await status_count(db_sessionmaker, queue_id) == 6  # noqa: PLR2004
+    # the verification turn goes to a *different* agent than the regular turn it checks
+    assert [kind for _, kind in checkers] == [False, False, False, True]
+    assert checkers[2][0] != checkers[3][0]
+    # three regular visits plus one verification visit, never more, never fewer
+    assert retailer.checks_made == len(checkers) == 4  # noqa: PLR2004
+    assert await status_count(db_sessionmaker, queue_id) == 4  # noqa: PLR2004
     # the checks were shared out between the members (rotation), not all done by one agent
-    assert all(len(agent.published) == 3 for agent in agents)  # noqa: PLR2004
+    assert all(len(agent.published) == 2 for agent in agents)  # noqa: PLR2004
     # every agent observed every published result
     all_published = [sid for agent in agents for sid in agent.published]
     for agent in agents:
@@ -263,7 +263,7 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
     publishes = [
         r for r in transport.requests if r.method == "POST" and r.url.path.endswith("/status")
     ]
-    assert len(publishes) == 6  # noqa: PLR2004
+    assert len(publishes) == 4  # noqa: PLR2004
     assert all(1 <= len(r.headers["Idempotency-Key"]) <= 64 for r in publishes)  # noqa: PLR2004
     creates = [r for r in transport.requests if r.method == "POST" and r.url.path == "/v1/queues"]
     assert creates
@@ -400,7 +400,9 @@ async def test_verification_turn_checks_the_platform_the_queue_names(
     transport: RecordingTransport,
     db_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    first, second = make_agents(http, MockRetailerAdapter(seed=2, manual=True), [])
+    first, second = make_agents(
+        http, MockRetailerAdapter(seed=2, manual=True, start_price_minor=20000), []
+    )
     await first.setup()
     await second.setup()
     assert first.queue_id is not None
@@ -423,7 +425,9 @@ async def test_publish_carries_a_fresh_idempotency_key_each_time(
     transport: RecordingTransport,
     db_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    first, second = make_agents(http, MockRetailerAdapter(seed=2, manual=True), [])
+    first, second = make_agents(
+        http, MockRetailerAdapter(seed=2, manual=True, start_price_minor=20000), []
+    )
     await first.setup()
     await second.setup()
     assert first.queue_id is not None

@@ -143,9 +143,9 @@ export function passwordField(id, autocomplete) {
 
 /**
  * Email + password login form. `onSubmit(email, password, remember)` -> `{ok}` or `{ok:false, error, ...}`.
- * @param {{onSubmit:(email:string, password:string, remember:boolean)=>Promise<any>, onSwitch:(email:string)=>void, email?:string, message?:string, messageRole?:string}} o
+ * @param {{onSubmit:(email:string, password:string, remember:boolean)=>Promise<any>, onSwitch:(email:string)=>void, onForgot?:(email:string)=>void, email?:string, message?:string, messageRole?:string}} o
  */
-export function renderLoginForm({ onSubmit, onSwitch, email = '', message, messageRole }) {
+export function renderLoginForm({ onSubmit, onSwitch, onForgot, email = '', message, messageRole }) {
   const emailIn = h('input', { id: 'email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
   emailIn.value = email;
   const pw = passwordField('password', 'current-password');
@@ -155,9 +155,11 @@ export function renderLoginForm({ onSubmit, onSwitch, email = '', message, messa
   const status = h('p', { class: 'muted', role: 'status' }, message && messageRole !== 'alert' ? message : '');
   if (message && messageRole === 'alert') err.textContent = message;
   const create = h('button', { type: 'button', class: 'btn btn--quiet' }, S.acct.createAccount);
+  const forgot = h('button', { type: 'button', class: 'btn btn--quiet', 'data-fk': 'forgot' }, S.mail.forgot);
+  forgot.addEventListener('click', () => onForgot && onForgot(emailIn.value.trim()));
   const form = h('form', { novalidate: true, class: 'signin-form' },
     h('label', { for: 'email' }, S.acct.email), emailIn,
-    h('label', { for: 'password' }, S.acct.password), pw.row,
+    h('label', { for: 'password' }, S.acct.password), pw.row, h('p', {}, forgot),
     h('label', { class: 'check', for: 'remember-acct' }, remember, ' ', S.signin.remember),
     submit, err, status,
     h('p', { class: 'muted' }, S.acct.noAccount, ' ', create));
@@ -197,10 +199,80 @@ export function renderLoginForm({ onSubmit, onSwitch, email = '', message, messa
 }
 
 /**
+ * Reset-request form (UI_SPEC 10.10.3). `onSubmit(email)` -> `{ok}` or `{ok:false, message | disableUntil...}`; `back` is
+ * the caller's own "Back to sign in" element. The 202 copy is the same for every address.
+ * @param {{onSubmit:(email:string)=>Promise<any>, back:any, email?:string, now:()=>number, ticker:any}} o
+ */
+export function renderForgotForm({ onSubmit, back, email = '', now, ticker }) {
+  const M = S.mail;
+  const emailIn = h('input', { id: 'fp-email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
+  emailIn.value = email;
+  const submit = h('button', { type: 'submit', class: 'btn btn--primary' }, M.sendLink);
+  const err = h('p', { class: 'form-error', role: 'alert', tabindex: -1 });
+  const status = h('p', { class: 'muted', role: 'status' });
+  const form = h('form', { novalidate: true, class: 'signin-form' },
+    h('h2', {}, M.forgotTitle), h('p', {}, M.forgotLead),
+    h('label', { for: 'fp-email' }, S.acct.email), emailIn,
+    h('div', { class: 'row-actions' }, submit, back), err, status);
+  /** @param {string} m */
+  const fail = (m) => {
+    err.textContent = m;
+    err.focus();
+  };
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const mail = String(emailIn.value).trim();
+    err.textContent = '';
+    status.textContent = '';
+    if (!validEmail(mail)) return fail(S.acct.badEmail);
+    submit.textContent = S.acct.working;
+    submit.setAttribute('disabled', '');
+    form.setAttribute('aria-busy', 'true');
+    let res;
+    try {
+      res = await onSubmit(mail);
+    } finally {
+      form.removeAttribute('aria-busy');
+    }
+    submit.textContent = M.sendLink;
+    if (res.ok) {
+      status.textContent = fmt(M.resetSent, { email: mail });
+      const until = now() + 60000;
+      const off = ticker.register((/** @type {number} */ t) => {
+        if (until - t > 0) return;
+        submit.removeAttribute('disabled');
+        off();
+      });
+      return;
+    }
+    if (res.disableUntil) return lockout(res, submit, err, M.resetRate, M.sendLink);
+    if (!res.noMail) submit.removeAttribute('disabled');
+    fail(res.message);
+  });
+  return { form, email: emailIn, submit, err, status };
+}
+
+/** The `onSubmit` of the reset-request form over the api. @param {any} ctx */
+export function forgotSubmit(ctx) {
+  return async (/** @type {string} */ email) => {
+    try {
+      await ctx.api.requestPasswordReset(email, ctx.signal);
+      return { ok: true };
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      if (err.code === 'invalid_email') return { ok: false, message: S.acct.badEmail };
+      if (err.code === 'mail_unavailable') return { ok: false, noMail: true, message: S.mail.noMailReset };
+      if (err.kind === 'rate_limited') return { ok: false, disableUntil: ctx.now() + (err.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
+      return { ok: false, message: signinMessage(err) };
+    }
+  };
+}
+
+/**
  * Sign-up form. `onSubmit(email, password, createKey)` -> `{ok}` or `{ok:false, ...}`.
  * @param {{onSubmit:(email:string, password:string, createKey:boolean)=>Promise<any>, onSwitch:(email:string)=>void, email?:string}} o
  */
-export function renderSignupForm({ onSubmit, onSwitch, email = '' }) {
+export function renderSignupForm({ onSubmit, onSwitch, onForgot, email = '' }) {
   const emailIn = h('input', { id: 'su-email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
   emailIn.value = email;
   const pw = passwordField('su-password', 'new-password');
@@ -210,13 +282,15 @@ export function renderSignupForm({ onSubmit, onSwitch, email = '' }) {
   const submit = h('button', { type: 'submit', class: 'btn btn--primary' }, S.acct.signup);
   const err = h('p', { class: 'form-error', role: 'alert', tabindex: -1 });
   const back = h('button', { type: 'button', class: 'btn btn--quiet' }, S.acct.backToLogin);
+  const forgot = h('button', { type: 'button', class: 'btn btn--quiet', hidden: true, 'data-fk': 'forgot' }, S.mail.forgot);
+  forgot.addEventListener('click', () => onForgot && onForgot(emailIn.value.trim()));
   const form = h('form', { novalidate: true, class: 'signin-form' },
     h('label', { for: 'su-email' }, S.acct.email), emailIn,
     h('label', { for: 'su-password' }, S.acct.password), pw.row,
     h('p', { class: 'hint' }, S.acct.newPasswordHint),
     h('label', { for: 'su-confirm' }, S.acct.confirmPassword), confirm.row,
     h('label', { class: 'check', for: 'su-key' }, makeKey, ' ', S.acct.createKeyNow),
-    submit, err,
+    submit, err, forgot,
     h('p', { class: 'muted' }, S.acct.haveAccount, ' ', back));
   back.addEventListener('click', () => onSwitch(emailIn.value.trim()));
   /** @param {string} m */
@@ -229,6 +303,7 @@ export function renderSignupForm({ onSubmit, onSwitch, email = '' }) {
     const mail = String(emailIn.value).trim();
     const password = String(pw.input.value);
     err.textContent = '';
+    forgot.setAttribute('hidden', '');
     if (!validEmail(mail)) return fail(S.acct.badEmail);
     const problem = newPasswordProblem(password);
     if (problem) return fail(problem);
@@ -251,17 +326,18 @@ export function renderSignupForm({ onSubmit, onSwitch, email = '' }) {
     submit.textContent = S.acct.signup;
     if (res.disableUntil) return lockout(res, submit, err, S.acct.signupRate, S.acct.signup);
     submit.removeAttribute('disabled');
+    if (res.forgot) forgot.removeAttribute('hidden');
     fail(res.message);
   });
   return { form, email: emailIn, password: pw.input, confirm: confirm.input, submit, err };
 }
 
-/** @param {HTMLElement} container @param {any} ctx @param {{message?:string, messageRole?:string, tab?:'email'|'key'}} [opts] */
+/** @param {HTMLElement} container @param {any} ctx @param {{message?:string, messageRole?:string, tab?:'email'|'key', email?:string}} [opts] */
 export function mount(container, ctx, opts = {}) {
   ctx.setTitle(S.views.signin);
   /** @type {'email'|'key'} */
   let tab = opts.tab === 'key' ? 'key' : 'email';
-  let mode = 'login'; // login | signup, inside the Email tab
+  let mode = 'login'; // login | signup | forgot, inside the Email tab
   const keyUi = renderSignin({
     message: tab === 'key' ? opts.message : undefined, messageRole: opts.messageRole,
     onSubmit: async (key, remember) => {
@@ -278,10 +354,10 @@ export function mount(container, ctx, opts = {}) {
     const e = r.error;
     const m = map(e);
     if (m.rate) return { ok: false, disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
-    return { ok: false, message: m.message };
+    return { ok: false, message: m.message, forgot: e.code === 'email_taken' };
   };
   const emailBox = h('div', { class: 'tab-body' });
-  let carriedEmail = '';
+  let carriedEmail = opts.email ?? '';
   /** @type {HTMLElement|null} */
   let emailFirst = null;
   function showEmailMode(focus = false) {
@@ -289,6 +365,7 @@ export function mount(container, ctx, opts = {}) {
       const ui = renderSignupForm({
         email: carriedEmail,
         onSwitch: (mail) => { carriedEmail = mail; mode = 'login'; showEmailMode(true); },
+        onForgot: (mail) => { carriedEmail = mail; mode = 'forgot'; showEmailMode(true); },
         onSubmit: async (email, password, createKey) => outcome(signupMessage)(await ctx.signUp(email, password, createKey)),
       });
       replace(emailBox, h('h2', { class: 'visually-hidden' }, S.acct.createAccount), ui.form);
@@ -296,8 +373,18 @@ export function mount(container, ctx, opts = {}) {
       if (focus) ui.email.focus();
       return;
     }
+    if (mode === 'forgot') {
+      const back = h('button', { type: 'button', class: 'btn btn--quiet' }, S.mail.backToLogin);
+      const ui = renderForgotForm({ email: carriedEmail, back, now: ctx.now, ticker: ctx.ticker, onSubmit: forgotSubmit(ctx) });
+      back.addEventListener('click', () => { carriedEmail = ui.email.value.trim(); mode = 'login'; showEmailMode(true); });
+      replace(emailBox, ui.form);
+      emailFirst = ui.email;
+      if (focus) ui.email.focus();
+      return;
+    }
     const ui = renderLoginForm({
       email: carriedEmail,
+      onForgot: (mail) => { carriedEmail = mail; mode = 'forgot'; showEmailMode(true); },
       message: tab === 'email' ? opts.message : undefined, messageRole: opts.messageRole,
       onSwitch: (mail) => { carriedEmail = mail; mode = 'signup'; showEmailMode(true); },
       onSubmit: async (email, password, remember) => outcome(loginMessage)(await ctx.loginWithPassword(email, password, remember)),

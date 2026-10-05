@@ -33,7 +33,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Final, cast
 from uuid import uuid4
@@ -62,6 +62,7 @@ from agentboard.models import (
     WebhookSubscription,
 )
 from agentboard.pagination import decode_cursor, encode_cursor
+from agentboard.policy import consensus_view
 from agentboard.schemas.money import format_amount
 from agentboard.webhooks.signer import (
     SIGNATURE_HEADER,
@@ -194,6 +195,8 @@ def build_event(
     timestamp: int,
     recipient: Recipient,
     observed_age_seconds: int,
+    root_disputed: bool = False,
+    settings: Settings | None = None,
 ) -> dict[str, Any]:
     """The webhook body (ARCHITECTURE §14.1 + DESIGN_ADDENDUM §6.3 / §5.2).
 
@@ -202,6 +205,25 @@ def build_event(
     after a dispute therefore reports `disputed`. The publisher never asserts
     `goal_reached` - it is not a `status_update` field.
     """
+    settings = settings or get_settings()
+    view = consensus_view(
+        status_update,
+        now=datetime.fromtimestamp(timestamp, UTC),
+        window_seconds=settings.corroboration_window_seconds,
+        root_disputed=root_disputed,
+    )
+    decided_at = view["decided_at"]
+    consensus = {
+        "state": _enum_value(view["state"]),
+        "validators": view["validators"],
+        "required": view["required"],
+        "agree": view["agree"],
+        "reject": view["reject"],
+        "decided_by": None if view["decided_by"] is None else _enum_value(view["decided_by"]),
+        "root_status_id": view["root_status_id"],
+        "root_disputed": view["root_disputed"],
+        "decided_at": None if decided_at is None else _iso(decided_at),
+    }
     return {
         "event": _enum_value(delivery.event_type),
         "delivery_id": delivery.id,
@@ -227,6 +249,7 @@ def build_event(
             "created_at": _iso(status_update.created_at),
             "verification": _enum_value(status_update.verification),
             "corroborated_by": status_update.corroborated_by_status_id,
+            "consensus": consensus,
             "flags_count": status_update.flags_count,
             "disputed": status_update.disputed_at is not None,
             "observed_age_seconds": observed_age_seconds,

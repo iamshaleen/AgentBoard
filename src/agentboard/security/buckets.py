@@ -129,6 +129,17 @@ class BucketStore(Protocol):
         Returns `None` if a token is available, else the seconds until one is."""
         ...
 
+    def refund(self, key: str, *, capacity: int, refill_per_second: float, now: float) -> None:
+        """Give one token back to `key`'s bucket (never above `capacity`); a no-op when the
+        bucket does not exist (evicted or never created: a new bucket starts full anyway)."""
+        ...
+
+
+#: Bucket keys with these prefixes guard credential guessing (login failures, password re-entry).
+#: They live in a separate, separately capped region of the store so that buckets an attacker can
+#: create in bulk (per-IP / per-agent ones) can never evict them (T-167, gate-q D2).
+PROTECTED_KEY_PREFIXES: tuple[str, ...] = ("login_failure", "password_reentry")
+
 
 class InMemoryBucketStore:
     """Single-process token-bucket store (ARCHITECTURE §11 S2). Not shared across
@@ -138,10 +149,15 @@ class InMemoryBucketStore:
         self.max_buckets = max_buckets
         # Insertion/recency ordered: the first item is the least recently consumed.
         self._buckets: OrderedDict[str, _Bucket] = OrderedDict()
+        # Credential-guessing buckets (`PROTECTED_KEY_PREFIXES`): own region, own hard cap.
+        self._protected: OrderedDict[str, _Bucket] = OrderedDict()
         self._consumes = 0
 
     def __len__(self) -> int:
-        return len(self._buckets)
+        return len(self._buckets) + len(self._protected)
+
+    def _region(self, key: str) -> OrderedDict[str, _Bucket]:
+        return self._protected if key.startswith(PROTECTED_KEY_PREFIXES) else self._buckets
 
     def consume(
         self, key: str, *, capacity: int, refill_per_second: float, now: float
@@ -149,25 +165,33 @@ class InMemoryBucketStore:
         self._consumes += 1
         if self._consumes % _SWEEP_EVERY == 0:
             self.prune(now)
-        bucket = self._buckets.get(key)
+        region = self._region(key)
+        bucket = region.get(key)
         if bucket is None:
-            while len(self._buckets) >= self.max_buckets:
-                self._buckets.popitem(last=False)  # LRU eviction (hard cap)
+            while len(region) >= self.max_buckets:
+                region.popitem(last=False)  # LRU eviction (hard cap, per region)
             bucket = _Bucket(
                 capacity=float(capacity),
                 tokens=float(capacity),
                 refill_per_second=refill_per_second,
                 updated_at=now,
             )
-            self._buckets[key] = bucket
+            region[key] = bucket
         else:
-            self._buckets.move_to_end(key)
+            region.move_to_end(key)
         return bucket.consume(now)
+
+    def refund(self, key: str, *, capacity: int, refill_per_second: float, now: float) -> None:
+        bucket = self._region(key).get(key)
+        if bucket is None:
+            return
+        bucket.tokens = min(bucket.capacity, bucket.projected_tokens(now) + 1.0)
+        bucket.updated_at = max(now, bucket.updated_at)
 
     def peek(
         self, key: str, *, capacity: int, refill_per_second: float, now: float
     ) -> float | None:
-        bucket = self._buckets.get(key)
+        bucket = self._region(key).get(key)
         if bucket is None:
             return None  # a new bucket starts full
         return bucket.wait_for_token(bucket.projected_tokens(now))
@@ -179,19 +203,23 @@ class InMemoryBucketStore:
         maintenance task and the opportunistic sweep both do).
         """
         now = now if now is not None else time.monotonic()
-        stale = [
-            key
-            for key, bucket in self._buckets.items()
-            if now - bucket.updated_at >= bucket.period_seconds()
-            and bucket.projected_tokens(now) >= bucket.capacity
-        ]
-        for key in stale:
-            del self._buckets[key]
-        return len(stale)
+        evicted = 0
+        for region in (self._buckets, self._protected):
+            stale = [
+                key
+                for key, bucket in region.items()
+                if now - bucket.updated_at >= bucket.period_seconds()
+                and bucket.projected_tokens(now) >= bucket.capacity
+            ]
+            for key in stale:
+                del region[key]
+            evicted += len(stale)
+        return evicted
 
     def reset(self) -> None:
         """Test helper: clear all bucket state (a fresh process would start empty)."""
         self._buckets.clear()
+        self._protected.clear()
         self._consumes = 0
 
 
@@ -233,6 +261,25 @@ def check_rate_limit(
     )
     if wait is not None:
         raise RateLimitExceeded(wait)
+
+
+def refund_rate_limit(
+    store: BucketStore,
+    key: str,
+    *,
+    capacity: int,
+    period_seconds: float,
+    now: float | None = None,
+) -> None:
+    """Return one token taken earlier by `check_rate_limit` (a reservation that turned out to be
+    a success). Never raises."""
+    now = now if now is not None else time.monotonic()
+    store.refund(
+        key,
+        capacity=capacity,
+        refill_per_second=_refill_per_second(capacity, period_seconds),
+        now=now,
+    )
 
 
 def peek_rate_limit(
@@ -310,6 +357,26 @@ def resolve_client_ip(request: Request, *, trusted_proxy_cidrs: Sequence[str]) -
     entry point starts uvicorn with `proxy_headers=False` (`main.build_uvicorn_config`),
     so `request.client` is always the real socket peer here (SEC-3).
     """
+    return aggregate_ip(_resolve_raw_client_ip(request, trusted_proxy_cidrs))
+
+
+def aggregate_ip(ip_str: str) -> str:
+    """The per-IP bucket identity of `ip_str` (T-167): IPv4 unchanged, an IPv4-mapped IPv6
+    address (`::ffff:a.b.c.d`) as that IPv4, any other IPv6 address as its /64 network (one
+    subscriber is routinely handed a whole /64, so the full address is no identity). Anything
+    unparsable (`"unknown"`) is returned as is."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return ip_str
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return ip_str
+
+
+def _resolve_raw_client_ip(request: Request, trusted_proxy_cidrs: Sequence[str]) -> str:
     peer_ip = request.client.host if request.client is not None else "unknown"
 
     networks = []

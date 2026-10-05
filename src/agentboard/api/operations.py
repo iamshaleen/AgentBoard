@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 
 import sqlalchemy as sa
@@ -31,7 +31,11 @@ from agentboard.api import webhook_bridge
 from agentboard.api.errors import WebhookNotFound
 from agentboard.api.schemas import (
     AccountAgentOut,
+    AgentRefNamedOut,
     AgentRefOut,
+    ConsensusOut,
+    ConsensusRoundOut,
+    ConsensusVoteOut,
     CreateQueueBody,
     CreateQueueOut,
     DeactivateBody,
@@ -51,6 +55,7 @@ from agentboard.api.schemas import (
     MembershipSummary,
     MembershipWorkerOut,
     MeResponse,
+    NextAssigneeOut,
     OkOut,
     PreferencesBody,
     PreferencesOut,
@@ -82,6 +87,7 @@ from agentboard.models import (
     Agent,
     Membership,
     StatusUpdate,
+    StatusValidator,
     TaskQueue,
     User,
     WebhookDelivery,
@@ -89,7 +95,7 @@ from agentboard.models import (
     WorkerState,
 )
 from agentboard.policy import PollInput
-from agentboard.rotation.state_machine import advance_rotation
+from agentboard.rotation.state_machine import advance_rotation, predict_next
 from agentboard.schemas.money import MoneyOut, format_amount
 from agentboard.security.auth import Principal, resolve_membership
 from agentboard.services import (
@@ -169,28 +175,30 @@ async def queues_out(session: AsyncSession, queues: Sequence[TaskQueue]) -> list
     counts = {row[0]: int(row[1]) for row in count_rows}
 
     assignee_ids = {q.current_assignee_id for q in queues if q.current_assignee_id}
-    assignee_agents: dict[str, str] = {}
+    assignee_agents: dict[str, tuple[str, str]] = {}
     if assignee_ids:
         rows = (
             await session.execute(
-                sa.select(Membership.id, Membership.agent_id).where(Membership.id.in_(assignee_ids))
+                sa.select(Membership.id, Membership.agent_id, Agent.name)
+                .join(Agent, Agent.id == Membership.agent_id)
+                .where(Membership.id.in_(assignee_ids))
             )
         ).all()
-        assignee_agents = {row[0]: row[1] for row in rows}
+        assignee_agents = {row[0]: (row[1], row[2]) for row in rows}
 
     verify_ids = {
         q.pending_verification_status_id for q in queues if q.pending_verification_status_id
     }
     verify_platforms: dict[str, str] = {}
     if verify_ids:
-        rows = (
+        verify_rows = (
             await session.execute(
                 sa.select(StatusUpdate.id, StatusUpdate.platform).where(
                     StatusUpdate.id.in_(verify_ids)
                 )
             )
         ).all()
-        verify_platforms = {row[0]: row[1] for row in rows}
+        verify_platforms = {row[0]: row[1] for row in verify_rows}
 
     publishers = await status_service.publishers_24h(session, ids)
 
@@ -209,7 +217,17 @@ async def queues_out(session: AsyncSession, queues: Sequence[TaskQueue]) -> list
             members_count=counts.get(queue.id, 0),
             worker=WorkerOut(
                 state=queue.worker_state,
-                current_assignee_agent_id=assignee_agents.get(queue.current_assignee_id or ""),
+                turn_kind=(
+                    None
+                    if queue.worker_state != WorkerState.ASSIGNED
+                    else ("verification" if queue.pending_verification_status_id else "regular")
+                ),
+                current_assignee_agent_id=assignee_agents.get(
+                    queue.current_assignee_id or "", (None, None)
+                )[0],
+                current_assignee_name=assignee_agents.get(
+                    queue.current_assignee_id or "", (None, None)
+                )[1],
                 assigned_at=queue.assigned_at,
                 lease_expires_at=queue.lease_expires_at,
                 next_check_due_at=queue.next_check_due_at,
@@ -226,8 +244,26 @@ async def queue_out(session: AsyncSession, queue: TaskQueue) -> QueueOut:
     return (await queues_out(session, [queue]))[0]
 
 
+def consensus_out(
+    update: StatusUpdate, *, now: datetime, settings: Settings, root_disputed: bool
+) -> ConsensusOut:
+    """`StatusOut.consensus` of one row (§18.3.7); `root_disputed` comes from a batched lookup."""
+    return ConsensusOut(
+        **policy.consensus_view(
+            update,
+            now=now,
+            window_seconds=settings.corroboration_window_seconds,
+            root_disputed=root_disputed,
+        )
+    )
+
+
 async def statuses_out(
-    session: AsyncSession, updates: Iterable[StatusUpdate], *, now: datetime | None = None
+    session: AsyncSession,
+    updates: Iterable[StatusUpdate],
+    *,
+    now: datetime | None = None,
+    settings: Settings | None = None,
 ) -> list[StatusOut]:
     """Batch-build `StatusOut`s (publisher agent name / creation date / the publishing account's
     per-queue publish count in two queries). `observed_age_seconds` is computed server-side at
@@ -235,7 +271,9 @@ async def statuses_out(
     rows = list(updates)
     if not rows:
         return []
+    settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
+    disputed_roots = await status_service.disputed_root_ids(session, rows)
     agent_ids = {row.agent_id for row in rows}
     user_ids = {row.user_id for row in rows}
     agents = {
@@ -283,6 +321,12 @@ async def statuses_out(
             disputed_at=row.disputed_at,
             verification=row.verification,
             corroborated_by=row.corroborated_by_status_id,
+            consensus=consensus_out(
+                row,
+                now=moment,
+                settings=settings,
+                root_disputed=policy.rests_on_disputed_root(row, disputed_roots),
+            ),
             publisher=PublisherOut(
                 agent_id=row.agent_id,
                 display_name=agents[row.agent_id][0] if row.agent_id in agents else None,
@@ -752,11 +796,156 @@ async def search_queue(
     return SearchOut(queue=await queue_out(session, queue) if queue is not None else None)
 
 
-async def get_queue(session: AsyncSession, queue: TaskQueue) -> QueueDetailOut:
+async def _consensus_round(
+    session: AsyncSession,
+    queue: TaskQueue,
+    *,
+    now: datetime,
+    settings: Settings,
+    next_verifier: str | None,
+) -> ConsensusRoundOut | None:
+    """`consensus_round` (§18.3.7, B2): the pointed-at round, else the last one while its claim
+    is younger than `W`; `null` when none ran or it is older. `next_verifier` is the membership
+    `predict_next` would assign if that is a verification pick."""
+    window = settings.corroboration_window_seconds
+    pointer = queue.pending_verification_status_id
+    claim = await session.get(StatusUpdate, pointer) if pointer is not None else None
+    if claim is None and queue.last_round_status_id is not None:
+        last = await session.get(StatusUpdate, queue.last_round_status_id)
+        if last is not None and (now - to_aware_utc(last.observed_at)).total_seconds() <= window:
+            claim = last
+    if claim is None:
+        return None
+    active = pointer == claim.id
+    seats = (
+        await session.execute(
+            sa.select(StatusValidator, Membership.agent_id, Agent.name)
+            .join(Membership, Membership.id == StatusValidator.membership_id)
+            .join(Agent, Agent.id == Membership.agent_id)
+            .where(StatusValidator.status_update_id == claim.id)
+            .order_by(StatusValidator.position)
+        )
+    ).all()
+    attestation_ids = {
+        seat.attestation_status_id for seat, _, _ in seats if seat.attestation_status_id
+    }
+    attesters: dict[str, tuple[str, str]] = {}
+    if attestation_ids:
+        attesters = {
+            row[0]: (row[1], row[2])
+            for row in (
+                await session.execute(
+                    sa.select(StatusUpdate.id, Agent.id, Agent.name)
+                    .join(Agent, Agent.id == StatusUpdate.agent_id)
+                    .where(StatusUpdate.id.in_(attestation_ids))
+                )
+            ).all()
+        }
+    votes = []
+    for seat, holder_id, holder_name in seats:
+        who = attesters.get(seat.attestation_status_id or "", (holder_id, holder_name))
+        votes.append(
+            ConsensusVoteOut(
+                position=seat.position,
+                agent_id=who[0],
+                agent_name=who[1],
+                vote=seat.vote,
+                skipped=seat.skipped_at is not None,
+                voted_at=seat.voted_at,
+                attestation_status_id=seat.attestation_status_id,
+            )
+        )
+
+    async def agent_ref(membership_id: str | None) -> AgentRefNamedOut | None:
+        if membership_id is None:
+            return None
+        row = (
+            await session.execute(
+                sa.select(Agent.id, Agent.name)
+                .join(Membership, Membership.agent_id == Agent.id)
+                .where(Membership.id == membership_id)
+            )
+        ).one_or_none()
+        return None if row is None else AgentRefNamedOut(agent_id=row[0], agent_name=row[1])
+
+    proposer = (
+        await session.execute(sa.select(Agent.id, Agent.name).where(Agent.id == claim.agent_id))
+    ).one()
+    current = (
+        queue.current_assignee_id if active and queue.worker_state == WorkerState.ASSIGNED else None
+    )
+    freshness = policy.freshness_seconds(
+        queue.check_interval_seconds, queue.lease_seconds, settings
+    )
+    observed = to_aware_utc(claim.observed_at)
+    state = policy.consensus_state(claim, now=now, window_seconds=window).value
+    return ConsensusRoundOut(
+        status_id=claim.id,
+        platform=claim.platform,
+        proposer=AgentRefNamedOut(agent_id=proposer[0], agent_name=proposer[1]),
+        state=state,
+        validators=claim.consensus_validators,
+        required=claim.consensus_required,
+        agree=claim.consensus_agree,
+        reject=claim.consensus_reject,
+        active=active,
+        current_evaluator=await agent_ref(current),
+        next_evaluator=await agent_ref(next_verifier if active else None),
+        votes=votes,
+        round_ends_at=observed + timedelta(seconds=min(freshness, window)),
+        votes_until=observed + timedelta(seconds=window),
+    )
+
+
+async def get_queue(
+    session: AsyncSession,
+    queue: TaskQueue,
+    *,
+    now: datetime | None = None,
+    settings: Settings | None = None,
+) -> QueueDetailOut:
+    """`GET /v1/queues/{id}` / MCP `get_queue`: the queue, its latest status, the predicted
+    `worker.next_assignee` and the `consensus_round` (§18.3.7, §18.4)."""
+    settings = settings or get_settings()
+    moment = to_aware_utc(now) if now is not None else utcnow()
     built = await queue_out(session, queue)
     latest = await status_service.latest(session, queue_id=queue.id)
-    latest_out = (await statuses_out(session, [latest]))[0] if latest is not None else None
-    return QueueDetailOut(**built.model_dump(), latest_status=latest_out)
+    latest_out = (
+        (await statuses_out(session, [latest], now=moment, settings=settings))[0]
+        if latest is not None
+        else None
+    )
+    prediction = await predict_next(session, queue, moment, settings=settings)
+    worker = built.worker.model_copy(
+        update={
+            "next_assignee": (
+                None
+                if prediction is None
+                else NextAssigneeOut(
+                    agent_id=prediction.agent_id,
+                    agent_name=prediction.agent_name,
+                    turn_kind=prediction.turn_kind,
+                )
+            )
+        }
+    )
+    round_out = await _consensus_round(
+        session,
+        queue,
+        now=moment,
+        settings=settings,
+        next_verifier=(
+            prediction.membership_id
+            if prediction is not None and prediction.turn_kind == "verification"
+            else None
+        ),
+    )
+    return QueueDetailOut(
+        **built.model_dump(exclude={"worker", "untrusted_fields"}),
+        worker=worker,
+        latest_status=latest_out,
+        consensus_round=round_out,
+    )
 
 
 # --------------------------------------------------------------------- membership

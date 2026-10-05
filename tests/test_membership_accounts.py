@@ -437,7 +437,12 @@ class TestPrincipalRules:
         db_sessionmaker: async_sessionmaker[AsyncSession],
     ) -> None:
         queue = await _queue(client, alice)
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=bob.headers)
+        # Q1 (§18.3.2): only members whose goal the claim meets are validators, so bob needs one.
+        await client.post(
+            f"/v1/queues/{queue}/join",
+            json={"goal": {"goal_type": "in_stock"}},
+            headers=bob.headers,
+        )
         published = await client.post(
             f"/v1/queues/{queue}/status", json=publish_body(), headers=alice.headers
         )

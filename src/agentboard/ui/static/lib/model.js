@@ -355,6 +355,10 @@ export function readAccount(raw) {
     email: str(raw.email),
     createdAt: time(raw.created_at),
     lastLoginAt: time(raw.last_login_at),
+    // UI_SPEC 10.10: absent on servers without email verification, so "unknown" is not "unverified"
+    hasEmailFields: 'email_verified_at' in raw,
+    emailVerifiedAt: time(raw.email_verified_at),
+    emailRequired: raw.email_verification_required === true,
     key: k
       ? { prefix: str(k.key_prefix), createdAt: time(k.created_at), rotatedAt: time(k.rotated_at), revealedAt: time(k.revealed_at), viewable: k.viewable === false ? false : true }
       : null,

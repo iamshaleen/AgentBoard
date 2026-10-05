@@ -1,6 +1,6 @@
 // @ts-check
-// The console's only network access: same-origin GET /v1/** with a Bearer credential, plus the six
-// account POSTs of UI_SPEC 10.1 (and nothing else). No retries here; retry policy belongs to the
+// The console's only network access: same-origin GET /v1/** with a Bearer credential, plus the ten
+// account POSTs of UI_SPEC 10.1 and 10.10 (and nothing else). No retries here; retry policy belongs to the
 // pollers. The credential exists only in the `headers` object given to fetch; passwords and keys
 // travel only in JSON bodies and responses and are never put on errors, URLs or logs.
 
@@ -8,7 +8,8 @@ import { UiError, fromException, fromHttp, parseError } from './lib/errors.js';
 
 const PATH_OK = /^\/v1\/[A-Za-z0-9/_.-]*$/;
 /** The only non-GET requests the console may make (U-2 as amended by addendum 18.1.8). */
-const POST_PATHS = new Set(['/v1/auth/signup', '/v1/auth/login', '/v1/auth/logout', '/v1/account/key', '/v1/account/key/reveal', '/v1/account/password']);
+const POST_PATHS = new Set(['/v1/auth/signup', '/v1/auth/login', '/v1/auth/logout', '/v1/account/key', '/v1/account/key/reveal', '/v1/account/password',
+  '/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification']);
 
 /** @param {string} path */
 function checkPath(path) {
@@ -163,5 +164,11 @@ export function createApi({
     revealKey: (/** @type {string} */ password, signal) => post('/v1/account/key/reveal', { password }, { signal }),
     changePassword: (current, next, signal) =>
       post('/v1/account/password', { current_password: current, new_password: next }, { signal }),
+    // UI_SPEC 10.10: the three open calls never send Authorization, even when signed in; the token travels only in the body.
+    verifyEmail: (/** @type {string} */ token, signal) => post('/v1/auth/verify-email', { token }, { useAuth: false, signal }),
+    requestPasswordReset: (/** @type {string} */ email, signal) => post('/v1/auth/password-reset', { email }, { useAuth: false, signal }),
+    confirmPasswordReset: (/** @type {string} */ token, /** @type {string} */ newPassword, /** @type {boolean} */ revokeApiKey, signal) =>
+      post('/v1/auth/password-reset/confirm', { token, new_password: newPassword, revoke_api_key: revokeApiKey === true }, { useAuth: false, signal }),
+    resendVerification: (signal) => post('/v1/account/email/resend-verification', {}, { signal }),
   };
 }

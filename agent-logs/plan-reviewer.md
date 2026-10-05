@@ -119,3 +119,46 @@ architectural redesign required.
 - **Verdict: APPROVE** conditional on R1 + R2 (no re-review needed). Appended "Re-check 2026-10-01" to
   `docs/reviews/design-review-18.md`.
 - **Graph:** not used; no `graphify-out/` writes; review doc changed, so the graph is stale for it (T-151).
+
+## Session 2026-10-05 — plan-reviewer-3: §18.10 email verification / reset (T-155) + UI_SPEC §10.10
+
+Model (actually ran): claude-opus-5-5
+
+- **Task:** plan review of DESIGN_ADDENDUM §18.10 and UI_SPEC §10.10 plus the architect's pointer edits
+  (`git diff -- docs/`), against §18.1/§18.9 and the working-tree code (moving: other agents editing backend).
+- **Graphify:** `graphify query "require_rate_limit write dependency mcp write tools" --budget 3000`: helped
+  (pointed straight at `security/rate_limit.py`, `api/deps.py`, `mcp_server/server.py` `run()`, `api_harness`);
+  then Read/Grep on source to verify (source wins). No `graphify-out/` writes.
+- **Read:** §18.10 in full, the docs diff, §18.1.3/§18.1.9/§18.1.10, §18.7 B6; code: `security/rate_limit.py`
+  (`_write_dependency`), `security/auth.py` (`Principal`, `_principal_for_token`, `_resolve_agent`, `require_*`),
+  `api/deps.py` + every mutation route, `mcp_server/server.py` (all 17 tool → action mappings),
+  `services/account_service.py` (`login`, `_open_session`, `_issue_key`, `create_or_rotate_key`, `reveal_key`),
+  `api/account.py`, `config.py`, `wiring.py`, `app.create_app`, `logging.REDACTION_RULES`, `tests/api_harness.py`,
+  `tests/test_rest_api.py`, `tests/test_ui_stub_contract.py`, `.gitignore`, `agent-logs/coder-accounts-3.md`.
+- **Key findings:** gate coverage is complete (every REST mutation via `require_rate_limit` write deps; all 9 MCP
+  write tools call it directly → `mcp_server/**` exclusion correct if the gate is in the function body). Blocking:
+  B-1 post-B3 TOCTOU (login / key create racing a reset survive it; no compare-and-set on `password_hash` / session);
+  B-2 `revoked` never written, reset tokens survive password change / set-password / disable; B-3 dispatcher must be
+  built in `configure_app` (ASGI tests run no lifespan) + CLI drain; B-4 §18.1.9 enumeration row rationale now false
+  and unedited; B-5 DTO delta is 9 models not 5 (contract guard `model_validate`).
+- **Verdict: REVISE**: 5 blocking (B-1..B-5), 12 suggestions (S-1..S-12).
+- **Files written:** `docs/reviews/design-review-18-10.md` (new), this log. Nothing else touched.
+- **Graph stale:** a new review doc was added under `docs/` (refresh is a graphify-runner's job).
+
+## Session 2026-10-05 (later) — plan-reviewer-3 re-check of the §18.10 revision
+
+Model (actually ran): claude-opus-5-5
+
+- **Task:** re-check B-1..B-5 closure (§18.10.3a/3b/15, UI_SPEC §10.2/§10.10.x) and that the S-adoptions (esp. S-2
+  `unverified_ok`, S-5 `revoke_api_key`) and the added T-183 opened no hole. Read-only except the review doc + log.
+- **Graphify:** not re-run (known files/lines from the first pass); Read/Grep on the revised docs and on
+  `identity.get_or_create_agent`, `agent_service.deactivate_self`/`set_user_disabled`, `auth.require_agent`, `db.py`.
+- **Result:** B-1..B-5 CLOSED. New blocking: R-1 (S-2 lets an unverified squatter create 20 agents via refused POSTs
+  and irreversibly deactivate them all, incl. `default`; the cap counts disabled agents, so the owner is left with no
+  usable agent after reset; fix: drop `deactivate_agent` from the back-outs); R-2 (T-183 `read_only` keyword on the
+  FastAPI dependency `require_agent` becomes a `?read_only=` query parameter; fix: only on `authenticate`, MCP calls
+  that). Non-blocking N-1..N-5 (Postgres atomicity wording, empty-read-bucket refusal, S-5 copy, disabled-backend
+  copy, step-3 text vs §18.10.3b).
+- **Verdict:** REVISE (R-1, R-2); APPROVE once applied as written, no re-review needed. Appended "Re-check" to
+  `docs/reviews/design-review-18-10.md`.
+- **Graph stale:** review doc changed (refresh is a graphify-runner's job).

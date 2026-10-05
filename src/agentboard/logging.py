@@ -54,6 +54,10 @@ REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"gAAAAA[A-Za-z0-9_=-]{20,}"), REDACTED),
     # Email addresses are PII (§18.1.4): logs carry `email_hash`, never the address.
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), REDACTED),
+    # Password hashes (`scrypt$15$8$1$salt$hash`) and 64-hex SHA-256 digests (`key_hash`,
+    # `token_hash`): credential-derived, so never logged (T-168, gate-q D3).
+    (re.compile(r"scrypt\$[0-9]+\$[0-9]+\$[0-9]+\$[A-Za-z0-9_+/=-]+\$[A-Za-z0-9_+/=-]+"), REDACTED),
+    (re.compile(r"(?i)(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])"), REDACTED),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer " + REDACTED),  # auth tokens
     (
         re.compile(
@@ -154,10 +158,17 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+#: Third-party loggers that print SQL **parameters** at DEBUG (password hashes, key/token hashes).
+#: They are held at INFO or above whatever `LOG_LEVEL` is (T-168, gate-q D3).
+_SQL_PARAM_LOGGERS: Final = ("aiosqlite", "sqlalchemy", "sqlalchemy.engine", "sqlalchemy.pool")
+
+
 def configure_logging(level: str = "INFO") -> None:
     """Configure the root logger for structured JSON output. Idempotent."""
     root = logging.getLogger()
     root.setLevel(level.upper())
+    for name in _SQL_PARAM_LOGGERS:
+        logging.getLogger(name).setLevel(max(logging.INFO, root.level))
 
     # Avoid duplicate handlers if called more than once (e.g. across tests).
     for existing in list(root.handlers):

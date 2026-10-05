@@ -57,6 +57,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
+from uuid import uuid4
 
 import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Request, status
@@ -94,11 +95,13 @@ from agentboard.security.events import log_event
 from agentboard.security.identity import (
     AGENT_HEADER,
     DEFAULT_AGENT_NAME,
+    agent_by_name,
     get_or_create_agent,
     parse_agent_name,
 )
 
 _AUTH_SCHEME = "bearer"
+_READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: Only prefixes of exactly this shape are ever logged (the prefix is attacker-supplied
 #: text until it matches a stored credential).
 _LOGGABLE_PREFIX_RE = re.compile(r"[A-Za-z0-9_-]{8}")
@@ -321,6 +324,15 @@ async def _resolve_agent(
         name = parse_agent_name(header, reserved_prefixes=settings.reserved_name_prefixes)
     else:
         name = DEFAULT_AGENT_NAME
+    if request.method in _READ_ONLY_METHODS:
+        # T-168 (gate-q D4): a read never creates an agent, so a key holder cannot fill the
+        # agent cap with junk names via GET. An unknown name acts as a transient, unsaved agent.
+        agent = await agent_by_name(session, user_id=user.id, name=name)
+        if agent is None:
+            agent = Agent(id=str(uuid4()), user_id=user.id, name=name)
+        if agent.disabled:
+            raise AgentDisabled(agent.name)
+        return agent, explicit
     agent, created = await get_or_create_agent(
         session, user_id=user.id, name=name, max_agents=settings.max_agents_per_user
     )

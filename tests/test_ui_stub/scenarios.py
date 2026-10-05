@@ -35,6 +35,7 @@ KNOWN_TOKENS = {
     "stub-expire",
     "stub-host",
     "stub-account",
+    "stub-email",
     "stub-consensus",
 }
 STATUS_UNTRUSTED = [

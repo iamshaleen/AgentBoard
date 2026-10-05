@@ -615,10 +615,22 @@ class TestDeliverySuccess:
             "created_at",
             "verification",
             "corroborated_by",
+            "consensus",
             "flags_count",
             "disputed",
             "observed_age_seconds",
             "untrusted_fields",
+        }
+        assert set(payload["status_update"]["consensus"]) == {
+            "state",
+            "validators",
+            "required",
+            "agree",
+            "reject",
+            "decided_by",
+            "root_status_id",
+            "root_disputed",
+            "decided_at",
         }
         assert set(payload["recipient"]) == {
             "goal_reached",
@@ -664,6 +676,10 @@ class TestDeliverySuccess:
             created_at=now,
             flags_count=0,
             verification=Verification.UNVERIFIED,
+            consensus_validators=0,
+            consensus_required=0,
+            consensus_agree=0,
+            consensus_reject=0,
         )
         delivery = WebhookDelivery(id="d-1", event_type=WebhookEventType.STATUS_PUBLISHED)
         body = sender.build_event(
@@ -677,6 +693,18 @@ class TestDeliverySuccess:
         )
         assert body["status_update"]["price"] == price
         assert body["status_update"]["price_minor"] == price_minor
+        # §18.3.7: the consensus block rides along (no validators seated here)
+        assert body["status_update"]["consensus"] == {
+            "state": "no_validators",
+            "validators": 0,
+            "required": 0,
+            "agree": 0,
+            "reject": 0,
+            "decided_by": None,
+            "root_status_id": None,
+            "root_disputed": False,
+            "decided_at": None,
+        }
 
     async def test_payload_carries_no_secret_material_or_internal_ids(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings

@@ -339,6 +339,7 @@ table.data--hist .detail-row .facts-host, table.data--hooks .detail-row .facts-h
 .tab-body { display: grid; gap: var(--sp-3); padding-top: var(--sp-3); }
 [role="tabpanel"][hidden] { display: none; }
 @media (pointer: coarse) { .tab { min-height: var(--target-min); } }
+.resend { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .inline-form { display: grid; gap: var(--sp-2); max-width: 28rem; }
 .account-grid { display: grid; gap: var(--sp-4); min-width: 0; }

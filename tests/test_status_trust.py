@@ -37,6 +37,8 @@ from tests.test_status_service import (
     make_world,
 )
 
+#: A member that every in-stock claim meets, i.e. one that is seated as a validator (§18.3.2).
+STOCK_GOAL: dict[str, Any] = {"goal_type": GoalType.IN_STOCK}
 STEP = timedelta(seconds=INTERVAL)
 FRESHNESS = 2 * INTERVAL + LEASE
 
@@ -91,7 +93,10 @@ class TestCorroboration:
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:
         world = await make_world(
-            file_sessionmaker, settings, ["p", "q", "r"], goals={"r": PRICE_GOAL}
+            file_sessionmaker,
+            settings,
+            ["p", "q", "r"],
+            goals={"p": STOCK_GOAL, "q": STOCK_GOAL, "r": PRICE_GOAL},
         )
         first = await world.pub("p", at=T0, price_minor=15000)
         second = await world.pub("q", at=T0 + STEP, price_minor=15200)  # within 2 %
@@ -129,8 +134,8 @@ class TestCorroboration:
         world = await make_world(
             file_sessionmaker,
             settings,
-            ["honest1", "liar", "honest2", "r"],
-            goals={"r": PRICE_GOAL},
+            ["honest1", "liar", "honest2"],
+            goals={"honest1": STOCK_GOAL, "liar": STOCK_GOAL, "honest2": STOCK_GOAL},
         )
         h1 = await world.pub("honest1", at=T0, price_minor=15000)
         liar = await world.pub("liar", at=T0 + STEP, price_minor=1)
@@ -204,7 +209,9 @@ class TestRecheck:
     async def test_recheck_scheduled_once_per_regular_turn(
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:
-        world = await make_world(file_sessionmaker, settings, ["p", "q"])
+        world = await make_world(
+            file_sessionmaker, settings, ["p", "q"], goals={"p": STOCK_GOAL, "q": STOCK_GOAL}
+        )
         first = await world.pub("p", at=T0, price_minor=15000)
         now1 = T0 + timedelta(seconds=10)
         queue = await world.queue()
@@ -244,7 +251,9 @@ class TestRecheck:
     async def test_agreeing_verification_corroborates_and_schedules_nothing_extra(
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:
-        world = await make_world(file_sessionmaker, settings, ["p", "q"])
+        world = await make_world(
+            file_sessionmaker, settings, ["p", "q"], goals={"p": STOCK_GOAL, "q": STOCK_GOAL}
+        )
         first = await world.pub("p", at=T0, price_minor=15000)
         second = await world.pub("q", at=T0 + timedelta(seconds=130), price_minor=15000)
         assert (await world.update(first.status_update.id)).verification == (
@@ -352,7 +361,10 @@ class TestGoalEvaluation:
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:
         world = await make_world(
-            file_sessionmaker, settings, ["p", "q", "r"], goals={"r": PRICE_GOAL}
+            file_sessionmaker,
+            settings,
+            ["p", "q", "r"],
+            goals={"q": STOCK_GOAL, "r": PRICE_GOAL},
         )
         await world.pub("p", at=T0, price_minor=15000)
         second = await world.pub("q", at=T0 + STEP, price_minor=15000)
@@ -370,7 +382,10 @@ class TestGoalEvaluation:
         """BL-12: the assignee picks which platform each publish covers; a pricier
         platform published last must not hide a corroborated cheap one."""
         world = await make_world(
-            file_sessionmaker, settings, ["p", "q", "r"], goals={"r": PRICE_GOAL}
+            file_sessionmaker,
+            settings,
+            ["p", "q", "r"],
+            goals={"q": STOCK_GOAL, "r": PRICE_GOAL},
         )
         await world.pub("p", at=T0, platform="amazon", price_minor=10000)
         cheap = await world.pub("q", at=T0 + STEP, platform="amazon", price_minor=10000)
@@ -441,7 +456,7 @@ class TestEveryGoalStatus:
             file_sessionmaker,
             settings,
             ["p", "q", "s1", "s2", "r"],
-            goals={"r": goal_fields},
+            goals={"q": STOCK_GOAL, "r": goal_fields},
         )
         fields: dict[str, Any] = {"price_minor": 15000}
         if scenario == "not_met":

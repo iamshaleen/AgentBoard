@@ -387,9 +387,11 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
 
     @server.tool(
         name="get_queue",
-        description="Queue detail: identity, rotation/worker state (incl. verify_platform when "
-        "a verification recheck is pending), members_count, publishers_24h, latest_status. "
-        + _UNTRUSTED,
+        description="Queue detail: identity, rotation/worker state (turn_kind, "
+        "current_assignee_name, predicted next_assignee, verify_platform when a verification round "
+        "is pending), "
+        "members_count, publishers_24h, latest_status, and consensus_round (validators, votes, "
+        "current/next evaluator of the latest verification round, or null). " + _UNTRUSTED,
     )
     async def get_queue(ctx: Ctx, queue_id: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
@@ -473,8 +475,9 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         name="get_latest_status",
         description="Latest published status of a queue, the fresh latest_by_platform evidence, "
         "and goal_reached / goal_status evaluated server-side from YOUR goal (true only when "
-        "the evidence is corroborated by another agent or your own, fresh, undisputed and in "
-        "stock). Output: status_update|null, latest_by_platform[], goal_reached, goal_status, "
+        "the evidence is corroborated by a validator quorum (status.consensus) or published by "
+        "your own account, fresh, undisputed and in stock). Output: status_update|null, "
+        "latest_by_platform[], goal_reached, goal_status, "
         "goal_evidence_status_id, content_notice. " + _UNTRUSTED,
     )
     async def get_latest_status(ctx: Ctx, queue_id: str) -> CallToolResult:
@@ -502,9 +505,10 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         name="publish_status",
         description="Publish a scheduled check result. ONLY the queue's currently "
         "assigned member may publish (else not_your_turn / lease_expired). Give the price "
-        'as price, an exact decimal string such as "279.99" (or the legacy price_minor in '
-        "integer minor units, never both); currency ISO-4217 (required with a price); "
-        "observed_at ISO-8601 with timezone, made during your own turn. Pass idempotency_key "
+        'as price, an exact decimal STRING such as "279.99" (never a JSON number; or the '
+        "legacy price_minor in integer minor units, never both); currency ISO-4217 "
+        "(required with a price); observed_at ISO-8601 with timezone, made during your own turn. "
+        "Pass idempotency_key "
         "(1-64 of A-Za-z0-9._-) to make retries safe: a replay returns the stored update with "
         "replayed=true. Output: status_update, replayed, content_notice.",
     )

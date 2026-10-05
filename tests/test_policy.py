@@ -19,7 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard import policy
 from agentboard.config import Settings
-from agentboard.models import Agent, GoalStatus, GoalType, Membership, Verification
+from agentboard.models import (
+    Agent,
+    ConsensusDecidedBy,
+    ConsensusState,
+    GoalStatus,
+    GoalType,
+    Membership,
+    Verification,
+)
 from agentboard.policy import (
     GoalEvaluation,
     clamp_requested_interval,
@@ -81,6 +89,13 @@ class U:
     observed_at: datetime = NOW - timedelta(minutes=5)
     verification: Verification = Verification.UNVERIFIED
     disputed_at: datetime | None = None
+    consensus_validators: int = 0
+    consensus_required: int = 0
+    consensus_agree: int = 0
+    consensus_reject: int = 0
+    consensus_decided_by: ConsensusDecidedBy | None = None
+    consensus_root_status_id: str | None = None
+    consensus_decided_at: datetime | None = None
 
 
 # --- rotation_key -----------------------------------------------------------------------
@@ -829,3 +844,297 @@ def test_policy_module_is_pure() -> None:
         "await ",
     ):
         assert forbidden not in source, forbidden
+
+
+# --- consensus (DESIGN_ADDENDUM §18.3.3-§18.3.7) ------------------------------------------
+
+
+def _pct(pct: int) -> Settings:
+    return Settings(_env_file=None, consensus_quorum_pct=pct)
+
+
+class TestConsensusRequired:
+    @pytest.mark.parametrize("pct", [1, 50, 67, 100])
+    @pytest.mark.parametrize("validators", range(13))
+    def test_required_is_the_integer_ceiling_and_at_least_one(
+        self, validators: int, pct: int
+    ) -> None:
+        expected = 0 if validators == 0 else max(1, -(-validators * pct // 100))
+        assert policy.consensus_required(validators, _pct(pct)) == expected
+
+    @pytest.mark.parametrize(
+        ("validators", "pct", "required"),
+        [
+            *[(1, 50, 1), (2, 50, 1), (3, 50, 2), (4, 50, 2), (9, 50, 5), (10, 50, 5)],
+            *[(2, 67, 2), (4, 67, 3), (9, 67, 7), (10, 67, 7), (0, 50, 0)],
+        ],
+    )
+    def test_the_18_3_3_table(self, validators: int, pct: int, required: int) -> None:
+        assert policy.consensus_required(validators, _pct(pct)) == required
+
+    def test_a_tie_agrees_at_50(self) -> None:
+        assert policy.consensus_required(4, _pct(50)) == 2
+
+
+class TestConsensusOutcome:
+    @pytest.mark.parametrize(
+        ("agree", "reject", "validators", "required", "outcome"),
+        [
+            (0, 0, 4, 2, None),
+            (1, 1, 4, 2, None),
+            (2, 0, 4, 2, Verification.CORROBORATED),
+            (2, 2, 4, 2, Verification.CORROBORATED),  # agree is checked first
+            (1, 3, 4, 2, Verification.REJECTED),  # v - required + 1 = 3
+            (0, 3, 4, 2, Verification.REJECTED),
+            (1, 2, 4, 2, None),
+            (1, 0, 1, 1, Verification.CORROBORATED),
+            (0, 1, 1, 1, Verification.REJECTED),
+            (4, 4, 9, 5, None),
+            (3, 5, 9, 5, Verification.REJECTED),
+            (0, 0, 0, 0, None),
+        ],
+    )
+    def test_table(
+        self, agree: int, reject: int, validators: int, required: int, outcome: Verification | None
+    ) -> None:
+        assert policy.consensus_outcome(agree, reject, validators, required) == outcome
+
+    def test_rejects_needed_equals_v_minus_required_plus_one(self) -> None:
+        for validators in range(1, 11):
+            required = policy.consensus_required(validators, _pct(50))
+            assert policy.consensus_outcome(0, validators - required, validators, required) is None
+            assert (
+                policy.consensus_outcome(0, validators - required + 1, validators, required)
+                == Verification.REJECTED
+            )
+
+
+class TestValidatorOffset:
+    def test_deterministic_sixteen_hex_characters(self) -> None:
+        offset = policy.validator_offset("claim-1")
+        assert offset == policy.validator_offset("claim-1")
+        assert len(offset) == 16
+        assert all(ch in "0123456789abcdef" for ch in offset)
+        assert offset != policy.validator_offset("claim-2")
+
+
+class TestConsensusState:
+    W = 7200
+
+    def _state(self, **fields: object) -> ConsensusState:
+        claim = U("c", consensus_validators=3, **fields)  # type: ignore[arg-type]
+        return policy.consensus_state(claim, now=NOW, window_seconds=self.W)
+
+    def test_table(self) -> None:
+        assert self._state() == ConsensusState.PENDING
+        assert self._state(verification=Verification.CORROBORATED) == ConsensusState.CORROBORATED
+        assert self._state(verification=Verification.REJECTED) == ConsensusState.REJECTED
+        assert self._state(disputed_at=NOW) == ConsensusState.EXPIRED
+        assert self._state(observed_at=NOW - timedelta(seconds=self.W + 1)) == (
+            ConsensusState.EXPIRED
+        )
+        assert self._state(observed_at=NOW - timedelta(seconds=self.W)) == ConsensusState.PENDING
+
+    def test_no_validators_beats_expired(self) -> None:
+        claim = U("c", consensus_validators=0, disputed_at=NOW)
+        assert policy.consensus_state(claim, now=NOW, window_seconds=self.W) == (
+            ConsensusState.NO_VALIDATORS
+        )
+
+    def test_decided_states_do_not_expire(self) -> None:
+        old = NOW - timedelta(days=2)
+        claim = U("c", consensus_validators=2, verification=Verification.CORROBORATED)
+        claim.observed_at = old
+        assert policy.consensus_state(claim, now=NOW, window_seconds=self.W) == (
+            ConsensusState.CORROBORATED
+        )
+
+
+class TestRoundContinues:
+    def _go(self, claim: U, *, f: int = 2100, w: int = 7200) -> bool:
+        return policy.round_continues(claim, now=NOW, freshness_seconds=f, window_seconds=w)
+
+    def test_open_claim_continues(self) -> None:
+        assert self._go(U("c", consensus_validators=2))
+
+    def test_each_condition_stops_it(self) -> None:
+        assert not self._go(U("c", consensus_validators=0))
+        assert not self._go(U("c", consensus_validators=2, disputed_at=NOW))
+        assert not self._go(U("c", consensus_validators=2, verification=Verification.CORROBORATED))
+        assert not self._go(U("c", consensus_validators=2, verification=Verification.REJECTED))
+
+    def test_stops_after_min_of_f_and_w(self) -> None:
+        at_edge = U("c", consensus_validators=2, observed_at=NOW - timedelta(seconds=2100))
+        assert self._go(at_edge)
+        assert not self._go(
+            U("c", consensus_validators=2, observed_at=NOW - timedelta(seconds=2101))
+        )
+        # W smaller than F: W wins
+        assert not self._go(
+            U("c", consensus_validators=2, observed_at=NOW - timedelta(seconds=101)),
+            f=2100,
+            w=100,
+        )
+
+
+class TestCanInherit:
+    S = Settings(_env_file=None)
+
+    def _case(self, **overrides: object) -> bool:
+        new = U("new", user_id="d", observed_at=NOW)
+        prev = U(
+            "prev",
+            user_id="b",
+            verification=Verification.CORROBORATED,
+            observed_at=NOW - timedelta(minutes=10),
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="root",
+        )
+        root = U("root", user_id="a", observed_at=NOW - timedelta(minutes=15))
+        for key, value in overrides.items():
+            owner, field = key.split("__")
+            setattr({"new": new, "prev": prev, "root": root}[owner], field, value)
+        return policy.can_inherit(
+            new,
+            prev,
+            None if overrides.get("root__gone") else root,
+            window_seconds=7200,
+            settings=self.S,
+        )
+
+    def test_allowed(self) -> None:
+        assert self._case()
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"prev__user_id": "d"},  # same user
+            {"prev__verification": Verification.UNVERIFIED},
+            {"prev__verification": Verification.REJECTED},
+            {"prev__disputed_at": NOW},  # prev disputed
+            {"root__disputed_at": NOW},  # root disputed (B5)
+            {"root__observed_at": NOW - timedelta(seconds=7201)},  # root beyond W
+            {"root__gone": True},  # root pruned
+            {"prev__price_minor": 99999},  # newer conflicting value
+            {"prev__in_stock": False},
+        ],
+    )
+    def test_blocked(self, overrides: dict[str, object]) -> None:
+        assert not self._case(**overrides)
+
+    def test_root_exactly_w_old_is_allowed(self) -> None:
+        assert self._case(root__observed_at=NOW - timedelta(seconds=7200))
+
+
+class TestRestsOnDisputedRoot:
+    def test_only_attestation_and_inheritance_with_a_disputed_root(self) -> None:
+        def u(by: ConsensusDecidedBy | None, root: str | None = "r") -> U:
+            return U("x", consensus_decided_by=by, consensus_root_status_id=root)
+
+        assert policy.rests_on_disputed_root(u(ConsensusDecidedBy.ATTESTATION), {"r"})
+        assert policy.rests_on_disputed_root(u(ConsensusDecidedBy.INHERITANCE), {"r"})
+        assert not policy.rests_on_disputed_root(u(ConsensusDecidedBy.QUORUM), {"r"})
+        assert not policy.rests_on_disputed_root(u(None, None), {"r"})
+        assert not policy.rests_on_disputed_root(u(ConsensusDecidedBy.ATTESTATION), set())
+
+
+class TestGoalStatusRejected:
+    """S1: `rejected` is unreachable through the services; it is tested here only."""
+
+    GOAL = G(GoalType.PRICE_AT_OR_BELOW, 20000, "USD")
+
+    def _eval(self, update: U, goal: G | None = None) -> GoalEvaluation:
+        return evaluate_goal(
+            goal or self.GOAL, [update], reader_user_id="reader", now=NOW, freshness_seconds=3600
+        )
+
+    def test_a_rejected_candidate_met_update_is_rejected_and_null(self) -> None:
+        result = self._eval(U("r", price_minor=19000, verification=Verification.REJECTED))
+        assert (result.status, result.reached) == (GoalStatus.REJECTED, None)
+
+    def test_the_readers_own_rejected_claim_is_also_rejected(self) -> None:
+        result = self._eval(
+            U("r", price_minor=19000, user_id="reader", verification=Verification.REJECTED)
+        )
+        assert result.status == GoalStatus.REJECTED
+
+    def test_out_of_stock_or_over_target_classifies_by_shortfall(self) -> None:
+        oos = self._eval(
+            U("r", price_minor=19000, in_stock=False, verification=Verification.REJECTED)
+        )
+        over = self._eval(U("r", price_minor=25000, verification=Verification.REJECTED))
+        assert (oos.status, over.status) == (GoalStatus.OUT_OF_STOCK, GoalStatus.NOT_MET)
+
+    def test_disputed_beats_rejected(self) -> None:
+        result = self._eval(
+            U("r", price_minor=19000, verification=Verification.REJECTED, disputed_at=NOW)
+        )
+        assert result.status == GoalStatus.DISPUTED
+
+    def test_precedence_places_rejected_between_out_of_stock_and_disputed(self) -> None:
+        rejected = U("r", platform="a", price_minor=19000, verification=Verification.REJECTED)
+        oos = U("o", platform="b", in_stock=False)
+        disputed = U("d", platform="c", disputed_at=NOW)
+        assert self._eval_many([rejected, disputed]).status == GoalStatus.REJECTED
+        assert self._eval_many([rejected, oos]).status == GoalStatus.OUT_OF_STOCK
+
+    def _eval_many(self, updates: list[U]) -> GoalEvaluation:
+        return evaluate_goal(
+            self.GOAL, updates, reader_user_id="reader", now=NOW, freshness_seconds=3600
+        )
+
+    def test_attestation_on_a_disputed_root_is_unverified_for_goals(self) -> None:
+        update = U(
+            "att",
+            price_minor=19000,
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="root",
+        )
+        ok = evaluate_goal(
+            self.GOAL, [update], reader_user_id="reader", now=NOW, freshness_seconds=3600
+        )
+        stale_root = evaluate_goal(
+            self.GOAL,
+            [update],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            disputed_root_ids={"root"},
+        )
+        assert (ok.status, stale_root.status) == (GoalStatus.MET, GoalStatus.UNVERIFIED)
+        own = replace(update, user_id="reader")
+        assert (
+            evaluate_goal(
+                self.GOAL,
+                [own],
+                reader_user_id="reader",
+                now=NOW,
+                freshness_seconds=3600,
+                disputed_root_ids={"root"},
+            ).status
+            == GoalStatus.MET
+        )
+
+
+class TestConsensusView:
+    def test_shape(self) -> None:
+        claim = U(
+            "c",
+            consensus_validators=4,
+            consensus_required=2,
+            consensus_agree=1,
+            consensus_decided_by=None,
+        )
+        view = policy.consensus_view(claim, now=NOW, window_seconds=7200, root_disputed=False)
+        assert view == {
+            "state": ConsensusState.PENDING,
+            "validators": 4,
+            "required": 2,
+            "agree": 1,
+            "reject": 0,
+            "decided_by": None,
+            "root_status_id": None,
+            "root_disputed": False,
+            "decided_at": None,
+        }
