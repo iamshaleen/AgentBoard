@@ -1423,3 +1423,4 @@ failure → Sonnet 5.5.
   - **T-172:** graphify-skill directive added (section "Graphify skill usage" above + project `CLAUDE.md` "Graphify skill — every agent").
   - Next: graphify-runner-6 (T-151) ∥ verifier-r (T-173), then PR (T-174). Note: PR #1 (fervent → main, opened by the user 2026-10-01) may still be open — if so it is the PR for T-174, no duplicate.
   - **graphify-runner-6 REPORTED → T-151 DONE** (7007/19948/429; PNG vision pass skipped, shallow doc chunks → T-181). **verifier-r gate-r PASS all 6 → T-172, T-173 DONE** (pytest 2498/19/0, node 184/184, ruff/format/mypy clean, fresh-DB server smoke 200s). Cosmetic: unified `/graphify . --update` spelling in CLAUDE.md. Next: commit graph + gate docs, push, T-174 PR.
+  - **T-174 DONE:** user installed + signed in to `gh`; PR #1 still OPEN/MERGEABLE at 51cf087 → description extended (branch summary + gate-r), no new PR.
