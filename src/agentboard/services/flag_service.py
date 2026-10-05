@@ -3,7 +3,8 @@
 
 Rules (all typed errors from `agentboard.errors`):
 
-- the publisher's own agent may not flag its update (`CannotFlagOwnUpdate`);
+- the publisher's own **account** may not flag its update, whichever of its agents published or
+  flags (`CannotFlagOwnUpdate`, D-1);
 - the flagger must have been a member when the update was published — a member who
   (re)joined afterwards cannot pile on (`FlagNotAllowed(reason="joined_after_update")`);
 - only within `FLAG_WINDOW_SECONDS` of publication (`FlagWindowClosed`);
@@ -121,13 +122,14 @@ async def flag(
     # Plain values first (see `rotation.state_machine` on MissingGreenlet).
     membership_id = membership.id
     agent_id = membership.agent_id
+    user_id = membership.user_id
     try:
         return await _flag(
             session,
             status_update_id=status_update_id,
             membership=membership,
             membership_id=membership_id,
-            agent_id=agent_id,
+            user_id=user_id,
             reason=reason,
             note=note,
             settings=settings,
@@ -139,6 +141,7 @@ async def flag(
             extra={
                 "status_update_id": status_update_id,
                 "membership_id": membership_id,
+                "user_id": user_id,
                 "agent_id": agent_id,
                 "code": exc.code,
                 "reason": exc.reason,
@@ -156,7 +159,7 @@ def _check_allowed(
 ) -> None:
     if update.queue_id != membership.queue_id or not membership.active:
         raise NotAMember
-    if membership.agent_id == update.agent_id:
+    if membership.user_id == update.user_id:
         raise CannotFlagOwnUpdate
     created_at = to_aware_utc(update.created_at)
     if to_aware_utc(membership.joined_at) > created_at:
@@ -171,7 +174,7 @@ async def _flag(
     status_update_id: str,
     membership: Membership,
     membership_id: str,
-    agent_id: str,
+    user_id: str,
     reason: FlagReason,
     note: str | None,
     settings: Settings,
@@ -247,7 +250,7 @@ async def _flag(
             "queue_id": queue_id,
             "status_update_id": status_update_id,
             "membership_id": membership_id,
-            "agent_id": agent_id,
+            "user_id": user_id,
             "flag_reason": reason.value,
             "flags_count": flags_count,
             "threshold": threshold,

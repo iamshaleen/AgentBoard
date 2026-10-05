@@ -1,16 +1,21 @@
-"""agent_service.py — agent registration, key lifecycle, membership listing and the
-disable / deactivate lifecycle (DESIGN_ADDENDUM §1.7, §7.4, §8 CR-13). Transport-agnostic
-(CODING_STANDARDS §3): REST and MCP both call these functions; neither owns this logic.
+"""agent_service.py — a user's agents: membership listing and the disable / deactivate lifecycle
+(DESIGN_ADDENDUM §1.7, §18.1.7, §8 CR-13). Transport-agnostic (CODING_STANDARDS §3): REST, MCP and
+the operator CLI all call these functions; none owns this logic.
 
-- `register` / `rotate_key` generate a key, store only its hash and return the plaintext
-  **once**. They retry only on a genuine `key_prefix` collision (48 bits of random entropy);
-  any other `IntegrityError` propagates (SEC-14: it used to be retried five times and surfaced
-  as an opaque 500).
+Agents have no key of their own any more (§18.1): the account's key authenticates them and
+`security.identity` creates them on first use, so there is no `register` or per-agent key rotation
+here. What remains:
+
+- `memberships_page`: the **user's** memberships (any agent may read them all).
 - `set_disabled` is the moderation lever (BL-10, no admin HTTP role in v1): disabling an agent
-  deactivates every one of its memberships and webhook subscriptions, recomputes each affected
-  queue's parameters and advances its rotation (a vacated assignee counts as a miss). Disabled
-  agents are excluded from eligibility, fan-out and delivery everywhere (`Agent.disabled`).
-- `deactivate_self` is the self-service, irreversible-over-the-API variant.
+  deactivates every membership it **holds** and every webhook subscription of those, recomputes each
+  affected queue's parameters and advances its rotation (a vacated assignee counts as a miss).
+  Disabled agents are excluded from eligibility, fan-out and delivery everywhere (`Agent.disabled`).
+- `set_user_disabled`: the account-level switch. It flags the user, disables every agent through
+  `set_disabled` (`disabled_reason="user_disabled"`) and revokes every console session; enabling
+  clears the flag and re-enables only the agents that this call disabled.
+- `deactivate_self` is the self-service, irreversible-over-the-API variant for the **calling
+  agent**.
 
 **Commit ownership.** Every mutating function commits on success (each is a whole unit of work).
 Rate limits and authentication are the transport's job.
@@ -23,34 +28,31 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import utcnow
 from agentboard.errors import DomainError
-from agentboard.models import Agent, Membership, TaskQueue, WebhookSubscription
+from agentboard.models import Agent, Membership, TaskQueue, User, WebhookSubscription
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.queue_params import enqueue_param_refresh, recompute_effective_params
 from agentboard.rotation.state_machine import advance_rotation
-from agentboard.schemas.text import validate_contact, validate_display_name
-from agentboard.security.api_keys import generate_api_key
+from agentboard.services import account_service
 
 __all__ = [
     "AgentNotFound",
     "MembershipPage",
     "deactivate_self",
     "memberships_page",
-    "register",
-    "rotate_key",
     "set_disabled",
+    "set_user_disabled",
 ]
 
 logger = logging.getLogger("agentboard.agent")
 
-#: Bounded retry for the astronomically unlikely `key_prefix` collision.
-_MAX_KEY_ATTEMPTS = 5
 _MAX_PAGE_LIMIT = 100
+#: `Agent.disabled_reason` of agents disabled by `set_user_disabled` (and re-enabled by it).
+USER_DISABLED_REASON = "user_disabled"
 
 
 class AgentNotFound(DomainError):
@@ -64,74 +66,27 @@ class AgentNotFound(DomainError):
 
 @dataclass(frozen=True, slots=True)
 class MembershipPage:
-    """One page of an agent's memberships, newest join first, with an opaque cursor."""
+    """One page of a user's memberships, newest join first, with an opaque cursor."""
 
     items: list[Membership]
     next_cursor: str | None
 
 
-async def _prefix_taken(session: AsyncSession, key_prefix: str) -> bool:
-    found = await session.execute(sa.select(Agent.id).where(Agent.key_prefix == key_prefix))
-    return found.scalar_one_or_none() is not None
-
-
-async def register(
-    session: AsyncSession,
-    *,
-    display_name: str,
-    contact: str | None,
-    settings: Settings | None = None,
-) -> tuple[Agent, str]:
-    """Register a new agent (`POST /v1/agents/register`, the only unauthenticated write) and
-    return `(agent, api_key)`; the plaintext key is shown exactly once and never stored.
-
-    Text fields go through the input policy (`InvalidText` / `ReservedName`, 422). Retries with
-    a fresh key only when the `IntegrityError` is a real `key_prefix` collision; anything else
-    (a DB CHECK, say) propagates unchanged. Commits.
-    """
-    settings = settings or get_settings()
-    name = validate_display_name(display_name, reserved_prefixes=settings.reserved_name_prefixes)
-    clean_contact = None if contact is None else validate_contact(contact)
-    last_error: IntegrityError | None = None
-    for _ in range(_MAX_KEY_ATTEMPTS):
-        generated = generate_api_key(pepper=settings.api_key_pepper)
-        agent = Agent(
-            display_name=name,
-            contact=clean_contact,
-            key_prefix=generated.key_prefix,
-            key_hash=generated.key_hash,
-        )
-        session.add(agent)
-        try:
-            await session.commit()
-        except IntegrityError as exc:
-            await session.rollback()
-            if not await _prefix_taken(session, generated.key_prefix):
-                raise  # not a prefix collision: retrying cannot help
-            last_error = exc
-            continue
-        await session.refresh(agent)
-        logger.info("agent.registered", extra={"agent_id": agent.id})
-        return agent, generated.full_key
-    msg = "could not allocate a unique API key prefix"
-    raise RuntimeError(msg) from last_error
-
-
 async def memberships_page(
     session: AsyncSession,
     *,
-    agent: Agent,
+    user_id: str,
     limit: int,
     cursor: str | None,
     active_only: bool = False,
 ) -> MembershipPage:
-    """The agent's memberships (active and inactive), newest `joined_at` first, keyset
+    """The user's memberships (active and inactive), newest `joined_at` first, keyset
     paginated (`GET /v1/me`, `limit` 1-100). `joined_at` moves on a rejoin, so a rejoin
     during paging can make that row reappear; the walk itself never skips a stable row.
     `active_only` lists only the active memberships (the keyset cursor is valid for both
     filters). Raises `InvalidCursor` for a malformed cursor."""
     page_size = max(1, min(limit, _MAX_PAGE_LIMIT))
-    stmt = sa.select(Membership).where(Membership.agent_id == agent.id)
+    stmt = sa.select(Membership).where(Membership.user_id == user_id)
     if active_only:
         stmt = stmt.where(Membership.active.is_(True))
     if cursor:
@@ -151,35 +106,6 @@ async def memberships_page(
     return MembershipPage(items=rows, next_cursor=next_cursor)
 
 
-async def rotate_key(
-    session: AsyncSession, *, agent: Agent, settings: Settings | None = None
-) -> tuple[Agent, str]:
-    """Replace the agent's API key (`POST /v1/me/keys/rotate`): a new `key_prefix` and
-    `key_hash` are stored and `key_rotated_at` set, so the **old key stops working
-    immediately** (no grace window). Returns `(agent, new_api_key)` — the plaintext is shown
-    once. Commits."""
-    settings = settings or get_settings()
-    agent_id = agent.id
-    for _ in range(_MAX_KEY_ATTEMPTS):
-        generated = generate_api_key(pepper=settings.api_key_pepper)
-        if await _prefix_taken(session, generated.key_prefix):
-            continue
-        agent.key_prefix = generated.key_prefix
-        agent.key_hash = generated.key_hash
-        agent.key_rotated_at = utcnow()
-        try:
-            await session.commit()
-        except IntegrityError:
-            await session.rollback()
-            if not await _prefix_taken(session, generated.key_prefix):
-                raise  # not a prefix collision: retrying cannot help
-            continue  # lost a race for the same prefix; try another key
-        logger.info("agent.key_rotated", extra={"agent_id": agent_id})
-        return agent, generated.full_key
-    msg = "could not allocate a unique API key prefix"
-    raise RuntimeError(msg)
-
-
 async def set_disabled(
     session: AsyncSession,
     *,
@@ -189,16 +115,17 @@ async def set_disabled(
     actor: str,
     settings: Settings | None = None,
     recompute_params: bool = True,
+    commit: bool = True,
 ) -> Agent:
     """Disable or re-enable an agent (§1.7). `actor` is `"operator"` (CLI) or `"self"`.
 
     **Disable**: sets `disabled`, `disabled_at`, `disabled_reason`; deactivates every active
-    membership (`left_at = now`) and every one of the agent's webhook subscriptions; then, per
-    affected queue, recomputes the effective parameters and advances rotation with the vacate
-    rule (an assignee that was disabled counts as a miss and the queue is reassigned).
+    membership the agent **holds** (`left_at = now`) and every one of its webhook subscriptions;
+    then, per affected queue, recomputes the effective parameters and advances rotation with the
+    vacate rule (an assignee that was disabled counts as a miss and the queue is reassigned).
     Idempotent: disabling again re-runs the cleanup. **Enable** clears the flags only —
-    memberships stay inactive, the agent rejoins (subject to the cooldown). Commits.
-    Raises `AgentNotFound`.
+    memberships stay inactive, the agent rejoins (subject to the cooldown). Commits unless
+    `commit=False`. Raises `AgentNotFound`.
 
     `recompute_params=False` (the operator CLI, T-116): the caller is not the server, so it must
     not derive queue interval/lease from its own settings; the affected queue ids are enqueued in
@@ -214,7 +141,8 @@ async def set_disabled(
         agent.disabled = False
         agent.disabled_at = None
         agent.disabled_reason = None
-        await session.commit()
+        if commit:
+            await session.commit()
         logger.warning(
             "agent.enabled", extra={"agent_id": agent_id, "actor": actor, "reason": reason}
         )
@@ -267,7 +195,8 @@ async def set_disabled(
                 check_assignee=True,
                 recompute_params=recompute_params,
             )
-    await session.commit()
+    if commit:
+        await session.commit()
     logger.warning(
         "agent.disabled",
         extra={
@@ -280,11 +209,90 @@ async def set_disabled(
     return agent
 
 
+async def set_user_disabled(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    disabled: bool,
+    reason: str,
+    actor: str,
+    settings: Settings | None = None,
+    recompute_params: bool = True,
+) -> User:
+    """Disable or re-enable an account (§18.1.7). Invariant: `users.disabled` implies every agent
+    of the user is disabled, so the eligibility SQL needs no `users` join.
+
+    **Disable**: sets the user flag, disables every agent of the user through `set_disabled`
+    (`disabled_reason="user_disabled"`: vacate = miss, subscriptions off, params refresh,
+    rotation advance) and revokes every console session. **Enable**: clears the flag and
+    re-enables only the agents whose `disabled_reason` is `"user_disabled"` (an agent the user
+    deactivated themselves stays off). Commits. Raises `account_service.UserNotFound`.
+    """
+    settings = settings or get_settings()
+    moment = utcnow()
+    user = await session.get(User, user_id, populate_existing=True)
+    if user is None:
+        raise account_service.UserNotFound(details={"user_id": user_id})
+    agent_ids = list(
+        (
+            await session.execute(
+                sa.select(Agent.id).where(Agent.user_id == user_id).order_by(Agent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if disabled:
+        user.disabled = True
+        user.disabled_at = moment
+        user.disabled_reason = reason[:200]
+        await session.flush()
+        for agent_id in agent_ids:
+            current = await session.get(Agent, agent_id, populate_existing=True)
+            if current is not None and current.disabled:
+                continue  # already off (e.g. self-deactivated): keep its own reason
+            await set_disabled(
+                session,
+                agent_id=agent_id,
+                disabled=True,
+                reason=USER_DISABLED_REASON,
+                actor=actor,
+                settings=settings,
+                recompute_params=recompute_params,
+                commit=False,
+            )
+        await account_service.revoke_sessions(session, user_id, now=moment)
+        await session.commit()
+        logger.warning(
+            "user.disabled", extra={"user_id": user_id, "actor": actor, "reason": reason}
+        )
+        return user
+    user.disabled = False
+    user.disabled_at = None
+    user.disabled_reason = None
+    for agent_id in agent_ids:
+        agent = await session.get(Agent, agent_id, populate_existing=True)
+        if agent is not None and agent.disabled and agent.disabled_reason == USER_DISABLED_REASON:
+            await set_disabled(
+                session,
+                agent_id=agent_id,
+                disabled=False,
+                reason=reason,
+                actor=actor,
+                settings=settings,
+                commit=False,
+            )
+    await session.commit()
+    logger.warning("user.enabled", extra={"user_id": user_id, "actor": actor, "reason": reason})
+    return user
+
+
 async def deactivate_self(
     session: AsyncSession, *, agent: Agent, settings: Settings | None = None
 ) -> None:
     """Self-service deactivation (`POST /v1/me/deactivate`): `set_disabled` with actor
-    `"self"`. Irreversible over the API; only an operator can re-enable."""
+    `"self"` for the **calling agent**. Irreversible over the API; only an operator can
+    re-enable. The account's other agents are unaffected."""
     await set_disabled(
         session,
         agent_id=agent.id,

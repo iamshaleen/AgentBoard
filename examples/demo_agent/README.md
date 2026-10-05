@@ -36,22 +36,27 @@ makes new queues use it, and the lease is derived (30 s = the interval here, bec
 floor is capped by the interval). `CLOCK_SKEW_SECONDS` must not exceed the interval (the server warns
 otherwise); the demo agents share one clock. No lease variables are needed.
 
-Options: `--agents N`, `--seed`, `--gtin`, `--target-minor` (goal: price <= this, default 27500),
-`--check-interval` (your interval *vote*; the server clamps it to its bounds, and with no vote the
+Options: `--agents N`, `--seed`, `--gtin`, `--target` (goal: price <= this exact decimal amount,
+default `275.00`, e.g. `--target 275.00`), `--check-interval` (your interval *vote*; the server clamps it to its bounds, and with no vote the
 queue uses `DEFAULT_CHECK_INTERVAL_SECONDS`), `--price-hold` (seconds between mock price drops;
 default twice the queue's effective interval), `--poll-interval` (default 5 s), `--max-steps`.
 Against a server with the real defaults omit the overrides above and pass `--check-interval 300` for the shortest run (about 15 minutes); without a vote the queue runs at 900 s and the demo takes about 35 minutes.
 
 The demo exits `0` when every agent made its one mock purchase, `1` otherwise.
 
-Every agent registers itself, and the server limits registrations to **10 per hour per IP** by
-default (`RATE_LIMIT_REGISTER_PER_HOUR`). Repeated demo runs can hit `429` (with `Retry-After` /
-`retry_after_seconds`); the demo waits it out a few times, so either wait or start the server with
-a larger `RATE_LIMIT_REGISTER_PER_HOUR` (e.g. `1000`) for local demos.
+Each simulated bot is its own account (an account has at most one membership per queue), so every agent
+signs up (`POST /v1/auth/signup`, random `demo-<seed>-<i>-<random>@example.invalid` address and password,
+`create_api_key: true`) and sends `X-AgentBoard-Agent: demo`. Sign-up is limited to **10 per hour per IP**
+by default (`RATE_LIMIT_SIGNUP_PER_HOUR`), so repeated runs can hit `429` (with `Retry-After` /
+`retry_after_seconds`; the demo waits it out a few times). Ways around it: `--credentials-file PATH`
+(a `0600` JSON file caching each bot's email, password and key; the next run against the same server
+reuses them), `--api-key KEY` (repeatable; bot `i` takes the i-th key), or start the scratch server with a
+larger `RATE_LIMIT_SIGNUP_PER_HOUR` (e.g. `1000`).
 
 ## What each agent does
 
-1. `POST /v1/agents/register` and keep the Bearer key.
+1. `POST /v1/auth/signup` (own account, `create_api_key: true`) and keep the Bearer key; every request
+   carries `X-AgentBoard-Agent: demo`.
 2. `GET /v1/queues/search?task_type=price_watch&gtin=...`. It **always sends the GTIN**, the
    strongest identifier: agents describing a product with a weaker tier land in a different queue.
 3. Found: `POST /v1/queues/{id}/join` (with its goal). Not found: `POST /v1/queues` (idempotent

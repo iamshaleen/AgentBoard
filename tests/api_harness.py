@@ -2,9 +2,10 @@
 
 Not a test module. Builds the *composed* app (`create_app()` -> `wiring.configure_app`),
 points it at a per-test in-memory database (`app.dependency_overrides[get_session]`,
-`app.state.sessionmaker`), and provides agent/queue setup shortcuts so each test states
-only what it cares about. Agents are created directly in the DB (with real API keys) to
-stay clear of the per-IP `register` rate limit.
+`app.state.sessionmaker`), and provides account/agent/queue setup shortcuts so each test states
+only what it cares about. Accounts are created directly in the DB (a user with a real API key and
+its agent `default`) to stay clear of the per-IP `signup` rate limit; `make_actor` is one account,
+`make_agent_actor` another agent of the same account (header `X-AgentBoard-Agent`).
 """
 
 from __future__ import annotations
@@ -27,10 +28,11 @@ from sqlalchemy.pool import NullPool
 from agentboard.app import create_app
 from agentboard.config import get_settings
 from agentboard.db import get_session, utcnow
-from agentboard.models import Membership, TaskQueue
-from agentboard.security.api_keys import generate_api_key
+from agentboard.models import Agent, Membership, TaskQueue, User
+from agentboard.security.api_keys import generate_api_key, generate_session_token
+from agentboard.security.auth import Principal
 from agentboard.security.rate_limit import get_default_store
-from tests.factories import make_agent
+from tests.factories import make_agent, make_console_session, make_user
 
 #: A valid GTIN-13 (Sony WH-1000XM5 example from ARCHITECTURE §12.2) and other valid ones.
 GTIN_A = "0027242920262"
@@ -108,32 +110,84 @@ def make_client(app: FastAPI) -> AsyncClient:
 
 @dataclass
 class Actor:
-    """A registered agent with its API key."""
+    """An account's agent with the account's API key (`agent_id` is the agent, `user_id` the
+    account, `name` the agent's name; `X-AgentBoard-Agent` is sent for non-default agents)."""
 
     agent_id: str
     api_key: str
     name: str
+    user_id: str = ""
     headers: dict[str, str] = field(init=False)
 
     def __post_init__(self) -> None:
         self.headers = {"Authorization": f"Bearer {self.api_key}"}
+        if self.name != "default":
+            self.headers["X-AgentBoard-Agent"] = self.name
 
 
 async def make_actor(
     sessionmaker: async_sessionmaker[AsyncSession], name: str | None = None
 ) -> Actor:
-    """Create an agent row with a real, verifiable API key."""
+    """Create an account (user with a real API key) and its agent `default`. `name` only labels
+    the account's email; the actor acts as `default` without sending the agent header."""
     label = name or f"agent-{next(_counter)}"
     generated = generate_api_key(pepper=get_settings().api_key_pepper)
     async with sessionmaker() as session:
-        agent = await make_agent(
+        user = await make_user(
             session,
-            display_name=label,
+            email=f"{label}@example.test".lower(),
             key_prefix=generated.key_prefix,
             key_hash=generated.key_hash,
         )
+        agent = await make_agent(session, user=user, name="default")
         await session.commit()
-        return Actor(agent_id=agent.id, api_key=generated.full_key, name=label)
+        return Actor(agent_id=agent.id, api_key=generated.full_key, name="default", user_id=user.id)
+
+
+async def make_agent_actor(
+    sessionmaker: async_sessionmaker[AsyncSession], actor: Actor, name: str
+) -> Actor:
+    """Another agent of `actor`'s account: same key, header `X-AgentBoard-Agent: <name>`."""
+    async with sessionmaker() as session:
+        agent = await make_agent(session, user_id=actor.user_id, name=name)
+        await session.commit()
+        return Actor(agent_id=agent.id, api_key=actor.api_key, name=name, user_id=actor.user_id)
+
+
+async def make_session_token(sessionmaker: async_sessionmaker[AsyncSession], actor: Actor) -> str:
+    """A console session token for `actor`'s account (inserted directly)."""
+    generated = generate_session_token(pepper=get_settings().api_key_pepper)
+    async with sessionmaker() as session:
+        user = await session.get(User, actor.user_id)
+        assert user is not None
+        await make_console_session(
+            session,
+            user=user,
+            token_prefix=generated.key_prefix,
+            token_hash=generated.key_hash,
+        )
+        await session.commit()
+    return generated.full_key
+
+
+async def principal_for_agent(
+    session: AsyncSession, agent: Agent | str, *, explicit: bool = False
+) -> Principal:
+    """The `Principal` an API-key request as `agent` would get (for tests that call the shared
+    operations in `agentboard.api.operations` directly)."""
+    row = agent if isinstance(agent, Agent) else await session.get(Agent, agent)
+    assert row is not None
+    user = await session.get(User, row.user_id)
+    assert user is not None
+    return Principal(
+        user=user,
+        agent=row,
+        auth_kind="api_key",
+        user_id=user.id,
+        agent_id=row.id,
+        agent_name=row.name,
+        agent_explicit=explicit,
+    )
 
 
 def create_body(gtin: str = GTIN_A, **overrides: Any) -> dict[str, Any]:
@@ -191,11 +245,12 @@ async def force_lease_expired(
 async def membership_id_of(
     sessionmaker: async_sessionmaker[AsyncSession], queue_id: str, agent_id: str
 ) -> str:
+    """The membership of the account of agent `agent_id` (any agent of it) on `queue_id`."""
     async with sessionmaker() as session:
         result = await session.execute(
-            select(Membership.id).where(
-                Membership.queue_id == queue_id, Membership.agent_id == agent_id
-            )
+            select(Membership.id)
+            .join(Agent, Agent.user_id == Membership.user_id)
+            .where(Membership.queue_id == queue_id, Agent.id == agent_id)
         )
         return str(result.scalar_one())
 

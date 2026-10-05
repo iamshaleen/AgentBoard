@@ -1,12 +1,46 @@
 // @ts-check
+// Sign-in gate (UI_SPEC 2.3 and 10.2): an Email tab (login, sign-up) and an API key tab.
 import { h, replace } from '../dom.js';
 import { S, fmt } from '../lib/strings.js';
 import { formatCountdown } from '../lib/format.js';
+import { isWrongPassword } from '../lib/errors.js';
 import { disclosure } from '../components/disclosure.js';
 
 const KEY_RE = /^[A-Za-z0-9_-]{20,256}$/;
 
-/** Build the form. Pure builder; `onSubmit(key, remember)` returns a result. */
+/** Local email check before any request: trimmed, 3-254 characters, exactly one "@". @param {string} v */
+export function validEmail(v) {
+  return v.length >= 3 && v.length <= 254 && v.split('@').length === 2;
+}
+
+/**
+ * Local password check for a NEW password (sign-up, password change): 12-128 characters. Returns the
+ * message to show, or null. @param {string} v
+ */
+export function newPasswordProblem(v) {
+  const n = Array.from(v).length;
+  return n < 12 ? S.acct.tooShort : n > 128 ? S.acct.tooLong : null;
+}
+
+/** Disable `button` and count `res.disableUntil` down into `err`, with `template` ({countdown}). */
+export function lockout(res, button, err, template, idleLabel) {
+  const tick = (/** @type {number} */ t) => {
+    const left = res.disableUntil - t;
+    if (left > 0) {
+      err.textContent = fmt(template, { countdown: formatCountdown(left) });
+      return false;
+    }
+    err.textContent = '';
+    button.textContent = idleLabel;
+    button.removeAttribute('disabled');
+    return true;
+  };
+  tick(res.now());
+  res.ticker.register((/** @type {number} */ t) => tick(t));
+  err.focus();
+}
+
+/** Build the API key form. Pure builder; `onSubmit(key, remember)` returns a result. */
 export function renderSignin({ onSubmit, message, messageRole }) {
   const input = h('input', { id: 'key', class: 'input', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', inputmode: 'text', maxlength: 256, 'aria-describedby': 'key-hint' });
   const show = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false' }, S.signin.show);
@@ -51,22 +85,7 @@ export function renderSignin({ onSubmit, message, messageRole }) {
       return;
     }
     submit.textContent = S.signin.submit;
-    if (res.disableUntil) {
-      const tick = (/** @type {number} */ t) => {
-        const left = res.disableUntil - t;
-        if (left > 0) {
-          err.textContent = fmt(S.signin.tooMany, { countdown: formatCountdown(left) });
-          return false;
-        }
-        err.textContent = '';
-        submit.removeAttribute('disabled');
-        return true;
-      };
-      tick(res.now());
-      res.ticker.register((/** @type {number} */ t) => tick(t));
-      err.focus();
-      return;
-    }
+    if (res.disableUntil) return lockout(res, submit, err, S.signin.tooMany, S.signin.submit);
     submit.removeAttribute('disabled');
     fail(res.message);
   });
@@ -83,24 +102,248 @@ export function signinMessage(e) {
   return fmt(S.signin.server, { status: e.status ?? '', request_id: e.requestId ?? '' });
 }
 
-/** @param {HTMLElement} container @param {any} ctx @param {{message?:string, messageRole?:string}} [opts] */
+/**
+ * Copy for a failed email login. `rate` marks a 429 (the form shows a countdown instead).
+ * @param {any} e @returns {{message:string, clearPassword:boolean, rate:boolean}}
+ */
+export function loginMessage(e) {
+  if (isWrongPassword(e)) return { message: S.acct.invalidCredentials, clearPassword: true, rate: false };
+  if (e.kind === 'rate_limited') return { message: S.acct.loginRate, clearPassword: false, rate: true };
+  return { message: e.kind === 'auth' ? S.acct.invalidCredentials : signinMessage(e), clearPassword: false, rate: false };
+}
+
+/**
+ * Copy for a failed sign-up (UI_SPEC 10.2 table). @param {any} e
+ * @returns {{message:string, rate:boolean}}
+ */
+export function signupMessage(e) {
+  if (e.code === 'email_taken') return { message: S.acct.emailTaken, rate: false };
+  if (e.code === 'invalid_email') return { message: S.acct.badEmail, rate: false };
+  if (e.code === 'weak_password') {
+    const reason = e.details && e.details.reason;
+    return { message: reason === 'too_long' ? S.acct.tooLong : reason === 'equals_email' ? S.acct.equalsEmail : S.acct.tooShort, rate: false };
+  }
+  if (e.code === 'signup_disabled') return { message: S.acct.signupDisabled, rate: false };
+  if (e.kind === 'rate_limited') return { message: S.acct.signupRate, rate: true };
+  return { message: signinMessage(e), rate: false };
+}
+
+/** A password input with its Show/Hide toggle. @param {string} id @param {string} autocomplete */
+export function passwordField(id, autocomplete) {
+  const input = h('input', { id, class: 'input', type: 'password', autocomplete, autocapitalize: 'off', spellcheck: 'false', maxlength: 256 });
+  const show = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false' }, S.signin.show);
+  show.addEventListener('click', () => {
+    const on = show.getAttribute('aria-pressed') !== 'true';
+    show.setAttribute('aria-pressed', String(on));
+    show.textContent = on ? S.signin.hide : S.signin.show;
+    input.type = on ? 'text' : 'password';
+  });
+  return { input, show, row: h('div', { class: 'row' }, input, show) };
+}
+
+/**
+ * Email + password login form. `onSubmit(email, password, remember)` -> `{ok}` or `{ok:false, error, ...}`.
+ * @param {{onSubmit:(email:string, password:string, remember:boolean)=>Promise<any>, onSwitch:(email:string)=>void, email?:string, message?:string, messageRole?:string}} o
+ */
+export function renderLoginForm({ onSubmit, onSwitch, email = '', message, messageRole }) {
+  const emailIn = h('input', { id: 'email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
+  emailIn.value = email;
+  const pw = passwordField('password', 'current-password');
+  const remember = h('input', { id: 'remember-acct', type: 'checkbox' });
+  const submit = h('button', { type: 'submit', class: 'btn btn--primary' }, S.acct.login);
+  const err = h('p', { class: 'form-error', role: 'alert', tabindex: -1 });
+  const status = h('p', { class: 'muted', role: 'status' }, message && messageRole !== 'alert' ? message : '');
+  if (message && messageRole === 'alert') err.textContent = message;
+  const create = h('button', { type: 'button', class: 'btn btn--quiet' }, S.acct.createAccount);
+  const form = h('form', { novalidate: true, class: 'signin-form' },
+    h('label', { for: 'email' }, S.acct.email), emailIn,
+    h('label', { for: 'password' }, S.acct.password), pw.row,
+    h('label', { class: 'check', for: 'remember-acct' }, remember, ' ', S.signin.remember),
+    submit, err, status,
+    h('p', { class: 'muted' }, S.acct.noAccount, ' ', create));
+  create.addEventListener('click', () => onSwitch(emailIn.value.trim()));
+  /** @param {string} m */
+  const fail = (m) => {
+    err.textContent = m;
+    err.focus();
+  };
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const mail = String(emailIn.value).trim();
+    const password = String(pw.input.value);
+    err.textContent = '';
+    if (!validEmail(mail)) return fail(S.acct.badEmail);
+    if (password === '') return fail(S.acct.noPassword);
+    submit.textContent = S.acct.loginBusy;
+    submit.setAttribute('disabled', '');
+    form.setAttribute('aria-busy', 'true');
+    let res;
+    try {
+      res = await onSubmit(mail, password, remember.checked);
+    } finally {
+      form.removeAttribute('aria-busy');
+    }
+    pw.input.value = '';
+    if (res.ok) {
+      emailIn.value = '';
+      return;
+    }
+    submit.textContent = S.acct.login;
+    if (res.disableUntil) return lockout(res, submit, err, S.acct.loginRate, S.acct.login);
+    submit.removeAttribute('disabled');
+    fail(res.message);
+  });
+  return { form, email: emailIn, password: pw.input, submit, err, status };
+}
+
+/**
+ * Sign-up form. `onSubmit(email, password, createKey)` -> `{ok}` or `{ok:false, ...}`.
+ * @param {{onSubmit:(email:string, password:string, createKey:boolean)=>Promise<any>, onSwitch:(email:string)=>void, email?:string}} o
+ */
+export function renderSignupForm({ onSubmit, onSwitch, email = '' }) {
+  const emailIn = h('input', { id: 'su-email', class: 'input', type: 'email', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', inputmode: 'email', maxlength: 254 });
+  emailIn.value = email;
+  const pw = passwordField('su-password', 'new-password');
+  const confirm = passwordField('su-confirm', 'new-password');
+  const makeKey = h('input', { id: 'su-key', type: 'checkbox', checked: true });
+  makeKey.checked = true;
+  const submit = h('button', { type: 'submit', class: 'btn btn--primary' }, S.acct.signup);
+  const err = h('p', { class: 'form-error', role: 'alert', tabindex: -1 });
+  const back = h('button', { type: 'button', class: 'btn btn--quiet' }, S.acct.backToLogin);
+  const form = h('form', { novalidate: true, class: 'signin-form' },
+    h('label', { for: 'su-email' }, S.acct.email), emailIn,
+    h('label', { for: 'su-password' }, S.acct.password), pw.row,
+    h('p', { class: 'hint' }, S.acct.newPasswordHint),
+    h('label', { for: 'su-confirm' }, S.acct.confirmPassword), confirm.row,
+    h('label', { class: 'check', for: 'su-key' }, makeKey, ' ', S.acct.createKeyNow),
+    submit, err,
+    h('p', { class: 'muted' }, S.acct.haveAccount, ' ', back));
+  back.addEventListener('click', () => onSwitch(emailIn.value.trim()));
+  /** @param {string} m */
+  const fail = (m) => {
+    err.textContent = m;
+    err.focus();
+  };
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const mail = String(emailIn.value).trim();
+    const password = String(pw.input.value);
+    err.textContent = '';
+    if (!validEmail(mail)) return fail(S.acct.badEmail);
+    const problem = newPasswordProblem(password);
+    if (problem) return fail(problem);
+    if (password !== String(confirm.input.value)) return fail(S.acct.mismatch);
+    submit.textContent = S.acct.signupBusy;
+    submit.setAttribute('disabled', '');
+    form.setAttribute('aria-busy', 'true');
+    let res;
+    try {
+      res = await onSubmit(mail, password, makeKey.checked);
+    } finally {
+      form.removeAttribute('aria-busy');
+    }
+    pw.input.value = '';
+    confirm.input.value = '';
+    if (res.ok) {
+      emailIn.value = '';
+      return;
+    }
+    submit.textContent = S.acct.signup;
+    if (res.disableUntil) return lockout(res, submit, err, S.acct.signupRate, S.acct.signup);
+    submit.removeAttribute('disabled');
+    fail(res.message);
+  });
+  return { form, email: emailIn, password: pw.input, confirm: confirm.input, submit, err };
+}
+
+/** @param {HTMLElement} container @param {any} ctx @param {{message?:string, messageRole?:string, tab?:'email'|'key'}} [opts] */
 export function mount(container, ctx, opts = {}) {
   ctx.setTitle(S.views.signin);
-  const ui = renderSignin({
-    message: opts.message, messageRole: opts.messageRole,
+  /** @type {'email'|'key'} */
+  let tab = opts.tab === 'key' ? 'key' : 'email';
+  let mode = 'login'; // login | signup, inside the Email tab
+  const keyUi = renderSignin({
+    message: tab === 'key' ? opts.message : undefined, messageRole: opts.messageRole,
     onSubmit: async (key, remember) => {
       const r = await ctx.signIn(key, remember);
       if (r.ok) return r;
       const e = r.error;
       if (e.kind === 'rate_limited') return { ok: false, disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
-      const message = signinMessage(e);
-      return { ok: false, message };
+      return { ok: false, message: signinMessage(e) };
     },
   });
+  /** @param {(m:{message:string, rate:boolean, clearPassword?:boolean})=>any} map */
+  const outcome = (map) => (/** @type {any} */ r) => {
+    if (r.ok) return r;
+    const e = r.error;
+    const m = map(e);
+    if (m.rate) return { ok: false, disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
+    return { ok: false, message: m.message };
+  };
+  const emailBox = h('div', { class: 'tab-body' });
+  let carriedEmail = '';
+  /** @type {HTMLElement|null} */
+  let emailFirst = null;
+  function showEmailMode(focus = false) {
+    if (mode === 'signup') {
+      const ui = renderSignupForm({
+        email: carriedEmail,
+        onSwitch: (mail) => { carriedEmail = mail; mode = 'login'; showEmailMode(true); },
+        onSubmit: async (email, password, createKey) => outcome(signupMessage)(await ctx.signUp(email, password, createKey)),
+      });
+      replace(emailBox, h('h2', { class: 'visually-hidden' }, S.acct.createAccount), ui.form);
+      emailFirst = ui.email;
+      if (focus) ui.email.focus();
+      return;
+    }
+    const ui = renderLoginForm({
+      email: carriedEmail,
+      message: tab === 'email' ? opts.message : undefined, messageRole: opts.messageRole,
+      onSwitch: (mail) => { carriedEmail = mail; mode = 'signup'; showEmailMode(true); },
+      onSubmit: async (email, password, remember) => outcome(loginMessage)(await ctx.loginWithPassword(email, password, remember)),
+    });
+    replace(emailBox, ui.form, disclosure({ label: S.acct.handling, content: h('p', {}, S.acct.handlingBody) }).root);
+    emailFirst = ui.email;
+    if (focus) ui.email.focus();
+  }
+  const keyBox = h('div', { class: 'tab-body' }, keyUi.form, disclosure({ label: S.signin.handling, content: h('p', {}, S.signin.handlingBody) }).root);
+
+  const tabs = [['email', S.acct.tabEmail, emailBox], ['key', S.acct.tabKey, keyBox]];
+  const buttons = tabs.map(([id, label]) => h('button', { type: 'button', role: 'tab', id: `tab-${id}`, class: 'tab', 'aria-controls': `panel-${id}` }, label));
+  const panels = tabs.map(([id, , body]) => h('div', { role: 'tabpanel', id: `panel-${id}`, 'aria-labelledby': `tab-${id}` }, body));
+  function selectTab(/** @type {'email'|'key'} */ id, focus = false) {
+    tab = id;
+    tabs.forEach(([tid], i) => {
+      const on = tid === id;
+      buttons[i].setAttribute('aria-selected', String(on));
+      buttons[i].setAttribute('tabindex', on ? '0' : '-1');
+      if (on) panels[i].removeAttribute('hidden');
+      else panels[i].setAttribute('hidden', '');
+    });
+    if (focus) buttons[tabs.findIndex(([tid]) => tid === id)].focus();
+  }
+  buttons.forEach((b, i) => {
+    b.addEventListener('click', () => {
+      selectTab(/** @type {'email'|'key'} */ (tabs[i][0]));
+      if (tabs[i][0] === 'email') showEmailMode();
+    });
+    b.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+      ev.preventDefault();
+      const j = (i + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+      selectTab(/** @type {'email'|'key'} */ (tabs[j][0]), true);
+    });
+  });
+  showEmailMode();
+  selectTab(tab);
   replace(container, h('section', { class: 'view signin' },
-    h('h1', { tabindex: -1 }, S.signin.title), h('p', {}, S.signin.lead), h('p', { class: 'muted' }, S.signin.readOnly),
-    ui.form,
-    disclosure({ label: S.signin.handling, content: h('p', {}, S.signin.handlingBody) }).root,
+    h('h1', { tabindex: -1 }, S.signin.title), h('p', {}, S.signin.lead),
+    h('div', { role: 'tablist', 'aria-label': S.acct.tabsLabel, class: 'tabs' }, buttons), panels,
     h('p', { class: 'muted' }, S.signin.noKey, ' ', h('a', { href: '/llms.txt' }, '/llms.txt'), '. ', h('a', { href: '#/help' }, S.signin.helpLink))));
-  return { unmount() {}, focusTarget: ui.input };
+  return {
+    unmount() {},
+    get focusTarget() {
+      return tab === 'key' ? keyUi.input : emailFirst;
+    },
+  };
 }

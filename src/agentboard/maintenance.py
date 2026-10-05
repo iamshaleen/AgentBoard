@@ -4,7 +4,7 @@
 as an in-process asyncio task and returns a handle with ``async stop()`` - the same pattern
 as `rotation.tick.start` (single process, S2); the transport wires it into the lifespan.
 
-Each pass does four independent steps, each in its own session/transaction, so one failing
+Each pass does five independent steps, each in its own session/transaction, so one failing
 step never blocks the others (the failure is logged and retried next pass):
 
 1. delete terminal (`DELIVERED` / `FAILED`) webhook deliveries older than
@@ -13,7 +13,9 @@ step never blocks the others (the failure is logged and retried next pass):
    (`0` = keep forever), always keeping the latest per `(queue, platform)`;
 3. `queue_service.archive_idle_queues` - archive queues with no active member and no
    activity for `QUEUE_ARCHIVE_AFTER_DAYS`;
-4. prune idle rate-limit buckets from the process-wide store.
+4. prune idle rate-limit buckets from the process-wide store;
+5. delete console sessions that ended (expired or revoked) more than a day ago (§18.1.2: the
+   table would otherwise grow with every login).
 
 Transport-agnostic: no FastAPI imports.
 """
@@ -36,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agentboard import health
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.models import WebhookDelivery, WebhookDeliveryState
+from agentboard.models import ConsoleSession, WebhookDelivery, WebhookDeliveryState
 from agentboard.security.buckets import get_default_store
 from agentboard.services import queue_service, status_service
 
@@ -45,7 +47,17 @@ logger = logging.getLogger("agentboard.maintenance")
 #: Loop name in `health.get_loop_status()`: failing while any step of the last pass failed.
 LOOP_NAME: Final = "maintenance"
 
-__all__ = ["MaintenanceResult", "MaintenanceTask", "prune_deliveries", "run_once", "start"]
+__all__ = [
+    "MaintenanceResult",
+    "MaintenanceTask",
+    "prune_deliveries",
+    "prune_sessions",
+    "run_once",
+    "start",
+]
+
+#: A session is deleted this long after it expired or was revoked.
+_SESSION_GRACE: Final = timedelta(days=1)
 
 #: Rows deleted per statement/commit while pruning deliveries (keeps write locks short).
 _DELETE_BATCH: Final = 1000
@@ -60,6 +72,23 @@ class MaintenanceResult:
     statuses_pruned: int
     queues_archived: int
     buckets_pruned: int
+    sessions_pruned: int = 0
+
+
+async def prune_sessions(session: AsyncSession, *, now: datetime) -> int:
+    """Delete console sessions that expired or were revoked more than a day before `now`
+    (live and recently ended ones are kept). Returns the number deleted. Commits."""
+    cutoff = to_aware_utc(now) - _SESSION_GRACE
+    result = await session.execute(
+        sa.delete(ConsoleSession).where(
+            sa.or_(
+                ConsoleSession.expires_at < cutoff,
+                sa.and_(ConsoleSession.revoked_at.is_not(None), ConsoleSession.revoked_at < cutoff),
+            )
+        )
+    )
+    await session.commit()
+    return int(cast("CursorResult[Any]", result).rowcount or 0)
 
 
 async def prune_deliveries(session: AsyncSession, *, now: datetime, settings: Settings) -> int:
@@ -151,6 +180,10 @@ async def run_once(
         async with sessionmaker() as session:
             return await queue_service.archive_idle_queues(session, now=moment, settings=settings)
 
+    async def sessions() -> int:
+        async with sessionmaker() as session:
+            return await prune_sessions(session, now=moment)
+
     async def buckets() -> int:
         clock = monotonic_now if monotonic_now is not None else time.monotonic()
         return get_default_store().prune(clock)
@@ -161,6 +194,7 @@ async def run_once(
         statuses_pruned=await _step("prune_history", statuses(), failures),
         queues_archived=await _step("archive_idle_queues", queues(), failures),
         buckets_pruned=await _step("prune_rate_limit_buckets", buckets(), failures),
+        sessions_pruned=await _step("prune_sessions", sessions(), failures),
     )
     _report_failures(failures, settings)
     logger.info(
@@ -170,6 +204,7 @@ async def run_once(
             "statuses_pruned": result.statuses_pruned,
             "queues_archived": result.queues_archived,
             "buckets_pruned": result.buckets_pruned,
+            "sessions_pruned": result.sessions_pruned,
         },
     )
     return result

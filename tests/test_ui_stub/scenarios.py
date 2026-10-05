@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agentboard.schemas.money import format_amount
+
 ME_ID = "a_0b7d9c2e4f11"
 MIRA = "a_7f3c55aa0191"
 OTHER = "a_c41e8d20b7aa"
@@ -32,6 +34,8 @@ KNOWN_TOKENS = {
     "stub-timeout",
     "stub-expire",
     "stub-host",
+    "stub-account",
+    "stub-consensus",
 }
 STATUS_UNTRUSTED = [
     "platform",
@@ -48,6 +52,10 @@ HOSTILE = json.loads(
 
 def hostile(name: str) -> Any:
     return next(h["value"] for h in HOSTILE if h["id"] == name)
+
+
+def parse_iso(value: str) -> float:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
 
 
 def iso(ts: float) -> str:
@@ -95,6 +103,7 @@ def status_obj(
         "queue_id": qid,
         "platform": platform,
         "price_minor": price,
+        "price": None if price is None else format_amount(price, currency),
         "currency": currency,
         "in_stock": in_stock,
         "promo_code": promo,

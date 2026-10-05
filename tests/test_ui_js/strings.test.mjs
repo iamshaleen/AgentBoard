@@ -15,12 +15,12 @@ test('plural picks the singular only for exactly 1', () => {
 
 test('plural supports extra placeholders and does not mutate the frozen strings', () => {
   assert.equal(plural(1, { one: '{n} of {total}', other: '{n} of {total}' }, { total: 5 }), '1 of 5');
-  assert.ok(Object.isFrozen(S.board.membersCount));
+  assert.ok(Object.isFrozen(S.board.publishersLine));
 });
 
-test('board counts: 1 member / 1 publisher, others plural', () => {
-  assert.equal(plural(1, S.board.membersCount), '1 member');
-  assert.equal(plural(3, S.board.membersCount), '3 members');
+test('board counts: "{n} tracking" (one agent per account), 1 publisher, others plural', () => {
+  assert.equal(fmt(S.board.trackingCount, { n: 1 }), '1 tracking');
+  assert.equal(fmt(S.board.trackingCount, { n: 3 }), '3 tracking');
   assert.equal(plural(1, S.board.publishersLine), '1 publisher in 24 h');
   assert.equal(plural(0, S.board.publishersLine), '0 publishers in 24 h');
   assert.equal(plural(1, S.live.boardLoaded), 'Board loaded, 1 queue');

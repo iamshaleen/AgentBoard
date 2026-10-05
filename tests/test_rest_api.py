@@ -47,6 +47,7 @@ from tests.api_harness import (
     force_due,
     force_lease_expired,
     make_actor,
+    make_agent_actor,
     make_client,
     publish_body,
     rest_create_queue,
@@ -61,7 +62,11 @@ RACE_ROUNDS = 4
 PUBLIC_IP_HOOK = "https://93.184.216.34/hook"  # IP literal: no DNS, a global address
 GOAL_PRICE = {
     "goal_type": "price_at_or_below",
-    "target": {"amount_minor": 30000, "currency": "USD"},
+    "target": {"amount": "300.00", "currency": "USD"},
+}
+GOAL_PRICE_OUT = {
+    "goal_type": "price_at_or_below",
+    "target": {"amount": "300.00", "amount_minor": 30000, "currency": "USD"},
 }
 
 
@@ -146,13 +151,15 @@ class TestAuthRequiredEverywhere:
         assert response.status_code == HTTPStatus.UNAUTHORIZED
         assert error_of(response)["code"] == "unauthenticated"
 
-    async def test_no_v1_route_is_public_except_register(self, app: FastAPI) -> None:
+    async def test_no_v1_route_is_public_except_the_open_account_paths(self, app: FastAPI) -> None:
         """Sweep every /v1 operation of the OpenAPI document (FastAPI 0.141 keeps included
-        routers lazy, so `app.routes` cannot be iterated): no key -> 401."""
+        routers lazy, so `app.routes` cannot be iterated): no key -> 401. The only open ones
+        (DESIGN_ADDENDUM §7.0): sign-up, login and the removed register route (410)."""
+        open_paths = {"/v1/agents/register", "/v1/auth/signup", "/v1/auth/login"}
         async with make_client(app) as anon:
             swept = 0
             for route_path, operations in app.openapi()["paths"].items():
-                if not route_path.startswith("/v1") or route_path == "/v1/agents/register":
+                if not route_path.startswith("/v1") or route_path in open_paths:
                     continue
                 path = route_path.replace("{queue_id}", "q1").replace("{status_id}", "s1")
                 for method in operations:
@@ -165,14 +172,27 @@ class TestAuthRequiredEverywhere:
                     swept += 1
             assert swept >= MIN_V1_ROUTES
 
-    async def test_healthz_and_register_need_no_key(self, client: AsyncClient) -> None:
+    async def test_healthz_signup_and_login_need_no_key_and_register_is_gone(
+        self, client: AsyncClient
+    ) -> None:
         assert (await client.get("/healthz")).status_code == HTTPStatus.OK
-        response = await client.post("/v1/agents/register", json={"display_name": "newbie"})
-        assert response.status_code == HTTPStatus.CREATED
-        key = response.json()["api_key"]
+        gone = await client.post("/v1/agents/register", json={"display_name": "newbie"})
+        assert gone.status_code == HTTPStatus.GONE
+        assert error_of(gone)["code"] == "registration_moved"
+        signup = await client.post(
+            "/v1/auth/signup",
+            json={
+                "email": "newbie@example.test",
+                "password": "correct horse battery staple",
+                "create_api_key": True,
+            },
+        )
+        assert signup.status_code == HTTPStatus.CREATED
+        key = signup.json()["api_key"]["api_key"]
         me = await client.get("/v1/me", headers={"Authorization": f"Bearer {key}"})
         assert me.status_code == HTTPStatus.OK
-        assert me.json()["display_name"] == "newbie"
+        assert me.json()["email"] == "newbie@example.test"
+        assert me.json()["display_name"] == "default"  # the agent created at sign-up
 
 
 # ------------------------------------------------------------------------ create queue
@@ -190,10 +210,7 @@ class TestCreateQueue:
         assert data["members_count"] == 1
         assert data["membership"]["agent_id"] == alice.agent_id
         assert data["membership"]["active"] is True
-        assert data["membership"]["goal"] == {
-            "goal_type": "price_at_or_below",
-            "target": {"amount_minor": 30000, "currency": "USD"},
-        }
+        assert data["membership"]["goal"] == GOAL_PRICE_OUT
         # First check is due immediately (S4): the creator is assigned straight away.
         assert data["worker"]["state"] == "ASSIGNED"
         assert data["worker"]["current_assignee_agent_id"] == alice.agent_id
@@ -550,7 +567,77 @@ class TestMembership:
             f"/v1/queues/{qid}/goal", json=GOAL_PRICE, headers=alice.headers
         )
         assert response.status_code == HTTPStatus.OK
-        assert response.json()["membership"]["goal"] == GOAL_PRICE
+        assert response.json()["membership"]["goal"] == GOAL_PRICE_OUT
+
+    async def test_set_goal_decimal_amount_round_trips_with_both_forms(
+        self, client: AsyncClient, alice: Actor
+    ) -> None:
+        """DESIGN_ADDENDUM §18.2: `amount` in -> `amount` + `amount_minor` out."""
+        qid = await _queue(client, alice)
+        response = await client.put(
+            f"/v1/queues/{qid}/goal",
+            json={
+                "goal_type": "price_at_or_below",
+                "target": {"amount": "250.00", "currency": "USD"},
+            },
+            headers=alice.headers,
+        )
+        assert response.status_code == HTTPStatus.OK, response.text
+        assert response.json()["membership"]["goal"]["target"] == {
+            "amount": "250.00",
+            "amount_minor": 25000,
+            "currency": "USD",
+        }
+
+    async def test_set_goal_legacy_amount_minor_still_works(
+        self, client: AsyncClient, alice: Actor
+    ) -> None:
+        qid = await _queue(client, alice)
+        response = await client.put(
+            f"/v1/queues/{qid}/goal",
+            json={
+                "goal_type": "price_at_or_below",
+                "target": {"amount_minor": 25000, "currency": "USD"},
+            },
+            headers=alice.headers,
+        )
+        assert response.status_code == HTTPStatus.OK, response.text
+        assert response.json()["membership"]["goal"]["target"]["amount"] == "250.00"
+
+    @pytest.mark.parametrize(
+        ("target", "code", "reason"),
+        [
+            (
+                {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
+                "invalid_amount",
+                "amount_xor_amount_minor",
+            ),
+            ({"currency": "USD"}, "invalid_amount", "amount_xor_amount_minor"),
+            ({"amount": "$250", "currency": "USD"}, "invalid_amount", "format"),
+            ({"amount": -1, "currency": "USD"}, "invalid_amount", "negative"),
+            ({"amount": "250.001", "currency": "USD"}, "invalid_amount", "too_many_decimals"),
+            ({"amount": "1000000000.01", "currency": "USD"}, "invalid_amount", "too_large"),
+            ({"amount": "250.00", "currency": "ZZZ"}, "invalid_currency", None),
+        ],
+    )
+    async def test_set_goal_bad_amount_is_a_typed_422(
+        self,
+        client: AsyncClient,
+        alice: Actor,
+        target: dict[str, Any],
+        code: str,
+        reason: str | None,
+    ) -> None:
+        qid = await _queue(client, alice)
+        response = await client.put(
+            f"/v1/queues/{qid}/goal",
+            json={"goal_type": "price_at_or_below", "target": target},
+            headers=alice.headers,
+        )
+        assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.text
+        error = error_of(response)
+        assert error["code"] == code
+        assert (error.get("details") or {}).get("reason") == reason
 
     async def test_set_goal_authz_and_validation(
         self, client: AsyncClient, alice: Actor, bob: Actor
@@ -590,7 +677,7 @@ class TestPublish:
         assert update["promo_code"] == "SAVE10"
         assert update["is_scheduled"] is True
         publisher = update["publisher"]
-        assert (publisher["agent_id"], publisher["display_name"]) == (alice.agent_id, "alice")
+        assert (publisher["agent_id"], publisher["display_name"]) == (alice.agent_id, "default")
         assert publisher["queue_publish_count"] == 1
         assert publisher["registered_at"].endswith("Z")
         assert update["flags_count"] == 0
@@ -693,6 +780,10 @@ class TestPublish:
             ({"currency": None}, "currency_mismatch"),
             ({"price_minor": None, "currency": None}, "invalid_request"),  # in stock needs a price
             ({"currency": "ZZZ"}, "invalid_currency"),
+            ({"price_minor": None, "price": "$279.99"}, "invalid_amount"),
+            ({"price_minor": None, "price": "279.999"}, "invalid_amount"),
+            ({"price": "279.99"}, "invalid_amount"),  # both price and price_minor
+            ({"price_minor": None, "price": "279.99", "currency": None}, "currency_mismatch"),
             ({"promo_code": "bad code!"}, "invalid_text"),
             ({"source_url": "ftp://example.com/x"}, "invalid_source_url"),
             ({"platform": "not a platform!"}, "invalid_text"),
@@ -1008,52 +1099,44 @@ class TestConcurrentCreates:
 
 # --------------------------------------------------------------------- v1.1 contract
 class TestAgentLifecycle:
-    async def test_rotate_key_returns_key_once_old_key_401(
+    async def test_rotate_key_is_gone_and_does_not_touch_the_key(
         self, client: AsyncClient, alice: Actor
     ) -> None:
+        """K-25: one bot rotating the shared key would break all of the account's bots."""
         response = await client.post("/v1/me/keys/rotate", headers=alice.headers)
-        assert response.status_code == HTTPStatus.OK
-        assert response.headers["Cache-Control"] == "no-store"
-        data = response.json()
-        assert set(data) == {"agent_id", "key_prefix", "api_key"}
-        assert data["agent_id"] == alice.agent_id
-        assert data["api_key"] != alice.api_key
-        # The old key is dead at once; the new one works.
-        old = await client.get("/v1/me", headers=alice.headers)
-        assert old.status_code == HTTPStatus.UNAUTHORIZED
-        assert error_of(old)["code"] == "invalid_key"
-        new = await client.get("/v1/me", headers={"Authorization": f"Bearer {data['api_key']}"})
-        assert new.status_code == HTTPStatus.OK
-        assert data["api_key"] not in new.text  # the key is never echoed again
+        assert response.status_code == HTTPStatus.GONE
+        assert error_of(response)["code"] == "use_account_page"
+        assert "api_key" not in response.text
+        assert (await client.get("/v1/me", headers=alice.headers)).status_code == HTTPStatus.OK
 
-    async def test_rotate_key_is_rate_limited(
-        self, client: AsyncClient, alice: Actor, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(get_settings(), "rate_limit_key_rotation_per_hour", 1)
-        first = await client.post("/v1/me/keys/rotate", headers=alice.headers)
-        assert first.status_code == HTTPStatus.OK
-        key = {"Authorization": f"Bearer {first.json()['api_key']}"}
-        second = await client.post("/v1/me/keys/rotate", headers=key)
-        assert second.status_code == HTTPStatus.TOO_MANY_REQUESTS
-        assert int(second.headers["Retry-After"]) >= 1
-
-    async def test_deactivate_self(
+    async def test_deactivate_needs_the_agent_header_then_only_that_agent_goes(
         self, client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: Any
     ) -> None:
-        qid = await _queue(client, alice)  # alice holds the lease
+        qid = await _queue(client, alice)  # alice's `default` agent holds the lease
         await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
-        unconfirmed = await client.post(
-            "/v1/me/deactivate", json={"confirm": False}, headers=alice.headers
+        laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
+        # S8: a header-less bot must not irreversibly disable the shared `default` agent
+        nameless = await client.post(
+            "/v1/me/deactivate", json={"confirm": True}, headers=alice.headers
         )
+        assert nameless.status_code == HTTPStatus.BAD_REQUEST
+        assert error_of(nameless)["code"] == "agent_header_required"
+        assert (await client.get("/v1/me", headers=alice.headers)).status_code == HTTPStatus.OK
+
+        named = {**alice.headers, "X-AgentBoard-Agent": "default"}
+        unconfirmed = await client.post("/v1/me/deactivate", json={"confirm": False}, headers=named)
         assert unconfirmed.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
         assert (await client.get("/v1/me", headers=alice.headers)).status_code == HTTPStatus.OK
 
-        done = await client.post("/v1/me/deactivate", json={"confirm": True}, headers=alice.headers)
+        done = await client.post("/v1/me/deactivate", json={"confirm": True}, headers=named)
         assert done.status_code == HTTPStatus.OK
         assert done.json() == {"ok": True}
         gone = await client.get("/v1/me", headers=alice.headers)
-        assert gone.status_code == HTTPStatus.UNAUTHORIZED
-        # Alice left every queue and the turn passed to bob.
+        assert gone.status_code == HTTPStatus.FORBIDDEN
+        assert error_of(gone)["code"] == "agent_disabled"
+        # ...but the account and its other agents are unaffected
+        assert (await client.get("/v1/me", headers=laptop.headers)).status_code == HTTPStatus.OK
+        # Alice's default agent left every queue it held and the turn passed to bob.
         detail = (await client.get(f"/v1/queues/{qid}", headers=bob.headers)).json()
         assert detail["members_count"] == 1
         assert detail["worker"]["current_assignee_agent_id"] == bob.agent_id
@@ -1103,7 +1186,7 @@ class TestAgentLifecycle:
         before = (await client.get("/v1/me", headers=alice.headers)).json()["memberships"][0]
         assert before["queue_id"] == qid
         assert before["goal_type"] == "price_at_or_below"  # flat field kept for v1.0/v1.1 readers
-        assert before["goal"] == GOAL_PRICE
+        assert before["goal"] == GOAL_PRICE_OUT
         assert (before["left_at"], before["consecutive_misses"], before["publish_count"]) == (
             None,
             0,
@@ -1117,7 +1200,12 @@ class TestAgentLifecycle:
             "product_key": "gtin:" + GTIN_A.zfill(14),
             "archived": False,
         }
-        assert before["untrusted_fields"] == ["queue.title"]
+        assert before["untrusted_fields"] == ["queue.title", "holder_agent_name"]
+        assert (before["holder_agent_id"], before["holder_agent_name"], before["held_by_me"]) == (
+            alice.agent_id,
+            "default",
+            True,
+        )
 
         put = await client.put(
             f"/v1/queues/{qid}/webhook", json={"url": PUBLIC_IP_HOOK}, headers=alice.headers
@@ -1518,10 +1606,11 @@ class TestWiring:
         try:
             app = create_app()
             async with app.router.lifespan_context(app), make_client(app) as client:
-                registered = await client.post(
-                    "/v1/agents/register", json={"display_name": "first-boot"}
+                signup = await client.post(
+                    "/v1/auth/signup",
+                    json={"email": "first@example.test", "password": "correct horse battery"},
                 )
-                assert registered.status_code == HTTPStatus.CREATED  # tables exist
+                assert signup.status_code == HTTPStatus.CREATED  # tables exist
         finally:
             monkeypatch.undo()
             get_settings.cache_clear()

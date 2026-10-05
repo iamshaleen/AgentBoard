@@ -616,7 +616,7 @@ class TestFastPaths:
 
 
 class TestCountOtherEligible:
-    async def test_counts_only_eligible_members_of_other_agents(
+    async def test_counts_only_eligible_members_of_other_users(
         self, db_session: AsyncSession
     ) -> None:
         queue, agents, members = await _circle(db_session, 5)
@@ -627,14 +627,14 @@ class TestCountOtherEligible:
         # candidates besides agent 0: m1 (left), m2 (quarantined), m3 (disabled), m4 (ok)
         assert (
             await count_other_eligible(
-                db_session, queue.id, exclude_agent_id=agents[0].id, now=_later(1)
+                db_session, queue.id, exclude_user_id=agents[0].user_id, now=_later(1)
             )
             == 1
         )
         # once the quarantine has ended m2 counts too
         assert (
             await count_other_eligible(
-                db_session, queue.id, exclude_agent_id=agents[0].id, now=_later(501)
+                db_session, queue.id, exclude_user_id=agents[0].user_id, now=_later(501)
             )
             == 2
         )

@@ -10,6 +10,7 @@ import { createStore, createTtlCache } from './lib/store.js';
 import { createTicker } from './lib/ticker.js';
 import { parseHash, buildHash } from './lib/route.js';
 import { readMe } from './lib/model.js';
+import { parseError } from './lib/errors.js';
 import { S, fmt } from './lib/strings.js';
 import { createFreshness } from './components/freshness.js';
 import { renderHeader, renderNotice } from './views/shell.js';
@@ -19,6 +20,7 @@ import * as boardView from './views/board.js';
 import * as findView from './views/find.js';
 import * as queueView from './views/queue.js';
 import * as meView from './views/me.js';
+import * as accountView from './views/account.js';
 import * as helpView from './views/help.js';
 import * as notFoundView from './views/notfound.js';
 
@@ -30,8 +32,13 @@ const timers = { after: (/** @type {()=>void} */ fn, /** @type {number} */ ms) =
 const auth = createAuth();
 const clockSkew = createClockSkew();
 const budget = createBudget({ now: () => Date.now(), timers });
+/** The signed-out session record (and the shape of a signed-in one, see `sessionFrom`). */
+const signedOut = () => ({
+  status: 'signed_out', kind: /** @type {'key'|'session'} */ ('key'), agentId: /** @type {string|null} */ (null), displayName: /** @type {string|null} */ (null),
+  email: /** @type {string|null} */ (null), userId: /** @type {string|null} */ (null), agentIds: /** @type {string[]} */ ([]),
+});
 const store = createStore({
-  session: { status: 'signed_out', agentId: /** @type {string|null} */ (null), displayName: /** @type {string|null} */ (null) },
+  session: signedOut(),
   theme: 'system',
   net: { online: globalThis.navigator.onLine !== false },
   updatesPaused: false,
@@ -47,6 +54,8 @@ let viewAbort = new AbortController();
 /** @type {Set<any>} */ const pollers = new Set();
 /** @type {string[]} */ let knownTaskTypes = [];
 let pendingHash = '';
+/** A key just created by sign-up, handed to the Account view once and then forgotten. @type {string|null} */
+let pendingKey = null;
 /** @type {Promise<any>|null} */ let meInflight = null;
 
 const mainLandmark = $('main'); // <main>: skip-link target, holds the notice + freshness slots
@@ -69,7 +78,8 @@ const api = createApi({
   auth, budget, clockSkew,
   onAuthLost: () => {
     if (store.get().session.status === 'verifying') return;
-    signOutAll(S.signin.authLost, 'alert');
+    const wasSession = store.get().session.kind === 'session';
+    signOutAll(wasSession ? S.acct.sessionEnded : S.signin.authLost, 'alert', wasSession ? 'email' : 'key');
   },
 });
 
@@ -108,7 +118,7 @@ function renderShell() {
   const st = store.get();
   renderHeader({
     slot: $('site-header'), footer: $('site-footer'), session: st.session, route: st.route, theme: st.theme,
-    onSignOut: () => signOutAll(S.fresh.signedOut, 'status'), onTheme: setTheme,
+    onSignOut: () => signOutAll(S.fresh.signedOut, 'status', st.session.kind === 'session' ? 'email' : 'key'), onTheme: setTheme,
   });
   const showNotice = st.session.status === 'signed_in' && ['board', 'find', 'queue', 'me'].includes(st.route.name);
   renderNotice({ slot: $('notice-slot'), visible: showNotice, contentNotice: st.contentNotice });
@@ -139,35 +149,93 @@ async function verify(/** @type {AbortSignal|undefined} */ signal) {
   return readMe(body);
 }
 
-async function signIn(/** @type {string} */ key, /** @type {boolean} */ remember) {
-  auth.set(key, { remember });
-  store.set({ session: { status: 'verifying', agentId: null, displayName: null } });
+/** @param {ReturnType<typeof readMe>} me */
+function sessionFrom(me) {
+  return {
+    status: 'signed_in', kind: /** @type {'key'|'session'} */ (me.isSession ? 'session' : 'key'), agentId: me.agentId, displayName: me.displayName,
+    email: me.email, userId: me.userId, agentIds: me.agents.map((a) => a.agentId),
+  };
+}
+
+/** Hold `token`, verify it with GET /v1/me and start the requested route. @returns {Promise<{ok:true}|{ok:false, error:any}>} */
+async function enter(/** @type {string} */ token, /** @type {boolean} */ remember, /** @type {'key'|'session'} */ kind, /** @type {string|null} */ label) {
+  auth.set(token, { remember, kind });
+  store.set({ session: { ...signedOut(), status: 'verifying' } });
   try {
     const me = await verify();
-    store.set({ session: { status: 'signed_in', agentId: me.agentId, displayName: me.displayName } });
+    auth.setKind(me.isSession ? 'session' : 'key');
+    store.set({ session: sessionFrom(me) });
     meCache.clear();
-    announce(fmt(S.signin.signedIn, { agent_id: me.agentId }));
+    announce(me.isSession ? fmt(S.acct.signedIn, { email: me.email ?? label ?? '' }) : fmt(S.signin.signedIn, { agent_id: me.agentId ?? '' }));
     startRoute();
     return { ok: true };
   } catch (e) {
     auth.clear();
-    store.set({ session: { status: 'signed_out', agentId: null, displayName: null } });
+    pendingKey = null;
+    store.set({ session: signedOut() });
     return { ok: false, error: /** @type {any} */ (e) };
   }
 }
 
-function signOutAll(/** @type {string} */ message, /** @type {string} */ role) {
+const signIn = (/** @type {string} */ key, /** @type {boolean} */ remember) => enter(key, remember, 'key', null);
+
+/** Email + password sign-in: the password goes to POST /v1/auth/login once and is not kept. */
+async function loginWithPassword(/** @type {string} */ email, /** @type {string} */ password, /** @type {boolean} */ remember) {
+  let res;
+  try {
+    res = await api.login(email, password);
+  } catch (e) {
+    return { ok: false, error: /** @type {any} */ (e) };
+  }
+  const token = res.body.session && res.body.session.token;
+  if (typeof token !== 'string' || token === '') return { ok: false, error: parseError('parse', 'session token missing') };
+  return enter(token, remember, 'session', email);
+}
+
+/** Create an account; with "Create my API key now" the key is shown once on the Account view. */
+async function signUp(/** @type {string} */ email, /** @type {string} */ password, /** @type {boolean} */ createKey) {
+  let res;
+  try {
+    res = await api.signup(email, password, createKey);
+  } catch (e) {
+    return { ok: false, error: /** @type {any} */ (e) };
+  }
+  const token = res.body.session && res.body.session.token;
+  if (typeof token !== 'string' || token === '') return { ok: false, error: parseError('parse', 'session token missing') };
+  const k = res.body.api_key;
+  if (k && typeof k.api_key === 'string' && k.api_key !== '') {
+    pendingKey = k.api_key;
+    globalThis.history.replaceState(null, '', '#/account');
+  }
+  return enter(token, false, 'session', email);
+}
+
+function signOutAll(/** @type {string} */ message, /** @type {string} */ role, /** @type {'email'|'key'} */ tab = 'email') {
+  // an account session is ended on the server too (fire-and-forget, 5 s, failure ignored)
+  if (auth.has() && auth.kind === 'session') api.logout(false).catch(() => {});
   viewAbort.abort();
   budget.reset();
   auth.clear();
   meCache.clear();
   meInflight = null;
+  pendingKey = null;
   for (const p of pollers) p.stop();
   pollers.clear();
   ticker.setActive(true);
-  store.set({ session: { status: 'signed_out', agentId: null, displayName: null }, contentNotice: null });
+  store.set({ session: signedOut(), contentNotice: null });
   if (role === 'status') announce(message);
-  startRoute({ message, messageRole: role });
+  startRoute({ message, messageRole: role, tab });
+}
+
+/** "Sign out everywhere": ends every session of the account on the server first; a failure keeps the person signed in. */
+async function signOutEverywhere() {
+  try {
+    await api.logout(true);
+  } catch (e) {
+    if (!(e && /** @type {any} */ (e).kind === 'auth')) return { ok: false, error: e };
+  }
+  signOutAll(S.acct.signedOutEverywhere, 'status', 'email');
+  return { ok: true };
 }
 
 // ---- routing
@@ -179,7 +247,7 @@ function focusHeading() {
   } else mainLandmark.focus();
 }
 
-function startRoute(/** @type {{message?:string, messageRole?:string}} */ opts = {}, /** @type {boolean} */ moveFocus = true) {
+function startRoute(/** @type {{message?:string, messageRole?:string, tab?:'email'|'key'}} */ opts = {}, /** @type {boolean} */ moveFocus = true) {
   if (current && current.unmount) current.unmount();
   viewAbort.abort();
   for (const p of pollers) p.stop();
@@ -189,6 +257,8 @@ function startRoute(/** @type {{message?:string, messageRole?:string}} */ opts =
   const route = parseHash(globalThis.location.hash);
   store.set({ route });
   const st = store.get();
+  // countdowns on the sign-in and Account views (retry timers) must run even if "Pause updates" was pressed elsewhere
+  ticker.setActive(!st.hidden && (!st.updatesPaused || route.name === 'account' || st.session.status !== 'signed_in'));
   replace(main);
   renderShell();
   const ctx = makeCtx(route);
@@ -201,6 +271,7 @@ function startRoute(/** @type {{message?:string, messageRole?:string}} */ opts =
     else if (route.name === 'find') current = findView.mount(main, ctx);
     else if (route.name === 'queue') current = queueView.mount(main, ctx);
     else if (route.name === 'me') current = meView.mount(main, ctx);
+    else if (route.name === 'account') current = accountView.mount(main, ctx);
     else if (route.name === 'help') current = helpView.mount(main, ctx);
     else current = notFoundView.mount(main, ctx);
   } catch {
@@ -228,6 +299,14 @@ function makeCtx(/** @type {any} */ route) {
     timers,
     copy: globalThis.navigator.clipboard && typeof globalThis.navigator.clipboard.writeText === 'function' ? (/** @type {string} */ v) => globalThis.navigator.clipboard.writeText(v) : null,
     signIn,
+    loginWithPassword,
+    signUp,
+    signOutEverywhere,
+    takePendingKey() {
+      const k = pendingKey;
+      pendingKey = null;
+      return k;
+    },
     setTheme,
     setContentNotice(/** @type {string|null} */ n) {
       if (n !== store.get().contentNotice) {
@@ -305,19 +384,22 @@ if (skip) {
 // ---- boot
 async function boot() {
   if (auth.restore()) {
-    store.set({ session: { status: 'verifying', agentId: null, displayName: null } });
+    const wasSession = String(auth.get()).startsWith('abs_');
+    store.set({ session: { ...signedOut(), status: 'verifying' } });
     renderShell();
-    replace(main, h('p', { class: 'muted', role: 'status' }, S.signin.verifying));
+    replace(main, h('p', { class: 'muted', role: 'status' }, wasSession ? S.acct.verifying : S.signin.verifying));
     try {
       const me = await verify();
-      store.set({ session: { status: 'signed_in', agentId: me.agentId, displayName: me.displayName } });
+      auth.setKind(me.isSession ? 'session' : 'key');
+      store.set({ session: sessionFrom(me) });
       startRoute({}, false);
       return;
     } catch (e) {
       const err = /** @type {any} */ (e);
-      store.set({ session: { status: 'signed_out', agentId: null, displayName: null } });
-      if (err && err.kind === 'auth') startRoute({ message: S.signin.savedGone, messageRole: 'status' }, false);
-      else startRoute({ message: signinMessage(err), messageRole: 'alert' }, false);
+      store.set({ session: signedOut() });
+      const tab = wasSession ? 'email' : 'key';
+      if (err && err.kind === 'auth') startRoute({ message: wasSession ? S.acct.savedGone : S.signin.savedGone, messageRole: 'status', tab }, false);
+      else startRoute({ message: signinMessage(err), messageRole: 'alert', tab }, false);
       return;
     }
   }

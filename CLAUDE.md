@@ -8,8 +8,14 @@ Rules:
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
 - After modifying code, do NOT run `graphify update .` (or any other command that writes to `graphify-out/`) yourself. Note in your agent log that the graph is stale; only a graphify-runner agent refreshes it (see the AgentBoard notes below).
 
+### Graphify skill — every agent (USER DIRECTIVE 2026-10-05, binding)
+- Applies to the orchestrator AND every sub-agent it spawns (coder, fixer, verifier, reviewer, architect, investigator, janitor, release, …).
+- Use the installed graphify skill (`/graphify`, `~/.claude/skills/graphify/SKILL.md`) whenever the task needs codebase orientation: finding where something lives, who calls/imports what, the blast radius of a change, or how two modules relate. Read-only subcommands: `/graphify query "<q>"`, `/graphify path "A" "B"`, `/graphify explain "X"` (CLI: `graphify query|path|explain|affected`). Do this BEFORE broad grep/glob sweeps; skip it for a known file/line edit.
+- Only a graphify-runner agent runs the write subcommand `/graphify . --update` (see the one rule below). Every other agent that changes code or docs notes "graph stale" in its log.
+- Say in your log which graphify queries you ran and whether they helped (or why you fell back to Read/Grep).
+
 ### AgentBoard notes for the graphify section above
 - The graph is a navigation aid and a SNAPSHOT, not the source of truth: verify hits against source (source wins). It also indexes `docs/` and `agent-logs/`; prefer results whose `src=` is under `src/agentboard/`. Check the build time (`graphify-out/GRAPH_REPORT.md` header, `graphify-out/manifest.json`) before trusting recency.
 - Query with identifiers/filenames (matching is case-folded substring on node labels, no synonyms), e.g. `graphify query "status_service publish webhook delivery" --budget 3000`. `graphify path` is directed: add `--undirected` if it finds none.
-- One rule: do NOT edit or write into `graphify-out/`, and do NOT run `graphify update .` yourself (an unlogged AST-only rebuild replaces the graph and leaves no cost.json entry, T-142). Only a graphify-runner agent refreshes it via `/graphify update .`; if your task changes code or docs, note in your log that the graph is stale.
+- One rule: do NOT edit or write into `graphify-out/`, and do NOT run `graphify update .` yourself (an unlogged AST-only rebuild replaces the graph and leaves no cost.json entry, T-142). Only a graphify-runner agent refreshes it via `/graphify . --update`; if your task changes code or docs, note in your log that the graph is stale.
 - CLI not on PATH? Use `$(cat graphify-out/.graphify_python) -m graphify <args>`. Never block on the graph; fall back to Read/Grep.

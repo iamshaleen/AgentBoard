@@ -104,12 +104,12 @@ class TestJoin:
                 goal=GoalInput(goal_type=GoalType.PRICE_AT_OR_BELOW),
                 now=NOW,
             )
-        assert await get_membership(db_session, queue_id=queue.id, agent_id=agent.id) is None
+        assert await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id) is None
 
     async def test_membership_cap_409(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
-        settings = settings_factory(max_active_memberships_per_agent=2)
+        settings = settings_factory(max_active_memberships_per_user=2)
         agent = await make_agent(db_session)
         for _ in range(2):
             queue = await make_queue(db_session, now=NOW)
@@ -119,12 +119,12 @@ class TestJoin:
             await join(db_session, queue=third, agent=agent, settings=settings, now=NOW)
         assert caught.value.status_code == 409
         assert caught.value.details == {"limit": 2}
-        assert await get_membership(db_session, queue_id=third.id, agent_id=agent.id) is None
+        assert await get_membership(db_session, queue_id=third.id, user_id=agent.user_id) is None
 
     async def test_leaving_frees_capacity(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
-        settings = settings_factory(max_active_memberships_per_agent=1)
+        settings = settings_factory(max_active_memberships_per_user=1)
         agent = await make_agent(db_session)
         first = await make_queue(db_session, now=NOW)
         second = await make_queue(db_session, now=NOW)
@@ -140,13 +140,13 @@ class TestGetMembership:
     async def test_returns_none_when_never_joined(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session)
-        assert await get_membership(db_session, queue_id=queue.id, agent_id=agent.id) is None
+        assert await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id) is None
 
     async def test_finds_an_existing_membership(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
         membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
-        found = await get_membership(db_session, queue_id=queue.id, agent_id=agent.id)
+        found = await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id)
         assert found is not None
         assert found.id == membership.id
 
@@ -157,7 +157,7 @@ class TestLeaveAndRejoin:
         queue = await make_queue(db_session, now=NOW)
         membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
         await leave(db_session, queue=queue, membership=membership, now=_later(5))
-        refreshed = await get_membership(db_session, queue_id=queue.id, agent_id=agent.id)
+        refreshed = await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id)
         assert refreshed is not None
         assert refreshed.active is False
         assert refreshed.left_at == _later(5)
@@ -313,9 +313,9 @@ class TestCommitBoundaries:
             queue = await make_queue(session, now=NOW)
             membership, _ = await join(session, queue=queue, agent=agent, now=NOW)
             await leave(session, queue=queue, membership=membership, now=_later(5))
-            queue_id, agent_id = queue.id, agent.id
+            queue_id, user_id = queue.id, agent.user_id
         async with file_sessionmaker() as fresh:
-            row = await get_membership(fresh, queue_id=queue_id, agent_id=agent_id)
+            row = await get_membership(fresh, queue_id=queue_id, user_id=user_id)
             assert row is not None
             assert row.active is False
             assert row.left_at == _later(5)
@@ -328,9 +328,9 @@ class TestCommitBoundaries:
             queue = await make_queue(session, now=NOW)
             await session.commit()
             await join(session, queue=queue, agent=agent, now=NOW)
-            queue_id, agent_id = queue.id, agent.id
+            queue_id, user_id = queue.id, agent.user_id
         async with file_sessionmaker() as fresh:
-            row = await get_membership(fresh, queue_id=queue_id, agent_id=agent_id)
+            row = await get_membership(fresh, queue_id=queue_id, user_id=user_id)
             assert row is not None
             assert row.active is True
 

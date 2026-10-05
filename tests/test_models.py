@@ -48,6 +48,7 @@ from tests.factories import (
     make_membership,
     make_queue,
     make_status_update,
+    make_user,
     make_webhook_delivery,
     make_webhook_subscription,
 )
@@ -58,6 +59,8 @@ MIN_DATETIME_COLUMNS = 23
 MEMBER_COUNT = 12
 
 EXPECTED_TABLES = {
+    "users",
+    "console_sessions",
     "agents",
     "task_queues",
     "memberships",
@@ -120,12 +123,43 @@ class TestUniqueConstraints:
     async def test_duplicate_queue_agent_membership_raises_integrity_error(
         self, db_session: AsyncSession
     ) -> None:
-        """The second critical constraint: `UNIQUE(queue_id, agent_id)`."""
+        """The second critical constraint: `UNIQUE(queue_id, user_id)`."""
         agent = await make_agent(db_session)
         queue = await make_queue(db_session)
         await make_membership(db_session, queue=queue, agent=agent)
         with pytest.raises(IntegrityError):
             await make_membership(db_session, queue=queue, agent=agent)
+        await db_session.rollback()
+
+    async def test_two_agents_of_one_user_cannot_both_hold_a_membership(
+        self, db_session: AsyncSession
+    ) -> None:
+        """D-2: the one-agent-per-user-per-queue rule is a DB constraint, not an app check."""
+        first = await make_agent(db_session, name="laptop")
+        second = await make_agent(db_session, user_id=first.user_id, name="phone")
+        queue = await make_queue(db_session)
+        await make_membership(db_session, queue=queue, agent=first)
+        with pytest.raises(IntegrityError):
+            await make_membership(db_session, queue=queue, agent=second)
+        await db_session.rollback()
+
+    async def test_agent_names_are_unique_per_user_only(self, db_session: AsyncSession) -> None:
+        first = await make_agent(db_session, name="laptop")
+        other_user_same_name = await make_agent(db_session, name="laptop")
+        assert first.user_id != other_user_same_name.user_id
+        with pytest.raises(IntegrityError):
+            await make_agent(db_session, user_id=first.user_id, name="laptop")
+        await db_session.rollback()
+
+    async def test_email_is_unique(self, db_session: AsyncSession) -> None:
+        await make_user(db_session, email="same@example.test")
+        with pytest.raises(IntegrityError):
+            await make_user(db_session, email="same@example.test")
+        await db_session.rollback()
+
+    async def test_key_prefix_and_hash_are_set_together(self, db_session: AsyncSession) -> None:
+        with pytest.raises(IntegrityError, match="ck_users_key_prefix_hash_pair|CHECK"):
+            await make_user(db_session, key_prefix="onlyprefix")
         await db_session.rollback()
 
     async def test_same_agent_can_join_different_queues(self, db_session: AsyncSession) -> None:
@@ -135,11 +169,16 @@ class TestUniqueConstraints:
         await make_membership(db_session, queue=queue_a, agent=agent)
         await make_membership(db_session, queue=queue_b, agent=agent)
 
-    async def test_agent_key_prefix_must_be_unique(self, db_session: AsyncSession) -> None:
-        await make_agent(db_session, key_prefix="dupe1234")
+    async def test_user_key_prefix_must_be_unique(self, db_session: AsyncSession) -> None:
+        await make_user(db_session, key_prefix="dupe1234", key_hash="h1")
         with pytest.raises(IntegrityError):
-            await make_agent(db_session, key_prefix="dupe1234")
+            await make_user(db_session, key_prefix="dupe1234", key_hash="h2")
         await db_session.rollback()
+
+    async def test_users_without_a_key_do_not_collide(self, db_session: AsyncSession) -> None:
+        """NULL key prefixes are distinct (a key-only-less account is legal)."""
+        await make_user(db_session)
+        await make_user(db_session)
 
     async def test_webhook_subscription_membership_id_must_be_unique(
         self, db_session: AsyncSession
@@ -271,9 +310,9 @@ _RAW_INSERTS: dict[str, str] = {
         ":worker_state, '2026-01-01 00:00:00')"
     ),
     "memberships": (
-        "INSERT INTO memberships (id, queue_id, agent_id, joined_at, goal_type, rotation_key) "
-        "VALUES (:id, :queue_id, :other_agent_id, '2026-01-01 00:00:00', :goal_type, "
-        "'abcdef0123456789')"
+        "INSERT INTO memberships (id, queue_id, user_id, agent_id, joined_at, goal_type, "
+        "rotation_key) VALUES (:id, :queue_id, :other_user_id, :other_agent_id, "
+        "'2026-01-01 00:00:00', :goal_type, 'abcdef0123456789')"
     ),
     "status_flags": (
         "INSERT INTO status_flags (id, status_update_id, flagged_by_membership_id, reason, "
@@ -286,9 +325,10 @@ _RAW_INSERTS: dict[str, str] = {
         ":event_type, :state, 6, '2026-01-01 00:00:00')"
     ),
     "status_updates": (
-        "INSERT INTO status_updates (id, queue_id, membership_id, agent_id, platform, in_stock, "
-        "observed_at, verification, created_at) VALUES (:id, :queue_id, :membership_id, "
-        ":agent_id, 'amazon', 1, '2026-01-01 00:00:00', :verification, '2026-01-01 00:00:00')"
+        "INSERT INTO status_updates (id, queue_id, membership_id, user_id, agent_id, platform, "
+        "in_stock, observed_at, verification, created_at) VALUES (:id, :queue_id, "
+        ":membership_id, :user_id, :agent_id, 'amazon', 1, '2026-01-01 00:00:00', "
+        ":verification, '2026-01-01 00:00:00')"
     ),
 }
 _VALID_ENUM_VALUES: dict[str, dict[str, str]] = {
@@ -321,7 +361,9 @@ async def committed_parents(db_session: AsyncSession) -> dict[str, str]:
     await db_session.commit()
     return {
         "other_agent_id": other_agent.id,
+        "other_user_id": other_agent.user_id,
         "agent_id": agent.id,
+        "user_id": agent.user_id,
         "queue_id": queue.id,
         "membership_id": membership.id,
         "status_update_id": update.id,
@@ -368,8 +410,14 @@ class TestEnumChecks:
         async with db_engine.begin() as conn:
             await conn.execute(
                 text(
-                    "INSERT INTO agents (id, display_name, key_prefix, key_hash, created_at) "
-                    "VALUES ('a1', 'a', 'pfx1', 'h', '2026-01-01 00:00:00')"
+                    "INSERT INTO users (id, email, created_at) "
+                    "VALUES ('u1', 'a@example.test', '2026-01-01 00:00:00')"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO agents (id, user_id, name, created_at) "
+                    "VALUES ('a1', 'u1', 'a', '2026-01-01 00:00:00')"
                 )
             )
             await conn.execute(
@@ -378,8 +426,9 @@ class TestEnumChecks:
             )
             await conn.execute(
                 text(
-                    "INSERT INTO memberships (id, queue_id, agent_id, joined_at, rotation_key) "
-                    "VALUES ('m1', 'q1', 'a1', '2026-01-01 00:00:00', 'abcdef0123456789')"
+                    "INSERT INTO memberships (id, queue_id, user_id, agent_id, joined_at, "
+                    "rotation_key) VALUES ('m1', 'q1', 'u1', 'a1', '2026-01-01 00:00:00', "
+                    "'abcdef0123456789')"
                 )
             )
         async with async_sessionmaker(bind=db_engine)() as session:
@@ -722,14 +771,39 @@ class TestPostgresDDL:
 
 
 EXPECTED_NEW_COLUMNS: dict[str, set[str]] = {
-    "agents": {"disabled_at", "disabled_reason", "key_rotated_at"},
+    "users": {
+        "email",
+        "password_hash",
+        "key_prefix",
+        "key_hash",
+        "key_enc",
+        "key_created_at",
+        "key_rotated_at",
+        "key_revealed_at",
+        "disabled",
+        "disabled_at",
+        "disabled_reason",
+        "last_login_at",
+    },
+    "console_sessions": {
+        "user_id",
+        "token_prefix",
+        "token_hash",
+        "created_at",
+        "expires_at",
+        "last_used_at",
+        "revoked_at",
+    },
+    "agents": {"user_id", "name", "disabled_at", "disabled_reason"},
     "task_queues": {
+        "created_by_user_id",
         "created_by_agent_id",
         "assigned_at",
         "pending_verification_status_id",
         "archived_at",
     },
     "memberships": {
+        "user_id",
         "rotation_key",
         "requested_interval_seconds",
         "publish_count",
@@ -737,6 +811,7 @@ EXPECTED_NEW_COLUMNS: dict[str, set[str]] = {
         "quarantined_until",
     },
     "status_updates": {
+        "user_id",
         "verification",
         "corroborated_by_status_id",
         "disputed_at",
@@ -780,10 +855,11 @@ class TestSchemaAdditions:
         async with db_engine.connect() as conn:
             found = await conn.run_sync(_index_columns)
         assert ("queue_id", "active", "rotation_key", "id") in found["memberships"]
-        assert ("agent_id", "active") in found["memberships"]
+        assert ("user_id", "active") in found["memberships"]
         assert ("worker_state", "next_check_due_at") in found["task_queues"]
         assert ("archived_at",) in found["task_queues"]
         assert ("created_by_agent_id",) in found["task_queues"]
+        assert ("created_by_user_id",) in found["task_queues"]
         assert ("queue_id", "platform", "observed_at") in found["status_updates"]
         assert ("fanned_out_at",) in found["status_updates"]
         assert ("destination_host", "active") in found["webhook_subscriptions"]

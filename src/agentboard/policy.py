@@ -95,7 +95,7 @@ class UpdateLike(Protocol):
     @property
     def platform(self) -> str: ...
     @property
-    def agent_id(self) -> str: ...
+    def user_id(self) -> str: ...
     @property
     def price_minor(self) -> int | None: ...
     @property
@@ -420,15 +420,16 @@ def _candidate_shortfall(goal: GoalLike, update: UpdateLike) -> GoalStatus | Non
     return GoalStatus.NOT_MET
 
 
-def _classify(goal: GoalLike, update: UpdateLike, *, reader_agent_id: str) -> GoalStatus:
+def _classify(goal: GoalLike, update: UpdateLike, *, reader_user_id: str) -> GoalStatus:
     """Outcome for one platform's latest fresh update (§3.6)."""
     if update.disputed_at is not None:
         return GoalStatus.DISPUTED
     shortfall = _candidate_shortfall(goal, update)
     if shortfall is not None:
         return shortfall
-    # Candidate-met: needs corroboration by another agent, or be the reader's own claim.
-    if update.verification == Verification.CORROBORATED or update.agent_id == reader_agent_id:
+    # Candidate-met: needs corroboration by another user, or be the reader's own claim (D-1:
+    # "own" means the same account, whichever of its agents published it).
+    if update.verification == Verification.CORROBORATED or update.user_id == reader_user_id:
         return GoalStatus.MET
     return GoalStatus.UNVERIFIED
 
@@ -445,7 +446,7 @@ def evaluate_goal(
     goal: GoalLike | None,
     updates: Sequence[UpdateLike],
     *,
-    reader_agent_id: str,
+    reader_user_id: str,
     now: datetime,
     freshness_seconds: int,
 ) -> GoalEvaluation:
@@ -455,7 +456,7 @@ def evaluate_goal(
     set of a queue's updates; the latest per platform is taken here and only updates
     with `now - observed_at <= freshness_seconds` are considered. The asymmetry is
     deliberate: an unverified claim can delay a purchase, never trigger one —
-    `reached` is `True` only for corroborated evidence or the reader's own observation.
+    `reached` is `True` only for corroborated evidence or the reader's own account's observation.
     """
     if goal is None:
         return GoalEvaluation(None, GoalStatus.NOT_A_MEMBER, None)
@@ -472,7 +473,7 @@ def evaluate_goal(
     ]
     if not fresh:
         return GoalEvaluation(None, GoalStatus.STALE, None)
-    outcomes = [(_classify(goal, u, reader_agent_id=reader_agent_id), u) for u in fresh]
+    outcomes = [(_classify(goal, u, reader_user_id=reader_user_id), u) for u in fresh]
     for status in _PRECEDENCE:
         matching = [u for outcome, u in outcomes if outcome == status]
         if matching:

@@ -151,7 +151,7 @@ test('goalView: all statuses, unknown and legacy', () => {
     assert.ok(v.tone && v.icon && v.parts.length, st);
   }
   const met = goalView(readLatest(latest()), { meAgentId: ID, evidence: ev, locale: 'en-US' });
-  assert.match(partsToText(met.parts), /^amazon: \$279\.99, in stock\. This meets your goal and another agent confirmed it\.$/);
+  assert.match(partsToText(met.parts), /^amazon: \$279\.99, in stock\. This meets your goal and other agents confirmed it\.$/);
   assert.equal(met.recheck, true);
   assert.equal(met.tone, 'ok');
   const own = goalView(readLatest(latest()), { meAgentId: 'a_7f3c55aa0191', evidence: ev, locale: 'en-US' });

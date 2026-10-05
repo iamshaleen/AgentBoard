@@ -48,6 +48,7 @@ def _settings(**overrides: Any) -> Settings:
         "api_key_pepper": "p" * 40,
         "allowed_hosts": "agentboard.example.com",
         "webhook_secret_enc_key": [Fernet.generate_key().decode()],
+        "api_key_enc_key": [Fernet.generate_key().decode()],
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)

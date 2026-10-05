@@ -1,5 +1,5 @@
 """Application configuration, loaded from the environment (ARCHITECTURE §17.1, amended
-by DESIGN_ADDENDUM §1.10, §2, §3.10, §6.7, §7.5, §11).
+by DESIGN_ADDENDUM §1.10, §2, §3.10, §6.7, §7.5, §11, §18.5).
 
 All runtime configuration is defined here as a single `pydantic-settings` model. No
 secrets are hard-coded; values come from the process environment (optionally via a
@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     api_key_pepper: str | None = None
     #: Comma-separated Fernet keys -> `MultiFernet` (first encrypts, all decrypt).
     webhook_secret_enc_key: CsvList = Field(default_factory=list)
+    #: Fernet keys for the reversible copy of each account's API key (§18.1.11, user decision
+    #: Q6). A dedicated setting: never shared with `WEBHOOK_SECRET_ENC_KEY` (prod refuses an
+    #: overlap, S11), never derived from the pepper. Unset in dev: keys are not viewable.
+    api_key_enc_key: CsvList = Field(default_factory=list)
 
     # --- HTTP edge / process (§7.1, §7.2) -------------------------------------------
     host: str = "127.0.0.1"
@@ -82,7 +86,8 @@ class Settings(BaseSettings):
     #: A membership is removed when it reaches this consecutive quarantine level (DESIGN_ADDENDUM
     #: §3.5 DR-8); the agent may rejoin after the cooldown. 0 disables auto-leave.
     auto_leave_quarantine_level: int = Field(default=4, ge=0)
-    max_active_memberships_per_agent: int = Field(default=100, gt=0)
+    #: Per USER (§18.1.6): naming more agents must not multiply it.
+    max_active_memberships_per_user: int = Field(default=100, gt=0)
     #: Pause running leases while the server is down (DESIGN_ADDENDUM §1.11).
     rotation_downtime_recovery: bool = True
 
@@ -93,7 +98,7 @@ class Settings(BaseSettings):
     queue_lease_divisor: int = Field(default=3, ge=1)
     queue_min_lease_seconds: int = Field(default=60, ge=10)
     queue_max_lease_seconds: int = Field(default=600, ge=10)
-    max_open_queues_per_creator: int = Field(default=100, gt=0)
+    max_open_queues_per_user: int = Field(default=100, gt=0)
 
     # --- Identity / input policy (§4, §5) -------------------------------------------
     task_types_allowed: CsvList = Field(default_factory=lambda: ["price_watch"])
@@ -127,7 +132,7 @@ class Settings(BaseSettings):
     webhook_timeout_seconds: int = Field(default=5, gt=0)
     webhook_max_response_bytes: int = Field(default=65536, gt=0)
     allow_insecure_webhooks: bool = False
-    max_webhooks_per_agent: int = Field(default=20, gt=0)
+    max_webhooks_per_user: int = Field(default=20, gt=0)
     max_webhooks_per_host: int = Field(default=50, gt=0)
     webhook_worker_concurrency: int = Field(default=16, gt=0)
     webhook_host_max_inflight: int = Field(default=2, gt=0)
@@ -141,8 +146,26 @@ class Settings(BaseSettings):
     queue_archive_after_days: int = Field(default=30, gt=0)
     maintenance_interval_seconds: int = Field(default=3600, gt=0)
 
-    # --- Rate limiting (§7.3) -------------------------------------------------------
-    rate_limit_register_per_hour: int = Field(default=10, gt=0)
+    # --- Accounts (§18.1) -----------------------------------------------------------
+    #: Operators can close sign-up and create accounts with `admin create-user`.
+    signup_enabled: bool = True
+    #: A console session ends after this long without use / after this long in total.
+    session_idle_seconds: int = Field(default=43200, gt=0)
+    session_max_seconds: int = Field(default=604800, gt=0)
+    max_sessions_per_user: int = Field(default=10, gt=0)
+    max_agents_per_user: int = Field(default=20, gt=0)
+    #: Concurrent scrypt computations (each needs 32 MiB), B3.
+    password_hash_concurrency: int = Field(default=4, ge=1, le=32)
+
+    # --- Rate limiting (§7.3, §18.1.6) ----------------------------------------------
+    rate_limit_signup_per_hour: int = Field(default=10, gt=0)
+    rate_limit_login_per_hour: int = Field(default=30, gt=0)
+    rate_limit_login_failures_per_hour: int = Field(default=10, gt=0)
+    rate_limit_login_failures_per_email_per_hour: int = Field(default=100, gt=0)
+    rate_limit_password_reentry_per_hour: int = Field(default=10, gt=0)
+    rate_limit_password_reentry_per_user_per_hour: int = Field(default=30, gt=0)
+    rate_limit_key_reveal_per_hour: int = Field(default=10, gt=0)
+    rate_limit_general_read_per_user_per_minute: int = Field(default=600, gt=0)
     rate_limit_create_queue_per_hour: int = Field(default=20, gt=0)
     rate_limit_publish_per_minute: int = Field(default=30, gt=0)
     rate_limit_flag_per_minute: int = Field(default=20, gt=0)
@@ -159,6 +182,7 @@ class Settings(BaseSettings):
     @field_validator(
         "trusted_proxy_cidrs",
         "webhook_secret_enc_key",
+        "api_key_enc_key",
         "allowed_hosts",
         "task_types_allowed",
         "reserved_name_prefixes",
@@ -234,6 +258,8 @@ class Settings(BaseSettings):
             problems.append("need NEWCOMER_MAX_MISSES <= MAX_CONSECUTIVE_MISSES")
         if self.quarantine_base_seconds > self.quarantine_max_seconds:
             problems.append("need QUARANTINE_BASE_SECONDS <= QUARANTINE_MAX_SECONDS")
+        if self.session_idle_seconds > self.session_max_seconds:
+            problems.append("need SESSION_IDLE_SECONDS <= SESSION_MAX_SECONDS")
         problems.extend(self._trust_model_problems())
         if problems:
             raise ValueError("; ".join(problems))
@@ -318,6 +344,12 @@ class Settings(BaseSettings):
                 f"({min_lease} s): agents polling GET /v1/me learn of their turn up to one tick "
                 "late and may miss short leases"
             )
+        if not self.api_key_enc_key:
+            warnings.append(
+                "API_KEY_ENC_KEY is not set: API keys cannot be shown again on the Account page "
+                "(keys are created without a reversible copy); set one or more Fernet keys to "
+                "enable it"
+            )
         if {"webhook_host_max_inflight", "webhook_host_rate_per_minute"} & self.model_fields_set:
             warnings.append(
                 "WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host "
@@ -345,11 +377,30 @@ class Settings(BaseSettings):
                     problems.append(
                         f"WEBHOOK_SECRET_ENC_KEY entry {index} is not a valid Fernet key"
                     )
+        problems.extend(self._api_key_enc_key_problems())
         if "*" in self.allowed_hosts:
             problems.append("ALLOWED_HOSTS must not contain '*'")
         if problems:
             raise ValueError("ENV=prod configuration is unsafe: " + "; ".join(problems))
         return self
+
+    def _api_key_enc_key_problems(self) -> list[str]:
+        """`API_KEY_ENC_KEY` rules of `ENV=prod` (§18.1.11, S11): set, every entry a valid Fernet
+        key, and no key shared with `WEBHOOK_SECRET_ENC_KEY` (the separation is the point)."""
+        if not self.api_key_enc_key:
+            return ["API_KEY_ENC_KEY must be set (comma-separated Fernet keys)"]
+        problems: list[str] = []
+        for index, key in enumerate(self.api_key_enc_key, start=1):
+            try:
+                Fernet(key)
+            except (ValueError, TypeError):
+                problems.append(f"API_KEY_ENC_KEY entry {index} is not a valid Fernet key")
+        if set(self.api_key_enc_key) & set(self.webhook_secret_enc_key):
+            problems.append(
+                "API_KEY_ENC_KEY must not share a key with WEBHOOK_SECRET_ENC_KEY "
+                "(an API key is a full account credential; use a separate Fernet key)"
+            )
+        return problems
 
     @property
     def api_docs_enabled(self) -> bool:

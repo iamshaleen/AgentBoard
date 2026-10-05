@@ -8,7 +8,7 @@ const KINDS = new Set([
   'unexpected', 'server', 'offline', 'network', 'timeout', 'parse',
 ]);
 
-const DETAIL_KEYS = ['allowed', 'reason', 'retry_after_seconds', 'queue_id', 'field', 'limit'];
+const DETAIL_KEYS = ['allowed', 'reason', 'retry_after_seconds', 'queue_id', 'field', 'limit', 'bucket'];
 
 /** @param {unknown} v @param {number} n */
 function cap(v, n) {
@@ -127,6 +127,15 @@ export function fromException(err, ctx = {}) {
 /** @param {string} kind @param {string} [detail] */
 export function parseError(kind = 'parse', detail) {
   return new UiError({ kind, serverMessage: detail ?? null });
+}
+
+/**
+ * A 401 that means "the password you typed is wrong" (sign-in, key and password routes), not "your
+ * sign-in has ended": `invalid_credentials`. It must never sign the console out.
+ * @param {{kind?:string, code?:string|null}} e
+ */
+export function isWrongPassword(e) {
+  return Boolean(e) && e.kind === 'auth' && e.code === 'invalid_credentials';
 }
 
 /**

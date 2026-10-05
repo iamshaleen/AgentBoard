@@ -2,7 +2,7 @@
 
 Transport-agnostic (no FastAPI): REST (`agentboard.api.webhooks`) and MCP both call:
 
-- `set_webhook`       validate URL (SSRF guard) -> enforce the per-agent / per-host caps ->
+- `set_webhook`       validate URL (SSRF guard) -> enforce the per-user / per-host caps ->
                       create/replace the subscription -> return the plaintext signing secret
                       **once** (stored Fernet-encrypted; every registration issues a new one).
 - `remove_webhook`    delete the caller's subscription (and its delivery log).
@@ -62,6 +62,7 @@ from agentboard.models import (
     WebhookSubscription,
 )
 from agentboard.pagination import decode_cursor, encode_cursor
+from agentboard.schemas.money import format_amount
 from agentboard.webhooks.signer import (
     SIGNATURE_HEADER,
     SecretDecryptionError,
@@ -211,6 +212,11 @@ def build_event(
             "publisher_agent_id": status_update.agent_id,
             "platform": status_update.platform,
             "price_minor": status_update.price_minor,
+            "price": (
+                format_amount(status_update.price_minor, status_update.currency)
+                if status_update.price_minor is not None and status_update.currency is not None
+                else None
+            ),
             "currency": status_update.currency,
             "in_stock": status_update.in_stock,
             "promo_code": status_update.promo_code,
@@ -280,7 +286,7 @@ async def _subscription_for(
 async def _enforce_caps(
     session: AsyncSession, *, membership: Membership, host: str, settings: Settings
 ) -> None:
-    """Per-agent and per-host active-subscription caps (§6.1). Replacing the caller's own
+    """Per-user and per-host active-subscription caps (§6.1, §18.1.6). Replacing the caller's own
     subscription never counts twice (it is excluded from both counts)."""
     others = (
         sa.select(sa.func.count(WebhookSubscription.id))
@@ -290,11 +296,11 @@ async def _enforce_caps(
             WebhookSubscription.membership_id != membership.id,
         )
     )
-    per_agent = (
-        await session.execute(others.where(Membership.agent_id == membership.agent_id))
+    per_user = (
+        await session.execute(others.where(Membership.user_id == membership.user_id))
     ).scalar_one()
-    if per_agent >= settings.max_webhooks_per_agent:
-        raise WebhookLimitReached(settings.max_webhooks_per_agent)
+    if per_user >= settings.max_webhooks_per_user:
+        raise WebhookLimitReached(settings.max_webhooks_per_user)
     per_host = (
         await session.execute(others.where(WebhookSubscription.destination_host == host))
     ).scalar_one()
@@ -314,7 +320,7 @@ async def set_webhook(
 
     The URL goes through the SSRF guard (`InvalidWebhookUrl` for syntactic failures,
     `UnsafeWebhookUrl` (`422 webhook_url_not_allowed`, opaque) for DNS-derived ones), then
-    the per-agent / per-host caps (`WebhookLimitReached`, `WebhookHostLimitReached`, both
+    the per-user / per-host caps (`WebhookLimitReached`, `WebhookHostLimitReached`, both
     `409`). A fresh signing secret is generated on every call (replacement rotates the
     secret and re-enables a deactivated subscription), stored Fernet-encrypted, and
     returned in plaintext exactly once. `resolver` is a test hook. Commits.

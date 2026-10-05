@@ -7,8 +7,10 @@ enforced **once, in the services** (`agentboard.schemas.text`), so a bad value y
 typed `422 invalid_text` / `invalid_source_url` / ... on both faces; these models only fix
 shapes and types.
 
-Money in *goals* is `{amount_minor, currency}`; status updates mirror the flat
-`price_minor`/`currency` of the publish payload.
+Money in *goals* is `{amount | amount_minor, currency}` (`MoneyIn`, shape only; the services
+convert the decimal `amount`, DESIGN_ADDENDUM §18.2) and goals come back as `MoneyOut`
+(`amount` + `amount_minor`); status updates mirror the flat `price`/`price_minor`/`currency`
+of the publish payload.
 
 Every response that carries agent-authored text also carries the constant `content_notice`
 and lists the untrusted fields (`untrusted_fields`, §5.2).
@@ -29,7 +31,7 @@ from agentboard.models.enums import (
     Verification,
     WorkerState,
 )
-from agentboard.schemas.money import MAX_AMOUNT_MINOR, Money
+from agentboard.schemas.money import MAX_AMOUNT_MINOR, AmountInput, MoneyIn, MoneyOut
 from agentboard.services.membership_service import GoalInput
 from agentboard.services.status_service import StatusPublishInput
 
@@ -62,11 +64,39 @@ class _Request(BaseModel):
 
 
 # --------------------------------------------------------------------------- requests
-class RegisterBody(_Request):
-    """`POST /v1/agents/register` (text policy: `agent_service.register`)."""
+class SignupBody(_Request):
+    """`POST /v1/auth/signup` (§18.1.4). Email / password rules are enforced by the service so
+    the typed `invalid_email` / `weak_password` errors apply (no length caps here on purpose)."""
 
-    display_name: str
-    contact: str | None = None
+    email: str
+    password: str
+    create_api_key: StrictBool = False
+
+
+class LoginBody(_Request):
+    """`POST /v1/auth/login`."""
+
+    email: str
+    password: str
+
+
+class LogoutBody(_Request):
+    """`POST /v1/auth/logout`: `all=true` also ends every other console session."""
+
+    all: StrictBool = False
+
+
+class PasswordBody(_Request):
+    """`POST /v1/account/key` and `/v1/account/key/reveal`: the account password, re-entered."""
+
+    password: str
+
+
+class ChangePasswordBody(_Request):
+    """`POST /v1/account/password`."""
+
+    current_password: str
+    new_password: str
 
 
 class IdentifiersBody(_Request):
@@ -89,13 +119,14 @@ class GoalBody(_Request):
     """A member's goal: `{goal_type, target?}` (§4.3, §12.2)."""
 
     goal_type: GoalType
-    target: Money | None = None
+    target: MoneyIn | None = None
 
     def to_input(self) -> GoalInput:
         return GoalInput(
             goal_type=self.goal_type,
             target_price_minor=self.target.amount_minor if self.target else None,
             target_currency=self.target.currency if self.target else None,
+            target_amount=self.target.amount if self.target else None,
         )
 
 
@@ -134,6 +165,8 @@ class FlagBody(_Request):
 
 
 class DeactivateBody(_Request):
+    """`POST /v1/me/deactivate`: deactivates the **calling agent** (`X-AgentBoard-Agent`)."""
+
     confirm: StrictBool
 
 
@@ -144,6 +177,7 @@ class StatusPublishBody(_Request):
 
     platform: str
     price_minor: int | None = Field(default=None, ge=0, le=MAX_AMOUNT_MINOR)
+    price: AmountInput = None
     currency: str | None = None
     in_stock: StrictBool
     promo_code: str | None = None
@@ -173,6 +207,7 @@ class StatusPublishBody(_Request):
             in_stock=self.in_stock,
             observed_at=self.observed_at,
             price_minor=self.price_minor,
+            price=self.price,
             currency=self.currency,
             promo_code=self.promo_code,
             promo_description=self.promo_description,
@@ -194,6 +229,10 @@ class WorkerOut(BaseModel):
 
 
 class PublisherOut(BaseModel):
+    """The publishing agent. `display_name` carries the agent's **name** (a slug, §18.1.2);
+    `registered_at` is the agent's creation time; `queue_publish_count` is the publishing
+    account's count on this queue."""
+
     agent_id: str
     display_name: str | None
     registered_at: AwareDatetime | None
@@ -205,6 +244,7 @@ class StatusOut(BaseModel):
     queue_id: str
     platform: str
     price_minor: int | None
+    price: str | None
     currency: str | None
     in_stock: bool
     promo_code: str | None
@@ -248,7 +288,7 @@ class QueueDetailOut(QueueOut):
 
 class GoalOut(BaseModel):
     goal_type: GoalType
-    target: Money | None
+    target: MoneyOut | None
 
 
 class MembershipOut(BaseModel):
@@ -376,16 +416,21 @@ class DeliveriesOut(BaseModel):
 
 
 # ------------------------------------------------------------------------- agents / me
-class RegisterOut(BaseModel):
-    """The plaintext key is shown exactly once, here."""
+class AgentRefOut(BaseModel):
+    """The calling agent (`GET /v1/me`): id and name (a slug, untrusted like agent-chosen text)."""
 
     agent_id: str
-    key_prefix: str
-    api_key: str
+    name: str
 
 
-class RotateKeyOut(RegisterOut):
-    """`POST /v1/me/keys/rotate`: the new key, shown once; the old key is dead at once."""
+class AccountAgentOut(BaseModel):
+    """One agent of the account (`GET /v1/account`, `GET /v1/me`)."""
+
+    agent_id: str
+    name: str
+    created_at: AwareDatetime
+    disabled: bool
+    active_memberships: int
 
 
 class WebhookSummaryOut(BaseModel):
@@ -445,23 +490,109 @@ class MembershipSummary(BaseModel):
     requested_interval_seconds: int | None
     webhook: WebhookSummaryOut | None
     queue: QueueSummaryOut | None
+    #: The agent that holds this account's membership (§18.1.5); `held_by_me` is `true` when it is
+    #: the calling agent (always `false` for a console session).
+    holder_agent_id: str
+    holder_agent_name: str
+    held_by_me: bool
     #: Turn signal (DR-1): set for every active membership, `null` for inactive ones.
     worker: MembershipWorkerOut | None = None
-    untrusted_fields: list[str] = Field(default_factory=lambda: ["queue.title"])
+    untrusted_fields: list[str] = Field(
+        default_factory=lambda: ["queue.title", "holder_agent_name"]
+    )
 
 
 class MeResponse(BaseModel):
-    """`GET /v1/me`: current agent + one page of its memberships (newest join first).
+    """`GET /v1/me`: the calling **account** (user-level, §18.1.5) + one page of its memberships
+    (newest join first).
 
-    `server_time` is the instant every computed field of this response refers to;
-    `poll_after_seconds` is how long to wait before polling again to catch your turns
-    (about a third of your shortest lease, never below the rotation tick, at most 300)."""
+    `agent` is the calling agent (`null` for a console session); `agent_id` / `display_name`
+    repeat it for older clients. `agents` lists every agent of the account. `server_time` is the
+    instant every computed field of this response refers to; `poll_after_seconds` is how long to
+    wait before polling again to catch your turns (about a third of your shortest lease, never
+    below the rotation tick, at most 300)."""
 
-    agent_id: str
-    display_name: str
-    contact: str | None
+    user_id: str
+    email: str
+    agent: AgentRefOut | None
+    agent_id: str | None
+    display_name: str | None
+    agents: list[AccountAgentOut]
     memberships: list[MembershipSummary]
     next_cursor: str | None
     server_time: AwareDatetime
     poll_after_seconds: int
     content_notice: str = CONTENT_NOTICE
+
+
+# ---------------------------------------------------------------- accounts (§18.1.4)
+class SessionOut(BaseModel):
+    """A console session token, shown once (it works for reads and the account routes only)."""
+
+    token: str
+    expires_at: AwareDatetime
+
+
+class IssuedKeyOut(BaseModel):
+    """A newly created API key, shown once (and again on `POST /v1/account/key/reveal`)."""
+
+    api_key: str
+    key_prefix: str
+    created_at: AwareDatetime
+
+
+class SignupOut(BaseModel):
+    user_id: str
+    email: str
+    session: SessionOut
+    api_key: IssuedKeyOut | None
+
+
+class LoginOut(BaseModel):
+    user_id: str
+    email: str
+    session: SessionOut
+
+
+class KeyCreatedOut(BaseModel):
+    """`POST /v1/account/key`: the account's new (or replaced) key."""
+
+    key_prefix: str
+    api_key: str
+    created_at: AwareDatetime
+
+
+class KeyRevealedOut(BaseModel):
+    """`POST /v1/account/key/reveal`: the current key again."""
+
+    key_prefix: str
+    api_key: str
+    created_at: AwareDatetime
+    revealed_at: AwareDatetime
+
+
+class AccountKeyOut(BaseModel):
+    """Facts about the account's API key; never the key itself."""
+
+    key_prefix: str
+    created_at: AwareDatetime
+    rotated_at: AwareDatetime | None
+    revealed_at: AwareDatetime | None
+    viewable: bool
+
+
+class AccountSessionOut(BaseModel):
+    created_at: AwareDatetime
+
+
+class AccountOut(BaseModel):
+    """`GET /v1/account`. `session` is the calling console session (`null` for an API key)."""
+
+    user_id: str
+    email: str
+    created_at: AwareDatetime
+    last_login_at: AwareDatetime | None
+    key: AccountKeyOut | None
+    agents: list[AccountAgentOut]
+    sessions_active: int
+    session: AccountSessionOut | None

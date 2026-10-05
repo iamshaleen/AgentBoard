@@ -10,8 +10,8 @@ Trust rules, in one place (the numbers live in `agentboard.policy`, never here):
 - Time is UTC everywhere; `observed_at` must fall inside the publisher's own turn and be
   strictly newer than the last one for that `(queue, platform)` (§3.2), which is what
   kills freshness laundering and replay of old genuine observations.
-- A claim is `unverified` until a *different agent* independently reports the same
-  thing (§3.3); an unverified claim can delay a purchase by one recheck but never
+- A claim is `unverified` until a *different user* (account, D-1) independently reports the
+  same thing (§3.3); an unverified claim can delay a purchase by one recheck but never
   trigger one (§3.6, `policy.evaluate_goal`).
 - Publish is O(1): no per-member work, no webhook fan-out (the delivery worker fans out
   from the `fanned_out_at` markers, §6.3).
@@ -43,6 +43,7 @@ from agentboard.errors import (
     CurrencyMismatch,
     DomainError,
     IdempotencyKeyReused,
+    InvalidAmount,
     InvalidCurrency,
     InvalidRequest,
     InvalidText,
@@ -64,7 +65,7 @@ from agentboard.models import (
 )
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.rotation import state_machine
-from agentboard.schemas.money import MAX_AMOUNT_MINOR, is_known_currency
+from agentboard.schemas.money import MAX_AMOUNT_MINOR, is_known_currency, to_minor
 from agentboard.schemas.text import (
     validate_platform_ref,
     validate_promo_description,
@@ -101,6 +102,9 @@ class StatusPublishInput:
     observed_at: datetime
     price_minor: int | None = None
     currency: str | None = None
+    #: Decimal price (`"279.99"`, DESIGN_ADDENDUM §18.2); `_normalise` converts it into
+    #: `price_minor`, so exactly one of the two may be given.
+    price: object = None
     promo_code: str | None = None
     promo_description: str | None = None
     platform_ref: str | None = None
@@ -134,22 +138,30 @@ class GoalEvaluation:
 # --- ingress normalisation (pure) -----------------------------------------------------
 
 
-def _validate_price_currency(payload: StatusPublishInput) -> str | None:
-    """Price/currency coherence (§3.2). Returns the upper-cased currency (or `None`)."""
-    if (payload.price_minor is None) != (payload.currency is None):
+def _validate_price_currency(payload: StatusPublishInput) -> tuple[int | None, str | None]:
+    """Price/currency coherence (§3.2, §18.2). Returns `(price_minor, upper-cased currency)`,
+    converting a decimal `price` into minor units; `(None, None)` when there is no price."""
+    if payload.price is not None and payload.price_minor is not None:
+        raise InvalidAmount("price", "price_xor_price_minor")
+    has_price = payload.price is not None or payload.price_minor is not None
+    if has_price != (payload.currency is not None):
         raise CurrencyMismatch
-    if payload.price_minor is None and payload.in_stock:
+    if not has_price and payload.in_stock:
         raise InvalidRequest(
-            "price_minor is required unless in_stock is false", details={"field": "price_minor"}
+            "price (or price_minor) is required unless in_stock is false",
+            details={"field": "price_minor"},
         )
-    if payload.price_minor is None:
-        return None
-    if not (0 <= payload.price_minor <= MAX_AMOUNT_MINOR):
-        raise InvalidRequest("price_minor out of range", details={"field": "price_minor"})
+    if not has_price:
+        return None, None
     currency = (payload.currency or "").upper()
+    if payload.price is not None:
+        return to_minor(payload.price, currency, field="price"), currency
+    price_minor = payload.price_minor
+    if price_minor is None or not (0 <= price_minor <= MAX_AMOUNT_MINOR):
+        raise InvalidRequest("price_minor out of range", details={"field": "price_minor"})
     if not is_known_currency(currency):
         raise InvalidCurrency
-    return currency
+    return price_minor, currency
 
 
 def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
@@ -161,7 +173,7 @@ def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
         raise InvalidRequest("observed_at must be timezone-aware", details={"field": "observed_at"})
     if not _PLATFORM_RE.fullmatch(payload.platform):
         raise InvalidText("platform", "charset")
-    currency = _validate_price_currency(payload)
+    price_minor, currency = _validate_price_currency(payload)
     if payload.promo_code is not None and not _PROMO_CODE_RE.fullmatch(payload.promo_code):
         raise InvalidText("promo_code", "charset")
     key = payload.idempotency_key
@@ -170,6 +182,8 @@ def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
     return replace(
         payload,
         observed_at=to_aware_utc(payload.observed_at),
+        price_minor=price_minor,
+        price=None,
         currency=currency,
         promo_description=(
             None
@@ -271,7 +285,7 @@ def _check_observation(
 async def _corroborate(
     session: AsyncSession, update: StatusUpdate, *, settings: Settings
 ) -> StatusUpdate | None:
-    """§3.3: find the first (newest) recent update by a *different agent* for the same
+    """§3.3: find the first (newest) recent update by a *different user* for the same
     `(queue, platform)` that agrees with `update`; mark both `corroborated`, each
     pointing at the other (the earlier row only if it was still unverified). Returns
     the corroborating row, or `None`.
@@ -285,7 +299,7 @@ async def _corroborate(
         .where(
             StatusUpdate.queue_id == update.queue_id,
             StatusUpdate.platform == update.platform,
-            StatusUpdate.agent_id != update.agent_id,
+            StatusUpdate.user_id != update.user_id,
             StatusUpdate.observed_at >= update.observed_at - window,
             StatusUpdate.disputed_at.is_(None),
         )
@@ -318,7 +332,7 @@ async def _rotate_after_publish(
     session: AsyncSession,
     *,
     queue: TaskQueue,
-    publisher_agent_id: str,
+    publisher_user_id: str,
     update_id: str,
     unverified: bool,
     now: datetime,
@@ -329,7 +343,7 @@ async def _rotate_after_publish(
     `guarded_queue_update`). Returns whether the `rotation_version` guard held.
 
     Back to IDLE with no assignee. After an `unverified` publish from a *regular* turn,
-    if some eligible member of another agent exists, the next turn is due after
+    if some eligible member of another user exists, the next turn is due after
     `min(interval, VERIFICATION_RECHECK_SECONDS)` and is a verification turn
     (`pending_verification_status_id` = this update); otherwise the normal interval.
     """
@@ -338,7 +352,7 @@ async def _rotate_after_publish(
         unverified
         and not was_verification_turn
         and await state_machine.count_other_eligible(
-            session, queue.id, exclude_agent_id=publisher_agent_id, now=now
+            session, queue.id, exclude_user_id=publisher_user_id, now=now
         )
         > 0
     )
@@ -389,11 +403,13 @@ async def publish(
     queue_id = queue.id
     membership_id = membership.id
     membership_agent_id = membership.agent_id
+    membership_user_id = membership.user_id
     try:
         return await _publish(
             session,
             queue_id=queue_id,
             membership_id=membership_id,
+            user_id=membership_user_id,
             agent_id=membership_agent_id,
             payload=payload,
             settings=settings,
@@ -405,6 +421,7 @@ async def publish(
             extra={
                 "queue_id": queue_id,
                 "membership_id": membership_id,
+                "user_id": membership_user_id,
                 "agent_id": membership_agent_id,
                 "code": exc.code,
                 "reason": exc.reason,
@@ -444,6 +461,7 @@ async def _publish(
     *,
     queue_id: str,
     membership_id: str,
+    user_id: str,
     agent_id: str,
     payload: StatusPublishInput,
     settings: Settings,
@@ -466,6 +484,7 @@ async def _publish(
             session,
             queue_id=queue_id,
             membership_id=membership_id,
+            user_id=user_id,
             agent_id=agent_id,
             normalised=normalised,
             request_hash=request_hash,
@@ -486,6 +505,7 @@ async def _publish_new(
     *,
     queue_id: str,
     membership_id: str,
+    user_id: str,
     agent_id: str,
     normalised: StatusPublishInput,
     request_hash: str,
@@ -529,6 +549,7 @@ async def _publish_new(
     update = StatusUpdate(
         queue_id=queue_id,
         membership_id=membership_id,
+        user_id=user_id,
         agent_id=agent_id,
         platform=normalised.platform,
         price_minor=normalised.price_minor,
@@ -564,7 +585,7 @@ async def _publish_new(
             held = await _rotate_after_publish(
                 session,
                 queue=fresh_queue,
-                publisher_agent_id=agent_id,
+                publisher_user_id=user_id,
                 update_id=update.id,
                 unverified=corroborator is None,
                 now=moment,
@@ -596,6 +617,7 @@ async def _publish_new(
         extra={
             "queue_id": queue_id,
             "membership_id": membership_id,
+            "user_id": user_id,
             "agent_id": agent_id,
             "status_update_id": update.id,
             "platform": update.platform,
@@ -693,7 +715,7 @@ async def evaluate_goal(
     *,
     queue: TaskQueue,
     membership: Membership | None,
-    reader_agent_id: str,
+    reader_user_id: str,
     now: datetime | None = None,
     settings: Settings | None = None,
 ) -> GoalEvaluation:
@@ -704,8 +726,8 @@ async def evaluate_goal(
     (`STATUS_FRESHNESS_INTERVALS * interval + lease` of the queue's *effective*
     parameters). `membership=None` (or an inactive membership) is a non-member reader:
     `not_a_member`, `reached=None`. `reached` is `True` only for a fresh, undisputed,
-    in-stock update that is corroborated by another agent or was published by the
-    reader itself. Read-only.
+    in-stock update that is corroborated by another user or was published by the
+    reader's own account. Read-only.
     """
     settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
@@ -719,7 +741,7 @@ async def evaluate_goal(
     result = policy.evaluate_goal(
         reader,
         rows,
-        reader_agent_id=reader_agent_id,
+        reader_user_id=reader_user_id,
         now=moment,
         freshness_seconds=freshness,
     )
@@ -734,14 +756,14 @@ async def evaluate_goal(
 async def publishers_24h(
     session: AsyncSession, queue_ids: Sequence[str], now: datetime | None = None
 ) -> dict[str, int]:
-    """Distinct publishing agents per queue in the last 24 h (§3.9 read model).
+    """Distinct publishing users (accounts) per queue in the last 24 h (§3.9 read model).
     Every requested id is present in the result (0 when nobody published)."""
     counts = dict.fromkeys(queue_ids, 0)
     if not counts:
         return counts
     moment = to_aware_utc(now) if now is not None else utcnow()
     stmt = (
-        sa.select(StatusUpdate.queue_id, sa.func.count(sa.distinct(StatusUpdate.agent_id)))
+        sa.select(StatusUpdate.queue_id, sa.func.count(sa.distinct(StatusUpdate.user_id)))
         .where(
             StatusUpdate.queue_id.in_(list(counts)),
             StatusUpdate.created_at >= moment - timedelta(seconds=_SECONDS_PER_DAY),

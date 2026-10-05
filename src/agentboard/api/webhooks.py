@@ -1,8 +1,9 @@
 """REST webhook endpoints (ARCHITECTURE §12.1): set/replace, delete, delivery log.
 
-All routes are member-only (`Member`, so the path parameter is named `queue_id`; an unknown
-queue is `404`) and per-agent rate limited (`membership` bucket for mutations, `general_read`
-for the log). Handlers are thin: they call `api/operations.py`, which talks to the webhook
+All routes are member-only (the path parameter is named `queue_id`; an unknown queue is `404`):
+the mutations need an API key and the holder agent (`Member`, `membership` bucket, per user), the
+delivery log is a read (`MemberRead`, `general_read`: API key or console session). Handlers are
+thin: they call `api/operations.py`, which talks to the webhook
 package only through `api/webhook_bridge.py`. Typed webhook errors (`DomainError`
 subclasses) are rendered by the edge handler like every other error.
 
@@ -20,6 +21,7 @@ from agentboard.api import operations as ops
 from agentboard.api.deps import (
     ERROR_RESPONSES,
     Member,
+    MemberRead,
     MembershipQueue,
     ReadQueue,
     Session,
@@ -60,7 +62,7 @@ async def delete_webhook(queue: MembershipQueue, member: Member, session: Sessio
 )
 async def get_webhook_deliveries(
     queue: ReadQueue,
-    member: Member,
+    member: MemberRead,
     session: Session,
     limit: Annotated[int, Query()] = 50,
     cursor: Annotated[str | None, Query()] = None,

@@ -59,6 +59,7 @@ class Case:
         self.queue_id = ""
         self.dead_id = ""
         self.dead_agent_id = ""
+        self.dead_user_id = ""
         self.live_id = ""
         self.dead_sub_id = ""
         self.live_sub_id = ""
@@ -108,6 +109,7 @@ class Case:
             await session.commit()
             case.queue_id, case.dead_id, case.live_id = queue.id, dead.id, live.id
             case.dead_agent_id = dead_agent.id
+            case.dead_user_id = dead_agent.user_id
             case.dead_sub_id, case.live_sub_id = dead_sub.id, live_sub.id
         return case
 
@@ -175,7 +177,7 @@ class TestAutoLeaveAtTheConfiguredLevel:
         assert event.levelno == logging.WARNING
         assert event.queue_id == case.queue_id  # type: ignore[attr-defined]
         assert event.membership_id == case.dead_id  # type: ignore[attr-defined]
-        assert event.agent_id == case.dead_agent_id  # type: ignore[attr-defined]
+        assert event.user_id == case.dead_user_id  # type: ignore[attr-defined]
         assert event.quarantine_level == 4  # type: ignore[attr-defined]
         assert any(r.getMessage() == "rotation.quarantined" for r in caplog.records)
 

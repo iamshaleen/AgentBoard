@@ -41,9 +41,9 @@ router = APIRouter(tags=["status"], responses=ERROR_RESPONSES)
     summary="Latest status plus goal_reached / goal_status for the caller (FR-9)",
 )
 async def get_latest_status(
-    queue: ReadQueue, agent: ReadAgent, session: Session
+    queue: ReadQueue, principal: ReadAgent, session: Session
 ) -> LatestStatusOut:
-    return await ops.get_latest_status(session, agent, queue)
+    return await ops.get_latest_status(session, principal, queue)
 
 
 @router.get(
@@ -88,6 +88,6 @@ async def publish_status(
     summary="Flag a status update as wrong (members only)",
 )
 async def flag_status(
-    status_id: str, body: FlagBody, agent: FlagAgent, session: Session
+    status_id: str, body: FlagBody, principal: FlagAgent, session: Session
 ) -> FlagOut:
-    return await ops.flag_status(session, agent, status_id, body)
+    return await ops.flag_status(session, principal, status_id, body)

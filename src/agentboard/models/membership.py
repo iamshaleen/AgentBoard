@@ -1,10 +1,11 @@
-"""`memberships` table (ARCHITECTURE §4.3, amended by DESIGN_ADDENDUM §1.1/§9): an
-agent's join to a queue plus that member's rotation state.
+"""`memberships` table (ARCHITECTURE §4.3, amended by DESIGN_ADDENDUM §1.1/§9, §18.1.2): a
+**user's** join to a queue plus that member's rotation state.
 
-`UNIQUE(queue_id, agent_id)` is the second critical constraint (an agent joins a
-queue at most once). Re-joining after leaving reactivates the same row
-(`active=true`, new `joined_at`) rather than inserting a duplicate — enforced by
-`membership_service`, not by this model.
+`UNIQUE(queue_id, user_id)` is the second critical constraint (an account is in a queue at
+most once, whichever of its agents joined, D-2). `agent_id` is the **holder**: the agent of the
+user that currently uses the membership; it changes only on a (re)join. Re-joining after leaving
+reactivates the same row (`active=true`, new `joined_at`) rather than inserting a duplicate —
+enforced by `membership_service`, not by this model.
 
 Rotation state (§1): `rotation_key` is the member's **immutable** position in the
 queue's circular order (set once by the `before_insert` hook below); the miss,
@@ -27,11 +28,11 @@ from agentboard.models.queue import TaskQueue
 
 
 class Membership(Base):
-    """Agent <-> queue link. Holds that member's goal + rotation state."""
+    """User <-> queue link, held by one agent. Holds that member's goal + rotation state."""
 
     __tablename__ = "memberships"
     __table_args__ = (
-        sa.UniqueConstraint("queue_id", "agent_id", name="uq_memberships_queue_id_agent_id"),
+        sa.UniqueConstraint("queue_id", "user_id", name="uq_memberships_queue_id_user_id"),
         sa.CheckConstraint(
             "target_currency IS NULL OR (target_price_minor IS NOT NULL)",
             name="ck_memberships_target_currency_requires_price",
@@ -54,7 +55,7 @@ class Membership(Base):
             "rotation_key",
             "id",
         ),
-        sa.Index("ix_memberships_agent_id_active", "agent_id", "active"),
+        sa.Index("ix_memberships_user_id_active", "user_id", "active"),
     )
 
     id: Mapped[str] = mapped_column(sa.String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -64,6 +65,12 @@ class Membership(Base):
         nullable=False,
         index=True,
     )
+    user_id: Mapped[str] = mapped_column(
+        sa.String(36),
+        sa.ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    #: The holder agent (changed only by a (re)join).
     agent_id: Mapped[str] = mapped_column(
         sa.String(36),
         sa.ForeignKey("agents.id", ondelete="RESTRICT"),

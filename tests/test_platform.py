@@ -98,6 +98,7 @@ def prod_env(**extra: str) -> dict[str, str]:
         "ENV": "prod",
         "API_KEY_PEPPER": "p" * 40,
         "WEBHOOK_SECRET_ENC_KEY": Fernet.generate_key().decode(),
+        "API_KEY_ENC_KEY": Fernet.generate_key().decode(),
         "ALLOWED_HOSTS": _PROD_HOST,
     }
     env.update(extra)
@@ -149,7 +150,7 @@ async def asgi_call(
     app: Callable[[Scope, Receive, Send], Awaitable[None]],
     *,
     method: str = "POST",
-    path: str = "/v1/agents/register",
+    path: str = "/v1/auth/signup",
     headers: Mapping[str, str] | None = None,
     chunks: list[bytes] | None = None,
     repeat_chunk: tuple[bytes, int] | None = None,
@@ -333,7 +334,7 @@ class TestBodyLimit:
         self, client: httpx.AsyncClient
     ) -> None:
         response = await client.post(
-            "/v1/agents/register",
+            "/v1/auth/signup",
             content=b"x" * (_CAP + 1),
             headers={"content-type": "application/json"},
         )
@@ -393,13 +394,13 @@ class TestSecurityHeaders:
                 response, expected_status = await http.delete("/healthz"), _HTTP_NOT_ALLOWED
             elif case == "413":
                 response = await http.post(
-                    "/v1/agents/register",
+                    "/v1/auth/signup",
                     content=b"x" * (_CAP + 1),
                     headers={"content-type": "application/json"},
                 )
                 expected_status = _HTTP_TOO_LARGE
             elif case == "422":
-                response = await http.post("/v1/agents/register", json={})
+                response = await http.post("/v1/auth/signup", json={})
                 expected_status = _HTTP_UNPROCESSABLE
             elif case == "429":
                 # One failed-auth token per IP per minute: the 2nd request is refused.
@@ -556,6 +557,7 @@ class TestSetIfAbsent:
             env="prod",
             api_key_pepper="p" * 40,
             webhook_secret_enc_key=[Fernet.generate_key().decode()],
+            api_key_enc_key=[Fernet.generate_key().decode()],
             allowed_hosts=["test"],
         )
 
@@ -807,10 +809,10 @@ class TestErrorHandlers:
         app = make_app()
         use_db(app, db_sessionmaker)
         depth = 5000
-        body = '{"display_name":' + "[" * depth + "]" * depth + "}"
+        body = '{"email":' + "[" * depth + "]" * depth + "}"
         async with client_for(app) as http:
             response = await http.post(
-                "/v1/agents/register",
+                "/v1/auth/signup",
                 content=body,
                 headers={"content-type": "application/json"},
             )
@@ -824,11 +826,11 @@ class TestErrorHandlers:
         app = make_app()
         use_db(app, db_sessionmaker)
         depth = _CAP // 2 - 10  # the deepest list that fits under the body cap
-        body = '{"display_name":' + "[" * depth + "]" * depth + "}"
+        body = '{"email":' + "[" * depth + "]" * depth + "}"
         assert len(body) <= _CAP
         async with client_for(app) as http:
             response = await http.post(
-                "/v1/agents/register",
+                "/v1/auth/signup",
                 content=body,
                 headers={"content-type": "application/json"},
             )
@@ -909,8 +911,8 @@ class TestOpenApi:
         )
         me = spec["paths"]["/v1/me"]["get"]
         assert me["security"], me
-        register = spec["paths"]["/v1/agents/register"]["post"]
-        assert not register.get("security")  # register stays unauthenticated
+        for open_path in ("/v1/auth/signup", "/v1/auth/login", "/v1/agents/register"):
+            assert not spec["paths"][open_path]["post"].get("security"), open_path
 
     async def test_missing_key_401_body_is_unchanged_by_the_declared_scheme(
         self, make_app: MakeApp, db_sessionmaker: async_sessionmaker[AsyncSession]

@@ -6,8 +6,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const TAGS = new Set(
   ('a abbr article bdi button caption code dd details div dl dt fieldset footer form h1 h2 h3 header input ' +
-    'label legend li main nav ol option p progress section select small span strong summary table tbody td ' +
-    'th thead time tr ul').split(' '),
+    'label legend li main meter nav ol option output p progress section select small span strong summary table tbody ' +
+    'td th thead time tr ul').split(' '),
 );
 const SVG_TAGS = new Set('svg path polyline circle line title g'.split(' '));
 

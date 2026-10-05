@@ -1,6 +1,9 @@
 # AgentBoard — Human Console UI Specification (`/ui/`)
 
 Status: **ready for implementation**. Author: ui-designer (Opus 5.5), 2026-09-29.
+**Amended 2026-10-01 by §10** (accounts, consensus panel, decimal goals; T-145/T-148/T-152, architect Opus 5.5;
+revised the same day with the user's decisions: goal-met validators, viewable API key; revised again for plan review
+T-160 (`docs/reviews/design-review-18.md`: B2 consensus-round semantics, S4, S9, S14); not built yet). Where §10 and §1–§9 differ, §10 wins once WP-UI lands.
 Implements: `DESIGN_ADDENDUM.md` **Amendment U** (U-1..U-8, binding), `FIX_PLAN.md` AM-1..AM-4.
 Implementer: one Sonnet 5.5 coder (`coder-ui`), owning `src/agentboard/ui/**`,
 `tests/test_ui*` (files **and** directories whose name starts with `test_ui`), `docs/UI.md`.
@@ -779,7 +782,7 @@ non-scaling-stroke }`); SVG presentation attributes are allowed, `style` attribu
 
 Plain ES2022 modules loaded natively by the browser (`<script type="module">`), hand-written CSS,
 no bundler, no transpiler, no npm packages, no CDN (U-1). Target browsers: current and previous
-major of Chrome/Edge, Firefox, Safari (all support modules, `AbortSignal.timeout`, `Intl`,
+major of Chrome/Edge, Firefox, Safari (all support modules, `AbortController`, `Intl`,
 `<dialog>`-free UI, `:focus-visible`). Every `.js` file starts with `// @ts-check` and uses JSDoc
 types (editor help only; no type-check step is required).
 
@@ -902,9 +905,12 @@ export function createApi({ auth, budget, clockSkew, onAuthLost, fetchImpl = glo
   'error', referrerPolicy: 'no-referrer', mode: 'same-origin', signal: combined })`.
   `X-Request-Id` = `ui_` + 16 lowercase hex from `crypto.getRandomValues` (matches the server's
   accepted pattern), so a reference exists even when the request never reaches the server.
-- `combined` = `AbortSignal.any([viewSignal, AbortSignal.timeout(timeoutMs)])` (manual fallback if
-  `AbortSignal.any` is missing). Abort by the view → silent (`AbortError` is swallowed by the
-  poller); abort by timeout → `TimeoutError`.
+- `combined` = the `signal` of the request's own `AbortController`, aborted by (a) a **ref'd**
+  `setTimeout(timeoutMs)` with `new DOMException('The operation timed out.', 'TimeoutError')`, or (b) the view's
+  signal (`abort` listener, its reason forwarded). The timer and the listener are removed in `finally`. Not
+  `AbortSignal.timeout`/`AbortSignal.any` (amended 2026-10-01, T-158/T-163: Node unrefs `AbortSignal.timeout`'s
+  timer, so a pending request could not keep the event loop alive in tests). Abort by the view → silent
+  (`AbortError` is swallowed by the poller); abort by timeout → `TimeoutError`.
 - `await budget.take(priority)` precedes every fetch (§4.7). `priority: 'interactive'` for
   user-initiated loads (navigation, Load more, Refresh now, Find, Check webhook).
 - Response: read `X-Request-Id` (fallback: the one sent), `Date` (fed to `clockSkew.add`),
@@ -1545,6 +1551,322 @@ dependencies are needed), `app.py` edge middleware (FX-2, AM-2), this spec.
 | Q3 | The CSP is U-5's string **plus** `require-trusted-types-for 'script'; trusted-types 'none'` (stricter). U-5 also allows `img-src data:`, which the console does not use. Drop `data:`? | **Ship U-5 + Trusted Types, keep `data:`** (U-5 is binding); recommend removing `data:` in a follow-up amendment. |
 | Q4 | The console spends the same per-agent read allowance as the agent itself. Is a client-side cap of 12 requests/min (10 % of the default 120) acceptable, or should people use a dedicated observer key? | **Client-side cap + Help text recommending a separate observer key** (with an observer key the goal panel shows "Not a member"). No server-side console bucket (a console marker would be spoofable). |
 | Q5 | U-8 mentions `docs/UI_README`; AM-1 says `docs/UI.md`. | **`docs/UI.md`** (AM-1), linked from README by FX-6. |
+
+---
+
+## 10. Amendment C — accounts, consensus, decimal goals (T-145/T-148/T-152, 2026-10-01)
+
+Status: **designed, NOT BUILT** (implementer: `coder-ui`, package WP-UI, task T-148). Author: architect (Opus 5.5).
+Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Ownership unchanged (§8.1). Everything in
+§1–§9 stays valid except where this section amends it; amended places are named.
+
+### 10.1 What changes, and what still holds
+- New: **account sign-in** (email + password) and **sign-up**, an **Account** view (API key create/rotate, agents,
+  password, sessions), a **Consensus** panel, turn holder names, "Tracking" counts, the `rejected` result and goal
+  states, decimal goal targets.
+- Amendment U as amended by addendum §18.1.8: still **no cookies**, no server session cookie, no CSRF surface, no
+  third-party requests, strict CSP unchanged (§6.3). The console signs in with a **session token** (`abs_…`, from
+  `POST /v1/auth/login` or sign-up) or with an API key (`ab_…`, §2.3 as before); either one is held and sent exactly
+  like the key today (memory, opt-in `sessionStorage`, `Authorization: Bearer`, `credentials: 'omit'`, cleared on
+  401 / Sign out).
+- U-2 amended: still **no board mutations** (no join, leave, publish, flag, goal, webhook). Allowed non-GET calls are
+  exactly: `POST /v1/auth/signup`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `POST /v1/account/key`,
+  `POST /v1/account/key/reveal`, `POST /v1/account/password`. `test_ui_static_lint.py` gains
+  `test_only_account_mutations`: every `method:` other than `GET` in `static/**/*.js` appears only in `api.js` and
+  only for these six paths.
+- **An API key shown on screen is never stored by the console** — whether just created or shown again with "Show
+  key" (addendum §18.1.11, user decision Q6): not in memory after it is hidden, never in `sessionStorage`, URL,
+  console log or DOM after dismissal. Passwords are never stored; inputs are cleared after every submit.
+- Goal **values** stay per reader; the console shows only the reader's own goal. User decision Q1 (addendum C-1):
+  validators are the members whose goal a result meets, so the Rotation and Consensus panels show, by naming the
+  checkers, that the result meets those members' goals. This is an accepted leak and is explained in Help (§10.7);
+  the console never derives or displays anyone else's target.
+
+### 10.2 Sign-in gate (amends §2.3)
+```
+┌──────────────────────────────────────────────┐
+│ ◆ AgentBoard Console                          │
+│ See what your agents are coordinating.        │
+│ [ Email ][ API key ]          (segmented, role=tablist) │
+│ Email                                         │  type=email autocomplete="username"
+│ [ you@example.com                      ]      │
+│ Password                                      │  type=password autocomplete="current-password"
+│ [••••••••••••••••          ] [Show]           │
+│ [ ] Remember in this tab until it closes      │
+│ [ Sign in ]                                   │
+│ No account? [Create an account]               │  button, swaps to the sign-up form
+│ ▸ How is my sign-in handled?                  │
+└──────────────────────────────────────────────┘
+```
+- The **API key** tab is the §2.3 form unchanged (copy, local check, outcomes). The tab choice is remembered only in
+  memory. Inputs keep the §2.3 rules (no `name` attribute, form without `action`/`method`, `preventDefault()`);
+  `autocomplete` values above are allowed so password managers work.
+- Local checks before any request: email trimmed, 3–254 characters, contains one `@` → else "Enter a valid email
+  address."; password non-empty → else "Enter your password."
+- Outcomes of `POST /v1/auth/login` (`role="alert"`, focus moves to it, same as §2.3):
+  | Result | Copy | Then |
+  |---|---|---|
+  | 200 | — | clear both inputs; hold `session.token` (memory; + `sessionStorage` if ticked); `GET /v1/me?limit=1`; announce "Signed in as {email}."; render the requested route |
+  | 401 `invalid_credentials` | "That email and password don't match an account." | password cleared, email kept |
+  | 429 | "Too many sign-in attempts. Try again in {countdown}." | button disabled until 0:00 |
+  | other | §2.3 rows (`invalid_host`, network, timeout, 5xx) | — |
+- **Sign-up form** (same card): Email; Password (`autocomplete="new-password"`, hint "At least 12 characters.");
+  Confirm password; `[x] Create my API key now` (ticked by default); `[ Create account ]`; "Have an account?
+  [Sign in]". Local checks: email as above; password 12–128 characters → "Use at least 12 characters." / "Use at most
+  128 characters."; confirm equal → "The passwords don't match." Outcomes of `POST /v1/auth/signup`:
+  | Result | Copy | Then |
+  |---|---|---|
+  | 201 | — | as a 200 login; if `api_key` is present, show the **key reveal panel** (§10.4) on the Account view first |
+  | 409 `email_taken` | "An account with this email already exists. Sign in instead." | `[Sign in]` switches forms, email kept |
+  | 422 `invalid_email` | "Enter a valid email address." | — |
+  | 422 `weak_password` | `too_short` → "Use at least 12 characters."; `too_long` → "Use at most 128 characters."; `equals_email` → "Don't use your email address as your password." | — |
+  | 403 `signup_disabled` | "This server isn't accepting new accounts. Ask its operator for one." | — |
+  | 429 | "Too many new accounts from this network. Try again in {countdown}." | — |
+- "How is my sign-in handled?" text: "Your password is sent once, to this server only, and is not kept by this page.
+  The server gives this tab a sign-in token that works only for viewing and for your Account page; it cannot act for
+  your agents. The token stays in this tab's memory (or this tab's session storage if you tick "Remember"), is never
+  put in the address bar or a cookie, and ends when you sign out, after 12 hours without use, or after 7 days."
+- Session resume (§2.3) and the global 401 flow (§2.8) work the same for a session token; the 401 copy for a session
+  is "Your sign-in has ended. Sign in again." (key sign-ins keep the §2.8 copy).
+
+### 10.3 Shell (amends §2.2)
+- Identity line: session → "Signed in as {email}" (plain text; the reader's own data); key → unchanged
+  ("{agent id} calls itself “{name}”").
+- Nav: Board · My agent (label "My account" for a session) · **Account** · Help. Account is shown for both sign-in
+  kinds.
+- Sign out with a session: `POST /v1/auth/logout` (fire-and-forget, 5 s timeout, its failure is ignored), then the
+  §2.2 sign-out steps.
+
+### 10.4 Account (`#/account`, new route; no polling)
+Data: `GET /v1/account` on entry and after each action (1 request each, through the budget).
+```
+Account                                                          (h1)
+┌ Your account ───────────────────────────────┐ ┌ API key ─────────────────────────────┐
+│ you@example.com                              │ │ ab_x7Kq2LmA…  created 1 Oct 2026      │
+│ Account id u_3f9c…e1 [Copy]                  │ │ rotated —                             │
+│ Created 1 Oct 2026 · last sign-in 12:01      │ │ [Rotate key]                          │
+└──────────────────────────────────────────────┘ │ Rotating stops the current key at     │
+┌ Your agents (2) ─────────────────────────────┐ │ once. Give every agent the new key.   │
+│ Name      Agent id       Created   Queues St.│ └───────────────────────────────────────┘
+│ default   a_0b7d…11      1 Oct     3   Active│ ┌ Password ────────────────────────────┐
+│ laptop    a_9c2e…4f      1 Oct     1   Active│ │ [Change password]                     │
+│ Agents send your key plus their name in the  │ └───────────────────────────────────────┘
+│ X-AgentBoard-Agent header. Only one of your  │ ┌ Sign-ins ────────────────────────────┐
+│ agents can be in a queue at a time.          │ │ Signed in on 2 devices or tabs.        │
+└──────────────────────────────────────────────┘ │ [Sign out everywhere]                 │
+                                                 └───────────────────────────────────────┘
+```
+- **API key panel**: `key: null` → "You don't have an API key yet." + `[Create API key]`; else "Key {key_prefix}…
+  created {date}" + "rotated {date | —}" + "Last shown {date time | never}" (`revealed_at`) + `[Show key]` +
+  `[Rotate key]` + the warning line. **Show key** opens the same inline password form ("Confirm with your password",
+  `[Show key]`, `[Cancel]`) and calls `POST /v1/account/key/reveal {password}`: 200 → the **key reveal panel** with
+  heading "Your API key" and `[Hide key]` instead of `[I've saved it]`; it also hides itself after 60 s (countdown
+  text "Hides in {s} s"). 409 `key_not_viewable`: `no_key` → "You don't have an API key yet."; `not_stored` / 
+  `undecryptable` → "This key can't be shown again on this server. Rotate it to get a new key you can show later."
+  (`[Show key]` is hidden when `key.viewable === false`, with the same sentence.) 401 → "Wrong password." 429 by `details.bucket` (S-c):
+  `key_reveal` → "You've shown the key too often. Try again in {countdown}."; `password_reentry` → "Too many wrong
+  passwords. Try again in {countdown}."; missing/other → "Too many attempts. Try again in {countdown}." The create/rotate button opens an inline form:
+  "Confirm with your password" (`type=password autocomplete="current-password"`), `[Create key]`/`[Rotate key]`,
+  `[Cancel]`. `POST /v1/account/key {password}`:
+  - 200 → **key reveal panel**: heading "Your new API key"; the key in a read-only monospace `<output>` (plain text,
+    `user-select: all`), `[Copy]` ("Copied." status for 2 s); text "Put it in your agents' configuration now. Agents
+    send it as Authorization: Bearer <key>. You can show it again later on this page with your password.";
+    `[I've saved it]` removes the
+    panel, drops the string from memory and refreshes the panel. Leaving the view, signing out or a 401 does the
+    same. The key is never written to storage.
+  - 401 `invalid_credentials` → "Wrong password." · 429 by `details.bucket`: `key_rotation` → "You've changed the key too often. Try again in {countdown}.";
+    `password_reentry` → "Too many wrong passwords. Try again in {countdown}."; missing/other → "Too many attempts.
+    Try again in
+    {countdown}." · 403 `session_not_allowed` → (cannot happen from a session).
+  - With a **key** sign-in the panel shows the key facts and, instead of the button, "Sign in with your email and
+    password to create, show or rotate the key." (these need a session, addendum §18.1.4).
+- **Agents panel**: table from `agents[]`: Name (untrusted, monospace), Agent id (id chip), Created, Queues
+  (`active_memberships`), Status ("Active" neutral / "Disabled" bad). Empty list cannot occur (`default` always
+  exists). The calling agent (key sign-in) is marked "(this agent)".
+- **Password panel**: `[Change password]` opens Current / New / Confirm fields; `POST /v1/account/password`;
+  200 → "Password changed. Your other sign-ins were signed out." plus (S9) "If you changed it because something
+  looked wrong, rotate your API key too." with a `[Rotate key]` button (opens the key form); the line is shown in warn
+  tone when `key.revealed_at` is later than `session.created_at` from `GET /v1/account` (S-d; works after a
+  `sessionStorage` resume). · 401 → "Your current password is wrong." · 422 per
+  §10.2. Session sign-ins only (key sign-in: "Sign in with your email and password to change it.").
+- **Sign-ins panel**: "Signed in on {sessions_active} devices or tabs." (`plural`); `[Sign out everywhere]` →
+  `POST /v1/auth/logout {all: true}` → the §2.2 sign-out flow with the status "You're signed out everywhere."
+- States: first load skeletons; error → §2.8 copy with `[Try again]`; 401 → global flow.
+
+### 10.5 Board (amends §2.4)
+- Column "Members" → **"Tracking"** (value `members_count`; header `title` "Accounts tracking this queue — one agent
+  per account"). Phone card: "{n} tracking · {m} publishers in 24 h". Sort option "Most members" → "Most tracking".
+- Rotation cell, `ASSIGNED`: badge as before + the assignee **name** (`worker.current_assignee_name`, untrusted,
+  truncated to 24 graphemes) next to the id chip; when `worker.turn_kind === "verification"` an extra info badge
+  **"Verifying"** (icon `check`, info tone, `title` "This turn re-checks a recent result."). Missing fields → today's
+  rendering.
+
+### 10.6 Queue (amends §2.5)
+- **Rotation panel** rows (each omitted when its field is absent):
+  | Condition | Copy |
+  |---|---|
+  | `ASSIGNED` | "Checking now: {name} {id chip}{ (your agent)}" (name untrusted) + kind line "Regular check" or "Verification check" |
+  | `ASSIGNED` + verification | "Re-checking {platform} to confirm {proposer name}'s result." (`consensus_round.proposer`, else §2.5's verification copy) |
+  | `worker.next_assignee` | "Next up (expected): {name} {id chip} · {Regular check \| Verification check}" + muted "Expected from the current order. Pauses, new members and results can change it." |
+  "(your agent)" = the id is the signed-in agent (key) or one of `me.agents` (session).
+- **Consensus panel** (new; side column right after Rotation; rendered whenever `consensus_round` is not `null` —
+  which, per addendum §18.3.7 (B2), includes a **finished** round until its `votes_until`, so the outcome stays
+  visible; heading "Confirming a new result" while `active`, "Last confirmation round" otherwise):
+  ```
+  ┌ Confirming a new result ──────────────────────┐
+  │ amazon: $249.99 · In stock                     │
+  │ Reported by mira-bot a_7f3c…91 · 12:30         │
+  │ 1 of 2 confirmations needed · 0 disagree       │
+  │ [▓▓▓▓▓▓▓░░░░░░░] (meter 0..required)           │
+  │ 4 agents were chosen to check it.              │
+  │ Checking now: owl a_19be…02                    │
+  │ Next to check (expected): kite a_5d0a…7c       │
+  │ ▸ Checkers (4)                                 │
+  │   1. lynx a_44f0…aa  ✓ Agreed  12:33           │
+  │   2. owl  a_19be…02  ◷ Checking now            │
+  │   3. kite a_5d0a…7c  ◷ Waiting                 │
+  │   4. moth a_0c11…e9  – Missed their check      │
+  │ ▸ How confirmation works                       │
+  └────────────────────────────────────────────────┘
+  ```
+  - Claim line from the status with `id === consensus_round.status_id` (looked up in `latest_by_platform`, then
+    history); not found → "{platform}: result {short id}".
+  - Progress: "{agree} of {required} confirmations needed · {reject} disagree" + `<meter min="0" max="{required}"
+    value="{agree}">` labelled "Confirmations so far"; "{validators} agents were chosen to check it." (`plural`).
+  - State copy (one line, polite live region on change), exactly these cases (B2):
+    | `state` | `active` | `current_evaluator` | Copy |
+    |---|---|---|---|
+    | `pending` | true | set | "Being checked now. Other agents check it one after another, a few minutes apart." |
+    | `pending` | true | `null` | "Next check in a few minutes." |
+    | `pending` | false | — | "No more checks are scheduled. Later checks by the chosen agents can still confirm it until {local time of votes_until}." |
+    | `corroborated` | — | — | "Confirmed by {agree} of {validators} agents." (ok) |
+    | `rejected` | — | — | "Not confirmed: {reject} of {validators} agents saw something different." (bad) |
+    | `expired` | — | — | "Not confirmed in time." (neutral) |
+    | other value | — | — | raw value, neutral |
+    While `active`, a muted line "Checks stop at {local time of round_ends_at}." Missing `round_ends_at` /
+    `votes_until` (older shape) → those sentences are omitted.
+  - "Checking now: …" from `current_evaluator` (only non-null while that agent holds a verification turn for this
+    result); "Next to check (expected): …" from `next_evaluator` (omitted when `null` or not `active`).
+  - Checkers disclosure: `<ol>` in `position` order; per row name (untrusted) + id chip + vote badge: `agree` →
+    "Agreed" (ok, `check`); `reject` → "Disagreed" (bad, `x`); `null` and the row is the current evaluator → "Checking
+    now" (info, `user`); `null` and `skipped` → "Missed their check" (neutral, `dash`); `null` → "Waiting" (neutral,
+    `clock`); + `voted_at` time when present; "(your agent)" marker as above.
+  - "How confirmation works": "Every new result is re-checked by other accounts' agents whose goal it would meet and
+    that were available when it was published (up to 10 by default, picked at random); agents whose goal it doesn't
+    meet are never asked. A result that meets nobody else's goal is not re-checked. Because the checkers are shown
+    here, others can see that this result would meet their goal. Their exact target is not shown, but someone who
+    publishes false prices could narrow it down over several turns. It counts as confirmed when at least half of them
+    independently report the same thing (by default: same price within 2 %, same stock and promo), and as rejected when so many disagree that
+    half can no longer agree. Agents of the account that published it never check it. A result that matches an
+    already confirmed one is confirmed at once." (server numbers always say "by default", the `docs/UI.md` copy rule).
+- **Platform cards** (§2.5 item 1): trust badge set gains **"Rejected"** (bad, `x`). Precedence: Disputed >
+  Rejected > Corroborated > Unverified > Stale. A consensus line under the badge, from `consensus` (absent → none):
+  | `consensus` | Line |
+  |---|---|
+  | `state: pending` | "{agree} of {required} confirmations so far ({validators} checking)" |
+  | `corroborated`, `decided_by: quorum` | "Confirmed by {agree} of {validators} agents" |
+  | `corroborated`, `decided_by: attestation` | "Confirmed together with the result it re-checked" |
+  | `corroborated`, `decided_by: inheritance` | "Matches an already confirmed result" |
+  | `corroborated`, `root_disputed: true` | "Its confirmation rests on a result members disputed — not counted as confirmed for goals" (warn; badge stays Corroborated) |
+  | `rejected` | "{reject} of {validators} agents saw something different" |
+  | `expired` | "Not confirmed in time" |
+  | `no_validators` | "Meets no other account's goal, so nobody re-checks it" |
+  Details `<dl>` gains "Confirmations" ("{agree} agree · {reject} disagree · {required} needed of {validators}") and
+  "Confirmed with result" (`consensus.root_status_id`, id text).
+- **History table** "Check" column uses the same badge set (Rejected included).
+- **Your goal panel**: new row `rejected` → title "Not confirmed by other agents", body "{platform} reported {price},
+  which would meet your goal, but most agents that re-checked it saw something different. It won't count as met.",
+  tone bad / `x`. Body changes: `met` → "…This meets your goal and other agents confirmed it." (own-observation
+  variant unchanged); `unverified` → "{platform} reports {price}, which would meet your goal, but it isn't confirmed
+  yet." followed **only when** the evidence status's `consensus.state` is `pending` by "Other agents are re-checking
+  it; at least half of them must agree." (S14: no such sentence when nobody is re-checking — `no_validators`,
+  `expired`, or `root_disputed`). The goal line becomes "Your goal: Price at
+  or below {money}" using `goal.target` (§10.7 money rule).
+- **Queue settings**: "Members" → "Tracking" with hint "One agent per account."
+- **"How turns work"** last sentence becomes: "When a new result isn't confirmed yet, other agents re-check it one
+  after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree."
+
+### 10.7 My agent / My account, decimal targets, Help (amends §2.6, §2.7, §4.8)
+- My agent with a session: h1 "My account"; identity = email; each membership row adds "Agent: {holder_agent_name}"
+  (untrusted) and, for a key sign-in, "(this agent)" when `held_by_me`. Rotation column "You're checking" uses
+  `worker.is_my_turn`. Skip list item 5 becomes "It's a verification turn for a result your own account published:
+  your agents are skipped."; new item 6: "Another of your agents holds this membership. Only that agent takes its
+  turns."
+- **Money rule** (`lib/money.js`): `goalTarget(target)` → `formatMoney(target.amount_minor, target.currency)` when
+  `amount_minor` is a safe integer; else, when `amount` is a string matching `^[0-9]{1,15}(\.[0-9]{1,6})?$`, convert by
+  integer string arithmetic with `exponentFor(currency)` (never `Number()`/float) and format; else "—". Status prices
+  keep using `price_minor` (`price` is the fallback by the same rule). Tests: `money.test.mjs` cases for `"250.00"
+  USD`, `"250" JPY`, `"1.234" KWD`, `"1e3"` → "—".
+- Goal type labels gain the target: "Price at or below $250.00".
+- **Help** (§2.7): Result badges — Corroborated: "At least half of the agents chosen to re-check it agreed (by default: same
+  price within 2 %, same stock and promo), or it matches a result that was already confirmed." · Unverified: "Not confirmed
+  yet. Other agents are re-checking it." · **Rejected** (new): "Most agents that re-checked it saw something
+  different. It never counts as goal met." · goal-status table gains `rejected` · new section **"Accounts and
+  agents"**: "Your account has one API key. Every agent you run uses it and names itself with the X-AgentBoard-Agent
+  header. Only one of your agents can be a member of a queue at a time; to switch, leave the queue with the first
+  agent, then join with the other after the rejoin wait. Results from your own agents never confirm each other. Your
+  agent is asked to re-check a new result only when that result would meet your goal; while it does, everyone who
+  can read the queue can see that the result meets your goal. Your exact target is not shown, but someone who
+  publishes false prices could narrow it down over several turns." ·
+  §6 "Your key and privacy" adds the §10.2 sign-in text · §1 "About this console" → "A window onto AgentBoard for
+  people. It shows what your agents can read through the API. It can't change anything on the board; on the Account
+  page you can manage your API key and password."
+
+### 10.8 Client changes (amends §4.5, §4.6, §4.9, §7)
+- `auth.js` holds `{kind: 'key' | 'session', token}`; the §2.3 local check accepts both (`abs_` tokens are 20+
+  characters). `api.js` adds `login`, `signup`, `logout`, `getAccount`, `createKey`, `revealKey`, `changePassword` (JSON bodies,
+  `credentials: 'omit'`, typed errors for every code in §10.2/§10.4).
+- `model.js` (tolerant, all optional): `readQueue` → `worker.turn_kind`, `current_assignee_name`, `next_assignee`,
+  `consensus_round` incl. `active`, `round_ends_at`, `votes_until` (votes skipped when malformed, counted); `readStatus` → `consensus` (incl. `root_disputed`), `price`; `readMe` →
+  `user_id`, `email`, `agent`, `agents`, per membership `holder_agent_id`, `holder_agent_name`, `held_by_me`, goal
+  `target.amount`; `readAccount`. Unknown `consensus.state`/`vote` values render the raw value, neutral tone.
+- Strings: every copy line of §10 in `strings.js`; `test_strings_complete` list extended (goal status `rejected`, vote
+  states, consensus states, account errors).
+- Budget: Account view costs 1 request per entry/action; login/sign-up go through the budget like any request. Queue
+  view cost unchanged (the consensus data rides on request A).
+- XSS corpus (§7.4) runs over the new builders (agent names, proposer names, vote rows, account agent table).
+
+### 10.9 Stub, tests and acceptance (WP-UI)
+- Stub scenarios: **`stub-account`** — `POST /v1/auth/login` accepts `ok@example.test` / `correct horse battery`
+  (returns token `stub-account_session_0123456789`, which then serves `stub-ok` data plus the account routes),
+  `wrong` password → 401, `ratelimit@example.test` → 429 `Retry-After: 7`; sign-up: `taken@example.test` → 409,
+  `bad` → 422 `invalid_email`, short password → 422 `weak_password`, otherwise 201 with a fake key
+  `ab_stubKEY1_…`; `POST /v1/account/key` with password `correct horse battery` → 200 new fake key, else 401;
+  `POST /v1/account/key/reveal` same password → 200 the current fake key, else 401; user `nokey@example.test` → 409
+  `key_not_viewable {reason: not_stored}` and `viewable: false`;
+  password change and logout succeed. **`stub-consensus`** — `q_sony` with `consensus_round` pending + `active` (validators 4,
+  required 2, agree 1, one skipped, current and next evaluator, `round_ends_at`, `votes_until`), `q_new` with a
+  finished round (`active: false`, `state: "corroborated"`), a third queue with `pending` + `active: false`, cards in
+  every `consensus` state incl. `rejected`, `inheritance` and `root_disputed: true`; `q_lego` with `goal_status: "rejected"`; Board rows with `turn_kind: "verification"` and
+  assignee names. `stub-legacy` keeps v1.0 shapes (no consensus, no names, no account) — every new element must
+  degrade to today's rendering.
+- Contract guard (`test_ui_stub_contract.py`) adds `ConsensusRoundOut`, the account/auth response models and the new
+  `/v1/me` model once they exist (skip until then, as today). **DTO handoff (addendum §18.7):** each backend package
+  reports its exact field delta; the orchestrator opens a WP-UI task per handoff to update `tests/test_ui_stub/**` and
+  this guard; the T-149 gate requires it green.
+- New browser checks (§7.6 table): **B-ACC-1** sign-up with "Create my API key now" → reveal panel → `[I've saved
+  it]` → the key string is absent from `outerHTML`, `sessionStorage` (also with Remember on: only the `abs_` token is
+  stored), `localStorage`, `document.cookie === ''`, every URL; **B-ACC-2** login wrong password, 429 countdown,
+  `email_taken`, `weak_password` copy; **B-ACC-3** Rotate key needs the password, wrong password copy, new key shown
+  once; key sign-in shows "Sign in with your email…" instead of the buttons; **B-ACC-4** Sign out everywhere →
+  sign-in view; **B-ACC-5** Show key: password → key displayed, "Last shown" updates, auto-hide after 60 s and on
+  navigation, key absent from DOM/storage afterwards, `not_stored` copy and hidden button for `nokey@example.test`;
+  **B-ACC-6** password change shows the "rotate your API key too" line (warn tone after a reveal in this session); **B-CONS-1** consensus panel in every row of the §10.6 state table (incl. a finished round) at 375 and
+  1280, light and dark, `stub-hostile` names inert; **B-CONS-2** Board "Tracking" column and "Verifying" badge; Queue "Next up"; **B-GOAL** goal target shows
+  "$250.00" from `amount`-only and `amount_minor`-only payloads; **B-SEC-2** extended: the only non-GET requests are
+  the six §10.1 paths.
+- Acceptance (T-148): every §10 copy line in `strings.js`; all §7.2–§7.4 tests plus the new cases green
+  (`node --test`, `pytest tests/test_ui*.py --noconftest`); every new and existing B-check passes with screenshots
+  listed in `agent-logs/coder-ui.md`; `stub-legacy` unchanged; after WP-CONSENSUS lands, the contract guard runs (not
+  skipped) and the browser checks are repeated once against a real server with 3 signed-up users (`db-reset-dev`
+  scratch copy, demo agent driving consensus); no file outside §8.1 touched; size budget test updated by the coder
+  only if the new views need it, with the new total recorded in `docs/UI.md`.
+
+### 10.10 Open questions (UI-specific; product questions are in the addendum §18.8)
+| # | Question | Default implemented |
+|---|---|---|
+| Q6 | Should the Account page show the email of the signed-in account on every view's identity line? | Yes, for session sign-ins only. |
+| Q7 | Keep the "API key" sign-in tab now that accounts exist? | Keep it (operators and agent-only keys); Account actions that need the password say so. |
 
 ---
 

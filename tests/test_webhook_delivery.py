@@ -47,6 +47,7 @@ from agentboard.models import (
     Membership,
     StatusUpdate,
     TaskQueue,
+    Verification,
     WebhookDelivery,
     WebhookDeliveryState,
     WebhookEventType,
@@ -75,6 +76,7 @@ from tests.factories import (
 PEPPER = "p" * 40
 PUBLIC_IP = "93.184.216.34"
 HOOK_URL = "https://hooks.example.com/agentboard"
+PAYLOAD_PRICE_MINOR = 1999  # the factory default price (USD 19.99)
 State = WebhookDeliveryState
 
 
@@ -102,6 +104,7 @@ def prod_settings(enc_key: str, **overrides: Any) -> Settings:
         "api_key_pepper": PEPPER,
         "allowed_hosts": "test",
         "webhook_secret_enc_key": [enc_key],
+        "api_key_enc_key": [Fernet.generate_key().decode()],
         "webhook_max_attempts": 3,
         "webhook_timeout_seconds": 2,
     }
@@ -601,6 +604,7 @@ class TestDeliverySuccess:
             "publisher_agent_id",
             "platform",
             "price_minor",
+            "price",
             "currency",
             "in_stock",
             "promo_code",
@@ -626,6 +630,9 @@ class TestDeliverySuccess:
         assert payload["status_update"]["verification"] == "unverified"
         assert payload["status_update"]["untrusted_fields"] == list(sender.STATUS_UNTRUSTED_FIELDS)
         assert payload["status_update"]["id"] == world.status_update_id
+        # DESIGN_ADDENDUM §18.2: the decimal `price` rides next to `price_minor` (1999 USD).
+        assert payload["status_update"]["price_minor"] == PAYLOAD_PRICE_MINOR
+        assert payload["status_update"]["price"] == "19.99"
         assert request.headers["X-AgentBoard-Delivery"] == payload["delivery_id"]
 
         (row,) = await deliveries(db_sessionmaker)
@@ -636,6 +643,40 @@ class TestDeliverySuccess:
         assert row.last_error is None
         assert row.delivered_at is not None
         assert row.next_retry_at is None
+
+    @pytest.mark.parametrize(
+        ("price_minor", "currency", "price"),
+        [(27999, "USD", "279.99"), (250, "JPY", "250"), (1234, "KWD", "1.234"), (None, None, None)],
+    )
+    async def test_payload_price_is_the_canonical_decimal_string(
+        self, price_minor: int | None, currency: str | None, price: str | None
+    ) -> None:
+        now = utcnow()
+        update = StatusUpdate(
+            id="s-1",
+            queue_id="q-1",
+            agent_id="a-1",
+            platform="amazon",
+            price_minor=price_minor,
+            currency=currency,
+            in_stock=price_minor is not None,
+            observed_at=now,
+            created_at=now,
+            flags_count=0,
+            verification=Verification.UNVERIFIED,
+        )
+        delivery = WebhookDelivery(id="d-1", event_type=WebhookEventType.STATUS_PUBLISHED)
+        body = sender.build_event(
+            delivery,
+            update,
+            timestamp=1,
+            recipient=sender.Recipient(
+                goal_reached=None, goal_status="unknown", goal_evidence_status_id=None
+            ),
+            observed_age_seconds=0,
+        )
+        assert body["status_update"]["price"] == price
+        assert body["status_update"]["price_minor"] == price_minor
 
     async def test_payload_carries_no_secret_material_or_internal_ids(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
@@ -1619,7 +1660,7 @@ class TestRegistrationLifecycle:
     async def test_per_agent_subscription_cap_409(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], enc_key: str
     ) -> None:
-        capped = prod_settings(enc_key, max_webhooks_per_agent=2)
+        capped = prod_settings(enc_key, max_webhooks_per_user=2)
         async with db_sessionmaker() as session:
             agent = await make_agent(session)
             memberships = [
@@ -1954,6 +1995,7 @@ async def rest_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[FastAPI, None]:
     monkeypatch.setenv("WEBHOOK_SECRET_ENC_KEY", enc_key)
+    monkeypatch.setenv("API_KEY_ENC_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("ENV", "prod")
     monkeypatch.setenv("API_KEY_PEPPER", PEPPER)
     monkeypatch.setenv("ALLOWED_HOSTS", "test")

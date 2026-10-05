@@ -25,9 +25,9 @@ export function copyButton(value, writer, label = S.app.copy) {
 
 /**
  * Monospace, middle-truncated id with the full value in `title` and a hidden span.
- * @param {{value:string|null, copy?:((v:string)=>Promise<void>)|null, head?:number, tail?:number, you?:boolean}} p
+ * @param {{value:string|null, copy?:((v:string)=>Promise<void>)|null, head?:number, tail?:number, you?:boolean, youLabel?:string}} p
  */
-export function idChip({ value, copy = null, head = 10, tail = 4, you = false }) {
+export function idChip({ value, copy = null, head = 10, tail = 4, you = false, youLabel = S.app.you }) {
   if (typeof value !== 'string' || value === '') return h('span', { class: 'muted' }, S.app.none);
   const t = truncateMiddle(value, head, tail);
   return h(
@@ -35,7 +35,7 @@ export function idChip({ value, copy = null, head = 10, tail = 4, you = false })
     { class: 'idchip' },
     h('span', { class: 'mono', title: t.truncated ? value : undefined, 'aria-hidden': t.truncated ? 'true' : undefined }, t.text),
     t.truncated ? visuallyHidden(value) : null,
-    you ? h('span', { class: 'you' }, ` (${S.app.you})`) : null,
+    you ? h('span', { class: 'you' }, ` (${youLabel})`) : null,
     copyButton(value, copy),
   );
 }

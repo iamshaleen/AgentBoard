@@ -1,6 +1,7 @@
-"""Operator CLI (`python -m agentboard.admin`, DESIGN_ADDENDUM §1.7, §7.4): disabling an agent
-takes effect at once (the key stops working, memberships end, the turn moves on), every
-mutating command is audited with the operator, and secrets never reach the log.
+"""Operator CLI (`python -m agentboard.admin`, DESIGN_ADDENDUM §1.7, §18.1.7): disabling an agent
+takes effect at once (the agent is refused, its memberships end, the turn moves on), every
+mutating command is audited with the operator, and secrets never reach the log. The user-level
+commands (`create-user`, `disable-user`, `rotate-user-key`, ...) are in `test_admin_users.py`.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agentboard import admin
 from agentboard.config import Settings, get_settings
 from agentboard.db import build_engine, init_models, reset_engine_state
-from agentboard.models import Agent
+from agentboard.models import User
 from tests.api_harness import Actor, build_app, make_actor, make_client, rest_create_queue
 from tests.factories import make_agent
 
@@ -68,9 +69,11 @@ async def test_disable_agent_cli_audited_and_effective(
     assert code == admin.EXIT_OK
     assert output.strip() == f"{alice.agent_id}: disabled"
 
-    # Effective at once: the key is refused, alice left the queue, the turn moved to bob.
+    # Effective at once: the agent is refused (the key itself still belongs to a live account),
+    # alice left the queue, the turn moved to bob.
     refused = await client.get("/v1/me", headers=alice.headers)
-    assert refused.status_code == 401  # noqa: PLR2004
+    assert refused.status_code == 403  # noqa: PLR2004
+    assert refused.json()["error"]["code"] == "agent_disabled"
     detail = (await client.get(f"/v1/queues/{qid}", headers=bob.headers)).json()
     assert detail["members_count"] == 1
     assert detail["worker"]["current_assignee_agent_id"] == bob.agent_id
@@ -104,12 +107,16 @@ async def test_list_and_show_agents(db_sessionmaker: async_sessionmaker[AsyncSes
     assert code == admin.EXIT_OK
     lines = listing.strip().splitlines()
     assert len(lines) == 2  # noqa: PLR2004
-    assert any(line.startswith(alice.agent_id) and "active" in line for line in lines)
-    assert alice.api_key not in listing  # never a key, only the public prefix
+    assert any(
+        line.split("\t") == [alice.agent_id, "active", alice.user_id, "default"] for line in lines
+    )
+    assert alice.api_key not in listing  # never a key
 
     code, shown = await _run(db_sessionmaker, "show-agent", alice.agent_id)
     assert code == admin.EXIT_OK
     assert f"id: {alice.agent_id}" in shown
+    assert f"user_id: {alice.user_id}" in shown
+    assert "name: default" in shown
     assert "state: active" in shown
     assert "active_memberships: 0" in shown
 
@@ -120,21 +127,20 @@ async def test_unknown_agent_is_an_error_exit(
     for argv in (
         ("show-agent", "nope"),
         ("disable-agent", "nope", "--reason", "x"),
-        ("rotate-key", "nope"),
     ):
         code, _ = await _run(db_sessionmaker, *argv)
         assert code == admin.EXIT_ERROR, argv
     assert "no agent with id nope" in capsys.readouterr().err
 
 
-async def test_rotate_key_prints_the_key_once_and_never_logs_it(
+async def test_rotate_user_key_prints_the_key_once_and_never_logs_it(
     db_sessionmaker: async_sessionmaker[AsyncSession],
     client: AsyncClient,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     alice: Actor = await make_actor(db_sessionmaker, "alice")
     with caplog.at_level(logging.INFO):
-        code, output = await _run(db_sessionmaker, "rotate-key", alice.agent_id)
+        code, output = await _run(db_sessionmaker, "rotate-user-key", alice.user_id)
     assert code == admin.EXIT_OK
     new_key = output.strip()
     assert new_key.startswith("ab_")
@@ -143,11 +149,9 @@ async def test_rotate_key_prints_the_key_once_and_never_logs_it(
     fresh = await client.get("/v1/me", headers={"Authorization": f"Bearer {new_key}"})
     assert fresh.status_code == 200  # noqa: PLR2004
     async with db_sessionmaker() as session:
-        agent = (
-            await session.execute(select(Agent).where(Agent.id == alice.agent_id))
-        ).scalar_one()
-        assert agent.key_rotated_at is not None
-    assert any(r.getMessage() == "admin.rotate_key" for r in caplog.records)
+        user = (await session.execute(select(User).where(User.id == alice.user_id))).scalar_one()
+        assert user.key_rotated_at is not None
+    assert any(r.getMessage() == "admin.rotate_user_key" for r in caplog.records)
 
 
 def test_a_reason_is_required_to_disable() -> None:
@@ -202,7 +206,7 @@ class TestNoQueueParamsFromTheCliEnvironment:
         for argv in (
             ("list-agents",),
             ("show-agent", alice.agent_id),
-            ("rotate-key", alice.agent_id),
+            ("rotate-user-key", alice.user_id),
             ("disable-agent", alice.agent_id, "--reason", "x"),
             ("enable-agent", alice.agent_id, "--reason", "y"),
         ):
@@ -213,13 +217,18 @@ class TestNoQueueParamsFromTheCliEnvironment:
 
 _REGISTER_SNIPPET = (
     "import asyncio, sys\n"
+    "import sqlalchemy as sa\n"
     "from agentboard.db import get_engine, get_sessionmaker, init_models\n"
-    "from agentboard.services import agent_service\n"
+    "from agentboard.models import Agent\n"
+    "from agentboard.services import account_service\n"
     "async def go():\n"
     "    await init_models()\n"
     "    async with get_sessionmaker()() as s:\n"
-    "        agent, _ = await agent_service.register(s, display_name='cli-probe', contact=None)\n"
-    "        print(agent.id)\n"
+    "        result = await account_service.create_user(\n"
+    "            s, email='cli-probe@example.test', password=None, create_api_key=False)\n"
+    "        agent_id = (await s.execute(\n"
+    "            sa.select(Agent.id).where(Agent.user_id == result.user_id))).scalar_one()\n"
+    "        print(agent_id)\n"
     "    await get_engine().dispose()\n"
     "asyncio.run(go())\n"
 )

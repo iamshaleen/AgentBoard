@@ -46,6 +46,7 @@ from tests.api_harness import build_app, force_due
 pytestmark = pytest.mark.asyncio
 
 TARGET_MINOR = 24900
+TARGET = "249.00"  # the same goal as an exact decimal amount (the demo sends `amount`)
 MAX_ROUNDS = 12
 
 
@@ -98,7 +99,7 @@ def make_agents(
             name=f"agent-{i + 1}",
             client=http,
             retailer=retailer,
-            target_minor=TARGET_MINOR,
+            target=TARGET,
             sleep=instant_sleep,
             log=logs.append,
         )

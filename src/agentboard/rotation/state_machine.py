@@ -16,7 +16,7 @@ drives them against the database):
 - After a miss/vacate the next turn is a **Recovery** turn: the next *reliable* member after
   the cursor (falling back to any eligible member), so a run of delinquent accounts wastes one
   lease per cycle instead of one each. A pending verification (§3.4) makes the turn a
-  **Verification** turn that additionally excludes the agent that published the update; a
+  **Verification** turn that additionally excludes the account (user) that published the update; a
   Verification turn does **not** move the cursor (it is an extra turn, see `_reassign`).
 - When every member is quarantined nothing is reset: the queue waits until the earliest
   quarantine ends (INV-7).
@@ -102,7 +102,7 @@ class _Plan:
     recovery: bool = False
     log_event: str = "rotation.assigned"
     log_extra: dict[str, Any] = field(default_factory=dict)
-    #: DR-8 auto-leave: `(membership_id, agent_id, quarantine_level)` of members whose miss reached
+    #: DR-8 auto-leave: `(membership_id, user_id, quarantine_level)` of members whose miss reached
     #: `AUTO_LEAVE_QUARANTINE_LEVEL` (their `active=False, left_at` is already in
     #: `membership_updates`); the SAVEPOINT also drops their webhook subscription and refreshes the
     #: queue's params.
@@ -132,12 +132,13 @@ async def guarded_queue_update(
 
 
 async def count_other_eligible(
-    session: AsyncSession, queue_id: str, *, exclude_agent_id: str, now: datetime
+    session: AsyncSession, queue_id: str, *, exclude_user_id: str, now: datetime
 ) -> int:
-    """Number of members of `queue_id` that are eligible at `now` (active, agent not
-    disabled, not quarantined — `policy.eligible_filter`) and belong to an agent **other
-    than** `exclude_agent_id`. Used by the verification-recheck decision (§3.4) and by the
-    join wake-up rule. One indexed aggregate query.
+    """Number of members of `queue_id` that are eligible at `now` (active, holder agent not
+    disabled, not quarantined — `policy.eligible_filter`) and belong to a user **other
+    than** `exclude_user_id` (D-1: a user's own bots are not independent of each other). Used by
+    the verification-recheck decision (§3.4) and by the join wake-up rule. One indexed aggregate
+    query.
     """
     stmt = (
         sa.select(sa.func.count())
@@ -145,7 +146,7 @@ async def count_other_eligible(
         .join(Agent, Agent.id == Membership.agent_id)
         .where(
             Membership.queue_id == queue_id,
-            Membership.agent_id != exclude_agent_id,
+            Membership.user_id != exclude_user_id,
             policy.eligible_filter(to_aware_utc(now)),
         )
     )
@@ -183,7 +184,7 @@ async def _next_after(
     cursor: tuple[str, str] | None,
     member_filter: sa.ColumnElement[bool],
     *,
-    exclude_agent_id: str | None,
+    exclude_user_id: str | None,
 ) -> str | None:
     """First matching member with `(rotation_key, id) > cursor`, else (wrap) the first
     matching member overall — indexed SQL, `LIMIT 1`, two queries at most."""
@@ -192,8 +193,8 @@ async def _next_after(
         .join(Agent, Agent.id == Membership.agent_id)
         .where(Membership.queue_id == queue_id, member_filter)
     )
-    if exclude_agent_id is not None:
-        base = base.where(Membership.agent_id != exclude_agent_id)
+    if exclude_user_id is not None:
+        base = base.where(Membership.user_id != exclude_user_id)
     ordered = base.order_by(Membership.rotation_key, Membership.id).limit(1)
     if cursor is not None:
         key, member_id = cursor
@@ -209,13 +210,13 @@ async def _next_after(
     return (await session.execute(ordered)).scalar_one_or_none()
 
 
-async def _pending_verification_agent(session: AsyncSession, queue: TaskQueue) -> str | None:
-    """Agent id that published the update awaiting verification, if that update still exists."""
+async def _pending_verification_user(session: AsyncSession, queue: TaskQueue) -> str | None:
+    """User id that published the update awaiting verification, if that update still exists."""
     if queue.pending_verification_status_id is None:
         return None
     return (
         await session.execute(
-            sa.select(StatusUpdate.agent_id).where(
+            sa.select(StatusUpdate.user_id).where(
                 StatusUpdate.id == queue.pending_verification_status_id
             )
         )
@@ -244,8 +245,8 @@ async def _reassign(
     `(queue_updates, log_event, log_extra)`. Runs inside the SAVEPOINT, after the plan's
     membership writes, so a member that was just quarantined is not eligible any more."""
     queue_id = queue.id
-    verify_agent = await _pending_verification_agent(session, queue)
-    verify = verify_agent is not None
+    verify_user = await _pending_verification_user(session, queue)
+    verify = verify_user is not None
     extra_updates: dict[str, Any] = {}
     if queue.pending_verification_status_id is not None and not verify:
         extra_updates["pending_verification_status_id"] = None  # the update was pruned
@@ -254,11 +255,11 @@ async def _reassign(
     candidate: str | None = None
     if plan.recovery or verify:
         candidate = await _next_after(
-            session, queue_id, cursor, policy.reliable_filter(now), exclude_agent_id=verify_agent
+            session, queue_id, cursor, policy.reliable_filter(now), exclude_user_id=verify_user
         )
     if candidate is None:
         candidate = await _next_after(
-            session, queue_id, cursor, policy.eligible_filter(now), exclude_agent_id=verify_agent
+            session, queue_id, cursor, policy.eligible_filter(now), exclude_user_id=verify_user
         )
 
     if candidate is not None:
@@ -282,7 +283,7 @@ async def _reassign(
 
     base_extra = {**plan.log_extra, "queue_id": queue_id}
     if verify:
-        # The only eligible members belong to the publisher's own agent: nobody independent
+        # The only eligible members belong to the publisher's own account: nobody independent
         # can verify. Drop the recheck and wait out the remainder of the normal interval.
         remaining = max(0, queue.check_interval_seconds - settings.verification_recheck_seconds)
         updates = _idle_updates(now + timedelta(seconds=remaining))
@@ -376,7 +377,7 @@ async def _plan_assigned(
         # of assigning it again after every release. Counters are kept (a rejoin after the
         # cooldown is not a reset, BL-1).
         updates = {**updates, "active": False, "left_at": now}
-        auto_left = ((assignee.id, assignee.agent_id, level),)
+        auto_left = ((assignee.id, assignee.user_id, level),)
     return _Plan(
         membership_updates={assignee.id: updates},
         recovery=True,
@@ -483,13 +484,13 @@ async def _try_apply_plan(
                     "quarantined_until": changes["quarantined_until"].isoformat(),
                 },
             )
-    for membership_id, agent_id, level in plan.auto_left:
+    for membership_id, user_id, level in plan.auto_left:
         logger.warning(
             "membership.auto_left",
             extra={
                 "queue_id": queue.id,
                 "membership_id": membership_id,
-                "agent_id": agent_id,
+                "user_id": user_id,
                 "quarantine_level": level,
                 "auto_leave_quarantine_level": settings.auto_leave_quarantine_level,
             },

@@ -20,7 +20,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from agentboard.ui import router as ui_router
+from tests.test_ui_stub import accounts
+from tests.test_ui_stub import consensus as cons
 from tests.test_ui_stub import scenarios as sc
+from tests.test_ui_stub.errors import StubError
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(ui_router)
@@ -30,24 +33,6 @@ _stats: dict[str, list[tuple[float, str, int]]] = defaultdict(list)  # token -> 
 _seen_first: dict[str, float] = {}
 _route_calls: dict[tuple[str, str], int] = defaultdict(int)
 _token_calls: dict[str, int] = defaultdict(int)
-
-
-class StubError(Exception):
-    def __init__(
-        self,
-        status: int,
-        code: str,
-        message: str,
-        details: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> None:
-        self.status, self.code, self.message, self.details, self.headers = (
-            status,
-            code,
-            message,
-            details,
-            headers or {},
-        )
 
 
 def _envelope(err: StubError, request_id: str) -> JSONResponse:
@@ -87,10 +72,13 @@ async def gate(request: Request, route: str) -> str:
     if not header.lower().startswith("bearer "):
         raise StubError(401, "unauthenticated", "Missing bearer token.")
     # The console only accepts keys of >= 20 chars, so a scenario may be padded: "stub-ok_<anything>".
-    token = header[7:].strip().split("_", 1)[0]
+    request.state.bearer = header[7:].strip()
+    token = request.state.bearer.split("_", 1)[0]
     now = time.time()
     if token not in sc.KNOWN_TOKENS:
         raise StubError(401, "invalid_key", "Invalid API key.")
+    if token == "stub-account" and accounts.is_session(request.state.bearer):
+        accounts.session_user(request.state.bearer)  # 401 once the sign-in has ended
     _stats[token].append((now, route, 0))
     _token_calls[token] += 1
     _route_calls[(token, route)] += 1
@@ -116,7 +104,7 @@ async def gate(request: Request, route: str) -> str:
         await asyncio.sleep(2.5)
     if token == "stub-timeout" and route == "/v1/queues/q_sony":
         await asyncio.sleep(30)
-    return token
+    return str(token)
 
 
 def limit_of(request: Request) -> int:
@@ -158,7 +146,24 @@ def all_queues(token: str, now: float) -> dict[str, dict[str, Any]]:
     if is_large(token):
         qs = {f"q_l{i}": sc.large_queue(i, now) for i in range(10000)} | qs
         qs["q_big"] = sc.large_queue(0, now) | {"id": "q_big", "title": "Queue with 1000 results"}
+    if token in ("stub-consensus", "stub-hostile"):
+        qs = with_consensus_workers(qs, now, hostile=token == "stub-hostile")
     return qs
+
+
+def with_consensus_workers(
+    qs: dict[str, dict[str, Any]], now: float, *, hostile: bool
+) -> dict[str, dict[str, Any]]:
+    """Addendum 18.4 worker fields (and, for stub-consensus, the extra queues). Lists never carry rounds."""
+    world = cons.world(now, hostile=hostile)
+    out = copy.deepcopy(qs)
+    for qid, patch in world["worker_patch"].items():
+        if qid in out and (not hostile or qid == "q_sony"):
+            out[qid]["worker"].update(patch)
+            out[qid]["untrusted_fields"] = cons.QUEUE_UNTRUSTED
+    if not hostile:
+        out.update(copy.deepcopy(world["queues"]))
+    return out
 
 
 def hostile_queues(qs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -210,6 +215,7 @@ def legacy(obj: dict[str, Any], kind: str) -> dict[str, Any]:
             "disputed_at",
             "observed_age_seconds",
             "untrusted_fields",
+            "price",
         ):
             o.pop(k, None)
         o["publisher"] = {
@@ -227,10 +233,13 @@ def decorate_status(s: dict[str, Any], token: str) -> dict[str, Any]:
         s["platform_ref"] = sc.hostile("long_unbroken")
         s["source_url"] = sc.hostile("fake_url_tool")
         s["publisher"]["display_name"] = sc.hostile("rlo")
-        s["price_minor"] = -5 if s["id"] == "s_92" else s["price_minor"]
+        if s["id"] == "s_92":  # hostile negative price (the real DTO never emits one)
+            s["price_minor"], s["price"] = -5, "-0.05"
         s["verification"] = "trusted" if s["id"] == "s_92" else s["verification"]
         if s["platform"] == "amazon":
             s["platform"] = sc.hostile("homoglyph")
+    if token == "stub-hostile" and s["id"] == "s_91":
+        s["consensus"] = cons.world(time.time(), hostile=True)["latest"]["q_sony"][0]["consensus"]
     if token == "stub-legacy":
         return legacy(s, "status")
     return s
@@ -244,8 +253,16 @@ def queue_detail(qid: str, token: str, now: float) -> dict[str, Any]:
         raise StubError(404, "queue_not_found", "Queue not found.", {"queue_id": qid})
     q = copy.deepcopy(qs[qid])
     latest = sc.platform_latest(qid, now) if not is_large(token) or qid == "q_sony" else []
+    if token == "stub-consensus" and qid in cons.world(now)["latest"]:
+        latest = cons.world(now)["latest"][qid]
     q["latest_status"] = latest[0] if latest else None
     q["content_notice"] = sc.NOTICE
+    if token in ("stub-consensus", "stub-hostile") and (
+        token == "stub-consensus" or qid == "q_sony"
+    ):
+        world = cons.world(now, hostile=token == "stub-hostile")
+        q["consensus_round"] = world["rounds"].get(qid)
+        q["worker"]["next_assignee"] = world["next_assignee"].get(qid)
     q = {k: v for k, v in q.items()}
     if token == "stub-legacy":
         return legacy(q, "queue")
@@ -254,7 +271,42 @@ def queue_detail(qid: str, token: str, now: float) -> dict[str, Any]:
     return q
 
 
-def me_payload(token: str, now: float) -> dict[str, Any]:
+def me_payload(token: str, now: float, bearer: str = "") -> dict[str, Any]:
+    if token == "stub-consensus":
+        queues = all_queues(token, now)
+        rows = [
+            accounts.full_membership(
+                m,
+                queues.get(m["queue_id"]),
+                now,
+                session=False,
+                holder=m["holder_agent_id"],
+                holder_name=m["holder_agent_name"],
+            )
+            for m in cons.memberships(now)
+        ]
+        return {
+            "user_id": "u_3f9c5a11d2e1",
+            "email": "ok@example.test",
+            "agent": {"agent_id": sc.ME_ID, "name": "operator-bot"},
+            "agent_id": sc.ME_ID,
+            "display_name": "operator-bot",
+            "agents": [
+                {
+                    "agent_id": a["agent_id"],
+                    "name": cons.NAMES[a["agent_id"]],
+                    "created_at": a["created_at"],
+                    "disabled": False,
+                    "active_memberships": a["active_memberships"],
+                }
+                for a in accounts.agents_for(now)
+            ],
+            "memberships": rows,
+            "next_cursor": None,
+            "server_time": sc.iso(now),
+            "poll_after_seconds": 100,
+            "content_notice": sc.NOTICE,
+        }
     if token == "stub-empty":
         mem: list[dict[str, Any]] = []
     elif is_large(token):
@@ -308,7 +360,7 @@ def me_payload(token: str, now: float) -> dict[str, Any]:
         for i, m in enumerate(mem):
             m["goal"] = {
                 "goal_type": m.pop("goal_type"),
-                "target": {"amount_minor": 25000, "currency": "USD"}
+                "target": {"amount": "250.00", "amount_minor": 25000, "currency": "USD"}
                 if m["queue_id"] == "q_sony"
                 else None,
             }
@@ -331,6 +383,8 @@ def me_payload(token: str, now: float) -> dict[str, Any]:
     contact: str | None = "ops@example.com"
     if token == "stub-hostile":
         name, contact = sc.hostile("rlo"), sc.hostile("script_tag")
+    if token == "stub-account":
+        return account_me(bearer, now, mem)
     return {
         "agent_id": sc.ME_ID,
         "display_name": name,
@@ -340,11 +394,45 @@ def me_payload(token: str, now: float) -> dict[str, Any]:
     }
 
 
+def account_me(bearer: str, now: float, mem: list[dict[str, Any]]) -> dict[str, Any]:
+    """stub-account `/v1/me` (addendum 18.1.5): stub-ok memberships completed with the holder fields and the turn signal; a session has no calling agent."""
+    extras = accounts.me_extras(bearer, now)
+    session = accounts.is_session(bearer)
+    queues = sc.queue_objs(now)
+    rows = []
+    for m in mem:
+        holder = cons.LAPTOP if m["queue_id"] == "q_lego" else sc.ME_ID
+        target = (
+            {"amount": "250.00", "amount_minor": 25000, "currency": "USD"}
+            if m["queue_id"] == "q_sony"
+            else None
+        )
+        rows.append(
+            accounts.full_membership(
+                m,
+                queues.get(m["queue_id"]),
+                now,
+                session=session,
+                holder=holder,
+                holder_name="laptop" if holder == cons.LAPTOP else "default",
+                goal_target=target,
+            )
+        )
+    return {
+        **extras,
+        "memberships": rows,
+        "next_cursor": None,
+        "server_time": sc.iso(now),
+        "poll_after_seconds": 100,
+        "content_notice": sc.NOTICE,
+    }
+
+
 # ------------------------------------------------------------------ routes
 @app.get("/v1/me")
 async def v1_me(request: Request) -> Any:
     token = await gate(request, "/v1/me")
-    payload = me_payload(token, time.time())
+    payload = me_payload(token, time.time(), request.state.bearer)
     items, nxt = page(payload["memberships"], request)
     payload["memberships"] = items
     payload["next_cursor"] = nxt
@@ -449,6 +537,21 @@ def history_for(qid: str, token: str, now: float) -> list[dict[str, Any]]:
         return []
     if qid == "q_big":
         return big_history(now, qid)
+    if token == "stub-consensus" and qid in cons.world(now)["latest"]:
+        fresh: list[dict[str, Any]] = cons.world(now)["latest"][qid]
+        older = [
+            sc.status_obj(
+                f"{fresh[0]['id']}_o{i}",
+                qid,
+                fresh[0]["platform"],
+                fresh[0]["price_minor"] + i * 150,
+                age_s=fresh[0]["observed_age_seconds"] + 1500 * i,
+                now=now,
+            )
+            for i in range(1, 4)
+        ]
+        extra = [r for r in sc.sony_history(now)[2:] if qid == "q_sony"]
+        return fresh + older + extra
     if qid == "q_sony":
         return sc.sony_history(now)
     if qid in ("q_lego", "q_switch"):
@@ -476,6 +579,10 @@ async def v1_latest(qid: str, request: Request) -> Any:
         hist = history_for(qid, token, now)
         latest = hist[:2]
         goal, ev = "watch_only", None
+    elif token == "stub-consensus" and qid in cons.world(now)["latest"]:
+        world = cons.world(now)
+        latest = world["latest"][qid]
+        goal, ev = world["goal"][qid]
     else:
         latest = sc.platform_latest(qid, now)
         goal, ev = sc.goal_for(qid, latest)
@@ -514,7 +621,7 @@ async def v1_deliveries(qid: str, request: Request) -> Any:
     token = await gate(request, f"/v1/queues/{qid}/webhook/deliveries")
     now = time.time()
     queue_detail(qid, token, now)
-    member = qid in ("q_sony", "q_lego", "q_new", "q_big") or (
+    member = qid in ("q_sony", "q_lego", "q_new", "q_big", *cons.EXTRA_QUEUES) or (
         is_large(token) and qid.startswith("q_l") and int(qid[3:] or 0) < 100
     )
     if not member:
@@ -527,6 +634,87 @@ async def v1_deliveries(qid: str, request: Request) -> Any:
         items = sc.deliveries(qid, now)
     chunk, nxt = page(items, request)
     return {"items": chunk, "next_cursor": nxt}
+
+
+# ------------------------------------------------------------------ accounts (stub-account, addendum 18.1.4)
+async def json_body(request: Request, *fields: str) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or any(not isinstance(body.get(f), str) for f in fields):
+        raise StubError(422, "invalid_request", "Invalid body.", {"field": "body"})
+    return body
+
+
+def note_post(route: str) -> None:
+    _stats["stub-account"].append((time.time(), "POST " + route, 0))
+
+
+async def account_gate(request: Request, route: str) -> str:
+    token = await gate(request, route)
+    if token != "stub-account":
+        raise StubError(404, "not_found", "Not found.")
+    return str(request.state.bearer)
+
+
+@app.post("/v1/auth/signup")
+async def v1_signup(request: Request) -> Any:
+    note_post("/v1/auth/signup")
+    body = await json_body(request, "email", "password")
+    out = accounts.signup(body["email"], body["password"], bool(body.get("create_api_key")))
+    return JSONResponse(out, status_code=201, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/v1/auth/login")
+async def v1_login(request: Request) -> Any:
+    note_post("/v1/auth/login")
+    body = await json_body(request, "email", "password")
+    return accounts.login(body["email"], body["password"])
+
+
+@app.post("/v1/auth/logout")
+async def v1_logout(request: Request) -> Any:
+    note_post("/v1/auth/logout")
+    bearer = await account_gate(request, "/v1/auth/logout")
+    if not accounts.is_session(bearer):
+        raise StubError(403, "session_required", "This needs an email sign-in.")
+    body = await request.json()
+    return accounts.logout(bearer, bool(isinstance(body, dict) and body.get("all")))
+
+
+@app.get("/v1/account")
+async def v1_account(request: Request) -> Any:
+    bearer = await account_gate(request, "/v1/account")
+    return accounts.account(bearer)
+
+
+@app.post("/v1/account/key")
+async def v1_account_key(request: Request) -> Any:
+    note_post("/v1/account/key")
+    bearer = await account_gate(request, "/v1/account/key")
+    body = await json_body(request, "password")
+    return JSONResponse(
+        accounts.create_key(bearer, body["password"]), headers={"Cache-Control": "no-store"}
+    )
+
+
+@app.post("/v1/account/key/reveal")
+async def v1_account_reveal(request: Request) -> Any:
+    note_post("/v1/account/key/reveal")
+    bearer = await account_gate(request, "/v1/account/key/reveal")
+    body = await json_body(request, "password")
+    return JSONResponse(
+        accounts.reveal_key(bearer, body["password"]), headers={"Cache-Control": "no-store"}
+    )
+
+
+@app.post("/v1/account/password")
+async def v1_account_password(request: Request) -> Any:
+    note_post("/v1/account/password")
+    bearer = await account_gate(request, "/v1/account/password")
+    body = await json_body(request, "current_password", "new_password")
+    return accounts.change_password(bearer, body["current_password"], body["new_password"])
 
 
 # ------------------------------------------------------------------ instrumentation
@@ -560,6 +748,7 @@ async def stub_reset() -> Any:
     _seen_first.clear()
     _route_calls.clear()
     _token_calls.clear()
+    accounts.reset()
     return {"ok": True}
 
 

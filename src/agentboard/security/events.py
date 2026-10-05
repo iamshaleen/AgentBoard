@@ -47,7 +47,7 @@ def log_event(event: str, *, level: int = logging.INFO, **fields: Any) -> None:
     `route` defaults to the bound request path. Fields with a `None` value are omitted
     to keep the records compact. Never pass secrets; see the module docstring.
     """
-    if "route" not in fields:
+    if fields.get("route") is None:
         fields["route"] = current_route()
     extra = {key: value for key, value in fields.items() if value is not None}
     logger.log(level, event, extra=extra)

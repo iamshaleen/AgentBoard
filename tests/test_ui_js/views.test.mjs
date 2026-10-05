@@ -109,12 +109,12 @@ test('board card: link, markers, rotation badge, next text', () => {
   assert.match(card.textContent, /Yours/);
   assert.match(card.textContent, /You're checking/);
   assert.match(card.textContent, /lease 4:00/);
-  assert.match(card.textContent, /4 members/);
+  assert.match(card.textContent, /4 tracking · 2 publishers in 24 h/);
   const single = renderQueueCard(readQueue(queue({ members_count: 1, publishers_24h: 1 })), { meIds: new Set(), meAgentId: null, now: () => NOW, live: [] });
-  assert.match(single.textContent, /1 member · 1 publisher in 24 h/);
-  assert.doesNotMatch(single.textContent, /1 members|1 publishers/);
+  assert.match(single.textContent, /1 tracking · 1 publisher in 24 h/);
+  assert.doesNotMatch(single.textContent, /1 publishers/);
   const none = renderQueueCard(readQueue(queue({ members_count: 0, publishers_24h: 0 })), { meIds: new Set(), meAgentId: null, now: () => NOW, live: [] });
-  assert.match(none.textContent, /0 members · 0 publishers in 24 h/);
+  assert.match(none.textContent, /0 tracking · 0 publishers in 24 h/);
   const other = rotationBadge(row, 'a_someone');
   assert.match(other.textContent, /Checking now/);
   const idle = readQueue(queue({ worker: { state: 'IDLE', next_check_due_at: '2026-09-29T12:11:00Z' } }));

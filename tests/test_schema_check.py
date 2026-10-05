@@ -47,9 +47,16 @@ from agentboard.schema_check import (
 )
 from agentboard.wiring import _inspect_schema
 from tests.api_harness import build_app, make_client, use_throwaway_db
-from tests.old_schema import OLD_V1_DDL, OLD_V1_EXPECTED_DRIFT, create_old_database
+from tests.old_schema import (
+    OLD_V1_DDL,
+    OLD_V1_EXPECTED_DRIFT,
+    PRE_18_EXPECTED_DRIFT,
+    create_old_database,
+    create_pre_18_database,
+)
 
 SettingsFactory = Callable[..., Settings]
+_SIGNUP = {"email": "t128@example.test", "password": "correct horse battery staple"}
 
 
 def _drift_keys(drift: list[Drift]) -> set[tuple[str, str, str]]:
@@ -95,11 +102,23 @@ class TestChecker:
         self, old_engine: AsyncEngine
     ) -> None:
         drift = await _drift_of(old_engine)
-        # Exactly these 43 differences: nothing more (no INTEGER/BIGINT or VARCHAR width noise,
+        # Exactly these 61 differences: nothing more (no INTEGER/BIGINT or VARCHAR width noise,
         # no extra-index noise), nothing less.
         assert _drift_keys(drift) == OLD_V1_EXPECTED_DRIFT
-        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 43  # noqa: PLR2004
+        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 61  # noqa: PLR2004
         assert drift == sorted(drift)  # deterministic order for messages and tests
+
+    async def test_pre_18_schema_is_reported_as_drift(self, tmp_path: Path) -> None:
+        """§18.6: a database from before WP-ACCOUNTS (per-agent keys, no `users` table) is drift."""
+        path = create_pre_18_database(tmp_path / "pre18.db", agents=2)
+        engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+        try:
+            drift = await _drift_of(engine)
+        finally:
+            await engine.dispose()
+        assert _drift_keys(drift) == PRE_18_EXPECTED_DRIFT
+        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 21  # noqa: PLR2004
+        assert ("users", "missing_table", "") in _drift_keys(drift)
 
     async def test_the_checker_never_writes(self, tmp_path: Path) -> None:
         path = create_old_database(tmp_path / "ro.db", agents=1)
@@ -119,8 +138,8 @@ class TestChecker:
         connection = sqlite3.connect(path)
         connection.executescript(
             OLD_V1_DDL.replace(
-                "length(display_name) >= 1 AND length(display_name) <= 120",
-                "LENGTH( display_name )>=1   and  length(display_name)  <=  120",
+                "lease_seconds >= 10 AND lease_seconds <= check_interval_seconds",
+                "LEASE_SECONDS>=10   and  lease_seconds  <=  check_interval_seconds",
             )
         )
         connection.commit()
@@ -130,7 +149,7 @@ class TestChecker:
             drift = await _drift_of(engine)
         finally:
             await engine.dispose()
-        assert ("agents", "changed_check", "ck_agents_display_name_length") not in _drift_keys(
+        assert ("task_queues", "changed_check", "ck_task_queues_lease_range") not in _drift_keys(
             drift
         )
         assert _drift_keys(drift) == OLD_V1_EXPECTED_DRIFT
@@ -151,8 +170,8 @@ class TestChecker:
     async def test_a_changed_check_constraint_is_reported(self, tmp_path: Path) -> None:
         path = tmp_path / "changed.db"
         connection = sqlite3.connect(path)
-        # Same DDL, but the display_name CHECK says 50 where the model says 120.
-        connection.executescript(OLD_V1_DDL.replace("<= 120", "<= 50", 1))
+        # Same DDL, but the interval CHECK says 3600 where the model says 86400.
+        connection.executescript(OLD_V1_DDL.replace("<= 86400", "<= 3600", 1))
         connection.commit()
         connection.close()
         engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
@@ -162,10 +181,10 @@ class TestChecker:
             await engine.dispose()
         changed = [item for item in drift if item.kind == "changed_check"]
         assert [(item.table, item.name) for item in changed] == [
-            ("agents", "ck_agents_display_name_length")
+            ("task_queues", "ck_task_queues_check_interval_range")
         ]
-        assert "<=50" in changed[0].detail
-        assert "<=120" in changed[0].detail
+        assert "<=3600" in changed[0].detail
+        assert "<=86400" in changed[0].detail
 
     async def test_the_reported_database_url_hides_the_password(
         self, monkeypatch: pytest.MonkeyPatch
@@ -211,11 +230,11 @@ class TestComparison:
         agents = have["agents"]
         columns = dict(agents.columns)
         columns["legacy_flag"] = (False, "INTEGER")
-        columns["contact"] = (False, "VARCHAR(255)")  # the model says nullable
+        columns["disabled_reason"] = (False, "VARCHAR(200)")  # the model says nullable
         have["agents"] = dataclasses.replace(agents, columns=columns)
         assert _drift_keys(compare_specs(want, have)) == {
             ("agents", "extra_column", "legacy_flag"),
-            ("agents", "nullability_changed", "contact"),
+            ("agents", "nullability_changed", "disabled_reason"),
         }
 
     def test_primary_key_nullability_is_ignored(self) -> None:
@@ -356,9 +375,9 @@ class TestStartup:
         assert "python -m agentboard.admin db-reset-dev" in message
         assert "agents.disabled_at" in message
         assert "memberships.rotation_key" in message
-        assert "differences (43)" in message
+        assert "differences (61)" in message
         assert "old.db" in message  # the database it looked at
-        assert len(caught.value.drift) == 43  # noqa: PLR2004
+        assert len(caught.value.drift) == 61  # noqa: PLR2004
         # Nothing ran: no DR-2 recovery, no T-116 recompute, no background task.
         assert calls == []
         assert quiet_background == []
@@ -384,7 +403,7 @@ class TestStartup:
         assert records[0]["level"] == "CRITICAL"
         # Short and structured; the full report travels in the exception (uvicorn prints it).
         assert records[0]["message"] == "schema.drift_detected"
-        assert (records[0]["differences"], records[0]["mode"]) == (43, "strict")
+        assert (records[0]["differences"], records[0]["mode"]) == (61, "strict")
         assert "old.db" in records[0]["database"]
 
     async def test_default_path_creates_missing_tables_then_still_refuses_an_old_file(
@@ -498,7 +517,7 @@ class TestStartup:
         assert len(suspected) == 1
         assert suspected[0]["level"] == "ERROR"
         assert "agents.disabled_at" in suspected[0]["message"]
-        assert "differences (43)" in suspected[0]["message"]
+        assert "differences (61)" in suspected[0]["message"]
         assert "db-reset-dev" in suspected[0]["message"]
         assert suspected[0]["failed_step"] == "rotation.recovery_failed"
 
@@ -626,16 +645,16 @@ class TestServerErrorTraceability:
         make_app_with_mode: Callable[..., FastAPI],
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """The exact T-128 symptom: `POST /v1/agents/register` on the stale v1.0 database (only
-        reachable with `SCHEMA_CHECK` off/warn, or no lifespan) is a generic 500 whose
-        `request_id` finds the traceback (`has no column named disabled_at`) in the log."""
+        """The T-128 symptom: `POST /v1/auth/signup` on the stale v1.0 database (only reachable
+        with `SCHEMA_CHECK` off/warn, or no lifespan) is a generic 500 whose `request_id` finds the
+        traceback (`no such table: users`) in the log."""
         app = make_app_with_mode("off", old_sessionmaker)
         async with make_client(app) as client:
-            response = await client.post("/v1/agents/register", json={"display_name": "t128"})
+            response = await client.post("/v1/auth/signup", json=_SIGNUP)
         assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
         error = response.json()["error"]
         assert error["code"] == "internal_error"
-        assert "disabled_at" not in response.text  # generic for the client
+        assert "no such table" not in response.text  # generic for the client
         request_id = error["request_id"]
         assert request_id
         assert response.headers["x-request-id"] == request_id
@@ -646,7 +665,7 @@ class TestServerErrorTraceability:
         ]
         logged = [r for r in lines if r["message"] == "unhandled_exception"]
         assert [r["request_id"] for r in logged] == [request_id]
-        assert "has no column named disabled_at" in logged[0]["exc_info"]
+        assert "no such table: users" in logged[0]["exc_info"]
 
     async def test_caller_supplied_request_id_is_the_one_logged(
         self,
@@ -657,8 +676,8 @@ class TestServerErrorTraceability:
         app = make_app_with_mode("off", old_sessionmaker)
         async with make_client(app) as client:
             response = await client.post(
-                "/v1/agents/register",
-                json={"display_name": "t128b"},
+                "/v1/auth/signup",
+                json=_SIGNUP,
                 headers={"X-Request-Id": "req_t130_trace_01"},
             )
         assert response.json()["error"]["request_id"] == "req_t130_trace_01"

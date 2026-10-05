@@ -286,12 +286,12 @@ table.data--hooks .dt-date { color: var(--text-muted); font-size: var(--fs-1); }
 .queue-grid[hidden] { display: none; }
 .queue-grid { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
 .col-main, .col-side { display: contents; }
-.q-goal { order: 1; } .q-rot { order: 2; } .q-plat { order: 3; } .q-set { order: 4; } .q-hook { order: 5; } .q-flags { order: 6; } .q-hist { order: 7; }
+.q-goal { order: 1; } .q-rot { order: 2; } .q-cons { order: 3; } .q-plat { order: 4; } .q-set { order: 5; } .q-hook { order: 6; } .q-flags { order: 7; } .q-hist { order: 8; }
 .queue-grid > * > * { min-width: 0; }
 @media (min-width: 960px) {
   .queue-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr); align-items: start; gap: var(--sp-5); }
   .col-main, .col-side { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
-  .q-goal, .q-rot, .q-plat, .q-set, .q-hook, .q-flags, .q-hist { order: 0; }
+  .q-goal, .q-rot, .q-cons, .q-plat, .q-set, .q-hook, .q-flags, .q-hist { order: 0; }
 }
 .cards { display: grid; gap: var(--sp-3); grid-template-columns: 1fr; }
 @media (min-width: 600px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -331,6 +331,33 @@ table.data--hist .detail-row .facts-host, table.data--hooks .detail-row .facts-h
 .help-section { display: grid; gap: var(--sp-3); scroll-margin-top: var(--sp-4); }
 .toc ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
 .view.help ol, .panel ol { padding-left: var(--sp-5); display: grid; gap: var(--sp-2); }
+
+/* ---- accounts and consensus (UI_SPEC 10) */
+.tabs { display: flex; gap: var(--sp-1); border-bottom: 1px solid var(--border); }
+.tab { height: 40px; padding: 0 var(--sp-4); border: 1px solid transparent; border-bottom: 0; border-radius: var(--radius-1) var(--radius-1) 0 0; background: transparent; color: var(--accent); font: inherit; font-weight: var(--fw-medium); cursor: pointer; }
+.tab[aria-selected="true"] { background: var(--surface); color: var(--text); border-color: var(--border); position: relative; top: 1px; }
+.tab-body { display: grid; gap: var(--sp-3); padding-top: var(--sp-3); }
+[role="tabpanel"][hidden] { display: none; }
+@media (pointer: coarse) { .tab { min-height: var(--target-min); } }
+.row-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.inline-form { display: grid; gap: var(--sp-2); max-width: 28rem; }
+.account-grid { display: grid; gap: var(--sp-4); min-width: 0; }
+.account-grid[hidden] { display: none; }
+.account-grid .col-main, .account-grid .col-side { display: grid; gap: var(--sp-4); align-content: start; min-width: 0; }
+@media (min-width: 960px) { .account-grid { grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr); align-items: start; gap: var(--sp-5); } }
+.reveal { display: grid; gap: var(--sp-2); padding: var(--sp-3); border: 2px solid var(--warn-fg); border-radius: var(--radius-2); background: var(--warn-bg); }
+.key-out { display: block; padding: var(--sp-2) var(--sp-3); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-1); user-select: all; overflow-wrap: anywhere; word-break: break-all; }
+.cons-claim { font-size: var(--fs-4); overflow-wrap: anywhere; }
+.cons-state { display: flex; gap: var(--sp-2); align-items: flex-start; font-weight: var(--fw-medium); }
+.cons-state svg { margin-top: 0.3em; }
+.cons-state--ok { color: var(--ok-fg); } .cons-state--bad { color: var(--bad-fg); } .cons-state--info { color: var(--info-fg); } .cons-state--warn { color: var(--warn-fg); }
+.cons-state--neutral { color: var(--text); }
+meter { width: 100%; max-width: 16rem; height: 12px; accent-color: var(--accent); }
+.cons-votes { list-style: decimal; }
+.cons-vote { overflow-wrap: anywhere; }
+.rot-cell { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: center; }
+.assignee { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; font-size: var(--fs-2); }
+table.data .rot-cell { white-space: normal; }
 
 /* ---- accessibility modes */
 @media (prefers-reduced-motion: reduce) {

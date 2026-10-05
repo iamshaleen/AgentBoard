@@ -66,6 +66,14 @@ class StatusUpdate(Base):
         nullable=False,
         index=True,
     )
+    #: The publishing account (§18.1.2): "independent" in every trust rule means another user.
+    user_id: Mapped[str] = mapped_column(
+        sa.String(36),
+        sa.ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    #: The publishing agent (attribution only).
     agent_id: Mapped[str] = mapped_column(
         sa.String(36),
         sa.ForeignKey("agents.id", ondelete="RESTRICT"),

@@ -20,8 +20,14 @@ export function themeSelect(theme, onTheme, cls) {
   return h('div', { class: 'theme ' + cls }, h('label', { for: 'theme-' + cls }, S.nav.theme), ' ', sel);
 }
 
-/** Identity line: agent id emphasised, display name secondary and untrusted. */
+/**
+ * Identity line. Account sign-in: "Signed in as {email}" (the reader's own data, plain text). Key
+ * sign-in: agent id emphasised, display name secondary and untrusted.
+ */
 export function identityLine(session) {
+  if (session.kind === 'session') {
+    return session.email ? h('p', { class: 'identity' }, S.identity.signedInAs, ' ', h('span', { class: 'agent-id', title: session.email }, session.email)) : null;
+  }
   if (!session.agentId) return null;
   const t = truncateMiddle(session.agentId, 8, 3);
   return h('p', { class: 'identity' }, S.identity.signedInAs, ' ',
@@ -37,7 +43,8 @@ export function renderHeader({ slot, footer, session, route, theme, onSignOut, o
   const cur = (/** @type {string} */ n) => (route.name === n ? 'page' : undefined);
   const nav = h('nav', { 'aria-label': S.nav.label, class: 'nav' }, h('ul', {}, [
     signedIn ? h('li', {}, h('a', { href: '#/', 'aria-current': route.name === 'board' || route.name === 'find' || route.name === 'queue' ? 'page' : undefined }, S.nav.board)) : null,
-    signedIn ? h('li', {}, h('a', { href: '#/me', 'aria-current': cur('me') }, S.nav.me)) : null,
+    signedIn ? h('li', {}, h('a', { href: '#/me', 'aria-current': cur('me') }, session.kind === 'session' ? S.nav.meSession : S.nav.me)) : null,
+    signedIn ? h('li', {}, h('a', { href: '#/account', 'aria-current': cur('account') }, S.nav.account)) : null,
     h('li', {}, h('a', { href: '#/help', 'aria-current': cur('help') }, S.nav.help)),
   ]));
   const signOut = signedIn ? h('button', { type: 'button', class: 'btn', id: 'signout' }, S.nav.signOut) : null;

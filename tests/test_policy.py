@@ -73,7 +73,7 @@ class U:
 
     id: str
     platform: str = "amazon"
-    agent_id: str = "publisher"
+    user_id: str = "publisher"
     price_minor: int | None = 1999
     currency: str | None = "USD"
     in_stock: bool = True
@@ -421,7 +421,7 @@ def _u(uid: str = "u", **kw: object) -> U:
 
 CORROBORATION_CASES = {
     "identical": ({}, {}, True),
-    "different_agents_irrelevant_here": ({"agent_id": "a"}, {"agent_id": "b"}, True),
+    "different_agents_irrelevant_here": ({"user_id": "a"}, {"user_id": "b"}, True),
     "currency_differs": ({}, {"currency": "EUR"}, False),
     "in_stock_differs": ({}, {"in_stock": False}, False),
     "price_exactly_2pct_of_smaller": ({"price_minor": 10000}, {"price_minor": 10200}, True),
@@ -541,9 +541,7 @@ FRESHNESS = 2100
 def _eval(
     goal: G | None, updates: list[U], reader: str = "reader", freshness: int = FRESHNESS
 ) -> GoalEvaluation:
-    return evaluate_goal(
-        goal, updates, reader_agent_id=reader, now=NOW, freshness_seconds=freshness
-    )
+    return evaluate_goal(goal, updates, reader_user_id=reader, now=NOW, freshness_seconds=freshness)
 
 
 def _cheap(uid: str = "u1", **kw: object) -> U:
@@ -564,7 +562,7 @@ GOAL_MATRIX = {
     ),
     "disputed_own_claim": (
         PRICE_GOAL,
-        [_cheap(agent_id="reader", disputed_at=NOW)],
+        [_cheap(user_id="reader", disputed_at=NOW)],
         None,
         GoalStatus.DISPUTED,
         "u1",
@@ -578,7 +576,7 @@ GOAL_MATRIX = {
     ),
     "fresh_boundary_inclusive": (
         PRICE_GOAL,
-        [_cheap(agent_id="reader", observed_at=NOW - timedelta(seconds=FRESHNESS))],
+        [_cheap(user_id="reader", observed_at=NOW - timedelta(seconds=FRESHNESS))],
         True,
         GoalStatus.MET,
         "u1",
@@ -591,7 +589,7 @@ GOAL_MATRIX = {
         "u1",
     ),
     "unverified_is_null": (PRICE_GOAL, [_cheap()], None, GoalStatus.UNVERIFIED, "u1"),
-    "self_published_is_met": (PRICE_GOAL, [_cheap(agent_id="reader")], True, GoalStatus.MET, "u1"),
+    "self_published_is_met": (PRICE_GOAL, [_cheap(user_id="reader")], True, GoalStatus.MET, "u1"),
     "corroborated_is_met": (
         PRICE_GOAL,
         [_cheap(verification=Verification.CORROBORATED)],
@@ -685,7 +683,7 @@ GOAL_MATRIX = {
     ),
     "in_stock_goal_own": (
         G(GoalType.IN_STOCK),
-        [_cheap(agent_id="reader")],
+        [_cheap(user_id="reader")],
         True,
         GoalStatus.MET,
         "u1",
@@ -694,7 +692,7 @@ GOAL_MATRIX = {
 
 
 PRECEDENCE_CASES = [
-    ("met", U(id="met", agent_id="reader", price_minor=100)),
+    ("met", U(id="met", user_id="reader", price_minor=100)),
     ("unverified", U(id="unv", price_minor=100)),
     ("not_met", U(id="nm", price_minor=9000)),
     ("out_of_stock", U(id="oos", price_minor=100, in_stock=False)),
@@ -793,14 +791,14 @@ class TestEvaluateGoal:
         assert _eval(PRICE_GOAL, updates).evidence_status_id == "p1"
 
     def test_a_readers_own_observation_is_met_for_them_only(self) -> None:
-        update = _cheap(agent_id="alice")
+        update = _cheap(user_id="alice")
         assert _eval(PRICE_GOAL, [update], reader="alice").status is GoalStatus.MET
         assert _eval(PRICE_GOAL, [update], reader="bob").status is GoalStatus.UNVERIFIED
         assert _eval(PRICE_GOAL, [update], reader="bob").reached is None
 
     def test_naive_datetimes_are_read_as_utc(self) -> None:
         naive = _cheap(
-            agent_id="reader", observed_at=(NOW - timedelta(minutes=1)).replace(tzinfo=None)
+            user_id="reader", observed_at=(NOW - timedelta(minutes=1)).replace(tzinfo=None)
         )
         assert _eval(PRICE_GOAL, [naive]).status is GoalStatus.MET
 

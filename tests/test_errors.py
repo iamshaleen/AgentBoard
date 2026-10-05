@@ -9,20 +9,26 @@ from collections.abc import Callable
 
 from agentboard import errors
 from agentboard.errors import (
+    AgentDisabled,
+    AgentLimitReached,
     DomainError,
     FlagNotAllowed,
     InputError,
+    InvalidAgentName,
     InvalidIdentifier,
     InvalidSourceUrl,
     InvalidTaskType,
     InvalidText,
     InvalidWebhookUrl,
+    KeyNotViewable,
+    MembershipHeldByOtherAgent,
     MembershipLimitReached,
     QueueQuotaExceeded,
     RateLimited,
     RejoinCooldown,
     ReservedName,
     StaleObservation,
+    WeakPassword,
     WebhookHostLimitReached,
     WebhookLimitReached,
 )
@@ -32,9 +38,22 @@ EXPECTED_CODES = {
     # §12 additions/changes
     "invalid_cursor": 400,
     "invalid_host": 400,
+    "invalid_agent_name": 400,  # §18.5 (accounts)
+    "agent_header_required": 400,
+    "invalid_credentials": 401,
     "cannot_flag_own_update": 403,
     "flag_not_allowed": 403,
+    "session_not_allowed": 403,
+    "session_required": 403,
+    "agent_disabled": 403,
+    "signup_disabled": 403,
     "method_not_allowed": 405,
+    "email_taken": 409,
+    "key_not_viewable": 409,
+    "agent_limit_reached": 409,
+    "membership_held_by_other_agent": 409,
+    "registration_moved": 410,
+    "use_account_page": 410,
     "rejoin_cooldown": 409,
     "membership_limit_reached": 409,
     "queue_quota_exceeded": 409,
@@ -49,6 +68,9 @@ EXPECTED_CODES = {
     "reserved_name": 422,
     "invalid_source_url": 422,
     "invalid_currency": 422,
+    "invalid_amount": 422,  # §18.2 (T-159)
+    "invalid_email": 422,
+    "weak_password": 422,
     "stale_observation": 422,
     "webhook_url_not_allowed": 422,
     "rate_limited": 429,
@@ -117,6 +139,13 @@ SPECIAL_FACTORIES: dict[type[DomainError], Callable[[], DomainError]] = {
     QueueQuotaExceeded: lambda: QueueQuotaExceeded(100),
     WebhookLimitReached: lambda: WebhookLimitReached(100),
     WebhookHostLimitReached: lambda: WebhookHostLimitReached(100),
+    AgentLimitReached: lambda: AgentLimitReached(20),
+    AgentDisabled: lambda: AgentDisabled("laptop"),
+    InvalidAgentName: lambda: InvalidAgentName("charset"),
+    KeyNotViewable: lambda: KeyNotViewable("no_key"),
+    MembershipHeldByOtherAgent: lambda: MembershipHeldByOtherAgent("q1", "a1", "laptop"),
+    WeakPassword: lambda: WeakPassword("too_short"),
+    errors.InvalidAmount: lambda: errors.InvalidAmount("target", "format"),
 }
 
 
@@ -155,6 +184,28 @@ def test_rate_limited_carries_retry_after() -> None:
     assert err.details == {"retry_after_seconds": 12}
     assert err.headers == {"Retry-After": "12"}
     assert err.retry_after_seconds == 12
+
+
+def test_rate_limited_names_the_bucket_when_given() -> None:
+    """§18.1.6 S-c: account routes and login say which bucket refused."""
+    err = RateLimited(7, bucket="password_reentry")
+    assert err.details == {"retry_after_seconds": 7, "bucket": "password_reentry"}
+    assert err.bucket == "password_reentry"
+    assert RateLimited(7).details == {"retry_after_seconds": 7}
+
+
+def test_account_errors_carry_their_details() -> None:
+    assert KeyNotViewable("not_stored").details == {"reason": "not_stored"}
+    assert WeakPassword("equals_email").reason == "equals_email"
+    assert InvalidAgentName("reserved").reason == "reserved"
+    assert AgentDisabled("laptop").details == {"agent_name": "laptop"}
+    held = MembershipHeldByOtherAgent("q1", "a1", "laptop")
+    assert held.details == {
+        "queue_id": "q1",
+        "holder_agent_id": "a1",
+        "holder_agent_name": "laptop",
+    }
+    assert AgentLimitReached(20).details == {"limit": 20}
 
 
 def test_limit_errors_expose_the_limit() -> None:

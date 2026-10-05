@@ -32,11 +32,24 @@ from fastapi import Request
 
 from agentboard.config import Settings, get_settings
 
-#: The action classes ARCHITECTURE §11 / `Settings.RATE_LIMIT_*` define. `register`
-#: is per-IP (S9); `auth_failure` is per-IP (SEC-13 b); every other action is per-agent.
+#: The action classes ARCHITECTURE §11 / DESIGN_ADDENDUM §18.1.6 / `Settings.RATE_LIMIT_*` define.
+#: `signup`, `login` and `auth_failure` are per-IP; `login_failure` is per (email hash, IP) and
+#: `login_failure_email` per email hash (B4); `password_reentry` is per console session and
+#: `password_reentry_user` per user (S-b); the write actions (`create_queue`, `publish`, `flag`,
+#: `membership`, `key_rotation`, `key_reveal`) are per **user**; reads are per (user, agent or
+#: session) with a per-user ceiling (`general_read_user`, S7).
 RateLimitAction = str
 
-REGISTER_ACTION = "register"
+SIGNUP_ACTION = "signup"
+LOGIN_ACTION = "login"
+LOGIN_FAILURE_ACTION = "login_failure"
+LOGIN_FAILURE_EMAIL_ACTION = "login_failure_email"
+PASSWORD_REENTRY_ACTION = "password_reentry"  # noqa: S105  # a bucket name, not a password
+PASSWORD_REENTRY_USER_ACTION = "password_reentry_user"  # noqa: S105  # a bucket name
+KEY_ROTATION_ACTION = "key_rotation"
+KEY_REVEAL_ACTION = "key_reveal"
+GENERAL_READ_ACTION = "general_read"
+GENERAL_READ_USER_ACTION = "general_read_user"
 AUTH_FAILURE_ACTION = "auth_failure"
 
 #: Run an opportunistic idle-bucket sweep every this many `consume` calls.
@@ -252,15 +265,28 @@ class ActionLimit:
 
 def action_limit(settings: Settings, action: RateLimitAction) -> ActionLimit:
     """Resolve the configured bucket size for `action` (ARCHITECTURE §11, DESIGN_ADDENDUM
-    §7.3/§7.4) from `Settings.RATE_LIMIT_*`."""
+    §7.3/§7.4/§18.1.6) from `Settings.RATE_LIMIT_*`."""
     mapping: dict[str, ActionLimit] = {
-        REGISTER_ACTION: ActionLimit(settings.rate_limit_register_per_hour, 3600.0),
+        SIGNUP_ACTION: ActionLimit(settings.rate_limit_signup_per_hour, 3600.0),
+        LOGIN_ACTION: ActionLimit(settings.rate_limit_login_per_hour, 3600.0),
+        LOGIN_FAILURE_ACTION: ActionLimit(settings.rate_limit_login_failures_per_hour, 3600.0),
+        LOGIN_FAILURE_EMAIL_ACTION: ActionLimit(
+            settings.rate_limit_login_failures_per_email_per_hour, 3600.0
+        ),
+        PASSWORD_REENTRY_ACTION: ActionLimit(settings.rate_limit_password_reentry_per_hour, 3600.0),
+        PASSWORD_REENTRY_USER_ACTION: ActionLimit(
+            settings.rate_limit_password_reentry_per_user_per_hour, 3600.0
+        ),
+        KEY_REVEAL_ACTION: ActionLimit(settings.rate_limit_key_reveal_per_hour, 3600.0),
+        GENERAL_READ_USER_ACTION: ActionLimit(
+            settings.rate_limit_general_read_per_user_per_minute, 60.0
+        ),
         "create_queue": ActionLimit(settings.rate_limit_create_queue_per_hour, 3600.0),
         "publish": ActionLimit(settings.rate_limit_publish_per_minute, 60.0),
         "flag": ActionLimit(settings.rate_limit_flag_per_minute, 60.0),
         "membership": ActionLimit(settings.rate_limit_membership_per_minute, 60.0),
-        "general_read": ActionLimit(settings.rate_limit_general_read_per_minute, 60.0),
-        "key_rotation": ActionLimit(settings.rate_limit_key_rotation_per_hour, 3600.0),
+        GENERAL_READ_ACTION: ActionLimit(settings.rate_limit_general_read_per_minute, 60.0),
+        KEY_ROTATION_ACTION: ActionLimit(settings.rate_limit_key_rotation_per_hour, 3600.0),
         AUTH_FAILURE_ACTION: ActionLimit(settings.rate_limit_auth_failures_per_minute, 60.0),
     }
     try:

@@ -3,12 +3,12 @@
 import { h, replace, uid } from '../dom.js';
 import { S, fmt, plural } from '../lib/strings.js';
 import { formatCountdown, formatRelative, truncateMiddle } from '../lib/format.js';
-import { readQueueList } from '../lib/model.js';
-import { sortQueues } from '../lib/model.js';
+import { isOwnAgent, ownAgentIds, readQueueList, sortQueues } from '../lib/model.js';
 import { buildHash } from '../lib/route.js';
 import { badge } from '../components/badge.js';
 import { table } from '../components/table.js';
 import { untrusted } from '../components/untrusted.js';
+import { idChip } from '../components/idchip.js';
 import { empty } from '../components/empty.js';
 import { skeleton } from '../components/skeleton.js';
 import { banner } from '../components/banner.js';
@@ -16,12 +16,12 @@ import { copyFor, detailLines } from '../lib/errors.js';
 
 const MAX_ROWS = 500;
 
-/** @param {any} row @param {string|null} meAgentId */
+/** @param {any} row @param {string|Set<string>|null} meAgentId one agent id, or all of the person's agent ids */
 export function rotationBadge(row, meAgentId) {
   const w = row.worker;
   const label = S.board;
   if (w.state === 'ASSIGNED') {
-    if (meAgentId && w.assigneeId === meAgentId) return badge({ tone: 'ok', icon: 'check', label: label.youChecking });
+    if (isOwnAgent(meAgentId, w.assigneeId)) return badge({ tone: 'ok', icon: 'check', label: label.youChecking });
     return badge({ tone: 'info', icon: 'user', label: label.checkingNow });
   }
   if (w.state === 'IDLE') return badge({ tone: 'neutral', icon: 'pause', label: label.waiting });
@@ -43,6 +43,24 @@ function titleNode(row) {
   const t = row.title;
   const inner = t === null || t.trim() === '' ? h('span', { class: 'muted italic' }, S.app.untitled) : untrusted(t, { max: 120 });
   return h('a', { href: '#/queue/' + encodeURIComponent(row.id), class: 'queue-link' }, inner);
+}
+
+/**
+ * The Rotation cell: the badge as before; while ASSIGNED also the assignee's name (untrusted, 24
+ * graphemes) and id, and an info badge on a verification turn (UI_SPEC 10.5). Missing fields -> the badge only.
+ * @param {any} row @param {string|Set<string>|null} meAgentId
+ */
+export function rotationCell(row, meAgentId) {
+  const w = row.worker;
+  const assigned = w.state === 'ASSIGNED';
+  const who = assigned && w.assigneeName !== null
+    ? h('span', { class: 'assignee' }, untrusted(w.assigneeName, { max: 24, titled: true }), ' ', idChip({ value: w.assigneeId, head: 6, tail: 3 }))
+    : null;
+  const verifying = assigned && w.turnKind === 'verification'
+    ? badge({ tone: 'info', icon: 'check', label: S.consensus.verifying, title: S.consensus.verifyingTitle })
+    : null;
+  if (!who && !verifying) return rotationBadge(row, meAgentId);
+  return h('span', { class: 'rot-cell' }, rotationBadge(row, meAgentId), who, verifying);
 }
 
 /** @param {any} row @param {any} o */
@@ -73,8 +91,8 @@ export function renderQueueCard(row, o) {
   return h('li', { class: 'queue-card' },
     h('div', { class: 'card-head' }, titleNode(row), h('span', { class: 'markers' }, markers(row, o))),
     h('div', {}, keyNode(row)),
-    h('div', { class: 'card-rot' }, rotationBadge(row, o.meAgentId), ' ', next),
-    h('div', { class: 'muted' }, plural(row.membersCount ?? S.app.none, S.board.membersCount), ' · ', plural(pub, S.board.publishersLine)));
+    h('div', { class: 'card-rot' }, rotationCell(row, o.meAgentId), ' ', next),
+    h('div', { class: 'muted' }, fmt(S.board.trackingCount, { n: row.membersCount ?? S.app.none }), ' · ', plural(pub, S.board.publishersLine)));
 }
 
 /** @param {any} row @param {any} o */
@@ -87,7 +105,7 @@ function rowCells(row, o) {
   o.live.push(upd);
   return [
     h('span', { class: 'cell-title' }, titleNode(row), markers(row, o)),
-    keyNode(row), rotationBadge(row, o.meAgentId), next,
+    keyNode(row), rotationCell(row, o.meAgentId), next,
     row.membersCount === null ? S.app.none : String(row.membersCount),
     row.publishers24h === null ? S.app.none : String(row.publishers24h),
   ];
@@ -163,7 +181,7 @@ export function mount(container, ctx) {
   let loadErr = '';
   let lastCount = -1;
   /** @type {Set<string>} */ let meIds = new Set();
-  /** @type {string|null} */ let meAgentId = null;
+  /** @type {Set<string>} */ let meAgentId = new Set();
   let renderAbort = new AbortController();
   container.setAttribute('aria-busy', 'true');
 
@@ -257,7 +275,7 @@ export function mount(container, ctx) {
     const sorted = sortQueues(rows, sortMode);
     const tbl = table({
       caption: S.board.caption, region: S.board.caption, rowHeader: 0,
-      columns: [{ label: S.board.colQueue }, { label: S.board.colKey }, { label: S.board.colRotation }, { label: S.board.colNext }, { label: S.board.colMembers, numeric: true }, { label: S.board.colPublishers, numeric: true }],
+      columns: [{ label: S.board.colQueue }, { label: S.board.colKey }, { label: S.board.colRotation }, { label: S.board.colNext }, { label: S.board.colMembers, numeric: true, title: S.board.colMembersTitle }, { label: S.board.colPublishers, numeric: true }],
     });
     tbl.addRows(sorted.map((r) => rowCells(r, o)));
     const cards = h('ul', { class: 'board-cards', 'aria-label': S.board.loaded_list });
@@ -268,7 +286,7 @@ export function mount(container, ctx) {
     // one refresh just after the viewer's own lease ends, so the row never contradicts its badge (same +3 s as the Queue view)
     for (const r of sorted) {
       const w = r.worker;
-      if (meAgentId && w.state === 'ASSIGNED' && w.assigneeId === meAgentId && w.leaseExpiresAt !== null && w.leaseExpiresAt + 3000 > ctx.now()) poller.extraAt(ctx.toLocal(w.leaseExpiresAt + 3000));
+      if (w.state === 'ASSIGNED' && isOwnAgent(meAgentId, w.assigneeId) && w.leaseExpiresAt !== null && w.leaseExpiresAt + 3000 > ctx.now()) poller.extraAt(ctx.toLocal(w.leaseExpiresAt + 3000));
     }
     ctx.ticker.register((/** @type {number} */ t) => live.forEach((fn) => fn(t)), renderAbort.signal);
     // more / capped
@@ -314,7 +332,7 @@ export function mount(container, ctx) {
       firstError = null;
       const me = await mePromise;
       if (me) {
-        meAgentId = me.agentId;
+        meAgentId = new Set([...ownAgentIds(ctx.store.get().session), ...(me.agentId ? [me.agentId] : []), ...me.agents.map((a) => a.agentId)]);
         meIds = new Set(me.memberships.filter((m) => m.active).map((m) => m.queueId));
       }
       const first = !loaded;

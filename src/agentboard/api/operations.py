@@ -1,7 +1,7 @@
 """Transport-neutral operations shared by the REST routers and the MCP tools
 (DESIGN_ADDENDUM §13: "each MCP tool wraps the same service as its REST twin").
 
-Each function takes an `AsyncSession` plus already-authenticated inputs (agent / queue /
+Each function takes an `AsyncSession` plus already-authenticated inputs (principal / queue /
 membership), calls the domain services in `services/` and `rotation/`, and returns a pydantic
 response model. Authentication, rate limiting and membership resolution are the caller's job
 (REST: the dependencies in `api/deps.py`; MCP: the same `security` callables invoked
@@ -30,6 +30,8 @@ from agentboard import policy
 from agentboard.api import webhook_bridge
 from agentboard.api.errors import WebhookNotFound
 from agentboard.api.schemas import (
+    AccountAgentOut,
+    AgentRefOut,
     CreateQueueBody,
     CreateQueueOut,
     DeactivateBody,
@@ -58,9 +60,6 @@ from agentboard.api.schemas import (
     QueueListOut,
     QueueOut,
     QueueSummaryOut,
-    RegisterBody,
-    RegisterOut,
-    RotateKeyOut,
     SearchOut,
     StatusOut,
     StatusPublishBody,
@@ -72,20 +71,27 @@ from agentboard.api.schemas import (
 from agentboard.canonical import validate_task_type
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.errors import DomainError, InvalidRequest, QueueNotFound, StatusNotFound
+from agentboard.errors import (
+    AgentHeaderRequired,
+    DomainError,
+    InvalidRequest,
+    QueueNotFound,
+    StatusNotFound,
+)
 from agentboard.models import (
     Agent,
     Membership,
     StatusUpdate,
     TaskQueue,
+    User,
     WebhookDelivery,
     WebhookSubscription,
     WorkerState,
 )
 from agentboard.policy import PollInput
 from agentboard.rotation.state_machine import advance_rotation
-from agentboard.schemas.money import Money
-from agentboard.security.auth import require_member
+from agentboard.schemas.money import MoneyOut, format_amount
+from agentboard.security.auth import Principal, resolve_membership
 from agentboard.services import (
     agent_service,
     flag_service,
@@ -137,10 +143,14 @@ async def load_queue(session: AsyncSession, queue_id: str, *, advance: bool = Tr
     return queue
 
 
-async def require_membership(session: AsyncSession, queue_id: str, agent: Agent) -> Membership:
-    """MCP twin of REST's `require_member` dependency: literally the same function, so the
-    denial (`403 not_a_member`) and its `authz.denied` event are identical."""
-    return await require_member(queue_id, agent, session)
+async def require_membership(
+    session: AsyncSession, queue_id: str, principal: Principal, *, mutation: bool = True
+) -> Membership:
+    """MCP twin of REST's `require_member` / `require_member_read` dependencies: literally the
+    same function, so the denial (`403 not_a_member`, `409 membership_held_by_other_agent`) and
+    its `authz.denied` event are identical. `mutation=True` (the default: every MCP tool that
+    needs a membership changes it) also enforces the holder rule (D-2)."""
+    return await resolve_membership(session, queue_id, principal, mutation=mutation)
 
 
 # ------------------------------------------------------------------ output builders
@@ -219,20 +229,20 @@ async def queue_out(session: AsyncSession, queue: TaskQueue) -> QueueOut:
 async def statuses_out(
     session: AsyncSession, updates: Iterable[StatusUpdate], *, now: datetime | None = None
 ) -> list[StatusOut]:
-    """Batch-build `StatusOut`s (publisher name / registration date / per-queue publish
-    count in two queries). `observed_age_seconds` is computed server-side at `now`."""
+    """Batch-build `StatusOut`s (publisher agent name / creation date / the publishing account's
+    per-queue publish count in two queries). `observed_age_seconds` is computed server-side at
+    `now`."""
     rows = list(updates)
     if not rows:
         return []
     moment = to_aware_utc(now) if now is not None else utcnow()
     agent_ids = {row.agent_id for row in rows}
+    user_ids = {row.user_id for row in rows}
     agents = {
         row[0]: (row[1], row[2])
         for row in (
             await session.execute(
-                sa.select(Agent.id, Agent.display_name, Agent.created_at).where(
-                    Agent.id.in_(agent_ids)
-                )
+                sa.select(Agent.id, Agent.name, Agent.created_at).where(Agent.id.in_(agent_ids))
             )
         ).all()
     }
@@ -240,9 +250,9 @@ async def statuses_out(
         (row[0], row[1]): int(row[2])
         for row in (
             await session.execute(
-                sa.select(Membership.queue_id, Membership.agent_id, Membership.publish_count).where(
+                sa.select(Membership.queue_id, Membership.user_id, Membership.publish_count).where(
                     Membership.queue_id.in_({row.queue_id for row in rows}),
-                    Membership.agent_id.in_(agent_ids),
+                    Membership.user_id.in_(user_ids),
                 )
             )
         ).all()
@@ -253,6 +263,11 @@ async def statuses_out(
             queue_id=row.queue_id,
             platform=row.platform,
             price_minor=row.price_minor,
+            price=(
+                format_amount(row.price_minor, row.currency)
+                if row.price_minor is not None and row.currency is not None
+                else None
+            ),
             currency=row.currency,
             in_stock=row.in_stock,
             promo_code=row.promo_code,
@@ -272,7 +287,7 @@ async def statuses_out(
                 agent_id=row.agent_id,
                 display_name=agents[row.agent_id][0] if row.agent_id in agents else None,
                 registered_at=agents[row.agent_id][1] if row.agent_id in agents else None,
-                queue_publish_count=counts.get((row.queue_id, row.agent_id)),
+                queue_publish_count=counts.get((row.queue_id, row.user_id)),
             ),
         )
         for row in rows
@@ -281,7 +296,7 @@ async def statuses_out(
 
 def _goal_out(membership: Membership) -> GoalOut:
     target = (
-        Money(amount_minor=membership.target_price_minor, currency=membership.target_currency)
+        MoneyOut.of(membership.target_price_minor, membership.target_currency)
         if membership.target_price_minor is not None and membership.target_currency is not None
         else None
     )
@@ -305,14 +320,6 @@ def membership_out(membership: Membership) -> MembershipOut:
 
 
 # ------------------------------------------------------------------ agents / me
-async def register_agent(session: AsyncSession, body: RegisterBody) -> RegisterOut:
-    """The only unauthenticated operation (per-IP rate limited by the caller)."""
-    agent, api_key = await agent_service.register(
-        session, display_name=body.display_name, contact=body.contact
-    )
-    return RegisterOut(agent_id=agent.id, key_prefix=agent.key_prefix, api_key=api_key)
-
-
 async def _webhook_summaries(
     session: AsyncSession, membership_ids: Sequence[str]
 ) -> dict[str, WebhookSummaryOut]:
@@ -380,14 +387,19 @@ def _membership_worker(
     queue: TaskQueue,
     verify_platforms: Mapping[str, str],
     now: datetime,
+    *,
+    held_by_me: bool,
 ) -> MembershipWorkerOut:
     """The turn signal of one active membership (DR-1); pure over already-loaded rows.
 
     `is_my_turn` needs a lease that is still running: an expired but not yet processed lease
-    is not your turn (a publish would get `409 lease_expired`)."""
+    is not your turn (a publish would get `409 lease_expired`), **and** the calling agent must
+    be the membership's holder (§18.1.5: a non-holder bot never acts on a turn). For a console
+    session (`held_by_me` is passed as `True`) it is simply "the membership holds the turn"."""
     lease_expires_at = queue.lease_expires_at
     is_my_turn = (
-        queue.worker_state == WorkerState.ASSIGNED
+        held_by_me
+        and queue.worker_state == WorkerState.ASSIGNED
         and queue.current_assignee_id == membership.id
         and lease_expires_at is not None
         and to_aware_utc(lease_expires_at) > now
@@ -420,9 +432,45 @@ def _membership_worker(
     )
 
 
+async def agents_out(session: AsyncSession, user_id: str) -> list[AccountAgentOut]:
+    """Every agent of the account with its active-membership count (two small queries)."""
+    counts = dict(
+        (
+            await session.execute(
+                sa.select(Membership.agent_id, sa.func.count())
+                .where(Membership.user_id == user_id, Membership.active.is_(True))
+                .group_by(Membership.agent_id)
+            )
+        )
+        .tuples()
+        .all()
+    )
+    rows = (
+        (
+            await session.execute(
+                sa.select(Agent)
+                .where(Agent.user_id == user_id)
+                .order_by(Agent.created_at, Agent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        AccountAgentOut(
+            agent_id=agent.id,
+            name=agent.name,
+            created_at=agent.created_at,
+            disabled=agent.disabled,
+            active_memberships=int(counts.get(agent.id, 0)),
+        )
+        for agent in rows
+    ]
+
+
 async def get_me(
     session: AsyncSession,
-    agent: Agent,
+    principal: Principal,
     *,
     limit: int = MAX_PAGE_LIMIT,
     cursor: str | None = None,
@@ -430,9 +478,10 @@ async def get_me(
     now: datetime | None = None,
     settings: Settings | None = None,
 ) -> MeResponse:
-    """The caller and one page of its memberships (own data only: goal, misses, quarantine,
-    interval vote, webhook state, embedded queue summary) plus the turn signal (DR-1): a
-    `worker` block per active membership, `server_time` and `poll_after_seconds`.
+    """The calling **account** and one page of its memberships (own data only: goal, misses,
+    quarantine, interval vote, webhook state, holder agent, embedded queue summary) plus the turn
+    signal (DR-1): a `worker` block per active membership, `server_time` and
+    `poll_after_seconds`. Works for an API key and a console session (read-only, §18.1.5).
 
     Read-only: it does **not** advance rotation, so `worker` is the stored state, which the
     rotation tick refreshes every `ROTATION_TICK_SECONDS` (at most one tick late). A constant
@@ -441,10 +490,14 @@ async def get_me(
     check_limit(limit)
     settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
+    user_id = principal.user_id
     page = await agent_service.memberships_page(
-        session, agent=agent, limit=limit, cursor=cursor, active_only=active_only
+        session, user_id=user_id, limit=limit, cursor=cursor, active_only=active_only
     )
     memberships = page.items
+    agents = await agents_out(session, user_id)
+    agent_names = {a.agent_id: a.name for a in agents}
+    email = (await session.execute(sa.select(User.email).where(User.id == user_id))).scalar_one()
     queue_ids = {m.queue_id for m in memberships}
     queues: dict[str, TaskQueue] = {}
     if queue_ids:
@@ -479,8 +532,11 @@ async def get_me(
     poll_inputs: list[PollInput] = []
     for m in memberships:
         queue = queues.get(m.queue_id)
+        held_by_me = principal.agent_id is not None and m.agent_id == principal.agent_id
         worker = (
-            _membership_worker(m, queue, verify_platforms, moment)
+            _membership_worker(
+                m, queue, verify_platforms, moment, held_by_me=held_by_me or principal.is_session
+            )
             if m.active and queue is not None
             else None
         )
@@ -508,13 +564,23 @@ async def get_me(
                         archived=queue.archived_at is not None,
                     )
                 ),
+                holder_agent_id=m.agent_id,
+                holder_agent_name=agent_names.get(m.agent_id, ""),
+                held_by_me=held_by_me,
                 worker=worker,
             )
         )
     return MeResponse(
-        agent_id=agent.id,
-        display_name=agent.display_name,
-        contact=agent.contact,
+        user_id=user_id,
+        email=email,
+        agent=(
+            AgentRefOut(agent_id=principal.agent_id, name=principal.agent_name or "")
+            if principal.agent_id is not None
+            else None
+        ),
+        agent_id=principal.agent_id,
+        display_name=principal.agent_name,
+        agents=agents,
         memberships=summaries,
         next_cursor=page.next_cursor,
         server_time=moment,
@@ -522,17 +588,18 @@ async def get_me(
     )
 
 
-async def rotate_key(session: AsyncSession, agent: Agent) -> RotateKeyOut:
-    """Replace the caller's API key; the old key is dead the moment this commits."""
-    updated, api_key = await agent_service.rotate_key(session, agent=agent)
-    return RotateKeyOut(agent_id=updated.id, key_prefix=updated.key_prefix, api_key=api_key)
-
-
-async def deactivate_agent(session: AsyncSession, agent: Agent, body: DeactivateBody) -> OkOut:
-    """Self-disable (irreversible over the API): `confirm` must be `true`."""
+async def deactivate_agent(
+    session: AsyncSession, principal: Principal, body: DeactivateBody
+) -> OkOut:
+    """Self-disable of the **calling agent** (irreversible over the API): `confirm` must be
+    `true`, and the request must name the agent with `X-AgentBoard-Agent` (S8) so a header-less
+    bot cannot disable the shared `default` agent by accident. The account's other agents are
+    unaffected."""
+    if principal.agent is None or not principal.agent_explicit:
+        raise AgentHeaderRequired
     if body.confirm is not True:
         raise InvalidRequest("confirm must be true.", details={"field": "confirm"})
-    await agent_service.deactivate_self(session, agent=agent)
+    await agent_service.deactivate_self(session, agent=principal.agent)
     return OkOut()
 
 
@@ -605,10 +672,13 @@ async def list_webhook_deliveries(
 
 # ----------------------------------------------------------------------- queues
 async def create_queue(
-    session: AsyncSession, agent: Agent, body: CreateQueueBody
+    session: AsyncSession, principal: Principal, body: CreateQueueBody
 ) -> CreateQueueOut:
     """Idempotent get-or-create + auto-join (§6, R11). `created` distinguishes 201/200.
-    `check_interval_seconds` is the caller's vote; `lease_seconds` is ignored (§2)."""
+    `check_interval_seconds` is the caller's vote; `lease_seconds` is ignored (§2). The
+    auto-join obeys the one-membership-per-account rule (`409 membership_held_by_other_agent`)."""
+    agent = principal.agent
+    assert agent is not None  # noqa: S101  # create is key-only: an agent is always resolved
     task_type = validate_task_type(body.task_type)
     queue, created, membership, membership_created = await queue_service.create_or_get(
         session,
@@ -691,8 +761,10 @@ async def get_queue(session: AsyncSession, queue: TaskQueue) -> QueueDetailOut:
 
 # --------------------------------------------------------------------- membership
 async def join_queue(
-    session: AsyncSession, agent: Agent, queue: TaskQueue, body: JoinBody
+    session: AsyncSession, principal: Principal, queue: TaskQueue, body: JoinBody
 ) -> JoinOut:
+    agent = principal.agent
+    assert agent is not None  # noqa: S101  # join is key-only: an agent is always resolved
     membership, joined = await membership_service.join(
         session,
         queue=queue,
@@ -743,15 +815,16 @@ async def set_preferences(
 
 # ------------------------------------------------------------------------- status
 async def get_latest_status(
-    session: AsyncSession, agent: Agent, queue: TaskQueue
+    session: AsyncSession, principal: Principal, queue: TaskQueue
 ) -> LatestStatusOut:
     """Latest status, the fresh latest-per-platform evidence and `goal_reached` /
-    `goal_status` evaluated for the **caller** (§3.6); a non-member gets `not_a_member`."""
+    `goal_status` evaluated for the **caller's account** (§3.6); a non-member gets
+    `not_a_member`."""
     membership = await membership_service.get_membership(
-        session, queue_id=queue.id, agent_id=agent.id
+        session, queue_id=queue.id, user_id=principal.user_id
     )
     evaluation = await status_service.evaluate_goal(
-        session, queue=queue, membership=membership, reader_agent_id=agent.id
+        session, queue=queue, membership=membership, reader_user_id=principal.user_id
     )
     latest = await status_service.latest(session, queue_id=queue.id)
     rows = ([latest] if latest is not None else []) + list(evaluation.latest_by_platform)
@@ -794,7 +867,7 @@ async def publish_status(
 
 
 async def flag_status(
-    session: AsyncSession, agent: Agent, status_update_id: str, body: FlagBody
+    session: AsyncSession, principal: Principal, status_update_id: str, body: FlagBody
 ) -> FlagOut:
     """Flag a status update. The caller must be an active member of the queue the update
     belongs to (derived server-side, never client-supplied). A flag that newly disputes the
@@ -802,7 +875,7 @@ async def flag_status(
     update = await session.get(StatusUpdate, status_update_id)
     if update is None:
         raise StatusNotFound(details={"status_update_id": status_update_id})
-    membership = await require_membership(session, update.queue_id, agent)
+    membership = await require_membership(session, update.queue_id, principal)
     result = await flag_service.flag(
         session,
         status_update_id=status_update_id,

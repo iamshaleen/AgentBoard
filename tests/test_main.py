@@ -206,17 +206,21 @@ class TestPythonDashM:
         assert output.count("wiring.mcp_mounted") == 1, output  # built once, not twice
         assert f"http://127.0.0.1:{port}" in output  # bound to loopback only
 
-    def test_spoofed_xff_does_not_bypass_the_register_limit_via_python_dash_m(
+    def test_spoofed_xff_does_not_bypass_the_signup_limit_via_python_dash_m(
         self, tmp_path: Path
     ) -> None:
-        """The launch path operators actually use, end to end (SEC-3, `t8_rate.py`)."""
-        process, port = self._run(tmp_path, RATE_LIMIT_REGISTER_PER_HOUR="2")
+        """The launch path operators actually use, end to end (SEC-3, `t8_rate.py`): the per-IP
+        sign-up bucket (the only open write besides login) ignores a spoofed X-Forwarded-For."""
+        process, port = self._run(tmp_path, RATE_LIMIT_SIGNUP_PER_HOUR="2")
         try:
             self._wait_ready(process, port)
             statuses = [
                 httpx.post(
-                    f"http://127.0.0.1:{port}/v1/agents/register",
-                    json={"display_name": f"bot-{index}"},
+                    f"http://127.0.0.1:{port}/v1/auth/signup",
+                    json={
+                        "email": f"bot-{index}@example.test",
+                        "password": "correct horse battery staple",
+                    },
                     headers={"X-Forwarded-For": f"203.0.113.{index + 1}"},
                     timeout=10,
                 ).status_code

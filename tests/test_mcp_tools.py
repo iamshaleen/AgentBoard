@@ -43,7 +43,9 @@ from tests.api_harness import (
     build_app,
     force_due,
     make_actor,
+    make_agent_actor,
     make_client,
+    make_session_token,
     publish_body,
     rest_create_queue,
     running_mcp,
@@ -54,14 +56,19 @@ pytestmark = pytest.mark.asyncio
 PUBLIC_IP_HOOK = "https://93.184.216.34/hook"  # IP literal: no DNS, guard sees a global address
 GOAL_PRICE = {
     "goal_type": "price_at_or_below",
-    "target": {"amount_minor": 30000, "currency": "USD"},
+    "target": {"amount": "300.00", "currency": "USD"},
+}
+GOAL_PRICE_OUT = {
+    "goal_type": "price_at_or_below",
+    "target": {"amount": "300.00", "amount_minor": 30000, "currency": "USD"},
 }
 TWO = 2
 
 #: REST operation -> MCP tool (ARCHITECTURE §13: "Every REST operation has a matching MCP
-#: tool and vice-versa"). `GET /healthz` is liveness, not an operation.
+#: tool and vice-versa"). `GET /healthz` is liveness, not an operation. REST-only by design
+#: (§18.1.8): `/v1/auth/*` and `/v1/account*` (agents do not manage accounts) and the two removed
+#: routes that only answer 410 (`POST /v1/agents/register`, `POST /v1/me/keys/rotate`).
 REST_TO_TOOL: dict[tuple[str, str], str] = {
-    ("POST", "/v1/agents/register"): "register_agent",
     ("GET", "/v1/me"): "whoami",
     ("GET", "/v1/queues"): "browse_queues",
     ("GET", "/v1/queues/search"): "search_queue",
@@ -71,7 +78,6 @@ REST_TO_TOOL: dict[tuple[str, str], str] = {
     ("POST", "/v1/queues/{queue_id}/leave"): "leave_queue",
     ("PUT", "/v1/queues/{queue_id}/goal"): "set_goal",
     ("PUT", "/v1/queues/{queue_id}/preferences"): "set_preferences",
-    ("POST", "/v1/me/keys/rotate"): "rotate_api_key",
     ("POST", "/v1/me/deactivate"): "deactivate_agent",
     ("GET", "/v1/queues/{queue_id}/status/latest"): "get_latest_status",
     ("GET", "/v1/queues/{queue_id}/status"): "get_status_history",
@@ -104,8 +110,11 @@ class Mcp:
         "Content-Type": "application/json",
     }
 
-    def __init__(self, client: AsyncClient) -> None:
+    def __init__(
+        self, client: AsyncClient, sessionmaker: async_sessionmaker[AsyncSession] | None = None
+    ) -> None:
         self.client = client
+        self.sessionmaker = sessionmaker
         self._ids = iter(range(1, 10_000))
 
     async def rpc(
@@ -147,8 +156,8 @@ async def client(app: FastAPI) -> AsyncGenerator[AsyncClient, None]:
 
 
 @pytest_asyncio.fixture
-async def mcp(client: AsyncClient) -> Mcp:
-    return Mcp(client)
+async def mcp(client: AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]) -> Mcp:
+    return Mcp(client, db_sessionmaker)
 
 
 @pytest_asyncio.fixture
@@ -195,14 +204,16 @@ class TestToolInventory:
         assert response.status_code == HTTPStatus.OK
         tools = response.json()["result"]["tools"]
         assert [tool["name"] for tool in tools] == list(TOOL_NAMES)
-        assert len(TOOL_NAMES) == 19  # noqa: PLR2004
+        assert len(TOOL_NAMES) == 17  # noqa: PLR2004  # §18.1.8: 19 minus register / rotate
         assert set(TOOL_NAMES) == {
-            "register_agent", "whoami", "rotate_api_key", "deactivate_agent", "browse_queues",
+            "whoami", "deactivate_agent", "browse_queues",
             "search_queue", "create_queue", "get_queue", "join_queue", "leave_queue",
             "set_goal", "set_preferences", "get_latest_status", "get_status_history",
             "publish_status", "flag_status", "set_webhook", "remove_webhook",
             "get_webhook_deliveries",
         }  # fmt: skip
+        assert "register_agent" not in TOOL_NAMES
+        assert "rotate_api_key" not in TOOL_NAMES
         for tool in tools:
             assert tool["description"]
             assert tool["inputSchema"]["type"] == "object"
@@ -216,10 +227,11 @@ class TestToolInventory:
         assert set(schema["required"]) == {"queue_id", "platform", "in_stock", "observed_at"}
 
     async def test_every_rest_operation_has_a_tool_and_vice_versa(self, app: FastAPI) -> None:
+        rest_only = ("/v1/auth/", "/v1/account", "/v1/agents/register", "/v1/me/keys/rotate")
         rest_ops = {
             (method.upper(), path)
             for path, operations in app.openapi()["paths"].items()
-            if path.startswith("/v1")
+            if path.startswith("/v1") and not path.startswith(rest_only)
             for method in operations
         }
         assert rest_ops == set(REST_TO_TOOL)
@@ -242,7 +254,6 @@ _MIN_ARGS: dict[str, dict[str, Any]] = {
     "leave_queue": {"queue_id": "q"},
     "set_goal": {"queue_id": "q", "goal_type": "watch_only"},
     "set_preferences": {"queue_id": "q", "check_interval_seconds": 600},
-    "rotate_api_key": {},
     "deactivate_agent": {"confirm": True},
     "get_latest_status": {"queue_id": "q"},
     "get_status_history": {"queue_id": "q"},
@@ -261,7 +272,7 @@ _MIN_ARGS: dict[str, dict[str, Any]] = {
 
 class TestAuthPerCall:
     async def test_min_args_cover_every_authenticated_tool(self) -> None:
-        assert set(_MIN_ARGS) == set(TOOL_NAMES) - {"register_agent"}
+        assert set(_MIN_ARGS) == set(TOOL_NAMES)
 
     @pytest.mark.parametrize("tool", sorted(_MIN_ARGS))
     async def test_every_authenticated_tool_rejects_a_missing_key(
@@ -280,27 +291,43 @@ class TestAuthPerCall:
     async def test_key_is_resolved_per_call_not_per_connection(
         self, mcp: Mcp, alice: Actor, bob: Actor
     ) -> None:
-        assert (await mcp.ok("whoami", actor=alice))["display_name"] == "alice"
-        assert (await mcp.ok("whoami", actor=bob))["display_name"] == "bob"
+        first = await mcp.ok("whoami", actor=alice)
+        second = await mcp.ok("whoami", actor=bob)
+        assert (first["user_id"], second["user_id"]) == (alice.user_id, bob.user_id)
+        assert first["user_id"] != second["user_id"]
         assert (await mcp.call("whoami")).is_error  # no key on the next call -> refused
 
-    async def test_register_agent_needs_no_key_and_the_key_works(self, mcp: Mcp) -> None:
-        data = await mcp.ok("register_agent", {"display_name": "mcp-newbie", "contact": "team-x"})
-        assert set(data) == {"agent_id", "key_prefix", "api_key"}
-        assert data["api_key"].startswith("ab_")
-        me = await mcp.ok("whoami", actor=Actor(data["agent_id"], data["api_key"], "mcp-newbie"))
-        assert me["agent_id"] == data["agent_id"]
-        assert me["contact"] == "team-x"
-        assert me["memberships"] == []
+    async def test_register_and_rotate_tools_are_gone(self, mcp: Mcp, alice: Actor) -> None:
+        """K-24/K-25: agents neither self-register nor rotate the shared key (REST answers 410)."""
+        for tool in ("register_agent", "rotate_api_key"):
+            result = await mcp.call(tool, {}, alice)
+            assert result.error["code"] == "invalid_request", tool
+            assert "Unknown tool" in result.error["message"]
 
-    async def test_register_agent_is_rate_limited_per_ip(
-        self, mcp: Mcp, monkeypatch: pytest.MonkeyPatch
+    async def test_the_agent_header_names_the_calling_agent(
+        self, mcp: Mcp, db_sessionmaker: Any, alice: Actor
     ) -> None:
-        monkeypatch.setattr(get_settings(), "rate_limit_register_per_hour", 1)
-        assert not (await mcp.call("register_agent", {"display_name": "one"})).is_error
-        limited = await mcp.call("register_agent", {"display_name": "two"})
-        assert limited.error["code"] == "rate_limited"
-        assert limited.error["details"]["retry_after_seconds"] >= 1
+        """§18.1.3: the `X-AgentBoard-Agent` header of the /mcp HTTP request, default `default`."""
+        assert (await mcp.ok("whoami", actor=alice))["agent"]["name"] == "default"
+        laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
+        me = await mcp.ok("whoami", actor=laptop)
+        assert me["agent"] == {"agent_id": laptop.agent_id, "name": "laptop"}
+        assert me["user_id"] == alice.user_id
+        assert {a["name"] for a in me["agents"]} == {"default", "laptop"}
+        # an unknown valid name is created on first use
+        new = Actor("", alice.api_key, "phone", alice.user_id)
+        assert (await mcp.ok("whoami", actor=new))["agent"]["name"] == "phone"
+        bad = Actor("", alice.api_key, "Not A Slug!", alice.user_id)
+        assert (await mcp.call("whoami", actor=bad)).error["code"] == "invalid_agent_name"
+
+    async def test_a_console_session_token_is_refused_on_mcp(
+        self, mcp: Mcp, db_sessionmaker: Any, alice: Actor
+    ) -> None:
+        token = await make_session_token(db_sessionmaker, alice)
+        session_actor = Actor("", token, "default", alice.user_id)
+        for tool in ("whoami", "browse_queues", "create_queue"):
+            result = await mcp.call(tool, _MIN_ARGS[tool], session_actor)
+            assert result.error["code"] == "session_not_allowed", tool
 
     async def test_tools_are_rate_limited_per_agent_with_the_rest_buckets(
         self, mcp: Mcp, alice: Actor, bob: Actor, monkeypatch: pytest.MonkeyPatch
@@ -313,6 +340,60 @@ class TestAuthPerCall:
 
 
 # --------------------------------------------------------------------- core tool flows
+class TestDecimalMoneySchema:
+    """DESIGN_ADDENDUM §18.2: the tool schemas expose the decimal forms."""
+
+    async def test_publish_status_has_a_price_argument_and_set_goal_documents_amount(
+        self, mcp: Mcp
+    ) -> None:
+        tools = {
+            tool["name"]: tool
+            for tool in (await mcp.rpc("tools/list", {})).json()["result"]["tools"]
+        }
+        publish = tools["publish_status"]
+        assert "price" in publish["inputSchema"]["properties"]
+        assert "price_minor" in publish["inputSchema"]["properties"]
+        assert '"279.99"' in publish["description"]
+        set_goal = tools["set_goal"]
+        assert '"amount": "250.00"' in set_goal["description"]
+        money = set_goal["inputSchema"]["$defs"]["MoneyIn"]
+        assert {"amount", "amount_minor", "currency"} == set(money["properties"])
+        assert money["required"] == ["currency"]
+
+    async def test_legacy_forms_still_work_and_both_forms_are_refused(
+        self, mcp: Mcp, alice: Actor
+    ) -> None:
+        qid = await _mcp_queue(mcp, alice)
+        legacy = await mcp.ok(
+            "set_goal",
+            {
+                "queue_id": qid,
+                "goal_type": "price_at_or_below",
+                "target": {"amount_minor": 25000, "currency": "USD"},
+            },
+            alice,
+        )
+        assert legacy["membership"]["goal"]["target"]["amount"] == "250.00"
+        both = await mcp.call(
+            "set_goal",
+            {
+                "queue_id": qid,
+                "goal_type": "price_at_or_below",
+                "target": {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
+            },
+            alice,
+        )
+        assert both.error["code"] == "invalid_amount"
+        assert both.error["details"] == {"field": "target", "reason": "amount_xor_amount_minor"}
+        published = await mcp.ok(
+            "publish_status",
+            _publish_args(qid, price="279.99", price_minor=None),
+            alice,
+        )
+        assert published["status_update"]["price"] == "279.99"
+        assert published["status_update"]["price_minor"] == PRICE_MINOR
+
+
 class TestCreateSearchJoin:
     async def test_create_is_idempotent_and_auto_joins(
         self, mcp: Mcp, alice: Actor, bob: Actor
@@ -330,7 +411,7 @@ class TestCreateSearchJoin:
         assert first["created"] is True
         assert first["membership_created"] is True
         assert first["members_count"] == 1
-        assert first["membership"]["goal"] == GOAL_PRICE
+        assert first["membership"]["goal"] == GOAL_PRICE_OUT
         assert first["worker"]["current_assignee_agent_id"] == alice.agent_id
 
         again = await mcp.ok(
@@ -379,7 +460,7 @@ class TestCreateSearchJoin:
         qid = await _mcp_queue(mcp, alice)
         joined = await mcp.ok("join_queue", {"queue_id": qid, "goal": GOAL_PRICE}, bob)
         assert joined["joined"] is True
-        assert joined["membership"]["goal"] == GOAL_PRICE
+        assert joined["membership"]["goal"] == GOAL_PRICE_OUT
         assert (await mcp.ok("join_queue", {"queue_id": qid}, bob))["joined"] is False
 
         goal = await mcp.ok("set_goal", {"queue_id": qid, "goal_type": "in_stock"}, bob)
@@ -393,7 +474,11 @@ class TestCreateSearchJoin:
             },
             bob,
         )
-        assert priced["membership"]["goal"]["target"] == {"amount_minor": 100, "currency": "EUR"}
+        assert priced["membership"]["goal"]["target"] == {
+            "amount": "1.00",
+            "amount_minor": 100,
+            "currency": "EUR",
+        }
         bad = await mcp.call("set_goal", {"queue_id": qid, "goal_type": "price_at_or_below"}, bob)
         assert bad.error["code"] == "invalid_request"
 
@@ -531,9 +616,9 @@ class TestPublishAndRead:
 
 
 async def make_actor_for(mcp: Mcp, name: str) -> Actor:
-    """Register a fresh agent through the MCP `register_agent` tool."""
-    data = await mcp.ok("register_agent", {"display_name": name})
-    return Actor(data["agent_id"], data["api_key"], name)
+    """A fresh account (its own key, agent `default`): there is no register tool any more."""
+    assert mcp.sessionmaker is not None
+    return await make_actor(mcp.sessionmaker, name)
 
 
 # ---------------------------------------------------------------------------- webhooks
@@ -810,24 +895,22 @@ class TestToolErrors:
 
 # --------------------------------------------------------------------- v1.1 tool twins
 class TestLifecycleAndPreferenceTools:
-    async def test_rotate_api_key_returns_key_once_old_key_invalid(
-        self, mcp: Mcp, alice: Actor
+    async def test_deactivate_agent(
+        self, mcp: Mcp, db_sessionmaker: Any, alice: Actor, bob: Actor
     ) -> None:
-        rotated = await mcp.ok("rotate_api_key", actor=alice)
-        assert set(rotated) == {"agent_id", "key_prefix", "api_key"}
-        assert rotated["api_key"] != alice.api_key
-        old = await mcp.call("whoami", actor=alice)
-        assert old.error["code"] == "invalid_key"
-        fresh = Actor(alice.agent_id, rotated["api_key"], "alice")
-        assert (await mcp.ok("whoami", actor=fresh))["agent_id"] == alice.agent_id
-
-    async def test_deactivate_agent(self, mcp: Mcp, alice: Actor, bob: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
         await mcp.ok("join_queue", {"queue_id": qid}, bob)
-        refused = await mcp.call("deactivate_agent", {"confirm": False}, alice)
+        laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
+        # S8: the tool needs the explicit agent header
+        nameless = await mcp.call("deactivate_agent", {"confirm": True}, alice)
+        assert nameless.error["code"] == "agent_header_required"
+        named = Actor(alice.agent_id, alice.api_key, "default", alice.user_id)
+        named.headers["X-AgentBoard-Agent"] = "default"
+        refused = await mcp.call("deactivate_agent", {"confirm": False}, named)
         assert refused.error["code"] == "invalid_request"
-        assert (await mcp.ok("deactivate_agent", {"confirm": True}, alice)) == {"ok": True}
-        assert (await mcp.call("whoami", actor=alice)).error["code"] == "invalid_key"
+        assert (await mcp.ok("deactivate_agent", {"confirm": True}, named)) == {"ok": True}
+        assert (await mcp.call("whoami", actor=alice)).error["code"] == "agent_disabled"
+        assert (await mcp.ok("whoami", actor=laptop))["user_id"] == alice.user_id  # key still works
         detail = await mcp.ok("get_queue", {"queue_id": qid}, bob)
         assert detail["members_count"] == 1
         assert detail["worker"]["current_assignee_agent_id"] == bob.agent_id

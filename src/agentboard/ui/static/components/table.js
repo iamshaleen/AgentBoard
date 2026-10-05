@@ -5,14 +5,14 @@ const CHUNK = 100;
 
 /**
  * Real table in a scroll region. Rows are appended in chunks of 100 via a fragment.
- * @param {{caption:string, columns:Array<{label:string, numeric?:boolean, className?:string}>, region:string,
+ * @param {{caption:string, columns:Array<{label:string, numeric?:boolean, className?:string, title?:string}>, region:string,
  *          rowHeader?:number, tableClass?:string}} p
  * `tableClass` adds a modifier class to both the scroll region and the table (`table-scroll--x`,
  * `data--x`), so a wide table can opt in to container-query column priority in the stylesheet.
  */
 export function table({ caption, columns, region, rowHeader = -1, tableClass = '' }) {
   const tbody = h('tbody');
-  const thead = h('thead', {}, h('tr', {}, columns.map((c) => h('th', { scope: 'col', class: (c.numeric ? 'num ' : '') + (c.className ?? '') }, c.label))));
+  const thead = h('thead', {}, h('tr', {}, columns.map((c) => h('th', { scope: 'col', class: (c.numeric ? 'num ' : '') + (c.className ?? ''), title: c.title }, c.label))));
   const tbl = h('table', { class: 'data' + (tableClass ? ' data--' + tableClass : '') }, h('caption', {}, caption), thead, tbody);
   const root = h('div', { class: 'table-scroll' + (tableClass ? ' table-scroll--' + tableClass : ''), role: 'region', 'aria-label': region, tabindex: 0 }, tbl);
   /** @param {any[][]} rows each row = array of cell contents */

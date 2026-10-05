@@ -26,6 +26,7 @@ from tests.api_harness import (
     build_app,
     make_actor,
     make_client,
+    publish_body,
     running_mcp,
 )
 from tests.test_mcp_tools import Mcp, _mcp_queue, _publish_args
@@ -178,6 +179,51 @@ class TestErrorParity:
         assert response.json()["error"]["details"] == result.error["details"]
         assert MARKER not in response.text
         assert MARKER not in str(result.data)
+
+
+class TestMoneyErrorParity:
+    """DESIGN_ADDENDUM §18.2: a bad amount yields the identical typed error on both faces
+    (tests/test_money.py holds the full matrix)."""
+
+    @pytest.mark.parametrize(
+        "money",
+        [
+            {"amount": "$250", "currency": "USD"},
+            {"amount": "250.001", "currency": "USD"},
+            {"amount": True, "currency": "USD"},
+            {"amount": "250.00", "currency": "ZZZ"},
+            {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
+        ],
+    )
+    async def test_goal_target_errors_are_identical(
+        self, client: AsyncClient, mcp: Mcp, alice: Actor, money: dict[str, Any]
+    ) -> None:
+        qid = await _mcp_queue(mcp, alice)
+        goal = {"goal_type": "price_at_or_below", "target": money}
+        rest = await client.put(f"/v1/queues/{qid}/goal", json=goal, headers=alice.headers)
+        assert rest.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, rest.text
+        over_mcp = await mcp.call("set_goal", {"queue_id": qid, **goal}, alice)
+        rest_error = rest.json()["error"]
+        mcp_error = over_mcp.error
+        assert (rest_error["code"], rest_error.get("details")) == (
+            mcp_error["code"],
+            mcp_error.get("details"),
+        )
+        assert rest_error["message"] == mcp_error["message"]
+
+    @pytest.mark.parametrize("price", ["$1.00", "1.001", -1, False])
+    async def test_publish_price_errors_are_identical(
+        self, client: AsyncClient, mcp: Mcp, alice: Actor, price: Any
+    ) -> None:
+        qid = await _mcp_queue(mcp, alice)
+        fields = {"price": price, "price_minor": None}
+        rest = await client.post(
+            f"/v1/queues/{qid}/status", json=publish_body(**fields), headers=alice.headers
+        )
+        assert rest.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, rest.text
+        over_mcp = await mcp.call("publish_status", _publish_args(qid, **fields), alice)
+        assert over_mcp.error["code"] == rest.json()["error"]["code"] == "invalid_amount"
+        assert over_mcp.error["details"] == rest.json()["error"]["details"]
 
 
 class TestMcpArgumentStrictness:

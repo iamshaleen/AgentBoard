@@ -5,12 +5,12 @@
 
 import { parseError } from './errors.js';
 import { parseIso } from './format.js';
-import { formatMoney } from './money.js';
+import { goalTarget, statusPrice } from './money.js';
 import { S, fmt } from './strings.js';
 
 const CAP = 10000;
 export const DEFAULT_STATUS_UNTRUSTED = ['platform', 'promo_code', 'promo_description', 'platform_ref', 'source_url', 'publisher.display_name'];
-const VERIFICATION = new Set(['corroborated', 'unverified']);
+const VERIFICATION = new Set(['corroborated', 'unverified', 'rejected']);
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -44,6 +44,75 @@ function price(v) {
  * @typedef {ReturnType<typeof readQueue>} QueueView
  */
 
+/**
+ * `StatusOut.consensus` (addendum 18.3.7); null when absent. Unknown `state` / `decided_by` values are
+ * kept as raw text (rendered neutral).
+ * @param {unknown} raw
+ */
+export function readConsensus(raw) {
+  if (!isObj(raw)) return null;
+  const n = (/** @type {unknown} */ v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+  return {
+    state: str(raw.state),
+    validators: n(raw.validators),
+    required: n(raw.required),
+    agree: n(raw.agree) ?? 0,
+    reject: n(raw.reject) ?? 0,
+    decidedBy: str(raw.decided_by),
+    rootStatusId: nonEmpty(raw.root_status_id),
+    rootDisputed: raw.root_disputed === true,
+    decidedAt: time(raw.decided_at),
+  };
+}
+
+/** @param {unknown} raw @returns {{agentId:string|null, agentName:string|null}|null} */
+function person(raw) {
+  return isObj(raw) ? { agentId: nonEmpty(raw.agent_id), agentName: str(raw.agent_name) ?? str(raw.name) } : null;
+}
+
+/**
+ * `QueueDetailOut.consensus_round` (addendum 18.3.7). Malformed vote rows are skipped and counted.
+ * @param {unknown} raw
+ */
+export function readRound(raw) {
+  if (!isObj(raw)) return null;
+  const n = (/** @type {unknown} */ v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+  const votes = [];
+  let votesSkipped = 0;
+  for (const v of Array.isArray(raw.votes) ? raw.votes : []) {
+    if (!isObj(v)) {
+      votesSkipped += 1;
+      continue;
+    }
+    votes.push({
+      position: n(v.position) ?? votes.length,
+      agentId: nonEmpty(v.agent_id),
+      agentName: str(v.agent_name),
+      vote: str(v.vote),
+      skipped: v.skipped === true,
+      votedAt: time(v.voted_at),
+    });
+  }
+  votes.sort((a, b) => a.position - b.position);
+  return {
+    statusId: nonEmpty(raw.status_id),
+    platform: str(raw.platform),
+    proposer: person(raw.proposer),
+    state: str(raw.state),
+    validators: n(raw.validators),
+    required: n(raw.required),
+    agree: n(raw.agree) ?? 0,
+    reject: n(raw.reject) ?? 0,
+    active: raw.active === true,
+    currentEvaluator: person(raw.current_evaluator),
+    nextEvaluator: person(raw.next_evaluator),
+    votes: votes.slice(0, 50),
+    votesSkipped,
+    roundEndsAt: time(raw.round_ends_at),
+    votesUntil: time(raw.votes_until),
+  };
+}
+
 /** @param {unknown} raw */
 export function readStatus(raw) {
   if (!isObj(raw)) throw parseError('parse', 'status is not an object');
@@ -59,6 +128,7 @@ export function readStatus(raw) {
     queueId: str(raw.queue_id),
     platform,
     priceMinor: price(raw.price_minor),
+    price: str(raw.price),
     currency: str(raw.currency),
     inStock: bool(raw.in_stock),
     promoCode: str(raw.promo_code),
@@ -74,6 +144,7 @@ export function readStatus(raw) {
     verification: verificationRaw !== null && VERIFICATION.has(verificationRaw) ? verificationRaw : null,
     verificationUnknown: verificationRaw !== null && !VERIFICATION.has(verificationRaw),
     corroboratedBy: typeof cb === 'string' ? cb.slice(0, 200) : isObj(cb) ? nonEmpty(cb.id) : null,
+    consensus: readConsensus(raw.consensus),
     publisher: {
       agentId: str(pub.agent_id),
       displayName: str(pub.display_name),
@@ -135,7 +206,11 @@ export function readQueue(raw) {
       nextCheckDueAt: time(w.next_check_due_at),
       verifyPlatform: str(w.verify_platform),
       verifyStatusId: str(w.verify_status_id),
+      turnKind: str(w.turn_kind),
+      assigneeName: str(w.current_assignee_name),
+      nextAssignee: isObj(w.next_assignee) ? { agentId: nonEmpty(w.next_assignee.agent_id), agentName: str(w.next_assignee.agent_name), turnKind: str(w.next_assignee.turn_kind) } : null,
     },
+    consensusRound: readRound(raw.consensus_round),
     untrustedFields: strList(raw.untrusted_fields, ['title']),
     latestStatus: tolerantStatus(raw.latest_status),
     contentNotice: str(raw.content_notice),
@@ -206,7 +281,11 @@ function readMembership(raw) {
     active: raw.active === false ? false : true,
     goalType: str(goal ? goal.goal_type : undefined) ?? str(raw.goal_type),
     goalTargetMinor: target ? price(target.amount_minor) : null,
+    goalTargetAmount: target ? str(target.amount) : null,
     goalCurrency: target ? str(target.currency) : null,
+    holderAgentId: nonEmpty(raw.holder_agent_id),
+    holderAgentName: str(raw.holder_agent_name),
+    heldByMe: bool(raw.held_by_me),
     joinedAt: time(raw.joined_at),
     leftAt: time(raw.left_at),
     consecutiveMisses: num(raw.consecutive_misses),
@@ -238,10 +317,18 @@ function readMembership(raw) {
 export function readMe(raw) {
   if (!isObj(raw)) throw parseError('parse', 'me is not an object');
   const agentId = nonEmpty(raw.agent_id);
-  if (agentId === null) throw parseError('parse', 'me.agent_id missing');
+  const userId = nonEmpty(raw.user_id);
+  // A session (account sign-in) has no calling agent: `agent_id` is null and `user_id` identifies the account.
+  if (agentId === null && userId === null) throw parseError('parse', 'me.agent_id missing');
   const memberships = raw.memberships === undefined ? { items: [], skipped: 0 } : readRows(raw.memberships, readMembership);
+  const agents = (Array.isArray(raw.agents) ? raw.agents : []).map(person).filter((a) => a !== null && a.agentId !== null).slice(0, 50);
   return {
     agentId,
+    userId,
+    email: str(raw.email),
+    isSession: agentId === null,
+    agent: person(raw.agent),
+    agents: /** @type {Array<{agentId:string, agentName:string|null}>} */ (agents),
     displayName: str(raw.display_name),
     contact: str(raw.contact),
     memberships: memberships.items,
@@ -249,6 +336,31 @@ export function readMe(raw) {
     contentNotice: str(raw.content_notice),
     serverTime: time(raw.server_time),
     pollAfterSeconds: num(raw.poll_after_seconds),
+  };
+}
+
+/** `GET /v1/account` (addendum 18.1.4); required: nothing but an object (every field is optional). @param {unknown} raw */
+export function readAccount(raw) {
+  if (!isObj(raw)) throw parseError('parse', 'account is not an object');
+  const k = isObj(raw.key) ? raw.key : null;
+  const agents = (Array.isArray(raw.agents) ? raw.agents : []).filter(isObj).slice(0, 50).map((a) => ({
+    agentId: nonEmpty(a.agent_id),
+    name: str(a.name),
+    createdAt: time(a.created_at),
+    disabled: a.disabled === true,
+    activeMemberships: num(a.active_memberships),
+  }));
+  return {
+    userId: nonEmpty(raw.user_id),
+    email: str(raw.email),
+    createdAt: time(raw.created_at),
+    lastLoginAt: time(raw.last_login_at),
+    key: k
+      ? { prefix: str(k.key_prefix), createdAt: time(k.created_at), rotatedAt: time(k.rotated_at), revealedAt: time(k.revealed_at), viewable: k.viewable === false ? false : true }
+      : null,
+    agents,
+    sessionsActive: num(raw.sessions_active),
+    session: isObj(raw.session) ? { createdAt: time(raw.session.created_at) } : null,
   };
 }
 
@@ -282,11 +394,40 @@ export function readDeliveries(raw) {
 
 // ------------------------------------------------------------------ derived helpers
 
-/** @param {string|null} type */
-export function goalTypeLabel(type) {
+/**
+ * Goal type label; a price goal with a readable target reads "Price at or below $250.00" (UI_SPEC 10.7).
+ * @param {string|null} type @param {string|null} [targetText] formatted target, when known
+ */
+export function goalTypeLabel(type, targetText = null) {
   if (type === null) return null;
+  if (type === 'price_at_or_below' && targetText) return fmt(S.goal.types.price_at_or_below_amount, { target: targetText });
   const map = /** @type {Record<string,string>} */ (S.goal.types);
   return Object.prototype.hasOwnProperty.call(map, type) ? map[type] : type;
+}
+
+/**
+ * Formatted goal target of a membership, or null when the server sent none (or nothing readable).
+ * @param {{goalTargetMinor:unknown, goalTargetAmount:unknown, goalCurrency:unknown}} m @param {{locale?:string}} [opts]
+ * @returns {string|null}
+ */
+export function membershipTarget(m, opts = {}) {
+  if (m.goalTargetMinor === null && m.goalTargetAmount === null) return null;
+  const t = goalTarget({ amount_minor: m.goalTargetMinor, amount: m.goalTargetAmount, currency: m.goalCurrency }, opts);
+  return t.valid ? t.text : null;
+}
+
+/** Is `id` one of the signed-in person's agents? `ids` is a string, a Set/array of ids or null. @param {unknown} ids @param {string|null|undefined} id */
+export function isOwnAgent(ids, id) {
+  if (id === null || id === undefined || ids === null || ids === undefined) return false;
+  if (typeof ids === 'string') return ids === id;
+  return ids instanceof Set ? ids.has(id) : Array.isArray(ids) ? ids.includes(id) : false;
+}
+
+/** Every agent id of the signed-in person: the calling agent (key) or the account's agents (session). @param {{agentId?:string|null, agentIds?:string[]}|null|undefined} session */
+export function ownAgentIds(session) {
+  const out = new Set(session && Array.isArray(session.agentIds) ? session.agentIds : []);
+  if (session && session.agentId) out.add(session.agentId);
+  return out;
 }
 
 const GOAL_STYLE = {
@@ -300,6 +441,7 @@ const GOAL_STYLE = {
   no_status: ['neutral', 'dash'],
   watch_only: ['neutral', 'eye'],
   not_a_member: ['neutral', 'info'],
+  rejected: ['bad', 'x'],
 };
 export const GOAL_STATUSES = Object.keys(GOAL_STYLE);
 
@@ -348,9 +490,10 @@ export function findEvidence(latest, history = []) {
 }
 
 /**
- * Goal panel view model for the reader (UI_SPEC 2.5).
+ * Goal panel view model for the reader (UI_SPEC 2.5, 10.6). `meAgentIds` (all of the person's agents)
+ * wins over `meAgentId`.
  * @param {ReturnType<typeof readLatest>} latest
- * @param {{meAgentId?:string|null, goalType?:string|null, evidence?:StatusView|null, locale?:string}} [o]
+ * @param {{meAgentId?:string|null, meAgentIds?:Set<string>|string[]|null, goalType?:string|null, evidence?:StatusView|null, locale?:string}} [o]
  */
 export function goalView(latest, o = {}) {
   const evidence = o.evidence ?? null;
@@ -365,15 +508,18 @@ export function goalView(latest, o = {}) {
     let tpl = e.body;
     /** @type {Record<string, any>} */
     let vars = {};
-    if (evidence && (status === 'met' || status === 'unverified')) {
-      const own = status === 'met' && o.meAgentId != null && evidence.publisher.agentId === o.meAgentId;
+    if (evidence && (status === 'met' || status === 'unverified' || status === 'rejected')) {
+      const own = status === 'met' && isOwnAgent(o.meAgentIds ?? o.meAgentId, evidence.publisher.agentId);
       tpl = own ? e.bodyEvidenceOwn : (e.bodyEvidence ?? e.body);
       vars = {
         platform: { untrusted: evidence.platform, field: 'platform' },
-        price: formatMoney(evidence.priceMinor, evidence.currency, { locale: o.locale }).text,
+        price: statusPrice(evidence, { locale: o.locale }).text,
       };
     }
-    v = { key: status, tone, icon, title: e.title, parts: templateParts(tpl, vars), recheck: status === 'met' || status === 'unverified' };
+    const parts = templateParts(tpl, vars);
+    // S14: only say "others are re-checking it" while a round is really pending for the evidence result.
+    if (status === 'unverified' && evidence && evidence.consensus && evidence.consensus.state === 'pending') parts.push(' ', e.rechecking);
+    v = { key: status, tone, icon, title: e.title, parts, recheck: status === 'met' || status === 'unverified' };
   } else if (status !== null) {
     v = {
       key: 'unknown', tone: 'neutral', icon: 'info',
@@ -390,15 +536,20 @@ export function goalView(latest, o = {}) {
 }
 
 /**
- * Rotation panel view model (UI_SPEC 2.5).
+ * Rotation panel view model (UI_SPEC 2.5, 10.6).
  * @param {QueueView} queue
- * @param {{meAgentId?:string|null, now:number}} o
+ * @param {{meAgentId?:string|null, meAgentIds?:Set<string>|string[]|null, now:number}} o
  */
 export function rotationView(queue, o) {
   const w = queue.worker;
   const archived = queue.archived === true;
-  const isMe = o.meAgentId != null && w.assigneeId === o.meAgentId;
-  const base = { archived, membersCount: queue.membersCount, verifyPlatform: w.verifyPlatform, isMe, assigneeId: w.assigneeId, assignedAt: w.assignedAt, leaseSeconds: queue.leaseSeconds };
+  const ids = o.meAgentIds ?? o.meAgentId;
+  const isMe = isOwnAgent(ids, w.assigneeId);
+  const nextIsMe = w.nextAssignee ? isOwnAgent(ids, w.nextAssignee.agentId) : false;
+  const base = {
+    archived, membersCount: queue.membersCount, verifyPlatform: w.verifyPlatform, isMe, assigneeId: w.assigneeId, assignedAt: w.assignedAt, leaseSeconds: queue.leaseSeconds,
+    assigneeName: w.assigneeName, turnKind: w.turnKind, nextAssignee: w.nextAssignee, nextIsMe,
+  };
   if (w.state === 'ASSIGNED') {
     const remaining = w.leaseExpiresAt === null ? null : w.leaseExpiresAt - o.now;
     return {
@@ -424,6 +575,7 @@ export function rotationView(queue, o) {
  */
 export function trustBadge(status, o = {}) {
   if (status.disputed) return { key: 'disputed', tone: 'bad', icon: 'alert' };
+  if (status.verification === 'rejected') return { key: 'rejected', tone: 'bad', icon: 'x' };
   if (o.stale) return { key: 'stale', tone: 'neutral', icon: 'hourglass' };
   if (status.verification === 'corroborated') return { key: 'corroborated', tone: 'ok', icon: 'check' };
   if (status.verification === 'unverified') return { key: 'unverified', tone: 'warn', icon: 'clock' };

@@ -41,7 +41,7 @@ class TestDefaults:
         assert s.quarantine_max_seconds == 604800
         assert s.rejoin_cooldown_seconds == 900
         assert s.auto_leave_quarantine_level == 4  # DR-8 (T-117)
-        assert s.max_active_memberships_per_agent == 100
+        assert s.max_active_memberships_per_user == 100
         assert s.rotation_tick_max_queues == 500
         assert s.background_backoff_max_seconds == 60  # T-132
         # §2 queue parameters
@@ -49,7 +49,7 @@ class TestDefaults:
         assert (s.queue_min_interval_seconds, s.queue_max_interval_seconds) == (300, 3600)
         assert s.queue_lease_divisor == 3
         assert (s.queue_min_lease_seconds, s.queue_max_lease_seconds) == (60, 600)
-        assert s.max_open_queues_per_creator == 100
+        assert s.max_open_queues_per_user == 100
         # §3.10 status trust
         assert s.clock_skew_seconds == 120
         assert s.max_observation_age_seconds == 86400
@@ -62,7 +62,7 @@ class TestDefaults:
         assert (s.flag_dispute_min_flags, s.flag_dispute_fraction_pct) == (2, 25)
         assert s.flag_window_seconds == 86400
         # §6.7 webhooks / retention
-        assert (s.max_webhooks_per_agent, s.max_webhooks_per_host) == (20, 50)
+        assert (s.max_webhooks_per_user, s.max_webhooks_per_host) == (20, 50)
         assert s.webhook_worker_concurrency == 16
         assert (s.webhook_host_max_inflight, s.webhook_host_rate_per_minute) == (2, 60)
         assert s.webhook_circuit_breaker_failures == 30
@@ -117,6 +117,7 @@ class TestDefaults:
             env="prod",
             api_key_pepper=PEPPER,
             webhook_secret_enc_key=_fernet_key(),
+            api_key_enc_key=_fernet_key(),
             allowed_hosts="board.example.com",
         )
         assert prod.api_docs_enabled is False
@@ -297,17 +298,29 @@ class TestConfigWarnings:
     }
 
     def test_no_warnings_with_the_defaults(self, settings_factory: SettingsFactory) -> None:
-        assert settings_factory().config_warnings() == []
+        assert settings_factory(api_key_enc_key=_fernet_key()).config_warnings() == []
+
+    def test_dev_without_api_key_enc_key_warns_once_that_keys_cannot_be_shown_again(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        """§18.1.11: dev starts without `API_KEY_ENC_KEY` and says so (one warning)."""
+        (warning,) = settings_factory().config_warnings()
+        assert warning.startswith("API_KEY_ENC_KEY is not set")
+        assert "cannot be shown again" in warning
 
     def test_fast_demo_settings_validate_silently_and_give_a_30s_lease(
         self, settings_factory: SettingsFactory
     ) -> None:
-        s = settings_factory(**self.FAST_DEMO)
+        s = settings_factory(api_key_enc_key=_fernet_key(), **self.FAST_DEMO)
         assert s.config_warnings() == []
         assert effective_params([30], s) == (30, 30)
 
     def test_w1_interval_below_clock_skew(self, settings_factory: SettingsFactory) -> None:
-        s = settings_factory(queue_min_interval_seconds=30, default_check_interval_seconds=30)
+        s = settings_factory(
+            api_key_enc_key=_fernet_key(),
+            queue_min_interval_seconds=30,
+            default_check_interval_seconds=30,
+        )
         (warning,) = s.config_warnings()
         assert warning.startswith("QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS: a regular turn")
         assert warning.endswith("keep clocks synced or lower CLOCK_SKEW_SECONDS")
@@ -315,7 +328,7 @@ class TestConfigWarnings:
     def test_w2_corroboration_window_shorter_than_a_check_cycle(
         self, settings_factory: SettingsFactory
     ) -> None:
-        s = settings_factory(corroboration_window_seconds=3000)
+        s = settings_factory(api_key_enc_key=_fernet_key(), corroboration_window_seconds=3000)
         (warning,) = s.config_warnings()
         assert warning.startswith("CORROBORATION_WINDOW_SECONDS is shorter than one check cycle")
         assert warning.endswith("(twice the retailer checks)")
@@ -323,7 +336,7 @@ class TestConfigWarnings:
     def test_w3_tick_more_than_a_quarter_of_the_shortest_lease(
         self, settings_factory: SettingsFactory
     ) -> None:
-        s = settings_factory(rotation_tick_seconds=30)
+        s = settings_factory(api_key_enc_key=_fernet_key(), rotation_tick_seconds=30)
         (warning,) = s.config_warnings()
         assert warning.startswith(
             "ROTATION_TICK_SECONDS is more than a quarter of the shortest lease (100 s): "
@@ -339,7 +352,7 @@ class TestConfigWarnings:
     def test_w4_unused_webhook_host_knobs_when_set(
         self, settings_factory: SettingsFactory, overrides: dict[str, int]
     ) -> None:
-        (warning,) = settings_factory(**overrides).config_warnings()
+        (warning,) = settings_factory(api_key_enc_key=_fernet_key(), **overrides).config_warnings()
         assert warning == (
             "WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host "
             "webhook fairness is not implemented: they have no effect"
@@ -349,6 +362,7 @@ class TestConfigWarnings:
         self, settings_factory: SettingsFactory, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("WEBHOOK_HOST_MAX_INFLIGHT", "2")
+        monkeypatch.setenv("API_KEY_ENC_KEY", _fernet_key())
         s = Settings(_env_file=None)
         assert len(s.config_warnings()) == 1
 
@@ -361,12 +375,13 @@ class TestConfigWarnings:
         monkeypatch.setenv("QUEUE_MIN_INTERVAL_SECONDS", "30")
         monkeypatch.setenv("DEFAULT_CHECK_INTERVAL_SECONDS", "30")
         monkeypatch.setenv("WEBHOOK_HOST_RATE_PER_MINUTE", "60")
+        monkeypatch.setenv("API_KEY_ENC_KEY", _fernet_key())
         get_settings.cache_clear()
         try:
             with caplog.at_level(logging.WARNING, logger="agentboard.config"):
                 get_settings()
             events = [r for r in caplog.records if r.getMessage() == "config.warning"]
-            assert len(events) == 2  # W-1 and W-4
+            assert len(events) == 2  # W-1 and W-4 (API_KEY_ENC_KEY is set here)
             assert all(r.levelno == logging.WARNING for r in events)
         finally:
             get_settings.cache_clear()
@@ -380,6 +395,7 @@ class TestProdFailFast:
             "env": "prod",
             "api_key_pepper": PEPPER,
             "webhook_secret_enc_key": _fernet_key(),
+            "api_key_enc_key": _fernet_key(),
             "allowed_hosts": "board.example.com",
         }
         base.update(overrides)
@@ -408,12 +424,45 @@ class TestProdFailFast:
         with pytest.raises(ValidationError, match="ALLOWED_HOSTS"):
             self._prod(settings_factory, allowed_hosts="board.example.com,*")
 
+    def test_prod_requires_a_valid_api_key_enc_key(self, settings_factory: SettingsFactory) -> None:
+        """§18.1.11: the viewable-key cipher is mandatory in prod, every entry must be a Fernet
+        key, and the value never reaches the message."""
+        with pytest.raises(ValidationError, match="API_KEY_ENC_KEY must be set"):
+            self._prod(settings_factory, api_key_enc_key="")
+        with pytest.raises(ValidationError, match="API_KEY_ENC_KEY entry 1 is not a valid Fernet"):
+            self._prod(
+                settings_factory, api_key_enc_key="TOPSECRET-not-a-fernet-key"
+            )  # deliberately bad
+        with pytest.raises(ValidationError) as excinfo:
+            self._prod(settings_factory, api_key_enc_key=f"{_fernet_key()},TOPSECRET-garbage")
+        assert "entry 2 is not a valid Fernet key" in str(excinfo.value)
+        assert "TOPSECRET" not in str(excinfo.value)
+
+    def test_prod_refuses_a_key_shared_with_the_webhook_secret_key(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        """S11: an API key is a full account credential, a webhook secret only signs deliveries;
+        the separation is enforced, not just documented."""
+        shared = _fernet_key()
+        with pytest.raises(ValidationError, match="must not share a key with WEBHOOK_SECRET"):
+            self._prod(
+                settings_factory,
+                api_key_enc_key=f"{_fernet_key()},{shared}",
+                webhook_secret_enc_key=f"{shared},{_fernet_key()}",
+            )
+        # distinct keys in both lists are fine, in any order
+        assert self._prod(
+            settings_factory,
+            api_key_enc_key=f"{_fernet_key()},{_fernet_key()}",
+        ).api_key_enc_key
+
     def test_prod_reports_every_problem_at_once(self, settings_factory: SettingsFactory) -> None:
         with pytest.raises(ValidationError) as excinfo:
             settings_factory(env="prod")
         message = str(excinfo.value)
         assert "API_KEY_PEPPER" in message
         assert "WEBHOOK_SECRET_ENC_KEY" in message
+        assert "API_KEY_ENC_KEY" in message
         assert "ALLOWED_HOSTS" in message
 
     def test_dev_accepts_unset_secrets_and_wildcard_hosts(
