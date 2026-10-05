@@ -48,6 +48,7 @@ from agentboard.security.passwords import (
     validate_password,
     verify_password,
 )
+from agentboard.services.email_service import spend_tokens
 
 __all__ = [
     "AccountAgent",
@@ -57,6 +58,7 @@ __all__ = [
     "IssuedSession",
     "LoginFailed",
     "LoginResult",
+    "PasswordChanged",
     "RevealedKey",
     "SignupResult",
     "UserNotFound",
@@ -97,6 +99,12 @@ class LoginFailed(InvalidCredentials):
         self.failure_reason = failure_reason
 
 
+class PasswordChanged(InvalidCredentials):
+    """The password (or the caller's session) changed between the scrypt verification and the
+    write transaction (a reset or password change committed in the gap, B-1). Answers like any
+    other `401 invalid_credentials`; the routes refund the re-entry reservation."""
+
+
 @dataclass(frozen=True, slots=True)
 class IssuedSession:
     """A freshly created console session: the token is shown once, here."""
@@ -126,6 +134,7 @@ class SignupResult:
     email: str
     session: IssuedSession
     api_key: IssuedKey | None
+    email_verified_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +142,7 @@ class LoginResult:
     user_id: str
     email: str
     session: IssuedSession
+    email_verified_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +172,7 @@ class AccountView:
     key: AccountKey | None
     agents: list[AccountAgent]
     sessions_active: int
+    email_verified_at: datetime | None = None
 
 
 async def _end_transaction(session: AsyncSession) -> None:
@@ -320,9 +331,11 @@ async def _issue_key(
     raise RuntimeError(msg)
 
 
-async def _verify_password_of(session: AsyncSession, user_id: str, password: str) -> None:
-    """Raise `InvalidCredentials` unless `password` is `user_id`'s password. Ends the transaction
-    before the scrypt computation (B3); an account without a password costs a dummy verify."""
+async def _verify_password_of(session: AsyncSession, user_id: str, password: str) -> str:
+    """Return the stored hash of `user_id`'s password once `password` matches it, else raise
+    `InvalidCredentials`. Ends the transaction before the scrypt computation (B3); an account
+    without a password costs a dummy verify. The caller passes the returned hash to
+    `_guard_unchanged` in its write transaction (B-1)."""
     stored = (
         await session.execute(sa.select(User.password_hash).where(User.id == user_id))
     ).scalar_one_or_none()
@@ -330,6 +343,43 @@ async def _verify_password_of(session: AsyncSession, user_id: str, password: str
     ok = await verify_password(password, stored or DUMMY_HASH)
     if not ok or stored is None:
         raise InvalidCredentials
+    return stored
+
+
+async def _guard_unchanged(
+    session: AsyncSession,
+    user_id: str,
+    verified_hash: str,
+    *,
+    session_id: str | None = None,
+    now: datetime,
+) -> None:
+    """B-1 / N-1: the **first statement** of a guarded write transaction. A no-op conditional
+    UPDATE that matches only while the stored hash is still the one verified (and the user is
+    enabled): it takes the user-row lock (SQLite: the write lock; Postgres: the row lock that a
+    reset also needs), so what follows is atomic with respect to a reset. Session routes also
+    require their own session to be live. Otherwise roll back and raise `PasswordChanged`."""
+    result = await session.execute(
+        sa.update(User)
+        .where(User.id == user_id, User.password_hash == verified_hash, User.disabled.is_(False))
+        .values(password_hash=User.password_hash)
+    )
+    if getattr(result, "rowcount", 0) != 1:
+        await session.rollback()
+        raise PasswordChanged
+    if session_id is not None:
+        live = (
+            await session.execute(
+                sa.select(ConsoleSession.id).where(
+                    ConsoleSession.id == session_id,
+                    ConsoleSession.revoked_at.is_(None),
+                    ConsoleSession.expires_at > now,
+                )
+            )
+        ).scalar_one_or_none()
+        if live is None:
+            await session.rollback()
+            raise PasswordChanged
 
 
 async def _load_user(session: AsyncSession, user_id: str) -> User:
@@ -344,15 +394,19 @@ async def create_or_rotate_key(
     *,
     user_id: str,
     password: str,
+    session_id: str | None = None,
     settings: Settings | None = None,
     now: datetime | None = None,
 ) -> IssuedKey:
     """`POST /v1/account/key`: with the correct password, create the user's API key or replace it
-    (the old key is dead the moment this commits). Raises `InvalidCredentials`."""
+    (the old key is dead the moment this commits). Raises `InvalidCredentials`
+    (`PasswordChanged` when a reset or password change committed in the gap, B-1)."""
     settings = settings or get_settings()
-    await _verify_password_of(session, user_id, password)
+    verified = await _verify_password_of(session, user_id, password)
+    moment = _moment(now)
+    await _guard_unchanged(session, user_id, verified, session_id=session_id, now=moment)
     user = await _load_user(session, user_id)
-    issued = await _issue_key(session, user, settings=settings, now=_moment(now))
+    issued = await _issue_key(session, user, settings=settings, now=moment)
     await session.commit()
     return issued
 
@@ -362,6 +416,7 @@ async def reveal_key(
     *,
     user_id: str,
     password: str,
+    session_id: str | None = None,
     settings: Settings | None = None,
     now: datetime | None = None,
 ) -> RevealedKey:
@@ -369,7 +424,9 @@ async def reveal_key(
     (decrypted from `key_enc`). Raises `InvalidCredentials` or `KeyNotViewable(reason)`; sets
     `key_revealed_at` and logs `user.key_revealed`."""
     settings = settings or get_settings()
-    await _verify_password_of(session, user_id, password)
+    verified = await _verify_password_of(session, user_id, password)
+    moment = _moment(now)
+    await _guard_unchanged(session, user_id, verified, session_id=session_id, now=moment)
     user = await _load_user(session, user_id)
     if user.key_prefix is None:
         raise KeyNotViewable("no_key")
@@ -380,7 +437,6 @@ async def reveal_key(
     except Undecryptable:
         logger.warning("user.key_decrypt_failed", extra={"user_id": user_id})
         raise KeyNotViewable("undecryptable") from None
-    moment = _moment(now)
     user.key_revealed_at = moment
     key_prefix = user.key_prefix
     created_at = user.key_created_at or moment
@@ -436,6 +492,7 @@ async def _create_user_rows(
     password_hash: str | None,
     create_api_key: bool,
     open_session: bool,
+    verified: bool = False,
     settings: Settings,
     now: datetime,
 ) -> SignupResult:
@@ -445,6 +502,7 @@ async def _create_user_rows(
         password_hash=password_hash,
         created_at=now,
         last_login_at=now if open_session else None,
+        email_verified_at=now if verified else None,
     )
     try:
         async with session.begin_nested():
@@ -470,7 +528,13 @@ async def _create_user_rows(
         "user.signed_up",
         extra={"user_id": user_id, "email_hash": email_hash(email, pepper=settings.api_key_pepper)},
     )
-    return SignupResult(user_id=user_id, email=email, session=issued_session, api_key=issued_key)
+    return SignupResult(
+        user_id=user_id,
+        email=email,
+        session=issued_session,
+        api_key=issued_key,
+        email_verified_at=now if verified else None,
+    )
 
 
 async def create_user(
@@ -479,11 +543,13 @@ async def create_user(
     email: str,
     password: str | None,
     create_api_key: bool,
+    verified: bool = True,
     settings: Settings | None = None,
     now: datetime | None = None,
 ) -> SignupResult:
     """Operator CLI (`admin create-user`): like `signup` without the sign-up switch and without a
-    session; `password=None` creates a key-only user (no console login). Commits."""
+    session; `password=None` creates a key-only user (no console login). The operator vouches
+    for the address: the account is verified unless `verified=False`. Commits."""
     settings = settings or get_settings()
     address = normalise_email(email)
     password_hash: str | None = None
@@ -502,6 +568,7 @@ async def create_user(
         password_hash=password_hash,
         create_api_key=create_api_key,
         open_session=False,
+        verified=verified,
         settings=settings,
         now=_moment(now),
     )
@@ -527,7 +594,9 @@ async def login(
     if address is not None:
         row = (
             await session.execute(
-                sa.select(User.id, User.password_hash, User.disabled).where(User.email == address)
+                sa.select(User.id, User.password_hash, User.disabled, User.email_verified_at).where(
+                    User.email == address
+                )
             )
         ).one_or_none()
     await _end_transaction(session)
@@ -546,11 +615,21 @@ async def login(
         raise LoginFailed(reason or "unknown_email")
     user_id = row[0]
     moment = _moment(now)
+    try:
+        assert stored is not None  # noqa: S101  # `no_password` raised above
+        await _guard_unchanged(session, user_id, stored, now=moment)  # B-1: first statement
+    except PasswordChanged:
+        raise LoginFailed("changed") from None
     issued = await _open_session(session, user_id, settings=settings, now=moment)
     await session.execute(sa.update(User).where(User.id == user_id).values(last_login_at=moment))
     await session.commit()
     logger.info("auth.login", extra={"user_id": user_id})
-    return LoginResult(user_id=user_id, email=address, session=issued)
+    return LoginResult(
+        user_id=user_id,
+        email=address,
+        session=issued,
+        email_verified_at=to_aware_utc(row[3]) if row[3] is not None else None,
+    )
 
 
 # --- password -------------------------------------------------------------------------------------
@@ -576,11 +655,33 @@ async def change_password(
     if email is None:
         raise UserNotFound(details={"user_id": user_id})
     clean = validate_password(new_password, email=email)
-    await _verify_password_of(session, user_id, current_password)
+    verified = await _verify_password_of(session, user_id, current_password)
     new_hash = await hash_password(clean)
     moment = _moment(now)
-    await session.execute(sa.update(User).where(User.id == user_id).values(password_hash=new_hash))
+    # B-1 / N-1: the conditional UPDATE is the first statement and is its own guard.
+    result = await session.execute(
+        sa.update(User)
+        .where(User.id == user_id, User.password_hash == verified, User.disabled.is_(False))
+        .values(password_hash=new_hash)
+    )
+    if getattr(result, "rowcount", 0) != 1:
+        await session.rollback()
+        raise PasswordChanged
+    if session_id is not None:
+        live = (
+            await session.execute(
+                sa.select(ConsoleSession.id).where(
+                    ConsoleSession.id == session_id,
+                    ConsoleSession.revoked_at.is_(None),
+                    ConsoleSession.expires_at > moment,
+                )
+            )
+        ).scalar_one_or_none()
+        if live is None:
+            await session.rollback()
+            raise PasswordChanged
     await revoke_sessions(session, user_id, except_session_id=session_id, now=moment)
+    await spend_tokens(session, user_id, "reset", "revoked", now=moment)
     await session.commit()
     logger.info("user.password_changed", extra={"user_id": user_id})
 
@@ -600,8 +701,10 @@ async def set_password(
     clean = validate_password(password, email=user.email)
     await _end_transaction(session)
     new_hash = await hash_password(clean)
+    moment = _moment(now)
     await session.execute(sa.update(User).where(User.id == user_id).values(password_hash=new_hash))
-    await revoke_sessions(session, user_id, now=_moment(now))
+    await revoke_sessions(session, user_id, now=moment)
+    await spend_tokens(session, user_id, "reset", "revoked", now=moment)
     await session.commit()
     logger.info("user.password_changed", extra={"user_id": user_id})
 
@@ -752,4 +855,7 @@ async def get_account(
         key=key,
         agents=agents,
         sessions_active=sessions_active,
+        email_verified_at=(
+            to_aware_utc(user.email_verified_at) if user.email_verified_at is not None else None
+        ),
     )

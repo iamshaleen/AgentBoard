@@ -37,7 +37,7 @@ from agentboard.models import Agent, Membership, TaskQueue, User, WebhookSubscri
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.queue_params import enqueue_param_refresh, recompute_effective_params
 from agentboard.rotation.state_machine import advance_rotation
-from agentboard.services import account_service
+from agentboard.services import account_service, email_service
 
 __all__ = [
     "AgentNotFound",
@@ -262,6 +262,8 @@ async def set_user_disabled(
                 commit=False,
             )
         await account_service.revoke_sessions(session, user_id, now=moment)
+        for purpose in ("verify", "reset"):  # B-2: a disabled user's links die; enable never
+            await email_service.spend_tokens(session, user_id, purpose, "revoked", now=moment)
         await session.commit()
         logger.warning(
             "user.disabled", extra={"user_id": user_id, "actor": actor, "reason": reason}

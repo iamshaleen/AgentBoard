@@ -417,3 +417,10 @@ Model (actually ran): claude-opus-5-5
   `authenticate`/`_principal_for_token`/`_resolve_agent`, MCP `run()` calls `authenticate` (§18.10.9, owned list,
   `test_read_only_is_not_a_query_parameter`). N-1 guard UPDATE first (§18.10.3a); N-2 (E-3); N-3/N-4 UI copy +
   `503 mail_unavailable` (§18.10.4, §18.10.6); N-5 (§18.10.2). Recorded in §18.10.15 "Re-check". Docs only.
+
+### Doc drift 2026-10-05 (claude-opus-5-5) — from coder-consensus-2 (T-146)
+- §18.3.8 and the §18.3.11 test line: "config_warnings() stays empty" → "no consensus-related warning" (dev has the
+  `API_KEY_ENC_KEY is not set` warning since WP-ACCOUNTS). §18.5 had no such sentence (its "No new startup check"
+  line is still true).
+- §18.3.4: multi-claim rule stated as built — newest claim first, the first corroboration roots `P`, later ones leave
+  it unchanged; reason (longest inheritance window, closest observation); test name given. No code change requested.

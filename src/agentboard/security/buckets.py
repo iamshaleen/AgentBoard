@@ -51,6 +51,13 @@ KEY_REVEAL_ACTION = "key_reveal"
 GENERAL_READ_ACTION = "general_read"
 GENERAL_READ_USER_ACTION = "general_read_user"
 AUTH_FAILURE_ACTION = "auth_failure"
+#: Email verification / reset (§18.10.7): the first three are per user / IP / email hash, the
+#: last is one global outbound cap.
+VERIFY_EMAIL_ACTION = "verify_email"
+PASSWORD_RESET_ACTION = "password_reset"  # noqa: S105  # a bucket name, not a password
+PASSWORD_RESET_EMAIL_ACTION = "password_reset_email"  # noqa: S105  # a bucket name
+EMAIL_TOKEN_ACTION = "email_token"  # noqa: S105  # a bucket name, not a token
+MAIL_GLOBAL_ACTION = "mail_global"
 
 #: Run an opportunistic idle-bucket sweep every this many `consume` calls.
 _SWEEP_EVERY = 1024
@@ -138,7 +145,15 @@ class BucketStore(Protocol):
 #: Bucket keys with these prefixes guard credential guessing (login failures, password re-entry).
 #: They live in a separate, separately capped region of the store so that buckets an attacker can
 #: create in bulk (per-IP / per-agent ones) can never evict them (T-167, gate-q D2).
-PROTECTED_KEY_PREFIXES: tuple[str, ...] = ("login_failure", "password_reentry")
+#: The anti-mail-bombing buckets live there too (S-4): `password_reset_email` (note: not
+#: `password_reset:` per IP), `verify_email` and `mail_global`.
+PROTECTED_KEY_PREFIXES: tuple[str, ...] = (
+    "login_failure",
+    "password_reentry",
+    "password_reset_email",
+    "verify_email",
+    "mail_global",
+)
 
 
 class InMemoryBucketStore:
@@ -335,6 +350,13 @@ def action_limit(settings: Settings, action: RateLimitAction) -> ActionLimit:
         GENERAL_READ_ACTION: ActionLimit(settings.rate_limit_general_read_per_minute, 60.0),
         KEY_ROTATION_ACTION: ActionLimit(settings.rate_limit_key_rotation_per_hour, 3600.0),
         AUTH_FAILURE_ACTION: ActionLimit(settings.rate_limit_auth_failures_per_minute, 60.0),
+        VERIFY_EMAIL_ACTION: ActionLimit(settings.rate_limit_verify_email_per_hour, 3600.0),
+        PASSWORD_RESET_ACTION: ActionLimit(settings.rate_limit_password_reset_per_hour, 3600.0),
+        PASSWORD_RESET_EMAIL_ACTION: ActionLimit(
+            settings.rate_limit_password_reset_per_email_per_hour, 3600.0
+        ),
+        EMAIL_TOKEN_ACTION: ActionLimit(settings.rate_limit_email_token_per_hour, 3600.0),
+        MAIL_GLOBAL_ACTION: ActionLimit(settings.mail_max_per_hour, 3600.0),
     }
     try:
         return mapping[action]

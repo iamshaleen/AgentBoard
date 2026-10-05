@@ -58,6 +58,9 @@ REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # `token_hash`): credential-derived, so never logged (T-168, gate-q D3).
     (re.compile(r"scrypt\$[0-9]+\$[0-9]+\$[0-9]+\$[A-Za-z0-9_+/=-]+\$[A-Za-z0-9_+/=-]+"), REDACTED),
     (re.compile(r"(?i)(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])"), REDACTED),
+    # Email verification / reset tokens (§18.10.6) and any `token=` in a link or query.
+    (re.compile(r"ab[vr]_[A-Za-z0-9_-]+"), REDACTED),
+    (re.compile(r"(?i)token=[^\s&\"']+"), "token=" + REDACTED),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer " + REDACTED),  # auth tokens
     (
         re.compile(
@@ -159,7 +162,8 @@ class JsonFormatter(logging.Formatter):
 
 
 #: Third-party loggers that print SQL **parameters** at DEBUG (password hashes, key/token hashes).
-#: They are held at INFO or above whatever `LOG_LEVEL` is (T-168, gate-q D3).
+#: They are pinned to WARNING whatever `LOG_LEVEL` is (T-168, gate-q D3): at INFO SQLAlchemy
+#: logs every statement, at DEBUG its parameters.
 _SQL_PARAM_LOGGERS: Final = ("aiosqlite", "sqlalchemy", "sqlalchemy.engine", "sqlalchemy.pool")
 
 
@@ -168,7 +172,7 @@ def configure_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     root.setLevel(level.upper())
     for name in _SQL_PARAM_LOGGERS:
-        logging.getLogger(name).setLevel(max(logging.INFO, root.level))
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     # Avoid duplicate handlers if called more than once (e.g. across tests).
     for existing in list(root.handlers):

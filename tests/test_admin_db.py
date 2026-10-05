@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from agentboard import admin
 from agentboard.config import Settings
 from agentboard.schema_check import find_drift
+from tests.mail_helpers import PROD_MAIL_SETTINGS
 from tests.old_schema import (
     OLD_V1_EXPECTED_DRIFT,
     PRE_18_EXPECTED_DRIFT,
@@ -101,7 +102,7 @@ class TestDbCheck:
         code, out, err = await _run(settings, "db-check", capsys=capsys)
         assert code == 1
         lines = out.splitlines()
-        assert lines[0] == "schema drift: 71 difference(s)"
+        assert lines[0] == "schema drift: 72 difference(s)"
         assert len(lines) == 1 + len(OLD_V1_EXPECTED_DRIFT)
         assert "agents.disabled_at: column is missing from the database" in out
         assert "db-reset-dev" in err  # the remedy goes to stderr, stdout stays the report
@@ -223,6 +224,7 @@ class TestDbResetDevGuards:
             webhook_secret_enc_key=Fernet.generate_key().decode(),
             api_key_enc_key=Fernet.generate_key().decode(),
             allowed_hosts="board.example.com",
+            **PROD_MAIL_SETTINGS,
         )
         code, out, err = await _run(settings, "db-reset-dev", "--force", capsys=capsys)
         assert code == admin.EXIT_ERROR

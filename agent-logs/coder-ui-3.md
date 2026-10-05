@@ -24,3 +24,7 @@
 - Verify 200: signed-out / signed-in verified / signed-in-still-unverified (other account) variants.
 - Reset: "Also remove my API key" checkbox -> `revoke_api_key`; three 200 copies; after 200 one GET /v1/account (401 -> onAuthLost, which on a mail-link route clears quietly via endSession() instead of re-routing, so the result view is not replaced).
 - Stub: `revoke_api_key` -> `api_key_cleared: true`; `/v1/me` carries the two fields; contract guard now checks the 6 new models + MeResponse (skips until they exist).
+
+## Part (a) consensus (after c8529bd)
+- Real DTOs checked: the consensus panel/worker/untrusted-field wiring already matched (contract tests for rounds, worker fields and stub-consensus statuses were already green once the DTOs landed). Only gap: plain stub statuses lacked the now-required `StatusOut.consensus` -> `scenarios.consensus_for()` added to `status_obj`; `stub-legacy` strips it. `test_stub_status_matches_dto` passes.
+- `test_every_static_file_served` passes in isolation and in `tests/test_ui*.py` (154 pass, 1 skip = the WP-EMAIL guard). The full-run failure was most likely the module-level file map being built before static files were edited during the run (it compares served bytes with disk); not a registration problem (views/mail.js is served).

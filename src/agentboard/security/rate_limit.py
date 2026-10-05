@@ -30,6 +30,8 @@ factories convert it into `429` + `Retry-After` and log a structured `rate_limit
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import math
 from collections.abc import Awaitable, Callable
 from typing import Annotated
@@ -37,7 +39,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 
 from agentboard.config import get_settings
-from agentboard.errors import RateLimited
+from agentboard.errors import EmailNotVerified, RateLimited
 from agentboard.security.auth import (
     Principal,
     require_agent,
@@ -46,6 +48,7 @@ from agentboard.security.auth import (
     to_http_exception,
 )
 from agentboard.security.buckets import (
+    EMAIL_TOKEN_ACTION,
     GENERAL_READ_ACTION,
     GENERAL_READ_USER_ACTION,
     KEY_REVEAL_ACTION,
@@ -55,7 +58,10 @@ from agentboard.security.buckets import (
     LOGIN_FAILURE_EMAIL_ACTION,
     PASSWORD_REENTRY_ACTION,
     PASSWORD_REENTRY_USER_ACTION,
+    PASSWORD_RESET_ACTION,
+    PASSWORD_RESET_EMAIL_ACTION,
     SIGNUP_ACTION,
+    VERIFY_EMAIL_ACTION,
     ActionLimit,
     BucketStore,
     InMemoryBucketStore,
@@ -81,6 +87,10 @@ __all__ = [
     "client_ip_of",
     "consume_key_reveal",
     "consume_key_rotation",
+    "consume_reset_email",
+    "consume_verify_email",
+    "enforce_email_token_limit",
+    "enforce_password_reset_limit",
     "enforce_login_limit",
     "enforce_signup_limit",
     "get_default_store",
@@ -286,6 +296,56 @@ def record_login_failure(client_ip: str, email_hash: str) -> None:
             continue
 
 
+# --- email verification and reset (§18.10.7) -----------------------------------------------------
+
+
+async def enforce_password_reset_limit(request: Request) -> None:
+    """Guards `POST /v1/auth/password-reset`: the per-IP `password_reset` bucket
+    (`details.bucket = "password_reset"`)."""
+    ip = client_ip_of(request)
+    _consume_or_429(
+        PASSWORD_RESET_ACTION,
+        f"{PASSWORD_RESET_ACTION}:{ip}",
+        bucket="password_reset",
+        client_ip=ip,
+        route=request.url.path,
+    )
+
+
+async def enforce_email_token_limit(request: Request) -> None:
+    """Guards verify and reset-confirm: the per-IP `email_token` bucket, every attempt
+    (`details.bucket = "email_token"`)."""
+    ip = client_ip_of(request)
+    _consume_or_429(
+        EMAIL_TOKEN_ACTION,
+        f"{EMAIL_TOKEN_ACTION}:{ip}",
+        bucket="email_token",
+        client_ip=ip,
+        route=request.url.path,
+    )
+
+
+def consume_verify_email(user_id: str) -> None:
+    """One token of the per-user `verify_email` bucket (`429`, bucket `verify_email`)."""
+    _consume_or_429(
+        VERIFY_EMAIL_ACTION,
+        f"{VERIFY_EMAIL_ACTION}:{user_id}",
+        bucket="verify_email",
+        user_id=user_id,
+    )
+
+
+def consume_reset_email(email_hash: str) -> bool:
+    """One token of the per-email `password_reset_email` bucket, keyed by the email hash for known
+    and unknown addresses alike. `False` when it is empty (the caller answers 202 anyway and
+    sends nothing; never a 429, so the requester learns nothing)."""
+    try:
+        _consume(PASSWORD_RESET_EMAIL_ACTION, f"{PASSWORD_RESET_EMAIL_ACTION}:{email_hash}")
+    except RateLimitExceeded:
+        return False
+    return True
+
+
 # --- session-authenticated account routes (per session / per user) -------------------------------
 
 
@@ -414,7 +474,24 @@ async def require_html_read(
     return principal
 
 
-def require_rate_limit(action: RateLimitAction) -> Callable[..., Awaitable[Principal]]:
+def _refuse_unverified(principal: Principal) -> HTTPException:
+    """The E-3 refusal: spend one token of the caller's read buckets (S-3; best effort, an empty
+    bucket never turns it into a 429, N-2) and answer `403 email_not_verified`."""
+    with contextlib.suppress(HTTPException):
+        _check_read(principal)
+    log_event(
+        "authz.denied",
+        level=logging.INFO,
+        code=EmailNotVerified.code,
+        user_id=principal.user_id,
+        agent_id=principal.agent_id,
+    )
+    return to_http_exception(EmailNotVerified())
+
+
+def require_rate_limit(
+    action: RateLimitAction, *, unverified_ok: bool = False
+) -> Callable[..., Awaitable[Principal]]:
     """Build the dependency that authenticates and rate-limits `action`.
 
     `general_read` accepts an API key or a console session (`require_principal`) and consumes the
@@ -423,6 +500,12 @@ def require_rate_limit(action: RateLimitAction) -> Callable[..., Awaitable[Princ
     per-**user** `action` bucket. It takes only the resolved principal, so it can also be awaited
     directly (`await require_rate_limit(action)(principal)`) from MCP tool calls; the `route` of
     the refusal event comes from the edge-bound request path.
+
+    **The email gate (E-3, §18.10.3)** lives in the body of the write dependency, the one path
+    every REST mutation and every MCP write tool takes: authentication (a session still gets
+    `403 session_not_allowed`), then the gate (`403 email_not_verified` while
+    `EMAIL_VERIFICATION_REQUIRED` and the account is unverified), then the write bucket.
+    `unverified_ok=True` is for the two back-outs only (leave, webhook remove).
     """
     if action == GENERAL_READ_ACTION:
 
@@ -437,6 +520,12 @@ def require_rate_limit(action: RateLimitAction) -> Callable[..., Awaitable[Princ
     async def _write_dependency(
         principal: Annotated[Principal, Depends(require_agent)],
     ) -> Principal:
+        if (
+            not unverified_ok
+            and not principal.email_verified
+            and get_settings().email_verification_required
+        ):
+            raise _refuse_unverified(principal)
         _check_write(action, principal)
         return principal
 

@@ -810,6 +810,54 @@ class TestVotes:
 # --- inheritance, B5, S2 ----------------------
 
 
+class TestOnePublishSeveralClaims:
+    async def test_one_publish_deciding_two_claims_roots_on_the_newest(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """§18.3.4 (decided 2026-10-05): one publish `P` votes on two open claims. They are
+        processed newest first and each is finalised right after its vote; `P` becomes
+        corroborated rooted on the NEWEST claim, and the older claim (decided by the same publish)
+        counts `P`'s vote but leaves `P` unchanged (monotonic, first outcome wins)."""
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b", "c"],
+            goals={"a": price_goal(24000), "b": price_goal(24000), "c": price_goal(26000)},
+        )
+        older = (await world.pub("a", at=T0, price_minor=25000)).status_update.id
+        async with world.sm() as session:  # the recheck wait is over: the next publish is regular
+            await session.execute(
+                sa.update(TaskQueue)
+                .where(TaskQueue.id == world.queue_id)
+                .values(pending_verification_status_id=None)
+            )
+            await session.commit()
+        newest = (await world.pub("b", at=T0 + 2 * MINUTE, price_minor=25000)).status_update.id
+        assert await seat_names(world, older) == ["c"]  # c is the only validator of both claims
+        assert await seat_names(world, newest) == ["c"]
+        assert (await world.update(older)).verification == Verification.UNVERIFIED
+        assert (await world.update(newest)).verification == Verification.UNVERIFIED
+
+        published = (await world.pub("c", at=T0 + 5 * MINUTE, price_minor=25000)).status_update.id
+
+        older_row = await world.update(older)
+        newest_row = await world.update(newest)
+        publish_row = await world.update(published)
+        # both claims were decided by the one publish...
+        assert (older_row.verification, newest_row.verification) == (
+            Verification.CORROBORATED,
+            Verification.CORROBORATED,
+        )
+        assert older_row.corroborated_by_status_id == published
+        assert newest_row.corroborated_by_status_id == published
+        assert (older_row.consensus_agree, newest_row.consensus_agree) == (1, 1)  # P's vote counted
+        # ...and P is corroborated with the NEWEST claim as its root (first outcome wins)
+        assert publish_row.verification == Verification.CORROBORATED
+        assert publish_row.consensus_decided_by == ConsensusDecidedBy.ATTESTATION
+        assert publish_row.consensus_root_status_id == newest
+        assert publish_row.corroborated_by_status_id == newest
+
+
 async def _corroborated_trio(file_sessionmaker: Any, settings: Any) -> tuple[World, str, str]:
     goals = {
         "a": price_goal(24000),

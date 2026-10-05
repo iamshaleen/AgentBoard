@@ -34,7 +34,9 @@ def _h(token: str) -> dict[str, str]:
 
 
 def test_unverified_login_and_account_carry_the_two_fields(client: TestClient) -> None:
-    r = client.post("/v1/auth/login", json={"email": "unverified@example.test", "password": PASSWORD}).json()
+    r = client.post(
+        "/v1/auth/login", json={"email": "unverified@example.test", "password": PASSWORD}
+    ).json()
     assert r["email_verified_at"] is None
     assert r["email_verification_required"] is True
     token = r["session"]["token"]
@@ -58,8 +60,16 @@ def test_other_scenarios_carry_no_verification_fields(client: TestClient) -> Non
     body = client.get("/v1/account", headers=_h(ok)).json()
     assert "email_verified_at" not in body
     assert "email_verification_required" not in body
-    assert "email_verified_at" not in client.post("/v1/auth/login", json={"email": "ok@example.test", "password": PASSWORD}).json()
-    assert client.get("/v1/account", headers=_h("stub-legacy_abcdefghijklmnopqrstu")).status_code == 404
+    assert (
+        "email_verified_at"
+        not in client.post(
+            "/v1/auth/login", json={"email": "ok@example.test", "password": PASSWORD}
+        ).json()
+    )
+    assert (
+        client.get("/v1/account", headers=_h("stub-legacy_abcdefghijklmnopqrstu")).status_code
+        == 404
+    )
 
 
 def test_resend_202_then_429_verify_email_with_retry_after(client: TestClient) -> None:
@@ -75,7 +85,11 @@ def test_resend_202_then_429_verify_email_with_retry_after(client: TestClient) -
     again = client.post("/v1/account/email/resend-verification", headers=_h(verified), json={})
     assert (again.status_code, again.json()["error"]["code"]) == (409, "email_already_verified")
     # a key is not a session
-    key = client.post("/v1/account/email/resend-verification", headers=_h("stub-email_abcdefghijklmnopqrstu"), json={})
+    key = client.post(
+        "/v1/account/email/resend-verification",
+        headers=_h("stub-email_abcdefghijklmnopqrstu"),
+        json={},
+    )
     assert (key.status_code, key.json()["error"]["code"]) == (403, "session_required")
     assert client.post("/v1/account/email/resend-verification", json={}).status_code == 401
 
@@ -103,12 +117,21 @@ def test_verify_email_success_marks_the_account_verified_and_is_open(client: Tes
     assert r.json()["ok"] is True
     assert r.json()["email_verified_at"]
     assert client.get("/v1/account", headers=_h(session)).json()["email_verified_at"] is not None
-    assert client.post("/v1/auth/verify-email", json={"token": VALID}).status_code == 200  # idempotent second click
-    assert client.post("/v1/auth/verify-email", json={"token": "abv_stubRATE_0123456789abcdefghij"}).json()["error"]["details"]["bucket"] == "email_token"
+    assert (
+        client.post("/v1/auth/verify-email", json={"token": VALID}).status_code == 200
+    )  # idempotent second click
+    assert (
+        client.post(
+            "/v1/auth/verify-email", json={"token": "abv_stubRATE_0123456789abcdefghij"}
+        ).json()["error"]["details"]["bucket"]
+        == "email_token"
+    )
     assert client.post("/v1/auth/verify-email", json={}).status_code == 422
 
 
-def test_password_reset_request_is_uniform_except_the_rate_limited_address(client: TestClient) -> None:
+def test_password_reset_request_is_uniform_except_the_rate_limited_address(
+    client: TestClient,
+) -> None:
     bodies = []
     for email in ("unverified@example.test", "nobody@example.test", "ok@example.test"):
         r = client.post("/v1/auth/password-reset", json={"email": email})
@@ -120,34 +143,65 @@ def test_password_reset_request_is_uniform_except_the_rate_limited_address(clien
     assert limited.json()["error"]["details"]["bucket"] == "password_reset"
     nomail = client.post("/v1/auth/password-reset", json={"email": "nomail@example.test"})
     assert (nomail.status_code, nomail.json()["error"]["code"]) == (503, "mail_unavailable")
-    assert client.post("/v1/auth/password-reset", json={"email": "bad"}).json()["error"]["code"] == "invalid_email"
+    assert (
+        client.post("/v1/auth/password-reset", json={"email": "bad"}).json()["error"]["code"]
+        == "invalid_email"
+    )
 
 
 def test_password_reset_confirm_variants_and_session_revocation(client: TestClient) -> None:
     session = _login(client, "unverified@example.test")
     url = "/v1/auth/password-reset/confirm"
     good = "another long passphrase"
-    weak = client.post(url, json={"token": "abr_stubVALID_0123456789abcdefghij", "new_password": "short"})
+    weak = client.post(
+        url, json={"token": "abr_stubVALID_0123456789abcdefghij", "new_password": "short"}
+    )
     assert (weak.status_code, weak.json()["error"]["code"]) == (422, "weak_password")
-    assert client.get("/v1/account", headers=_h(session)).status_code == 200  # a 422 revokes nothing
-    for token, reason in (("abr_stubEXPIRED_0123456789abcdefghij", "expired"), ("abr_stubUSED_0123456789abcdefghijklm", "used"), ("abr_zzzzzzzzzzzzzzzzzzzzzzzzzzz", "invalid")):
+    assert (
+        client.get("/v1/account", headers=_h(session)).status_code == 200
+    )  # a 422 revokes nothing
+    for token, reason in (
+        ("abr_stubEXPIRED_0123456789abcdefghij", "expired"),
+        ("abr_stubUSED_0123456789abcdefghijklm", "used"),
+        ("abr_zzzzzzzzzzzzzzzzzzzzzzzzzzz", "invalid"),
+    ):
         r = client.post(url, json={"token": token, "new_password": good})
         assert (r.status_code, r.json()["error"]["details"]["reason"]) == (400, reason)
-    ok = client.post(url, json={"token": "abr_stubVALID_0123456789abcdefghij", "new_password": good})
+    ok = client.post(
+        url, json={"token": "abr_stubVALID_0123456789abcdefghij", "new_password": good}
+    )
     assert (ok.status_code, ok.json()) == (200, {"ok": True, "api_key_cleared": False})
-    assert client.get("/v1/account", headers=_h(session)).status_code == 401  # the stub revoked its sessions
-    other = client.post(url, json={"token": "abr_stubUNVERIFIED_0123456789abcdefghij", "new_password": good})
+    assert (
+        client.get("/v1/account", headers=_h(session)).status_code == 401
+    )  # the stub revoked its sessions
+    other = client.post(
+        url, json={"token": "abr_stubUNVERIFIED_0123456789abcdefghij", "new_password": good}
+    )
     assert other.json() == {"ok": True, "api_key_cleared": True}
-    revoked = client.post(url, json={"token": "abr_stubVALID_0123456789abcdefghij", "new_password": good, "revoke_api_key": True})
+    revoked = client.post(
+        url,
+        json={
+            "token": "abr_stubVALID_0123456789abcdefghij",
+            "new_password": good,
+            "revoke_api_key": True,
+        },
+    )
     assert revoked.json() == {"ok": True, "api_key_cleared": True}
-    assert client.post(url, json={"token": "abr_stubRATE_0123456789abcdefghij", "new_password": good}).status_code == 429
+    assert (
+        client.post(
+            url, json={"token": "abr_stubRATE_0123456789abcdefghij", "new_password": good}
+        ).status_code
+        == 429
+    )
 
 
 def test_the_ten_posts_are_recorded_for_the_security_check(client: TestClient) -> None:
     client.post("/v1/auth/verify-email", json={"token": VALID})
     client.post("/v1/auth/password-reset", json={"email": "a@example.test"})
     stats = client.get("/stub/stats").json()
-    assert {"POST /v1/auth/verify-email", "POST /v1/auth/password-reset"} <= set(stats["stub-email"]["routes"])
+    assert {"POST /v1/auth/verify-email", "POST /v1/auth/password-reset"} <= set(
+        stats["stub-email"]["routes"]
+    )
 
 
 def _real(*names: str) -> ModuleType:
@@ -164,8 +218,17 @@ def _real(*names: str) -> ModuleType:
 def test_stub_email_payloads_match_the_18_10_5_dtos() -> None:
     """Switches on by itself when WP-EMAIL lands (the six new models; the four changed DTOs take the two fields)."""
     schemas = _real(
-        "SignupOut", "LoginOut", "AccountOut", "MeResponse", "OkOut", "VerifyEmailBody", "VerifyEmailOut",
-        "ResendVerificationBody", "PasswordResetRequestBody", "PasswordResetConfirmBody", "PasswordResetOut",
+        "SignupOut",
+        "LoginOut",
+        "AccountOut",
+        "MeResponse",
+        "OkOut",
+        "VerifyEmailBody",
+        "VerifyEmailOut",
+        "ResendVerificationBody",
+        "PasswordResetRequestBody",
+        "PasswordResetConfirmBody",
+        "PasswordResetOut",
     )
     if "email_verified_at" not in schemas.LoginOut.model_fields:
         pytest.skip("WP-EMAIL fields not landed")
@@ -186,6 +249,10 @@ def test_stub_email_payloads_match_the_18_10_5_dtos() -> None:
     schemas.OkOut.model_validate(mail.resend(token))
     schemas.PasswordResetRequestBody.model_validate({"email": "a@example.test"})
     schemas.OkOut.model_validate(mail.request_reset("a@example.test"))
-    body = {"token": "abr_stubVALID_0123456789abcdefghij", "new_password": "another long passphrase", "revoke_api_key": True}
+    body = {
+        "token": "abr_stubVALID_0123456789abcdefghij",
+        "new_password": "another long passphrase",
+        "revoke_api_key": True,
+    }
     schemas.PasswordResetConfirmBody.model_validate(body)
     schemas.PasswordResetOut.model_validate(mail.confirm_reset(**body))

@@ -1575,6 +1575,13 @@ Worked examples (users A, B, C, …; A publishes on a regular turn; all goals `p
   `consensus_root_status_id = T.id`, `corroborated_by_status_id` = the deciding attestation, `consensus_decided_at =
   now`; **and** every update referenced by an `agree` row of `T` that is still `unverified` becomes `corroborated`
   (`decided_by = attestation`, root `T.id`, `corroborated_by = T.id`); their own open snapshots stop counting.
+- **One publish voting on several open claims (decided 2026-10-05, matches the T-146 build).** Step 1 processes the
+  claims **newest first** and finalises each one right after its vote. The first claim that reaches `corroborated`
+  with `P` as an `agree` attestation makes `P` `corroborated` with **that** claim as root; a later (older) claim
+  decided by the same publish leaves `P` unchanged (monotonic, first outcome wins), though it still counts `P`'s
+  vote. Why newest first: the newest root has the latest `observed_at`, so `P` stays usable as an inheritance
+  `prev` (step 2 needs `R.observed_at >= P'.observed_at − W`) for the longest time, and it is the claim closest to
+  the price `P` actually observed. Test: `test_one_publish_deciding_two_claims_roots_on_the_newest`.
 - `reject >= v − required + 1` → `T.verification = rejected`, `consensus_decided_at = now` (root NULL).
 - Otherwise nothing. Decisions are **monotonic** (`unverified → corroborated | rejected` only) and checked after
   each vote, so the first outcome reached wins. Logged `status.consensus_decided {status_update_id, outcome, agree,
@@ -1699,7 +1706,8 @@ but being a validator (and every vote row) shows that the claim meets that membe
 - **Retention (§6.5)**: `status_validators` rows cascade with their status update; soft references
   (`attestation_status_id`, `consensus_root_status_id`) may dangle — a dangling root blocks inheritance (safe).
 - **Config**: no new validator. Rounds stop at `min(F, W)` (§18.3.5), so a round never spends turns on votes that
-  could no longer count; E-1..E-4 and W-1..W-4 are unchanged (`config_warnings()` stays empty for the defaults).
+  could no longer count; E-1..E-4 and W-1..W-4 are unchanged; `config_warnings()` adds **no consensus-related warning** at the defaults
+  (it is not empty in dev since WP-ACCOUNTS: `API_KEY_ENC_KEY is not set`; corrected 2026-10-05).
 
 #### 18.3.9 Data model (C)
 | Table | Change |
@@ -1758,7 +1766,7 @@ goal), a price that changes every `3 × interval`; assert INV-9 per regular turn
 `expired` within `min(F, W)` + one lease of its publish), no miss charged after a round's end, restated INV-4, and
 record verification turns per regular turn (expected well below K because unchanged prices inherit). S10 (optional,
 2 users): ratio ≈ 1 (S5). API/MCP: `StatusOut.consensus`, `consensus_round` shape and `null` case, parity;
-webhook payload `consensus`; config knob bounds (`CONSENSUS_QUORUM_PCT` 1..100, `CONSENSUS_MAX_VALIDATORS` 1..50) and `config_warnings()` still empty at defaults; round ends at `min(F, W)`; DDL compile test for the new table/CHECKs (SQLite + Postgres dialect).
+webhook payload `consensus`; config knob bounds (`CONSENSUS_QUORUM_PCT` 1..100, `CONSENSUS_MAX_VALIDATORS` 1..50) and no consensus-related `config_warnings()` entry at defaults; round ends at `min(F, W)`; DDL compile test for the new table/CHECKs (SQLite + Postgres dialect).
 
 ### 18.4 (B) Display fields (API part; the console part is UI_SPEC §10)
 | Field | Where | Meaning |

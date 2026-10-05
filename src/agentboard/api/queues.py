@@ -21,6 +21,7 @@ from fastapi import APIRouter, Query, Response, status
 from agentboard.api import operations as ops
 from agentboard.api.deps import (
     ERROR_RESPONSES,
+    BackoutQueue,
     CreateAgent,
     Member,
     MembershipAgent,
@@ -134,7 +135,7 @@ async def join_queue(
 
 
 @router.post("/v1/queues/{queue_id}/leave", response_model=OkOut, summary="Leave a queue (FR-6)")
-async def leave_queue(queue: MembershipQueue, member: Member, session: Session) -> OkOut:
+async def leave_queue(queue: BackoutQueue, member: Member, session: Session) -> OkOut:
     return await ops.leave_queue(session, queue, member)
 
 

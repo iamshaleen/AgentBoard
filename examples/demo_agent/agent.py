@@ -41,6 +41,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import time
@@ -67,6 +68,14 @@ MAX_RATE_LIMIT_RETRIES = 3
 #: Every simulated bot names itself with this `X-AgentBoard-Agent` header (§18.1.3).
 DEMO_AGENT_NAME = "demo"
 _LOGGER = logging.getLogger("demo_agent")
+#: How long a new bot waits for its verification mail in the outbox directory (polled this often).
+OUTBOX_WAIT_SECONDS = 10.0
+OUTBOX_POLL_SECONDS = 0.2
+_VERIFY_TOKEN_RE = re.compile(r"#/verify-email\?token=(abv_[A-Za-z0-9_-]+)")
+EMAIL_NOT_VERIFIED_HELP = (
+    "This server requires email verification: run with --mail-outbox <MAIL_OUTBOX_DIR> (outbox "
+    "backend, same machine), or start the scratch server with EMAIL_VERIFICATION_REQUIRED=false."
+)
 
 
 class AgentBoardError(Exception):
@@ -120,6 +129,9 @@ class DemoAgent:
     #: Sign-up credentials of an account this run created (`None` for a reused key). Never logged.
     email: str | None = None
     password: str | None = None
+    #: The server's `MAIL_OUTBOX_DIR` (outbox backend, same machine): a new account's
+    #: verification mail is read from there and its link confirmed (`--mail-outbox`).
+    mail_outbox: Path | None = None
     #: `X-AgentBoard-Agent` header value (the agent's name within the account).
     agent_name: str = DEMO_AGENT_NAME
     #: Deterministic dissent (`--dissent N`): this bot reports the mock price x 1.10, rounded to
@@ -201,9 +213,44 @@ class DemoAgent:
             self.password = secrets.token_urlsafe(24)
             data = await self._signup()
             self.api_key = str(data["api_key"]["api_key"])
+            if self.mail_outbox is not None:
+                await self._verify_via_outbox()
         me = await self._request("GET", "/v1/me")
         self.agent_id = str(me["agent_id"])
         self._say(f"signed in as agent {self.agent_id} (account key, agent name {self.agent_name})")
+
+    def _outbox_token(self) -> str | None:
+        """The token of the newest `verify` message addressed to this bot, if one has arrived."""
+        if self.mail_outbox is None or not self.mail_outbox.is_dir():
+            return None
+        for path in sorted(self.mail_outbox.glob("*-verify-*.json"), reverse=True):
+            try:
+                message = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if message.get("to") != self.email:
+                continue
+            found = _VERIFY_TOKEN_RE.search(str(message.get("text", "")))
+            if found is not None:
+                return found.group(1)
+        return None
+
+    async def _verify_via_outbox(self) -> None:
+        """Poll the outbox (at most 10 s) for my verification mail and confirm it
+        (`POST /v1/auth/verify-email`). Never logs the token."""
+        deadline = time.monotonic() + OUTBOX_WAIT_SECONDS
+        token = self._outbox_token()
+        while token is None and time.monotonic() < deadline:
+            await asyncio.sleep(OUTBOX_POLL_SECONDS)
+            token = self._outbox_token()
+        if token is None:
+            raise AgentBoardError(
+                0, "mail_not_found", f"no verification mail for this bot in {self.mail_outbox}"
+            )
+        response = await self.client.post("/v1/auth/verify-email", json={"token": token})
+        if not response.is_success:
+            raise AgentBoardError(response.status_code, "verify_failed", "verification failed")
+        self._say("email address confirmed through the mail outbox")
 
     async def _signup(self) -> dict[str, Any]:
         """`POST /v1/auth/signup` (open; per-IP limited, `RATE_LIMIT_SIGNUP_PER_HOUR`). Waits out a
@@ -271,7 +318,14 @@ class DemoAgent:
 
     async def setup(self, *, seed: int = 0, index: int = 0) -> str:
         await self.register(seed=seed, index=index)
-        queue_id = await self.find_or_create_queue()
+        try:
+            queue_id = await self.find_or_create_queue()
+        except AgentBoardError as exc:
+            if exc.code == "email_not_verified":
+                raise AgentBoardError(
+                    exc.status, "email_not_verified", EMAIL_NOT_VERIFIED_HELP
+                ) from None
+            raise
         # A read never creates an agent: the id `register()` saw for a brand-new name is a
         # placeholder. The create/join above did create it, so ask again for the real id.
         me = await self._request("GET", "/v1/me")
@@ -504,6 +558,7 @@ async def run_swarm(
     log: Log = _LOGGER.info,
     api_keys: Sequence[str] = (),
     credentials_file: Path | None = None,
+    mail_outbox: Path | None = None,
 ) -> list[DemoAgent]:
     """Run `agents` demo agents concurrently against one server, sharing one mock retailer
     (one simulated shop whose price falls once per *plateau*).
@@ -512,7 +567,8 @@ async def run_swarm(
     confirms its own result): it signs up (`POST /v1/auth/signup`, 10 per hour per IP by default),
     unless `api_keys` supplies keys to reuse (bot `i` takes `api_keys[i]`) or `credentials_file`
     holds the credentials an earlier run created against the same server (S12; the file is `0600`
-    and refreshed after setup).
+    and refreshed after setup). With `mail_outbox` each new bot confirms its email address from the
+    server's outbox directory first (§18.10.9); cached bots are already verified.
 
     The plateau length defaults to twice the queue's effective check interval, so the regular
     check and the verification check that follows it see the same price and corroborate."""
@@ -532,6 +588,7 @@ async def run_swarm(
                 target=target,
                 check_interval_seconds=check_interval_seconds,
                 dissent=dissent == i + 1,
+                mail_outbox=mail_outbox,
                 log=log,
             )
             if i < len(api_keys):
@@ -640,6 +697,15 @@ def main(argv: list[str] | None = None) -> int:
         "sign-ups (for more accounts than the limit allows, start the scratch server with a "
         "higher RATE_LIMIT_SIGNUP_PER_HOUR)",
     )
+    parser.add_argument(
+        "--mail-outbox",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="the server's MAIL_OUTBOX_DIR (outbox backend, same machine): after each sign-up the "
+        "bot reads its verification mail from DIR and confirms the link; without it a server that "
+        "requires email verification stops the bot with an explanation",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
@@ -658,6 +724,7 @@ def main(argv: list[str] | None = None) -> int:
             max_steps=args.max_steps,
             api_keys=args.api_keys,
             credentials_file=args.credentials_file,
+            mail_outbox=args.mail_outbox,
         )
     )
     demo_webhook_verification()

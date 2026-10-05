@@ -102,10 +102,10 @@ class TestChecker:
         self, old_engine: AsyncEngine
     ) -> None:
         drift = await _drift_of(old_engine)
-        # Exactly these 71 differences: nothing more (no INTEGER/BIGINT or VARCHAR width noise,
+        # Exactly these 72 differences: nothing more (no INTEGER/BIGINT or VARCHAR width noise,
         # no extra-index noise), nothing less.
         assert _drift_keys(drift) == OLD_V1_EXPECTED_DRIFT
-        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 71  # noqa: PLR2004
+        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 72  # noqa: PLR2004
         assert drift == sorted(drift)  # deterministic order for messages and tests
 
     async def test_pre_18_schema_is_reported_as_drift(self, tmp_path: Path) -> None:
@@ -117,8 +117,28 @@ class TestChecker:
         finally:
             await engine.dispose()
         assert _drift_keys(drift) == PRE_18_EXPECTED_DRIFT
-        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 32  # noqa: PLR2004
+        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 33  # noqa: PLR2004
         assert ("users", "missing_table", "") in _drift_keys(drift)
+
+    async def test_pre_wp_email_database_reports_the_column_and_the_table(
+        self, tmp_path: Path
+    ) -> None:
+        """§18.10.1 (E-12): a database from before WP-EMAIL lacks `users.email_verified_at` and the
+        whole `email_tokens` table; both are drift."""
+        path = tmp_path / "pre-email.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await conn.execute(sa.text("DROP TABLE email_tokens"))
+                await conn.execute(sa.text("ALTER TABLE users DROP COLUMN email_verified_at"))
+            drift = await _drift_of(engine)
+        finally:
+            await engine.dispose()
+        assert _drift_keys(drift) == {
+            ("users", "missing_column", "email_verified_at"),
+            ("email_tokens", "missing_table", ""),
+        }
 
     async def test_the_checker_never_writes(self, tmp_path: Path) -> None:
         path = create_old_database(tmp_path / "ro.db", agents=1)
@@ -375,9 +395,9 @@ class TestStartup:
         assert "python -m agentboard.admin db-reset-dev" in message
         assert "agents.disabled_at" in message
         assert "memberships.rotation_key" in message
-        assert "differences (71)" in message
+        assert "differences (72)" in message
         assert "old.db" in message  # the database it looked at
-        assert len(caught.value.drift) == 71  # noqa: PLR2004
+        assert len(caught.value.drift) == 72  # noqa: PLR2004
         # Nothing ran: no DR-2 recovery, no T-116 recompute, no background task.
         assert calls == []
         assert quiet_background == []
@@ -403,7 +423,7 @@ class TestStartup:
         assert records[0]["level"] == "CRITICAL"
         # Short and structured; the full report travels in the exception (uvicorn prints it).
         assert records[0]["message"] == "schema.drift_detected"
-        assert (records[0]["differences"], records[0]["mode"]) == (71, "strict")
+        assert (records[0]["differences"], records[0]["mode"]) == (72, "strict")
         assert "old.db" in records[0]["database"]
 
     async def test_default_path_creates_missing_tables_then_still_refuses_an_old_file(
@@ -517,7 +537,7 @@ class TestStartup:
         assert len(suspected) == 1
         assert suspected[0]["level"] == "ERROR"
         assert "agents.disabled_at" in suspected[0]["message"]
-        assert "differences (71)" in suspected[0]["message"]
+        assert "differences (72)" in suspected[0]["message"]
         assert "db-reset-dev" in suspected[0]["message"]
         assert suspected[0]["failed_step"] == "rotation.recovery_failed"
 

@@ -16,11 +16,13 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard.api import operations as ops
+from agentboard.config import get_settings
 from agentboard.db import get_session
+from agentboard.mail import MailDispatcher, get_mailer
 from agentboard.models import Membership, TaskQueue
 from agentboard.schemas.errors import ErrorEnvelope
 from agentboard.security.auth import (
@@ -35,11 +37,28 @@ from agentboard.security.rate_limit import require_html_read, require_rate_limit
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 
+
+def _get_mail(request: Request) -> MailDispatcher:
+    """The app's mail dispatcher (built in `wiring.configure_app`, so it exists without a
+    lifespan)."""
+    dispatcher: MailDispatcher | None = getattr(request.app.state, "mail", None)
+    if dispatcher is None:  # an app assembled without `wiring.configure_app` (embedders, tests)
+        settings = get_settings()
+        dispatcher = MailDispatcher(get_mailer(settings), settings)
+        request.app.state.mail = dispatcher
+    return dispatcher
+
+
+Mail = Annotated[MailDispatcher, Depends(_get_mail)]
+
 ReadAgent = Annotated[Principal, Depends(require_rate_limit("general_read"))]
 CreateAgent = Annotated[Principal, Depends(require_rate_limit("create_queue"))]
 MembershipAgent = Annotated[Principal, Depends(require_rate_limit("membership"))]
 PublishAgent = Annotated[Principal, Depends(require_rate_limit("publish"))]
 FlagAgent = Annotated[Principal, Depends(require_rate_limit("flag"))]
+#: The two back-outs an unverified account may still do (leave, webhook remove; §18.10.9, S-2).
+#: Deactivate stays on `MembershipAgent` (gated, R-1).
+BackoutAgent = Annotated[Principal, Depends(require_rate_limit("membership", unverified_ok=True))]
 
 #: Authentication only (no bucket): the account routes meter themselves (`security.rate_limit`).
 AnyPrincipal = Annotated[Principal, Depends(require_principal)]
@@ -62,6 +81,10 @@ async def _membership_queue(queue_id: str, _agent: MembershipAgent, session: Ses
     return await ops.load_queue(session, queue_id)
 
 
+async def _backout_queue(queue_id: str, _agent: BackoutAgent, session: Session) -> TaskQueue:
+    return await ops.load_queue(session, queue_id)
+
+
 async def _publish_queue(queue_id: str, _agent: PublishAgent, session: Session) -> TaskQueue:
     return await ops.load_queue(session, queue_id)
 
@@ -73,6 +96,7 @@ async def _html_read_queue(queue_id: str, _agent: HtmlReadAgent, session: Sessio
 ReadQueue = Annotated[TaskQueue, Depends(_read_queue)]
 HtmlReadQueue = Annotated[TaskQueue, Depends(_html_read_queue)]
 MembershipQueue = Annotated[TaskQueue, Depends(_membership_queue)]
+BackoutQueue = Annotated[TaskQueue, Depends(_backout_queue)]
 PublishQueue = Annotated[TaskQueue, Depends(_publish_queue)]
 
 #: OpenAPI documentation of the §12.3 envelope on every documented failure status.

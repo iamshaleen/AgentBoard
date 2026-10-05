@@ -28,7 +28,7 @@ from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from agentboard.api.deps import ERROR_RESPONSES, ReadAgent, Session, SessionPrincipal
+from agentboard.api.deps import ERROR_RESPONSES, Mail, ReadAgent, Session, SessionPrincipal
 from agentboard.api.schemas import (
     AccountAgentOut,
     AccountKeyOut,
@@ -43,12 +43,24 @@ from agentboard.api.schemas import (
     LogoutBody,
     OkOut,
     PasswordBody,
+    PasswordResetConfirmBody,
+    PasswordResetOut,
+    PasswordResetRequestBody,
+    ResendVerificationBody,
     SessionOut,
     SignupBody,
     SignupOut,
+    VerifyEmailBody,
+    VerifyEmailOut,
 )
 from agentboard.config import get_settings
-from agentboard.errors import InvalidCredentials, InvalidEmail
+from agentboard.errors import (
+    EmailAlreadyVerified,
+    InvalidCredentials,
+    InvalidEmail,
+    MailUnavailable,
+)
+from agentboard.mail.dispatch import MailJob
 from agentboard.security.auth import Principal
 from agentboard.security.events import log_event
 from agentboard.security.passwords import email_hash, normalise_email
@@ -56,7 +68,11 @@ from agentboard.security.rate_limit import (
     client_ip_of,
     consume_key_reveal,
     consume_key_rotation,
+    consume_reset_email,
+    consume_verify_email,
+    enforce_email_token_limit,
     enforce_login_limit,
+    enforce_password_reset_limit,
     enforce_signup_limit,
     peek_key_reveal,
     peek_key_rotation,
@@ -65,7 +81,7 @@ from agentboard.security.rate_limit import (
     reserve_login_failure,
     reserve_password_reentry,
 )
-from agentboard.services import account_service
+from agentboard.services import account_service, email_service
 
 router = APIRouter(tags=["account"], responses=ERROR_RESPONSES)
 
@@ -93,6 +109,18 @@ def _password_attempt(principal: Principal, route: str) -> Iterator[None]:
     reserve_password_reentry(principal)
     try:
         yield
+    except account_service.PasswordChanged:
+        # A reset or password change committed between the verify and the write (B-1): not a
+        # wrong password, so the reservation is given back.
+        log_event(
+            "auth.password_reentry_failed",
+            level=logging.WARNING,
+            user_id=principal.user_id,
+            route=route,
+            reason="changed",
+        )
+        refund_password_reentry(principal)
+        raise
     except InvalidCredentials:
         _reentry_failed(principal.user_id, route)
         raise
@@ -107,20 +135,25 @@ def _password_attempt(principal: Principal, route: str) -> Iterator[None]:
     response_model=SignupOut,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(enforce_signup_limit)],
-    summary="Create an account (email + password; no email verification in v1)",
+    summary="Create an account (email + password); a confirmation link is mailed",
     description=(
         "Creates the account and its agent `default`, and returns a console session token. "
         "`create_api_key=true` also creates the account's API key (returned once here; it can be "
         "shown again on the Account page)."
     ),
 )
-async def signup(body: SignupBody, response: Response, session: Session) -> SignupOut:
+async def signup(body: SignupBody, response: Response, session: Session, mail: Mail) -> SignupOut:
     _no_store(response)
     result = await account_service.signup(
         session, email=body.email, password=body.password, create_api_key=body.create_api_key
     )
+    mail.enqueue(MailJob(kind="verify", user_id=result.user_id))
+    with contextlib.suppress(HTTPException):  # a full bucket cannot happen on a new user
+        consume_verify_email(result.user_id)
     key = result.api_key
     return SignupOut(
+        email_verified_at=None,
+        email_verification_required=get_settings().email_verification_required,
         user_id=result.user_id,
         email=result.email,
         session=SessionOut(token=result.session.token, expires_at=result.session.expires_at),
@@ -168,6 +201,8 @@ async def login(
         user_id=result.user_id,
         email=result.email,
         session=SessionOut(token=result.session.token, expires_at=result.session.expires_at),
+        email_verified_at=result.email_verified_at,
+        email_verification_required=settings.email_verification_required,
     )
 
 
@@ -222,6 +257,8 @@ async def get_account(principal: ReadAgent, session: Session) -> AccountOut:
             for a in view.agents
         ],
         sessions_active=view.sessions_active,
+        email_verified_at=view.email_verified_at,
+        email_verification_required=get_settings().email_verification_required,
         session=(
             AccountSessionOut(created_at=principal.session_created_at)
             if principal.session_created_at is not None
@@ -247,7 +284,10 @@ async def create_key(
     with _password_attempt(principal, "/v1/account/key"):
         await session.commit()  # B3: no transaction (no SQLite write lock) while scrypt runs
         issued = await account_service.create_or_rotate_key(
-            session, user_id=principal.user_id, password=body.password
+            session,
+            user_id=principal.user_id,
+            password=body.password,
+            session_id=principal.session_id,
         )
     with contextlib.suppress(HTTPException):  # accounted after the fact; the peek gated it
         consume_key_rotation(principal)
@@ -269,7 +309,10 @@ async def reveal_key(
     with _password_attempt(principal, "/v1/account/key/reveal"):
         await session.commit()  # B3
         revealed = await account_service.reveal_key(
-            session, user_id=principal.user_id, password=body.password
+            session,
+            user_id=principal.user_id,
+            password=body.password,
+            session_id=principal.session_id,
         )
     with contextlib.suppress(HTTPException):
         consume_key_reveal(principal)
@@ -287,7 +330,7 @@ async def reveal_key(
     summary="Change the password; every other console session ends (session only)",
 )
 async def change_password(
-    body: ChangePasswordBody, principal: SessionPrincipal, session: Session
+    body: ChangePasswordBody, principal: SessionPrincipal, session: Session, mail: Mail
 ) -> OkOut:
     with _password_attempt(principal, "/v1/account/password"):
         await session.commit()  # B3
@@ -298,4 +341,84 @@ async def change_password(
             current_password=body.current_password,
             new_password=body.new_password,
         )
+    mail.enqueue(MailJob(kind="password_changed", user_id=principal.user_id))
     return OkOut()
+
+
+@router.post(
+    "/v1/auth/verify-email",
+    response_model=VerifyEmailOut,
+    dependencies=[Depends(enforce_email_token_limit)],
+    summary="Confirm an email address with the token from the mailed link",
+)
+async def verify_email(
+    body: VerifyEmailBody, response: Response, session: Session
+) -> VerifyEmailOut:
+    _no_store(response)
+    verified_at = await email_service.verify_email(session, body.token)
+    return VerifyEmailOut(email_verified_at=verified_at)
+
+
+@router.post(
+    "/v1/account/email/resend-verification",
+    response_model=OkOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Send the confirmation mail again (session only)",
+)
+async def resend_verification(
+    principal: SessionPrincipal,
+    mail: Mail,
+    body: ResendVerificationBody | None = None,
+) -> OkOut:
+    del body
+    if get_settings().mail_backend == "disabled":
+        raise MailUnavailable
+    if principal.email_verified:
+        raise EmailAlreadyVerified
+    consume_verify_email(principal.user_id)
+    mail.enqueue(MailJob(kind="verify", user_id=principal.user_id))
+    return OkOut()
+
+
+@router.post(
+    "/v1/auth/password-reset",
+    response_model=OkOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a password-reset mail (always 202; never says whether the account exists)",
+)
+async def request_password_reset(
+    body: PasswordResetRequestBody, request: Request, mail: Mail
+) -> OkOut:
+    settings = get_settings()
+    if settings.mail_backend == "disabled":
+        raise MailUnavailable  # identical for every email: no enumeration (N-4)
+    await enforce_password_reset_limit(request)
+    address = normalise_email(body.email)  # InvalidEmail -> 422; says nothing about accounts
+    ehash = email_hash(address, pepper=settings.api_key_pepper)
+    if not consume_reset_email(ehash):
+        log_event(
+            "mail.suppressed", level=logging.INFO, kind="reset", email_hash=ehash, reason="rate"
+        )
+        return OkOut()
+    mail.enqueue(MailJob(kind="reset", email=address))  # no database access on this path
+    return OkOut()
+
+
+@router.post(
+    "/v1/auth/password-reset/confirm",
+    response_model=PasswordResetOut,
+    dependencies=[Depends(enforce_email_token_limit)],
+    summary="Set a new password with the token from the reset mail",
+)
+async def confirm_password_reset(
+    body: PasswordResetConfirmBody, response: Response, session: Session, mail: Mail
+) -> PasswordResetOut:
+    _no_store(response)
+    result = await email_service.confirm_password_reset(
+        session,
+        token=body.token,
+        new_password=body.new_password,
+        revoke_api_key=body.revoke_api_key,
+    )
+    mail.enqueue(MailJob(kind="password_changed", user_id=result.user_id))
+    return PasswordResetOut(api_key_cleared=result.api_key_cleared)

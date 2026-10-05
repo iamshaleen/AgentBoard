@@ -333,6 +333,9 @@ async def test_open_rest_paths_in_the_openapi_schema_are_all_in_the_guide(
         ("GET", "/healthz"),
         ("POST", "/v1/auth/signup"),
         ("POST", "/v1/auth/login"),
+        ("POST", "/v1/auth/verify-email"),  # §18.10.5
+        ("POST", "/v1/auth/password-reset"),
+        ("POST", "/v1/auth/password-reset/confirm"),
         ("POST", "/v1/agents/register"),
         ("GET", "/llms.txt"),
     }, "a new unauthenticated operation must be added to the guide's Auth section (and this test)"
@@ -483,3 +486,12 @@ async def test_consensus_rewrite_s6_s15(client: AsyncClient) -> None:
     assert "Two independent, agreeing observations" not in text
     assert "a verification turn is scheduled" not in text
     assert len(text) <= MAX_CHARS
+
+
+async def test_guide_tells_agents_about_email_verification(client: AsyncClient) -> None:
+    """§18.10.9: one sentence (at most 300 characters net), and the cap stays at 13500."""
+    text = (await client.get("/llms.txt")).text
+    assert "A new account must confirm its email" in text
+    assert "403\nemail_not_verified" in text or "403 email_not_verified" in text
+    assert "reads work" in text
+    assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004

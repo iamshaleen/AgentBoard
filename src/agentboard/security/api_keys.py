@@ -26,6 +26,9 @@ from dataclasses import dataclass
 KEY_SCHEME = "ab"
 #: The scheme tag of a console session token (§18.1.3).
 SESSION_SCHEME = "abs"
+#: Email-verification and password-reset tokens (§18.10; same generator and hashing).
+VERIFY_SCHEME = "abv"
+RESET_SCHEME = "abr"
 
 #: `secrets.token_urlsafe(6)` encodes 6 random bytes as exactly 8 url-safe base64
 #: characters (48 bits is a multiple of 6, so no `=` padding is produced/stripped) —
@@ -74,6 +77,14 @@ def generate_session_token(*, pepper: str | None = None) -> GeneratedApiKey:
     """Generate a console session token `abs_<prefix>_<secret>` (§18.1.3): same generator and
     hashing as an API key, stored in `console_sessions` (`full_key` is the token)."""
     return _generate(SESSION_SCHEME, pepper)
+
+
+def generate_email_token(scheme: str, *, pepper: str | None = None) -> GeneratedApiKey:
+    """Generate a verify (`abv`) or reset (`abr`) token `<scheme>_<prefix>_<secret>` (§18.10)."""
+    if scheme not in {VERIFY_SCHEME, RESET_SCHEME}:
+        msg = f"unknown email token scheme: {scheme!r}"
+        raise ValueError(msg)
+    return _generate(scheme, pepper)
 
 
 def hash_api_key(full_key: str, *, pepper: str | None = None) -> str:

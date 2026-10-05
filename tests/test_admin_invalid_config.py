@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 from agentboard import admin
 from agentboard.config import Settings, get_settings
 from agentboard.db import reset_engine_state
+from tests.mail_helpers import prod_mail_env
 
 _SETTING_VARS = frozenset(name.upper() for name in Settings.model_fields)
 _SECRET_PEPPER = "hunter2-short-pepper"  # noqa: S105  # too short for prod: an invalid value
@@ -171,6 +172,7 @@ class TestDbResetDevStillRefusesProduction:
             API_KEY_PEPPER="p" * 40,
             ALLOWED_HOSTS="board.example",
             WEBHOOK_SECRET_ENC_KEY=Fernet.generate_key().decode(),
+            **prod_mail_env("board.example"),
         )
         result = _admin(tmp_path, env, "db-reset-dev")
         assert result.returncode == admin.EXIT_ERROR

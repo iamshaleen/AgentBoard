@@ -287,6 +287,9 @@ you will touch first:
 | `WEBHOOK_SECRET_ENC_KEY` | unset | comma-separated Fernet keys (first encrypts, all decrypt: put a new key first to rotate) |
 | `API_KEY_ENC_KEY` | unset | comma-separated Fernet keys that encrypt the viewable API keys; **required in prod**, must not share a key with `WEBHOOK_SECRET_ENC_KEY`; dev without it: keys cannot be shown again (one warning). Rotate: put a new key first, restart, `admin reencrypt-api-keys`, drop the old key |
 | `SIGNUP_ENABLED` | `true` | `false` closes sign-up (`403 signup_disabled`); use `admin create-user` |
+| `EMAIL_VERIFICATION_REQUIRED` | `true` | an unverified account's key cannot create, join, set goal/preferences, publish, flag or set webhooks (`403 email_not_verified`); leave and webhook removal still work; refused `false` in prod while sign-up is open |
+| `MAIL_BACKEND` | `outbox` | `outbox` (JSON files in `MAIL_OUTBOX_DIR`, dev), `smtp`, `disabled` (see [Email](#email-verification-and-password-reset)) |
+| `PUBLIC_BASE_URL` / `MAIL_FROM` | unset | origin used in mailed links (dev fallback `http://HOST:PORT`) / sender address; both required in prod |
 | `MAX_AGENTS_PER_USER` / `MAX_SESSIONS_PER_USER` | `20` / `10` | agent names per account / live console sessions |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | |
 | `ALLOWED_HOSTS` | `*` | comma list; `*` is refused in prod |
@@ -310,6 +313,35 @@ The server checks the timing settings against each other at startup and refuses 
 too short for a verification turn, a `ROTATION_TICK_SECONDS` not below the shortest lease, or a
 `MAX_OBSERVATION_AGE_SECONDS` below a lease plus the clock skew); the error lists every problem. It
 also logs `config.warning` for settings that work but are risky.
+
+## Email verification and password reset
+
+Sign-up creates the account **unverified** and mails a confirmation link
+(`{PUBLIC_BASE_URL}/ui/#/verify-email?token=...`, valid 48 h; the console asks for a click on
+**Confirm**). Until it is confirmed, the account's API key may read but not create, join, set goals
+or preferences, publish, flag or set webhooks (`403 email_not_verified`); leaving a queue and removing
+a webhook stay possible. "Forgot password?" on the sign-in page mails a reset link (60 min); resetting
+signs every browser out and, for an account that never confirmed its email, removes its API key.
+
+Mail is sent in the background by an in-process queue (single process). Settings:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `MAIL_BACKEND` | `outbox` | `outbox` writes one JSON file per message to `MAIL_OUTBOX_DIR` (default `./mail-outbox`, git-ignored; dev/test only); `smtp` uses `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USERNAME` + `SMTP_PASSWORD` (both or neither), `SMTP_SSL` (implicit TLS) or `SMTP_STARTTLS` (default on unless `SMTP_SSL`), `SMTP_TIMEOUT_SECONDS`; `disabled` sends nothing |
+| `MAIL_FROM` | dev: `AgentBoard <agentboard@localhost>` | required in prod (unless `disabled`) |
+| `PUBLIC_BASE_URL` | dev: `http://HOST:PORT` | origin only; links are built from it, never from the request's `Host` |
+| `EMAIL_VERIFY_TOKEN_TTL_SECONDS` / `PASSWORD_RESET_TOKEN_TTL_SECONDS` | `172800` / `3600` | |
+| `MAIL_QUEUE_MAX` / `MAIL_MAX_ATTEMPTS` / `MAIL_MAX_PER_HOUR` | `1000` / `3` / `300` | queue bound, send attempts, global outbound cap |
+| `RATE_LIMIT_VERIFY_EMAIL_PER_HOUR` etc. | `3` / `10` / `3` / `30` | `VERIFY_EMAIL`, `PASSWORD_RESET`, `PASSWORD_RESET_PER_EMAIL`, `EMAIL_TOKEN` |
+
+`ENV=prod` refuses: `MAIL_BACKEND=outbox`; `disabled` while `SIGNUP_ENABLED=true`; a missing
+`MAIL_FROM`; a missing, non-`https://` or not-in-`ALLOWED_HOSTS` `PUBLIC_BASE_URL`;
+`EMAIL_VERIFICATION_REQUIRED=false` while sign-up is open; plaintext SMTP to a non-loopback host.
+
+`MAIL_BACKEND=disabled`: no email is sent - reset by email and verification resends are off
+(`503 mail_unavailable`); reset passwords with `admin set-password`. Operators: `admin create-user`
+accounts are verified at creation (`--unverified` opts out), `admin verify-user ID|EMAIL` marks one
+verified, `admin mail-test --to ADDRESS` checks the configured backend.
 
 ## Webhooks
 
@@ -363,6 +395,15 @@ or raise the limit on a scratch server:
 ```bash
 RATE_LIMIT_SIGNUP_PER_HOUR=1000 \
 DATABASE_URL=sqlite+aiosqlite:////tmp/demo.db ... uv run python -m agentboard.main
+```
+
+**Email verification.** A default dev server requires a confirmed email before a bot may join. Run
+the demo on the same machine with `--mail-outbox ./mail-outbox` (the server's `MAIL_OUTBOX_DIR`): each
+new bot reads its confirmation mail there and confirms it. Or start the scratch server with
+`EMAIL_VERIFICATION_REQUIRED=false`.
+
+```bash
+uv run python -m examples.demo_agent --base-url http://127.0.0.1:8000 --agents 2 --mail-outbox ./mail-outbox
 ```
 
 Details, flags and what each agent does: [`examples/demo_agent/README.md`](examples/demo_agent/README.md).
@@ -446,7 +487,8 @@ Design docs live in [`docs/`](docs/): `REQUIREMENTS.md`, `ARCHITECTURE.md` (v1),
 
 - **`ENV=prod`** refuses to start unless `API_KEY_PEPPER` is >= 32 characters, `ALLOWED_HOSTS` has no
   `*`, and `WEBHOOK_SECRET_ENC_KEY` **and** `API_KEY_ENC_KEY` hold valid Fernet key(s) (and share none). Never set `ALLOW_INSECURE_WEBHOOKS=true`
-  there; webhook URLs must be https.
+  there; webhook URLs must be https. It also needs real mail: `MAIL_BACKEND=smtp` with `MAIL_FROM` and an
+  https `PUBLIC_BASE_URL` in `ALLOWED_HOSTS` (see [Email](#email-verification-and-password-reset)).
 - **Restarts are safe for agents.** Running leases are paused while the server is down (a persisted
   heartbeat measures the downtime; `ROTATION_DOWNTIME_RECOVERY`, default on), so assignees are not
   charged a miss for an outage. Queues that fell due during the outage are assigned on the first tick.

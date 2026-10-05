@@ -49,6 +49,10 @@ EXPECTED_CODES = {
     "signup_disabled": 403,
     "method_not_allowed": 405,
     "email_taken": 409,
+    "email_not_verified": 403,  # §18.10.4
+    "invalid_email_token": 400,
+    "email_already_verified": 409,
+    "mail_unavailable": 503,
     "key_not_viewable": 409,
     "agent_limit_reached": 409,
     "membership_held_by_other_agent": 409,
@@ -143,6 +147,7 @@ SPECIAL_FACTORIES: dict[type[DomainError], Callable[[], DomainError]] = {
     AgentDisabled: lambda: AgentDisabled("laptop"),
     InvalidAgentName: lambda: InvalidAgentName("charset"),
     KeyNotViewable: lambda: KeyNotViewable("no_key"),
+    errors.InvalidEmailToken: lambda: errors.InvalidEmailToken("expired"),
     MembershipHeldByOtherAgent: lambda: MembershipHeldByOtherAgent("q1", "a1", "laptop"),
     WeakPassword: lambda: WeakPassword("too_short"),
     errors.InvalidAmount: lambda: errors.InvalidAmount("target", "format"),

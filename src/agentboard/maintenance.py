@@ -15,7 +15,8 @@ step never blocks the others (the failure is logged and retried next pass):
    activity for `QUEUE_ARCHIVE_AFTER_DAYS`;
 4. prune idle rate-limit buckets from the process-wide store;
 5. delete console sessions that ended (expired or revoked) more than a day ago (§18.1.2: the
-   table would otherwise grow with every login).
+   table would otherwise grow with every login);
+6. delete email tokens spent or expired more than 7 days ago (§18.10.9).
 
 Transport-agnostic: no FastAPI imports.
 """
@@ -38,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agentboard import health
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.models import ConsoleSession, WebhookDelivery, WebhookDeliveryState
+from agentboard.models import ConsoleSession, EmailToken, WebhookDelivery, WebhookDeliveryState
 from agentboard.security.buckets import get_default_store
 from agentboard.services import queue_service, status_service
 
@@ -73,6 +74,7 @@ class MaintenanceResult:
     queues_archived: int
     buckets_pruned: int
     sessions_pruned: int = 0
+    email_tokens_pruned: int = 0
 
 
 async def prune_sessions(session: AsyncSession, *, now: datetime) -> int:
@@ -89,6 +91,33 @@ async def prune_sessions(session: AsyncSession, *, now: datetime) -> int:
     )
     await session.commit()
     return int(cast("CursorResult[Any]", result).rowcount or 0)
+
+
+_EMAIL_TOKEN_GRACE: Final = timedelta(days=7)
+
+
+async def prune_email_tokens(session: AsyncSession, *, now: datetime) -> int:
+    """Delete email tokens that were spent or expired more than 7 days before `now`, in batches
+    (§18.10.9). Returns the number deleted. Commits per batch."""
+    cutoff = to_aware_utc(now) - _EMAIL_TOKEN_GRACE
+    total = 0
+    while True:
+        ids = list(
+            (
+                await session.execute(
+                    sa.select(EmailToken.id)
+                    .where(sa.or_(EmailToken.spent_at < cutoff, EmailToken.expires_at < cutoff))
+                    .limit(_DELETE_BATCH)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not ids:
+            return total
+        await session.execute(sa.delete(EmailToken).where(EmailToken.id.in_(ids)))
+        await session.commit()
+        total += len(ids)
 
 
 async def prune_deliveries(session: AsyncSession, *, now: datetime, settings: Settings) -> int:
@@ -184,6 +213,10 @@ async def run_once(
         async with sessionmaker() as session:
             return await prune_sessions(session, now=moment)
 
+    async def email_tokens() -> int:
+        async with sessionmaker() as session:
+            return await prune_email_tokens(session, now=moment)
+
     async def buckets() -> int:
         clock = monotonic_now if monotonic_now is not None else time.monotonic()
         return get_default_store().prune(clock)
@@ -195,6 +228,7 @@ async def run_once(
         queues_archived=await _step("archive_idle_queues", queues(), failures),
         buckets_pruned=await _step("prune_rate_limit_buckets", buckets(), failures),
         sessions_pruned=await _step("prune_sessions", sessions(), failures),
+        email_tokens_pruned=await _step("prune_email_tokens", email_tokens(), failures),
     )
     _report_failures(failures, settings)
     logger.info(
@@ -205,6 +239,7 @@ async def run_once(
             "queues_archived": result.queues_archived,
             "buckets_pruned": result.buckets_pruned,
             "sessions_pruned": result.sessions_pruned,
+            "email_tokens_pruned": result.email_tokens_pruned,
         },
     )
     return result

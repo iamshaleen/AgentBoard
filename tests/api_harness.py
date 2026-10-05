@@ -126,7 +126,10 @@ class Actor:
 
 
 async def make_actor(
-    sessionmaker: async_sessionmaker[AsyncSession], name: str | None = None
+    sessionmaker: async_sessionmaker[AsyncSession],
+    name: str | None = None,
+    *,
+    verified: bool = True,
 ) -> Actor:
     """Create an account (user with a real API key) and its agent `default`. `name` only labels
     the account's email; the actor acts as `default` without sending the agent header."""
@@ -138,6 +141,7 @@ async def make_actor(
             email=f"{label}@example.test".lower(),
             key_prefix=generated.key_prefix,
             key_hash=generated.key_hash,
+            **({} if verified else {"email_verified_at": None}),
         )
         agent = await make_agent(session, user=user, name="default")
         await session.commit()
@@ -186,6 +190,7 @@ async def principal_for_agent(
         user_id=user.id,
         agent_id=row.id,
         agent_name=row.name,
+        email_verified=user.email_verified_at is not None,
         agent_explicit=explicit,
     )
 

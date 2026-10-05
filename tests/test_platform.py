@@ -37,6 +37,7 @@ from agentboard.db import get_session
 from agentboard.errors import InvalidText, RateLimited
 from agentboard.security.rate_limit import get_default_store
 from tests.api_harness import use_throwaway_db
+from tests.mail_helpers import PROD_MAIL_SETTINGS, prod_mail_env
 
 _MIB = 1024 * 1024
 _HTTP_OK = 200
@@ -100,6 +101,7 @@ def prod_env(**extra: str) -> dict[str, str]:
         "WEBHOOK_SECRET_ENC_KEY": Fernet.generate_key().decode(),
         "API_KEY_ENC_KEY": Fernet.generate_key().decode(),
         "ALLOWED_HOSTS": _PROD_HOST,
+        **prod_mail_env(_PROD_HOST),
     }
     env.update(extra)
     return env
@@ -559,6 +561,7 @@ class TestSetIfAbsent:
             webhook_secret_enc_key=[Fernet.generate_key().decode()],
             api_key_enc_key=[Fernet.generate_key().decode()],
             allowed_hosts=["test"],
+            **{**PROD_MAIL_SETTINGS, "public_base_url": "https://test"},
         )
 
         @app.get("/own")
@@ -634,7 +637,12 @@ class TestDocsAndRouting:
         _assert_default_security_headers(bad.headers)
 
     async def test_wildcard_subdomain_allow_list(self, make_app: MakeApp) -> None:
-        app = make_app(**prod_env(ALLOWED_HOSTS="*.example.com,api.other.test"))
+        app = make_app(
+            **prod_env(
+                ALLOWED_HOSTS="*.example.com,api.other.test",
+                PUBLIC_BASE_URL="https://api.other.test",
+            )
+        )
         async with client_for(app, "http://a.example.com") as http:
             assert (await http.get("/healthz")).status_code == _HTTP_OK
             assert (await http.get("/healthz", headers={"host": "example.com"})).status_code == (

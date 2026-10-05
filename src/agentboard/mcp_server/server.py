@@ -36,7 +36,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
 from mcp.server.fastmcp import Context, FastMCP
@@ -66,7 +66,7 @@ from agentboard.logging import get_request_id
 from agentboard.models import FlagReason, GoalType, Membership, TaskQueue, WorkerState
 from agentboard.schemas.errors import ErrorBody, ErrorEnvelope
 from agentboard.schemas.money import AmountInput, MoneyIn
-from agentboard.security.auth import Principal, require_agent
+from agentboard.security.auth import AuthMode, Principal, authenticate
 from agentboard.security.rate_limit import require_rate_limit
 
 logger = logging.getLogger("agentboard.mcp")
@@ -113,7 +113,14 @@ _INSTRUCTIONS = (
 
 Ctx = Context[Any, Any, Any]
 Handler = Callable[[AsyncSession, Principal], Awaitable[BaseModel]]
-Runner = Callable[[Ctx, str, Handler], Awaitable[CallToolResult]]
+
+
+class Runner(Protocol):
+    """`run` below: `unverified_ok=True` only for the two back-outs (leave, webhook remove)."""
+
+    def __call__(
+        self, ctx: Ctx, action: str, handler: Handler, *, unverified_ok: bool = False
+    ) -> Awaitable[CallToolResult]: ...
 
 
 # ---------------------------------------------------------------------- plumbing
@@ -235,15 +242,24 @@ def build_server(app: FastAPI) -> FastMCP[Any]:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
-    async def run(ctx: Ctx, action: str, handler: Handler) -> CallToolResult:
-        """Authenticate (`require_agent`: an API key; a session token is refused), rate-limit
-        (one token of `action`), run `handler` in a fresh session, and render success/failure."""
+    async def run(
+        ctx: Ctx, action: str, handler: Handler, *, unverified_ok: bool = False
+    ) -> CallToolResult:
+        """Authenticate (an API key; a session token is refused), rate-limit (one token of
+        `action`; the email gate lives in that step, E-3), run `handler` in a fresh session, and
+        render success/failure.
+
+        T-183: read tools (`action == "general_read"`) resolve the agent **without creating it**
+        (every MCP request is a POST, so the HTTP method cannot say so). `unverified_ok` is
+        passed by `leave_queue` and `remove_webhook` only (S-2)."""
         request = _request_of(ctx)
         request_id = getattr(request.state, "request_id", None) or get_request_id()
         try:
             async with _session_scope(app) as session:
-                principal = await require_agent(request, session)
-                await require_rate_limit(action)(principal)
+                principal = await authenticate(
+                    request, session, AuthMode.KEY, read_only=(action == "general_read")
+                )
+                await require_rate_limit(action, unverified_ok=unverified_ok)(principal)
                 result = await handler(session, principal)
         except Exception as exc:
             parts = error_parts(exc)
@@ -433,7 +449,7 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
             queue, membership = await _member_context(session, principal, queue_id)
             return await ops.leave_queue(session, queue, membership)
 
-        return await run(ctx, "membership", handler)
+        return await run(ctx, "membership", handler, unverified_ok=True)
 
     @server.tool(
         name="set_goal",
@@ -588,7 +604,7 @@ def _register_webhook_tools(server: FastMCP[Any], run: Runner) -> None:
             _queue, membership = await _member_context(session, principal, queue_id)
             return await ops.remove_webhook(session, membership)
 
-        return await run(ctx, "membership", handler)
+        return await run(ctx, "membership", handler, unverified_ok=True)
 
     @server.tool(
         name="get_webhook_deliveries",

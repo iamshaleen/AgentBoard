@@ -20,9 +20,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from agentboard.ui import router as ui_router
-from tests.test_ui_stub import accounts
+from tests.test_ui_stub import accounts, mail
 from tests.test_ui_stub import consensus as cons
-from tests.test_ui_stub import mail
 from tests.test_ui_stub import scenarios as sc
 from tests.test_ui_stub.errors import StubError
 
@@ -213,6 +212,7 @@ def legacy(obj: dict[str, Any], kind: str) -> dict[str, Any]:
     elif kind == "status":
         for k in (
             "verification",
+            "consensus",
             "corroborated_by",
             "disputed_at",
             "observed_age_seconds",

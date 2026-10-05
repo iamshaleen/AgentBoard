@@ -7,18 +7,25 @@ Every mutating command is audited: an `admin.*` event at WARNING carrying the OS
 `operator`, the user / agent id and the reason — never a key, password or email.
 
 Commands:
-    create-user EMAIL (--password-stdin | --no-password) [--print-key]
+    create-user EMAIL (--password-stdin | --no-password) [--print-key] [--unverified]
                                             create an account (+ its agent `default`); the password
                                             is read from stdin; `--no-password` makes a key-only
                                             user (no console login); `--print-key` also creates the
-                                            API key and prints it once
+                                            API key and prints it once; the operator vouches for
+                                            the address, so the account is email-verified unless
+                                            `--unverified`
+    verify-user ID|EMAIL                    mark the account's email verified (idempotent); prints
+                                            the timestamp
+    mail-test --to EMAIL                    send one fixed test message through the configured
+                                            MAIL_BACKEND and print `sent` or the error class
     list-users [--limit N]                  id, state, key prefix, email (no secrets)
     show-user ID|EMAIL                      one account's state, key facts, agents, sessions
     disable-user ID --reason TEXT           disable the account: every agent off, sessions revoked
     enable-user ID --reason TEXT            re-enable it (agents it disabled come back; memberships
                                             stay inactive)
     rotate-user-key ID                      create/replace the account's API key; printed once
-    set-password ID --password-stdin        set the password (revokes every session)
+    set-password ID --password-stdin        set the password (revokes every session and reset links;
+                                            mails a "password changed" notice)
     reencrypt-api-keys                      move every stored key ciphertext to the first
                                             API_KEY_ENC_KEY entry; prints counts, never keys
     list-agents [--limit N]                 id, state, user id, name
@@ -80,10 +87,12 @@ from agentboard.config import Settings, get_settings
 from agentboard.db import build_engine, get_engine, get_sessionmaker, init_models
 from agentboard.errors import DomainError
 from agentboard.logging import configure_logging
+from agentboard.mail import MailDispatcher, MailJob, MailMessage, get_mailer
+from agentboard.mail.templates import render
 from agentboard.models import Agent, Membership, User
 from agentboard.schema_check import Drift, find_drift
 from agentboard.security.events import log_event
-from agentboard.services import account_service, agent_service
+from agentboard.services import account_service, agent_service, email_service
 
 __all__ = ["main", "run"]
 
@@ -97,7 +106,13 @@ DEFAULT_LIST_LIMIT = 50
 
 #: Settings whose values must never reach the terminal, even inside a validation message.
 _SECRET_SETTINGS = frozenset(
-    {"api_key_pepper", "webhook_secret_enc_key", "api_key_enc_key", "database_url"}
+    {
+        "api_key_pepper",
+        "webhook_secret_enc_key",
+        "api_key_enc_key",
+        "database_url",
+        "smtp_password",
+    }
 )
 _PROD_REFUSAL = "refusing to reset the database with ENV=prod"
 
@@ -188,6 +203,20 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument(
         "--print-key", action="store_true", help="also create the API key and print it once"
     )
+
+    create.add_argument(
+        "--unverified",
+        action="store_true",
+        help="leave the email unverified (default: the operator vouches for it)",
+    )
+
+    verify_user = commands.add_parser("verify-user", help="mark an account's email as verified")
+    verify_user.add_argument("user", help="user id or email")
+
+    mail_test = commands.add_parser(
+        "mail-test", help="send one test message through the configured MAIL_BACKEND"
+    )
+    mail_test.add_argument("--to", required=True, help="recipient address")
 
     users = commands.add_parser("list-users", help="list accounts (newest first)")
     users.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
@@ -322,7 +351,11 @@ async def _list_users(session: AsyncSession, limit: int, out: TextIO) -> int:
         .all()
     )
     for user in rows:
-        print(f"{user.id}\t{_state(user)}\t{user.key_prefix or '-'}\t{user.email}", file=out)
+        print(
+            f"{user.id}\t{_state(user)}\t{user.key_prefix or '-'}\t{user.email}"
+            f"\t{_stamp(user.email_verified_at) or '-'}",
+            file=out,
+        )
     return EXIT_OK
 
 
@@ -338,6 +371,7 @@ async def _show_user(session: AsyncSession, ref: str, out: TextIO) -> int:
         "state": _state(user),
         "disabled_reason": user.disabled_reason or "",
         "disabled_at": _stamp(user.disabled_at),
+        "email_verified_at": _stamp(user.email_verified_at),
         "password": "set" if user.password_hash else "none",
         "key_prefix": view.key.key_prefix if view.key else "",
         "key_viewable": "" if view.key is None else str(view.key.viewable).lower(),
@@ -375,6 +409,7 @@ async def _create_user(
             email=args.email,
             password=password,
             create_api_key=args.print_key,
+            verified=not args.unverified,
             settings=settings,
         )
     except DomainError as exc:
@@ -430,8 +465,46 @@ async def _rotate_user_key(
     return EXIT_OK
 
 
+async def _verify_user(session: AsyncSession, ref: str, operator: str, out: TextIO) -> int:
+    user = await _find_user(session, ref)
+    if user is None:
+        print(f"error: no user {ref!r}", file=sys.stderr)
+        return EXIT_ERROR
+    user_id = user.id
+    verified_at = await email_service.mark_verified(session, user_id)
+    log_event("admin.verify_user", level=logging.WARNING, operator=operator, user_id=user_id)
+    print(_stamp(verified_at), file=out)
+    return EXIT_OK
+
+
+async def _mail_test(to: str, settings: Settings, out: TextIO) -> int:
+    """One fixed message (kind `test`, no token) through the configured backend, synchronously."""
+    if settings.mail_backend == "disabled":
+        print("error: mail_unavailable: MAIL_BACKEND=disabled sends nothing", file=sys.stderr)
+        return EXIT_ERROR
+    message = MailMessage(
+        to=to.strip(), subject="AgentBoard mail test", text=render_test_text(settings), kind="test"
+    )
+    try:
+        await get_mailer(settings).send(message)
+    except Exception as exc:
+        print(f"error: {type(exc).__name__}", file=sys.stderr)
+        return EXIT_ERROR
+    print("sent", file=out)
+    return EXIT_OK
+
+
+def render_test_text(settings: Settings) -> str:
+    return render("test", settings=settings)[1]
+
+
 async def _set_password_cmd(
-    session: AsyncSession, user_id: str, operator: str, stdin: TextIO, settings: Settings
+    session: AsyncSession,
+    user_id: str,
+    operator: str,
+    stdin: TextIO,
+    settings: Settings,
+    factory: async_sessionmaker[AsyncSession],
 ) -> int:
     try:
         await account_service.set_password(
@@ -443,6 +516,10 @@ async def _set_password_cmd(
         print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
         return EXIT_ERROR
     log_event("admin.set_password", level=logging.WARNING, operator=operator, user_id=user_id)
+    # B-3: the CLI builds its own dispatcher and drains it before exiting.
+    dispatcher = MailDispatcher(get_mailer(settings), settings)
+    dispatcher.enqueue(MailJob(kind="password_changed", user_id=user_id))
+    await dispatcher.drain(factory)
     return EXIT_OK
 
 
@@ -503,6 +580,7 @@ async def _execute(  # noqa: PLR0911  # one return per CLI command: a dispatch t
     out: TextIO,
     settings: Settings,
     stdin: TextIO,
+    factory: async_sessionmaker[AsyncSession],
 ) -> int:
     match args.command:
         case "create-user":
@@ -526,7 +604,13 @@ async def _execute(  # noqa: PLR0911  # one return per CLI command: a dispatch t
         case "rotate-user-key":
             return await _rotate_user_key(session, args.user_id, operator, out, settings)
         case "set-password":
-            return await _set_password_cmd(session, args.user_id, operator, stdin, settings)
+            return await _set_password_cmd(
+                session, args.user_id, operator, stdin, settings, factory
+            )
+        case "verify-user":
+            return await _verify_user(session, args.user, operator, out)
+        case "mail-test":
+            return await _mail_test(args.to, settings, out)
         case "reencrypt-api-keys":
             return await _reencrypt(session, operator, out, settings)
         case "list-agents":
@@ -840,7 +924,13 @@ async def _run_agent_command(  # noqa: PLR0911  # one return per distinct failur
     async with factory() as session:
         try:
             return await _execute(
-                session, args, operator=who, out=stream, settings=effective, stdin=stdin
+                session,
+                args,
+                operator=who,
+                out=stream,
+                settings=effective,
+                stdin=stdin,
+                factory=factory,
             )
         except agent_service.AgentNotFound:
             print(f"error: no agent with id {args.agent_id}", file=sys.stderr)

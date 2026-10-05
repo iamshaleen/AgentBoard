@@ -13,13 +13,16 @@ Cross-field validators guarantee that the database CHECK constraints (`30 <= int
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
+from email.utils import parseaddr
 from functools import lru_cache
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 logger = logging.getLogger("agentboard.config")
@@ -31,6 +34,42 @@ _MIN_PEPPER_LENGTH = 32
 #: JSON-decode a `list[str]` env var before validators run, which rejects the plain
 #: comma-separated form (`10.0.0.0/8,192.168.1.0/24`) we actually want to accept.
 type CsvList = Annotated[list[str], NoDecode]
+
+
+def _is_origin(value: str) -> bool:
+    """`scheme://host[:port]` with an http(s) scheme and no path, query or fragment."""
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    del port
+    return (
+        parts.scheme in {"http", "https"}
+        and bool(parts.hostname)
+        and parts.path in {"", "/"}
+        and not parts.query
+        and not parts.fragment
+        and "@" not in parts.netloc
+    )
+
+
+def _host_allowed(host: str, allowed: list[str]) -> bool:
+    """`host` equals an `ALLOWED_HOSTS` entry (port ignored) or matches a `*.example.com` one."""
+    for entry in allowed:
+        name = entry.split(":")[0]
+        if host == name or (name.startswith("*.") and host.endswith(name[1:])):
+            return True
+    return False
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 class Settings(BaseSettings):
@@ -161,6 +200,29 @@ class Settings(BaseSettings):
     #: Concurrent scrypt computations (each needs 32 MiB), B3.
     password_hash_concurrency: int = Field(default=4, ge=1, le=32)
 
+    # --- Email verification and reset (§18.10) -------------------------------------
+    #: E-2 gate: a key of an unverified account cannot add or change participation.
+    email_verification_required: bool = True
+    mail_backend: Literal["outbox", "smtp", "disabled"] = "outbox"
+    mail_outbox_dir: str = "./mail-outbox"
+    mail_from: str | None = None
+    #: Origin only (`scheme://host[:port]`); links are built from it, never from request headers.
+    public_base_url: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_ssl: bool = False
+    #: Unset means `not SMTP_SSL`.
+    smtp_starttls: bool | None = None
+    smtp_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    email_verify_token_ttl_seconds: int = Field(default=172800, ge=600, le=1209600)
+    password_reset_token_ttl_seconds: int = Field(default=3600, ge=300, le=86400)
+    mail_queue_max: int = Field(default=1000, gt=0)
+    mail_max_attempts: int = Field(default=3, ge=1)
+    #: Global outbound cap per hour (S-4).
+    mail_max_per_hour: int = Field(default=300, gt=0)
+
     # --- Rate limiting (§7.3, §18.1.6) ----------------------------------------------
     rate_limit_signup_per_hour: int = Field(default=10, gt=0)
     rate_limit_login_per_hour: int = Field(default=30, gt=0)
@@ -178,6 +240,10 @@ class Settings(BaseSettings):
     rate_limit_auth_failures_per_minute: int = Field(default=30, gt=0)
     rate_limit_key_rotation_per_hour: int = Field(default=5, gt=0)
     rate_limit_max_buckets: int = Field(default=100_000, gt=0)
+    rate_limit_verify_email_per_hour: int = Field(default=3, gt=0)
+    rate_limit_password_reset_per_hour: int = Field(default=10, gt=0)
+    rate_limit_password_reset_per_email_per_hour: int = Field(default=3, gt=0)
+    rate_limit_email_token_per_hour: int = Field(default=30, gt=0)
 
     # --- Logging --------------------------------------------------------------------
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -206,6 +272,27 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator(
+        "mail_from",
+        "public_base_url",
+        "smtp_host",
+        "smtp_username",
+        "smtp_password",
+        "smtp_starttls",
+        mode="before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """`SMTP_HOST=` (as in `.env.example`) means unset."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("mail_backend", mode="before")
+    @classmethod
+    def _lower_mail_backend(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("schema_check", mode="before")
     @classmethod
@@ -265,6 +352,7 @@ class Settings(BaseSettings):
         if self.session_idle_seconds > self.session_max_seconds:
             problems.append("need SESSION_IDLE_SECONDS <= SESSION_MAX_SECONDS")
         problems.extend(self._trust_model_problems())
+        problems.extend(self._mail_problems())
         if problems:
             raise ValueError("; ".join(problems))
         return self
@@ -282,6 +370,72 @@ class Settings(BaseSettings):
             min(self.queue_max_lease_seconds, interval // self.queue_lease_divisor),
         )
         return min(interval, clamped)
+
+    @property
+    def effective_mail_from(self) -> str:
+        """`MAIL_FROM`, or the dev fallback."""
+        return self.mail_from or "AgentBoard <agentboard@localhost>"
+
+    @property
+    def effective_public_base_url(self) -> str:
+        """`PUBLIC_BASE_URL` or the dev fallback `http://{HOST}:{PORT}` (wildcard hosts map to
+        loopback). No trailing slash."""
+        if self.public_base_url:
+            return self.public_base_url.rstrip("/")
+        host = {"0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(self.host, self.host)  # noqa: S104
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self.port}"
+
+    @property
+    def smtp_use_starttls(self) -> bool:
+        """STARTTLS unless implicit TLS is on (S-9: `SMTP_SSL=true` alone works)."""
+        if self.smtp_starttls is not None:
+            return self.smtp_starttls
+        return not self.smtp_ssl
+
+    def _mail_problems(self) -> list[str]:
+        """Mail settings checks that hold in every environment (§18.10.8)."""
+        problems: list[str] = []
+        if self.mail_backend == "smtp" and not self.smtp_host:
+            problems.append("MAIL_BACKEND=smtp requires SMTP_HOST")
+        if (self.smtp_username is None) != (self.smtp_password is None):
+            problems.append("SMTP_USERNAME and SMTP_PASSWORD must be set together")
+        if self.smtp_ssl and self.smtp_starttls is True:
+            problems.append("SMTP_SSL and SMTP_STARTTLS cannot both be true")
+        if self.public_base_url is not None and not _is_origin(self.public_base_url):
+            problems.append(
+                "PUBLIC_BASE_URL must be an origin only (scheme://host[:port], no path)"
+            )
+        return problems
+
+    def _mail_prod_problems(self) -> list[str]:
+        """The `ENV=prod` mail refusals (§18.10.8)."""
+        problems: list[str] = []
+        if self.mail_backend == "outbox":
+            problems.append("MAIL_BACKEND=outbox is not allowed (use smtp)")
+        if self.mail_backend == "disabled" and self.signup_enabled:
+            problems.append("MAIL_BACKEND=disabled needs SIGNUP_ENABLED=false")
+        if self.mail_backend != "disabled":
+            address = parseaddr(self.mail_from or "")[1]
+            if "@" not in address:
+                problems.append("MAIL_FROM must be set to an email address")
+        base = self.public_base_url
+        if base is None:
+            problems.append("PUBLIC_BASE_URL must be set (an https:// origin)")
+        elif _is_origin(base):
+            parts = urlsplit(base)
+            if parts.scheme != "https":
+                problems.append("PUBLIC_BASE_URL must be an https:// origin")
+            if not _host_allowed((parts.hostname or "").lower(), self.allowed_hosts):
+                problems.append("PUBLIC_BASE_URL's host must match an ALLOWED_HOSTS entry")
+        if not self.email_verification_required and self.signup_enabled:
+            problems.append("EMAIL_VERIFICATION_REQUIRED=false needs SIGNUP_ENABLED=false")
+        if self.mail_backend == "smtp" and self.smtp_host:
+            plain = not self.smtp_ssl and not self.smtp_use_starttls
+            if plain and not _is_loopback(self.smtp_host):
+                problems.append("SMTP without TLS is only allowed to a loopback SMTP_HOST")
+        return problems
 
     def _trust_model_problems(self) -> list[str]:
         """Cross-field checks between the trust-model and rotation timings (DR-9, DR-10)."""
@@ -354,6 +508,8 @@ class Settings(BaseSettings):
                 "(keys are created without a reversible copy); set one or more Fernet keys to "
                 "enable it"
             )
+        if self.mail_backend == "outbox":
+            warnings.append("Mail is written to MAIL_OUTBOX_DIR, not sent")
         if {"webhook_host_max_inflight", "webhook_host_rate_per_minute"} & self.model_fields_set:
             warnings.append(
                 "WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host "
@@ -382,6 +538,7 @@ class Settings(BaseSettings):
                         f"WEBHOOK_SECRET_ENC_KEY entry {index} is not a valid Fernet key"
                     )
         problems.extend(self._api_key_enc_key_problems())
+        problems.extend(self._mail_prod_problems())
         if "*" in self.allowed_hosts:
             problems.append("ALLOWED_HOSTS must not contain '*'")
         if problems:

@@ -44,6 +44,13 @@ Against a server with the real defaults omit the overrides above and pass `--che
 
 The demo exits `0` when every agent made its one mock purchase, `1` otherwise.
 
+**Email verification.** A new account must confirm its email before its key may join or create
+(`403 email_not_verified`). Start the demo with `--mail-outbox ./mail-outbox` (the server's
+`MAIL_OUTBOX_DIR`, outbox backend, same machine): after each sign-up the bot polls that directory
+(at most 10 s) for its verification mail and posts the token to `POST /v1/auth/verify-email`. Bots
+cached by `--credentials-file` are already verified. Without the option the bot stops with an
+explanation; alternatively start the scratch server with `EMAIL_VERIFICATION_REQUIRED=false`.
+
 Each simulated bot is its own account (an account has at most one membership per queue), so every agent
 signs up (`POST /v1/auth/signup`, random `demo-<seed>-<i>-<random>@example.invalid` address and password,
 `create_api_key: true`) and sends `X-AgentBoard-Agent: demo`. Sign-up is limited to **10 per hour per IP**

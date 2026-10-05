@@ -155,8 +155,16 @@ class TestAuthRequiredEverywhere:
         """Sweep every /v1 operation of the OpenAPI document (FastAPI 0.141 keeps included
         routers lazy, so `app.routes` cannot be iterated): no key -> 401. The only open ones
         (DESIGN_ADDENDUM §7.0): sign-up, login and the removed register route (410)."""
-        open_paths = {"/v1/agents/register", "/v1/auth/signup", "/v1/auth/login"}
+        email_paths = {  # §18.10.5: open, and an empty body is a 422, not a 401
+            "/v1/auth/verify-email",
+            "/v1/auth/password-reset",
+            "/v1/auth/password-reset/confirm",
+        }
+        open_paths = {"/v1/agents/register", "/v1/auth/signup", "/v1/auth/login", *email_paths}
         async with make_client(app) as anon:
+            for email_path in sorted(email_paths):
+                response = await anon.post(email_path, json={})
+                assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, email_path
             swept = 0
             for route_path, operations in app.openapi()["paths"].items():
                 if not route_path.startswith("/v1") or route_path in open_paths:

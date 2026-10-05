@@ -181,10 +181,18 @@ CONSENSUS_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     }
 )
 
+#: WP-EMAIL (T-155, DESIGN_ADDENDUM §18.10.1): what every pre-email database lacks. The old shapes have
+#: no `users` table at all, so only the new table counts for them; `users.email_verified_at` is
+#: covered by the pre-WP-EMAIL test in `test_schema_check.py`.
+EMAIL_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
+    {("email_tokens", "missing_table", "")}
+)
+
 #: Everything `find_drift` must report for the v1.0 schema: (table, kind, name). Nothing else.
 OLD_V1_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
         *CONSENSUS_EXPECTED_DRIFT,
+        *EMAIL_EXPECTED_DRIFT,
         *(
             (table, "missing_column", column)
             for table, columns in {
@@ -464,6 +472,7 @@ CREATE INDEX ix_webhook_deliveries_state_next_retry_at ON webhook_deliveries (st
 PRE_18_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
         *CONSENSUS_EXPECTED_DRIFT,
+        *EMAIL_EXPECTED_DRIFT,
         ("status_updates", "changed_check", "verification"),
         ("users", "missing_table", ""),
         ("console_sessions", "missing_table", ""),

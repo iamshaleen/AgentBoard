@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 import httpx
 import pytest
 import pytest_asyncio
+import sqlalchemy as sa
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from httpx import AsyncClient
@@ -33,7 +34,7 @@ from agentboard.api.schemas import CONTENT_NOTICE
 from agentboard.config import get_settings
 from agentboard.db import utcnow
 from agentboard.mcp_server import TOOL_NAMES
-from agentboard.models import StatusUpdate, WebhookDelivery
+from agentboard.models import Agent, StatusUpdate, User, WebhookDelivery
 from agentboard.webhooks import sender
 from tests.api_harness import (
     GTIN_A,
@@ -996,3 +997,137 @@ class TestRealMcpClient:
             assert failure.isError
             assert failure.structuredContent is not None
             assert failure.structuredContent["error"]["code"] == "queue_not_found"
+
+
+# ----------------------------------------------------------------- WP-EMAIL: gate and T-183
+_GATED_TOOLS = (
+    "create_queue",
+    "join_queue",
+    "set_goal",
+    "set_preferences",
+    "deactivate_agent",
+    "publish_status",
+    "flag_status",
+    "set_webhook",
+)
+_READ_TOOLS = (
+    "whoami",
+    "browse_queues",
+    "search_queue",
+    "get_queue",
+    "get_latest_status",
+    "get_status_history",
+    "get_webhook_deliveries",
+)
+
+
+async def _agent_names(sessionmaker: async_sessionmaker[AsyncSession], user_id: str) -> set[str]:
+    async with sessionmaker() as session:
+        rows = await session.execute(select(Agent.name).where(Agent.user_id == user_id))
+        return set(rows.scalars().all())
+
+
+class TestEmailGate:
+    async def test_write_tool_returns_email_not_verified(
+        self, mcp: Mcp, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        unverified = await make_actor(db_sessionmaker, "squatter", verified=False)
+        result = await mcp.call("create_queue", _MIN_ARGS["create_queue"], unverified)
+        assert result.error["code"] == "email_not_verified"
+        assert "Confirm your account's email address first" in result.error["message"]
+
+    @pytest.mark.parametrize("tool", _GATED_TOOLS)
+    async def test_unverified_key_mutations_403_email_not_verified(
+        self, mcp: Mcp, db_sessionmaker: async_sessionmaker[AsyncSession], tool: str
+    ) -> None:
+        """Every gated MCP write tool, incl. `deactivate_agent` (R-1); an unknown queue is still
+        the gate's answer, not a 404 (S-1 precedence)."""
+        unverified = await make_actor(db_sessionmaker, f"squatter-{tool}", verified=False)
+        result = await mcp.call(tool, _MIN_ARGS[tool], unverified)
+        assert result.error["code"] == "email_not_verified", tool
+
+    async def test_unverified_backouts_allowed(
+        self,
+        mcp: Mcp,
+        webhook_key: str,
+        db_sessionmaker: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """S-2: `leave_queue` and `remove_webhook` stay allowed (MCP half)."""
+        actor = await make_actor(db_sessionmaker, "holder")
+        queue = await _mcp_queue(mcp, actor)
+        await mcp.ok("set_webhook", {"queue_id": queue, "url": PUBLIC_IP_HOOK}, actor)
+        async with db_sessionmaker() as session:
+            await session.execute(
+                sa.update(User).where(User.id == actor.user_id).values(email_verified_at=None)
+            )
+            await session.commit()
+        assert (await mcp.ok("remove_webhook", {"queue_id": queue}, actor))["ok"] is True
+        assert (await mcp.ok("leave_queue", {"queue_id": queue}, actor))["ok"] is True
+        refused = await mcp.call("join_queue", {"queue_id": queue}, actor)
+        assert refused.error["code"] == "email_not_verified"
+
+    async def test_unverified_deactivate_is_403_email_not_verified(
+        self, mcp: Mcp, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """R-1 (MCP half)."""
+        unverified = await make_actor(db_sessionmaker, "squatter", verified=False)
+        named = Actor("", unverified.api_key, "laptop", unverified.user_id)
+        result = await mcp.call("deactivate_agent", {"confirm": True}, named)
+        assert result.error["code"] == "email_not_verified"
+        async with db_sessionmaker() as session:
+            disabled = (await session.execute(select(Agent.disabled))).scalars().all()
+        assert not any(disabled)
+
+    async def test_me_and_whoami_report_verification(
+        self, mcp: Mcp, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """S-10: `whoami` carries the two fields through the shared operation."""
+        unverified = await make_actor(db_sessionmaker, "waiting", verified=False)
+        me = await mcp.ok("whoami", actor=unverified)
+        assert (me["email_verified_at"], me["email_verification_required"]) == (None, True)
+
+    async def test_tools_list_is_open_and_ignores_credentials(
+        self, mcp: Mcp, alice: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """gate-q D6 (§18.10.12): `tools/list` answers without credentials, and credentials sent
+        with it (an API key, a console session token, even a bad key) change nothing."""
+        token = await make_session_token(db_sessionmaker, alice)
+        session_actor = Actor("", token, "default", alice.user_id)
+        bad = Actor("", "ab_AAAAAAAA_" + "z" * 43, "default")
+        lists = []
+        for actor in (None, alice, session_actor, bad):
+            response = await mcp.rpc("tools/list", {}, actor)
+            assert response.status_code == HTTPStatus.OK
+            lists.append([tool["name"] for tool in response.json()["result"]["tools"]])
+        assert all(names == list(TOOL_NAMES) for names in lists)
+        assert len(lists[0]) == 17  # noqa: PLR2004
+
+
+class TestReadToolsDoNotCreateAgents:
+    async def test_mcp_read_tools_do_not_create_agents(
+        self, mcp: Mcp, alice: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """T-183: every `general_read` tool resolves a new agent name without creating it, like
+        REST GET already does; a write tool still creates it."""
+        queue = await _mcp_queue(mcp, alice)
+        before = await _agent_names(db_sessionmaker, alice.user_id)
+        arguments = {
+            "whoami": {},
+            "browse_queues": {},
+            "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},
+            "get_queue": {"queue_id": queue},
+            "get_latest_status": {"queue_id": queue},
+            "get_status_history": {"queue_id": queue},
+            "get_webhook_deliveries": {"queue_id": queue},
+        }
+        assert set(arguments) == set(_READ_TOOLS)
+        for tool, args in arguments.items():
+            ghost = Actor("", alice.api_key, f"ghost-{tool.replace('_', '-')}", alice.user_id)
+            await mcp.call(tool, args, ghost)  # success or a typed error: never an agent row
+        assert await _agent_names(db_sessionmaker, alice.user_id) == before
+        writer = Actor("", alice.api_key, "writer", alice.user_id)
+        # (the holder rule refuses it, but the write path did create the agent)
+        await mcp.call(
+            "set_preferences", {"queue_id": queue, "check_interval_seconds": 600}, writer
+        )
+        assert await _agent_names(db_sessionmaker, alice.user_id) == before | {"writer"}

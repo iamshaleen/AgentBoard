@@ -29,6 +29,8 @@ __all__ = [
     "CannotFlagOwnUpdate",
     "CurrencyMismatch",
     "DomainError",
+    "EmailAlreadyVerified",
+    "EmailNotVerified",
     "EmailTaken",
     "FlagNotAllowed",
     "FlagWindowClosed",
@@ -38,6 +40,7 @@ __all__ = [
     "InvalidAmount",
     "InvalidCredentials",
     "InvalidCurrency",
+    "InvalidEmailToken",
     "InvalidCursor",
     "InvalidEmail",
     "InvalidGoal",
@@ -54,6 +57,7 @@ __all__ = [
     "LeaseExpired",
     "MembershipHeldByOtherAgent",
     "MembershipLimitReached",
+    "MailUnavailable",
     "MethodNotAllowed",
     "NotAMember",
     "NotYourTurn",
@@ -156,6 +160,18 @@ class AgentHeaderRequired(DomainError):
     )
 
 
+class InvalidEmailToken(DomainError):
+    """A verify / reset token that cannot be used. `details = {reason: invalid|expired|used}`
+    (§18.10.4)."""
+
+    code = "invalid_email_token"
+    status_code = 400
+    default_message = "This link is not valid."
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"reason": reason})
+
+
 # --- 401 ----------------------------------------------------------------------------
 
 
@@ -177,6 +193,17 @@ class SessionNotAllowed(DomainError):
     code = "session_not_allowed"
     status_code = 403
     default_message = "A console session token cannot do this; use an API key."
+
+
+class EmailNotVerified(DomainError):
+    """A key of an unverified account tried a gated board write (§18.10.4)."""
+
+    code = "email_not_verified"
+    status_code = 403
+    default_message = (
+        "Confirm your account's email address first: open the link we sent, or send a new one "
+        "from the console's Account page."
+    )
 
 
 class SessionRequired(DomainError):
@@ -302,6 +329,12 @@ class EmailTaken(DomainError):
     code = "email_taken"
     status_code = 409
     default_message = "An account with this email already exists."
+
+
+class EmailAlreadyVerified(DomainError):
+    code = "email_already_verified"
+    status_code = 409
+    default_message = "This email address is already confirmed."
 
 
 class KeyNotViewable(DomainError):
@@ -578,6 +611,20 @@ class WebhookUrlNotAllowed(InputError):
 
     code = "webhook_url_not_allowed"
     default_message = "The webhook URL is not allowed."
+
+
+# --- 503 ----------------------------------------------------------------------------
+
+
+class MailUnavailable(DomainError):
+    """`MAIL_BACKEND=disabled`: reset by email and verification resends are off (N-4)."""
+
+    code = "mail_unavailable"
+    status_code = 503
+    default_message = (
+        "This server does not send email, so passwords cannot be reset by email here. "
+        "Ask the server's operator."
+    )
 
 
 # --- 429 ----------------------------------------------------------------------------

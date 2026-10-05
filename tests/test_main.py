@@ -151,7 +151,8 @@ def _clean_env(**extra: str) -> dict[str, str]:
     return env
 
 
-_AGENTBOARD_VARS = frozenset(name.upper() for name in Settings.model_fields)
+#: (the per-session mail outbox directory is kept so a spawned server never writes `./mail-outbox`)
+_AGENTBOARD_VARS = frozenset(name.upper() for name in Settings.model_fields) - {"MAIL_OUTBOX_DIR"}
 
 
 def _free_port() -> int:

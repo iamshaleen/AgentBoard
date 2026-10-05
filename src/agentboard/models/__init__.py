@@ -10,6 +10,7 @@ from __future__ import annotations
 from agentboard.db import Base
 from agentboard.models.agent import Agent
 from agentboard.models.console_session import ConsoleSession
+from agentboard.models.email_token import EmailToken
 from agentboard.models.enums import (
     ConsensusDecidedBy,
     ConsensusState,
@@ -43,6 +44,7 @@ __all__ = [
     "ConsensusState",
     "ConsensusVote",
     "ConsoleSession",
+    "EmailToken",
     "FlagReason",
     "GoalStatus",
     "GoalType",

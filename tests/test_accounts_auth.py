@@ -292,12 +292,16 @@ OPEN = {
     ("POST", "/v1/agents/register"),
     ("POST", "/v1/auth/signup"),
     ("POST", "/v1/auth/login"),
+    ("POST", "/v1/auth/verify-email"),  # §18.10.5
+    ("POST", "/v1/auth/password-reset"),
+    ("POST", "/v1/auth/password-reset/confirm"),
 }
 SESSION_ONLY = {
     ("POST", "/v1/auth/logout"),
     ("POST", "/v1/account/key"),
     ("POST", "/v1/account/key/reveal"),
     ("POST", "/v1/account/password"),
+    ("POST", "/v1/account/email/resend-verification"),  # session only (§18.10.2)
 }
 #: Key or session: every GET under /v1 (incl. `GET /v1/account`).
 READS_KEY_OR_SESSION_PREFIX = "GET"
@@ -405,6 +409,7 @@ class TestSessionScopeOverTheRouteTable:
             "/v1/account/key": {"password": "x"},
             "/v1/account/key/reveal": {"password": "x"},
             "/v1/account/password": {"current_password": "x", "new_password": "y" * 12},
+            "/v1/account/email/resend-verification": {},
         }
         for method, path in sorted(SESSION_ONLY):
             response = await client.request(method, path, headers=alice.headers, json=bodies[path])
@@ -487,3 +492,37 @@ class TestKeysAreAccountLevel:
         agent = await make_agent(db_session)
         assert not hasattr(agent, "key_hash")
         assert not hasattr(agent, "key_prefix")
+
+
+class TestReadOnlyIsNotClientControlled:
+    async def test_read_only_is_not_a_query_parameter(
+        self,
+        app: FastAPI,
+        client: AsyncClient,
+        alice: Actor,
+        db_sessionmaker: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """R-2 (T-183): `read_only` is a keyword of the plain `authenticate` function only. It is
+        not a FastAPI dependency parameter, so a client cannot set it from a query string."""
+
+        async def agents() -> set[str]:
+            async with db_sessionmaker() as session:
+                rows = await session.execute(
+                    sa.select(Agent.name).where(Agent.user_id == alice.user_id)
+                )
+                return set(rows.scalars().all())
+
+        before = await agents()
+        # a GET with `read_only=false` still creates no agent (the method decides)
+        read = await client.get("/v1/me?read_only=false", headers=named(alice, "ghost-read"))
+        assert read.status_code == 200  # noqa: PLR2004
+        assert await agents() == before
+        # a write with `read_only=true` behaves as without the parameter: it creates the agent
+        body = {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": "0027242920262"}}
+        write = await client.post(
+            "/v1/queues?read_only=true", headers=named(alice, "ghost-write"), json=body
+        )
+        assert write.status_code == 201, write.text  # noqa: PLR2004
+        assert await agents() == before | {"ghost-write"}
+        spec = (await client.get("/openapi.json")).json()
+        assert "read_only" not in str(spec)

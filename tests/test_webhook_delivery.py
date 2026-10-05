@@ -72,6 +72,7 @@ from tests.factories import (
     make_status_update,
     make_webhook_delivery,
 )
+from tests.mail_helpers import PROD_MAIL_SETTINGS, prod_mail_env
 
 PEPPER = "p" * 40
 PUBLIC_IP = "93.184.216.34"
@@ -107,6 +108,7 @@ def prod_settings(enc_key: str, **overrides: Any) -> Settings:
         "api_key_enc_key": [Fernet.generate_key().decode()],
         "webhook_max_attempts": 3,
         "webhook_timeout_seconds": 2,
+        **{**PROD_MAIL_SETTINGS, "public_base_url": "https://test"},
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -2027,6 +2029,8 @@ async def rest_env(
     monkeypatch.setenv("ENV", "prod")
     monkeypatch.setenv("API_KEY_PEPPER", PEPPER)
     monkeypatch.setenv("ALLOWED_HOSTS", "test")
+    for name, value in prod_mail_env("test").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("ALLOW_INSECURE_WEBHOOKS", "false")
     get_settings.cache_clear()
     get_default_store().reset()

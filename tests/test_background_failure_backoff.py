@@ -346,7 +346,7 @@ class TestMaintenanceLoop:
         for _ in range(PASSES):
             result = await maintenance.run_once(_as_sessionmaker(flaky), settings=settings)
             assert result.deliveries_pruned == 0
-        failed_steps = 4  # prune_deliveries, prune_history, archive_idle_queues, prune_sessions
+        failed_steps = 5  # deliveries, history, queues, sessions, email tokens
         assert len(_events(caplog, "maintenance.step_failed")) == PASSES * failed_steps
         assert len(_tracebacks(caplog, "maintenance.step_failed")) == 3 * failed_steps
         status = health.get_loop_status()[maintenance.LOOP_NAME]

@@ -208,6 +208,9 @@ class Principal:
     user_id: str
     agent_id: str | None
     agent_name: str | None
+    #: `users.email_verified_at IS NOT NULL` (§18.10). Required: no code path can build a
+    #: principal that may write by accident.
+    email_verified: bool
     #: `True` when the request named the agent with `X-AgentBoard-Agent` (S8: deactivate needs it).
     agent_explicit: bool = False
     #: The console session of a session principal.
@@ -315,16 +318,25 @@ async def resolve_session(
 
 
 async def _resolve_agent(
-    session: AsyncSession, request: Request, user: User, settings: Settings
+    session: AsyncSession,
+    request: Request,
+    user: User,
+    settings: Settings,
+    *,
+    read_only: bool | None = None,
 ) -> tuple[Agent, bool]:
-    """The agent a key-authenticated request acts as, and whether the header named it."""
+    """The agent a key-authenticated request acts as, and whether the header named it.
+
+    `read_only=None` derives it from the HTTP method (GET/HEAD/OPTIONS never create an agent);
+    MCP passes it explicitly because every MCP request is a POST (T-183). Never a dependency
+    parameter (R-2: it would become a client-settable query parameter)."""
     header = request.headers.get(AGENT_HEADER.lower())
     explicit = header is not None and header.strip() != ""
     if explicit and header is not None:
         name = parse_agent_name(header, reserved_prefixes=settings.reserved_name_prefixes)
     else:
         name = DEFAULT_AGENT_NAME
-    if request.method in _READ_ONLY_METHODS:
+    if read_only if read_only is not None else request.method in _READ_ONLY_METHODS:
         # T-168 (gate-q D4): a read never creates an agent, so a key holder cannot fill the
         # agent cap with junk names via GET. An unknown name acts as a transient, unsaved agent.
         agent = await agent_by_name(session, user_id=user.id, name=name)
@@ -405,7 +417,12 @@ def _record_failure(request: Request, client_ip: str, error: AuthError, token: s
 
 
 async def _principal_for_token(
-    request: Request, session: AsyncSession, token: str, mode: AuthMode
+    request: Request,
+    session: AsyncSession,
+    token: str,
+    mode: AuthMode,
+    *,
+    read_only: bool | None = None,
 ) -> Principal:
     settings = get_settings()
     if token.startswith(f"{SESSION_SCHEME}_"):
@@ -423,13 +440,14 @@ async def _principal_for_token(
             user_id=user.id,
             agent_id=None,
             agent_name=None,
+            email_verified=user.email_verified_at is not None,
             session_id=console.id,
             session_created_at=to_aware_utc(console.created_at),
         )
     user = await resolve_user(session, token)
     if mode is AuthMode.SESSION:
         raise SessionRequired
-    agent, explicit = await _resolve_agent(session, request, user, settings)
+    agent, explicit = await _resolve_agent(session, request, user, settings, read_only=read_only)
     return Principal(
         user=user,
         agent=agent,
@@ -437,19 +455,30 @@ async def _principal_for_token(
         user_id=user.id,
         agent_id=agent.id,
         agent_name=agent.name,
+        email_verified=user.email_verified_at is not None,
         agent_explicit=explicit,
     )
 
 
-async def authenticate(request: Request, session: AsyncSession, mode: AuthMode) -> Principal:
+async def authenticate(
+    request: Request,
+    session: AsyncSession,
+    mode: AuthMode,
+    *,
+    read_only: bool | None = None,
+) -> Principal:
     """Resolve the caller for `mode` or raise the `HTTPException` the dependencies raise. Failed
-    attempts are rate-limited per client IP and logged (see the module docstring)."""
+    attempts are rate-limited per client IP and logged (see the module docstring).
+
+    `read_only` (T-183, R-2): `True` resolves the agent without creating it, `None` derives it
+    from the HTTP method. Only this plain function takes it (MCP calls it directly); the FastAPI
+    dependencies below must never grow such a parameter."""
     client_ip = _client_ip(request)
     _peek_failure_bucket(request, client_ip)
     token: str | None = None
     try:
         token = _extract_bearer_token(request)
-        return await _principal_for_token(request, session, token, mode)
+        return await _principal_for_token(request, session, token, mode, read_only=read_only)
     except AuthError as exc:
         _record_failure(request, client_ip, exc, token)
         raise to_http_exception(exc) from exc

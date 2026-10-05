@@ -55,6 +55,8 @@ async def make_user(session: AsyncSession, **overrides: Any) -> User:
         "disabled": False,
         "disabled_at": None,
         "disabled_reason": None,
+        # Verified by default (§18.10.10): the suite's direct-built actors may write.
+        "email_verified_at": utcnow(),
     }
     defaults.update(overrides)
     user = User(**defaults)

@@ -112,6 +112,31 @@ class ChangePasswordBody(_Request):
     new_password: str = Field(max_length=128)
 
 
+class VerifyEmailBody(_Request):
+    """`POST /v1/auth/verify-email` (§18.10.5)."""
+
+    token: str = Field(min_length=1, max_length=128)
+
+
+class ResendVerificationBody(_Request):
+    """`POST /v1/account/email/resend-verification`: no fields."""
+
+
+class PasswordResetRequestBody(_Request):
+    """`POST /v1/auth/password-reset`."""
+
+    email: str = Field(min_length=1, max_length=254)
+
+
+class PasswordResetConfirmBody(_Request):
+    """`POST /v1/auth/password-reset/confirm`. `revoke_api_key` also removes the account's API
+    key (S-5); an unverified account's key is always removed."""
+
+    token: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=1024)
+    revoke_api_key: StrictBool = False
+
+
 class IdentifiersBody(_Request):
     """Canonical-identity inputs (§5.1). Platform-specific ids (ASIN/SKU) are
     deliberately not accepted here — they are not identity (§5.1)."""
@@ -609,6 +634,9 @@ class MeResponse(BaseModel):
     server_time: AwareDatetime
     poll_after_seconds: int
     content_notice: str = CONTENT_NOTICE
+    #: Email verification state (§18.10.5, S-10). Defaults mean "no banner".
+    email_verified_at: AwareDatetime | None = None
+    email_verification_required: bool = False
 
 
 # ---------------------------------------------------------------- accounts (§18.1.4)
@@ -632,12 +660,30 @@ class SignupOut(BaseModel):
     email: str
     session: SessionOut
     api_key: IssuedKeyOut | None
+    email_verified_at: AwareDatetime | None = None
+    email_verification_required: bool = False
 
 
 class LoginOut(BaseModel):
     user_id: str
     email: str
     session: SessionOut
+    email_verified_at: AwareDatetime | None = None
+    email_verification_required: bool = False
+
+
+class VerifyEmailOut(BaseModel):
+    """`POST /v1/auth/verify-email`."""
+
+    ok: bool = True
+    email_verified_at: AwareDatetime
+
+
+class PasswordResetOut(BaseModel):
+    """`POST /v1/auth/password-reset/confirm`."""
+
+    ok: bool = True
+    api_key_cleared: bool
 
 
 class KeyCreatedOut(BaseModel):
@@ -682,3 +728,5 @@ class AccountOut(BaseModel):
     agents: list[AccountAgentOut]
     sessions_active: int
     session: AccountSessionOut | None
+    email_verified_at: AwareDatetime | None = None
+    email_verification_required: bool = False

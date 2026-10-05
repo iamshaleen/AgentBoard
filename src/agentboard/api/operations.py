@@ -541,7 +541,11 @@ async def get_me(
     memberships = page.items
     agents = await agents_out(session, user_id)
     agent_names = {a.agent_id: a.name for a in agents}
-    email = (await session.execute(sa.select(User.email).where(User.id == user_id))).scalar_one()
+    email, verified_at = (
+        await session.execute(
+            sa.select(User.email, User.email_verified_at).where(User.id == user_id)
+        )
+    ).one()
     queue_ids = {m.queue_id for m in memberships}
     queues: dict[str, TaskQueue] = {}
     if queue_ids:
@@ -629,6 +633,8 @@ async def get_me(
         next_cursor=page.next_cursor,
         server_time=moment,
         poll_after_seconds=policy.poll_after_seconds(poll_inputs, now=moment, settings=settings),
+        email_verified_at=to_aware_utc(verified_at) if verified_at is not None else None,
+        email_verification_required=settings.email_verification_required,
     )
 
 

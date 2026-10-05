@@ -47,6 +47,7 @@ from agentboard.api import webhooks as webhooks_api
 from agentboard.api.webhook_bridge import start_delivery_worker, start_maintenance
 from agentboard.config import Settings, get_settings
 from agentboard.db import get_engine, get_sessionmaker, init_models
+from agentboard.mail import MailDispatcher, get_mailer
 from agentboard.mcp_server import mount as mount_mcp
 from agentboard.queue_params import recompute_all_queue_params
 from agentboard.rotation import tick
@@ -76,7 +77,12 @@ ROUTERS: tuple[APIRouter, ...] = (
 
 
 def configure_app(app: FastAPI) -> None:
-    """Include every feature router and mount the MCP endpoint."""
+    """Include every feature router, mount the MCP endpoint and build the mail dispatcher
+    (`app.state.mail`, §18.10.6 B-3: it must exist without a lifespan; the lifespan only starts
+    and stops its worker)."""
+    if getattr(app.state, "mail", None) is None:
+        settings = get_settings()
+        app.state.mail = MailDispatcher(get_mailer(settings), settings)
     for router in ROUTERS:
         app.include_router(router)
     logger.info("wiring.routers_registered count=%d", len(ROUTERS))
@@ -233,5 +239,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         stack.push_async_callback(worker.stop)
         maintenance_task = start_maintenance(sessionmaker, settings)
         stack.push_async_callback(maintenance_task.stop)
-        logger.info("wiring.background_started tasks=rotation,webhooks,maintenance")
+        mail: MailDispatcher = app.state.mail
+        mail.start(sessionmaker)
+        stack.push_async_callback(mail.stop)
+        logger.info("wiring.background_started tasks=rotation,webhooks,maintenance,mail")
         yield

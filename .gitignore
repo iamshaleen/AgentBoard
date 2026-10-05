@@ -18,6 +18,9 @@ htmlcov/
 build/
 dist/
 
+# Dev mail outbox (verification / reset links, §18.10)
+mail-outbox/
+
 # Local databases (SQLite + WAL/SHM sidecars and backups)
 *.db
 *.db*

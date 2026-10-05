@@ -17,7 +17,7 @@ import asyncio
 import json
 import socket
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -39,9 +39,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import build_engine
-from agentboard.models import Base, StatusUpdate, Verification
+from agentboard.models import Base, StatusUpdate, User, Verification
 from agentboard.webhooks import signer
 from tests.api_harness import build_app, force_due
+from tests.mail_helpers import drain_mail
 
 pytestmark = pytest.mark.asyncio
 
@@ -70,6 +71,21 @@ def _no_real_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"real network access attempted: {address!r}")
 
     monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+def _set_verification_required(monkeypatch: pytest.MonkeyPatch, required: bool) -> None:
+    monkeypatch.setenv("EMAIL_VERIFICATION_REQUIRED", "true" if required else "false")
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _verification_off(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Per test (never in conftest, §18.10.10): the scratch-server setting
+    `EMAIL_VERIFICATION_REQUIRED=false` the demo README documents. The two email tests below turn
+    it back on."""
+    _set_verification_required(monkeypatch, False)
+    yield
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture
@@ -577,3 +593,50 @@ async def test_webhook_receiver_acts_only_on_the_recipient_block() -> None:
     assert WebhookReceiver.should_buy(body("status.published", None)) is False  # unverified
     assert WebhookReceiver.should_buy(body("status.published", False)) is False
     assert WebhookReceiver.should_buy(body("status.disputed", True)) is False  # retract
+
+
+# ------------------------------------------------------------------------------ email verification
+async def test_demo_verifies_through_the_outbox(
+    app: FastAPI,
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§18.10.9: with `mail_outbox` the bot reads its verification mail from the server's outbox
+    directory and confirms it, so its first join is not refused."""
+    _set_verification_required(monkeypatch, True)
+    outbox = Path(app.state.mail.mailer.directory)
+    logs: list[str] = []
+    (agent,) = make_agents(http, MockRetailerAdapter(seed=5, manual=True), logs, count=1)
+    agent.mail_outbox = outbox
+
+    async def drainer() -> None:
+        for _ in range(100):
+            await drain_mail(app)
+            await asyncio.sleep(0.05)
+
+    task = asyncio.create_task(drainer())
+    try:
+        await agent.setup()
+    finally:
+        task.cancel()
+    assert agent.queue_id is not None
+    assert any("confirmed through the mail outbox" in line for line in logs)
+    async with db_sessionmaker() as session:
+        verified = (
+            await session.execute(select(User.email_verified_at).where(User.email == agent.email))
+        ).scalar_one()
+    assert verified is not None
+    assert "abv_" not in " ".join(logs)  # the token is never logged
+
+
+async def test_demo_explains_email_not_verified(
+    http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_verification_required(monkeypatch, True)
+    (agent,) = make_agents(http, MockRetailerAdapter(seed=6, manual=True), [], count=1)
+    with pytest.raises(AgentBoardError) as caught:
+        await agent.setup()
+    assert caught.value.code == "email_not_verified"
+    assert "--mail-outbox <MAIL_OUTBOX_DIR>" in str(caught.value)
+    assert "EMAIL_VERIFICATION_REQUIRED=false" in str(caught.value)
