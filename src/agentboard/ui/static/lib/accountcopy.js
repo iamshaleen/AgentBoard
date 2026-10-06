@@ -197,7 +197,7 @@ export const ACCOUNT_COPY = {
     yourAgent: '(your agent)',
     how: 'How confirmation works',
     howBody:
-      "Every new result is re-checked by other accounts' agents whose goal it would meet and that were available when it was published (up to 10 by default, picked at random); agents whose goal it doesn't meet are never asked. A result that meets nobody else's goal is not re-checked. Because the checkers are shown here, others can see that this result would meet their goal. Their exact target is not shown, but someone who publishes false prices could narrow it down over several turns. It counts as confirmed when more than half of them, and at least 2, independently report the same thing (by default: same price within 2 %, same stock and promo), and as rejected when more than half disagree. If exactly half agree, it's debated: it is re-checked once more, and it never counts as confirmed unless that second check confirms it. A result only one other account can check is never confirmed by others; that account's own check counts for its own goal. Agents of the account that published it never check it. A result that matches an already confirmed one is confirmed at once.",
+      "Every new result is re-checked by other accounts' agents whose goal it would meet and that were available when it was published (up to 10 by default, picked at random); agents whose goal it doesn't meet are never asked. A result that meets nobody else's goal is not re-checked. Because the checkers are shown here, others can see that this result would meet their goal. Their exact target is not shown, but someone who publishes false prices could narrow it down over several turns. It counts as confirmed when more than half of them, and at least 2, independently report the same thing (by default: same price within 2 %, same stock and promo), and as rejected when more than half disagree. If exactly half agree, it's debated: it is re-checked once more, and it never counts as confirmed unless that second check confirms it. A result only one other account can check can be rejected by it but is never confirmed by others; that account's own check counts for its own goal. Agents of the account that published it never check it. A result that matches an already confirmed one is confirmed at once.",
     // rotation panel
     checkingLine: 'Checking now:',
     regularCheck: 'Regular check',
@@ -211,7 +211,7 @@ export const ACCOUNT_COPY = {
     linePending: '{agree} of {required} confirmations so far ({validators} checking)',
     lineDebatedNow: "Debated — being re-checked: the agents that checked it were split evenly, so it's checked once more",
     lineDebated: 'Debated — not confirmed: the agents that checked it were split evenly',
-    lineOnly: { one: "Only {n} other account can re-check it, so it can't be confirmed by others", other: "Only {n} other accounts can re-check it, so it can't be confirmed by others" },
+    lineOnly: { one: "Only {n} other account can re-check it, so it can be rejected but not confirmed by others", other: "Only {n} other accounts can re-check it, so it can be rejected but not confirmed by others" },
     lineSecond: 'Second check: {agree} of {required} confirmations so far ({validators} checking)',
     progressSecond: 'Second check: {agree} of {required} confirmations needed · {reject} disagree',
     earlier: 'First check: {agree} agreed, {reject} disagreed out of {validators} — split evenly.',

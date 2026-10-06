@@ -62,3 +62,50 @@ Buckets (`mail_global`, `password_reset_email`, `email_token`) live in process m
 - Admin CLI: `mail-test` prints only `sent` or the error class; no secrets echoed.
 
 Graph: stale (predates these changes).
+
+---
+
+# Re-check 2026-10-06 (checkpoint d3727b7; T-184, T-186)
+
+Method: read the diff 9d562ff..d3727b7 for `email_service.py`, `api/account.py`, `security/{auth,passwords,rate_limit,buckets}.py`, `mail/{backends,dispatch}.py`, `config.py` and the console (`api.js`, `app.js`, `views/mail.js`); one throwaway script (outside the repo) re-ran the SO-1 vectors against the new regex. Tests were not run.
+
+| ID | Status | Evidence |
+|---|---|---|
+| SO-1 recipient-list injection | CLOSED | New atext+dots regex rejects `root,postmaster,victim@x.com`, `a;b@x.com`, `a(b)@x.com`, NUL, `a..b`, `.a` (script-verified). `SmtpMailer.build` also asserts one address and `send_message(..., to_addrs=[message.to])` with explicit `from_addr`. Domain part is still loose (`a@b..com`, `a@-x.com` accepted): cosmetic, delivery just fails. |
+| SO-2 pre-hijack survives verification | CLOSED | `verify_email` now needs a credential (session or API key) of the token's own account, checked after classification and before the spend; no credential gives 403 `no_credential`, another account gives `other_account`, token not spent. A squatter's victim has no password for the account, so the victim cannot confirm and must use "Forgot password", which clears the key and sessions (reset path; also hardened SL-4: key cleared by unconditional UPDATE). The squatter cannot confirm without the mailed token. |
+| SO-3 reset-token fixation | CLOSED | Views call `inspect` first and show the target email (reset form: "resetting password of <email>" plus warning); text goes through text nodes. See judgement of the full-email disclosure below. |
+| SO-4 global mail cap exhaustion | PARTIAL, residual Low (see NEW-3) | Verify mail now has its own smaller bucket (75 percent) so signup spam cannot starve reset/notice mail; token is minted and cap consumed only after a message exists; suppressed verify refunds the user's quota. Reset mail still shares the remaining 25 percent. |
+| SO-5 outbox hardening | CLOSED | `prepare()` mkdir 0700 + chmod 0700 + refuses non-owned/loose dir, called at `MailDispatcher.start`; `MAIL_OUTBOX_MAX_FILES` pruning (see NEW-5 for a nit). |
+| SO-6 head-of-line blocking | CLOSED | `mail_max_attempts` le=5; retries are a not-before heap, the worker never sleeps on backoff. A failing send still occupies the worker for up to the SMTP timeout (max 60 s) per attempt, acceptable. |
+| SO-7 password length mismatch | CLOSED | New-password fields use transport cap 512 with a typed 422 `weak_password too_long` on every route; current-password fields 128. |
+| SO-8 reset keeps API key by default | OPEN (Info, accepted design S-5) | Unchanged. |
+| SO-9 per-process buckets | OPEN (Info, pre-existing) | Unchanged. Pinned global counters now survive LRU eviction (checked). |
+
+## Judgement: `POST /v1/auth/email-token/inspect` returns the full email (S-5)
+Acceptable. The caller already holds a 256-bit unspent token that was only ever mailed to that address, so the address is not new information to them; unknown, wrong-scheme, disabled, expired and used tokens all return no address (`invalid`/`expired`/`used`), so there is no account-existence oracle; the only extra signal is `already_confirmed` on a used verify token, again token-gated. It is unauthenticated but sits behind `enforce_email_token_limit` (per-IP and per-/48), is no-store, writes nothing, and logs no address. The one residual exposure is a forwarded or leaked link revealing the address to its holder, which is inherent to bearer links. No finding.
+
+## Verify credential path: no new issue
+`optional_credential_user_id` reuses the standard bearer parsing, failed-auth meter and session/key resolution; a bad credential is the normal 401. The credential check runs on a rolled-back session (no write lock held), the second click on an already-used token needs none (idempotent), and the UI sends a fresh login session as `bearer` only to this call, keeping the token and the inspect result in a closure, with the password field cleared in `finally`. The UI POST allow-list holds exactly eleven paths (adds `/v1/auth/email-token/inspect`; login is already listed), as documented.
+
+## New findings
+
+### NEW-1 Medium, A04 Insecure design / availability (global caps are a cheap unauthenticated lockout)
+Files: `src/agentboard/security/rate_limit.py` (`enforce_login_limit`, `enforce_signup_limit`, `enforce_password_reset_limit` global consume), `config.py:260-262`, `security/buckets.py` (`aggregate_net`).
+The new global caps (`login_global` 10 000/h, `password_reset_global` 2 000/h, `signup_global` 2 000/h) answer 429 to everyone once spent. The per-/48 tier is the only thing between one attacker and those caps, and an IPv6 attacker can rotate /48s (a single /32 holds 65 536 of them): at 240 logins/h per /48 (30 x factor 8) about 42 /48s exhaust logins, about 25 /48s exhaust resets (80/h each), about 9 /48s exhaust sign-ups (about 240/h each). Exploit: loop requests with random source addresses from one routed /32 (or /29); all legitimate sign-in, sign-up and "forgot password" requests then get 429 for as long as the attacker keeps going. This trades the earlier key-minting memory DoS for a service-availability DoS. The coordinator's note says this trade-off was accepted; severity Medium because the cost to the attacker is trivial on IPv6.
+Fix: add a coarser tier (per /32 or per ASN-sized net, e.g. 4x the /48 cap) so one allocation cannot reach the global cap; make the global cap shed only requests that would mint new keys (unknown emails / new IPs) while still admitting emails with a recent success; alert on `rate_limited bucket=*_global`; consider PoW/CAPTCHA fallback when the global cap is above 80 percent.
+
+### NEW-2 Low, A04 (global cap refusal burns the caller's per-IP quota)
+File: `rate_limit.py` (`enforce_*_limit`): `_reserve_all` spends the per-IP and per-/48 tokens, then the global `_consume_or_429` raises without refunding them. While a global cap is exhausted, legitimate callers also drain their own per-IP/net budget on refused requests, prolonging recovery after the flood ends. Fix: reserve the global token first, or refund the reservation when the global consume fails.
+
+### NEW-3 Low, A04 (reset mail reserve still exhaustible; residual of SO-4)
+File: `mail/dispatch.py` (`_cap_keys`, `_cap_consume`), `config.py:232` (`mail_recovery_reserve_percent=25`).
+Reset mail and the "password changed" notice share the 25 percent reserve (75 of 300 per hour by default). An attacker owning about 25 accounts (each address may be asked for a reset 3 times an hour, and the global reset-request cap is 2 000/h, far above the mail cap) can exhaust it and silently suppress other users' reset mails (the request still returns 202). Fix: separate `reset` and `notice` sub-buckets, fund the reserve above the realistic reset volume, and alert on `mail.suppressed reason=global`.
+
+### NEW-4 Info (/48 tier semantics)
+Unrelated users in the same /48 (a site or small ISP allocation) share one bucket (8x the per-IP cap), and IPv4 clients behind carrier-grade NAT already share per-IP buckets. Operator-tunable via `RATE_LIMIT_IPV6_NET_FACTOR`; document it. `aggregate_net` correctly returns `None` for IPv4 and IPv4-mapped addresses (script-verified).
+
+### NEW-5 Info (outbox prepare/prune act on an operator path)
+File: `mail/backends.py` (`prepare`, `_prune`). `MAIL_OUTBOX_DIR` is chmod-ed to 0700 and any `*-*-*.json` file in it beyond `MAIL_OUTBOX_MAX_FILES` is deleted. Pointing it at a shared or pre-existing directory (e.g. a home or project directory) silently changes its mode and may delete matching JSON files. Operator-only input, so Info. Fix: refuse a non-empty directory with foreign files, or put messages in a dedicated subdirectory created by the app.
+
+## Summary of re-check
+Closed: SO-1, SO-2, SO-3, SO-5, SO-6, SO-7. Partial: SO-4. Open (Info, accepted or pre-existing): SO-8, SO-9. New: 1 Medium (NEW-1), 2 Low (NEW-2, NEW-3), 2 Info (NEW-4, NEW-5). Graph is stale; nothing was changed in `src` or `tests`.

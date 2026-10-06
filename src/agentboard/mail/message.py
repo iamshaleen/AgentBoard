@@ -16,3 +16,5 @@ class MailMessage:
     text: str
     kind: str
     user_id: str | None = None
+    #: Reset mail only: the target account's email is confirmed (selects the budget, §18.11.12).
+    account_verified: bool = True

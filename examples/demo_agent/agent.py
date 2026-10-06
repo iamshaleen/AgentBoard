@@ -223,7 +223,12 @@ class DemoAgent:
         """The token of the newest `verify` message addressed to this bot, if one has arrived."""
         if self.mail_outbox is None or not self.mail_outbox.is_dir():
             return None
-        for path in sorted(self.mail_outbox.glob("*-verify-*.json"), reverse=True):
+        # The server writes into `<MAIL_OUTBOX_DIR>/agentboard-outbox/` (§18.11.12); an older
+        # server wrote straight into the directory, so fall back to it.
+        outbox = self.mail_outbox / "agentboard-outbox"
+        if not outbox.is_dir():
+            outbox = self.mail_outbox
+        for path in sorted(outbox.glob("*-verify-*.json"), reverse=True):
             try:
                 message = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):

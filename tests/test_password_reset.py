@@ -442,7 +442,7 @@ class TestConfirm:
         await drain_mail(app)
         assert len(app.state.mail.mailer.messages) == sent + 1
         # the CLI builds its own dispatcher and drains it before exiting (outbox files)
-        outbox = Path(get_settings().mail_outbox_dir)
+        outbox = Path(get_settings().mail_outbox_dir) / "agentboard-outbox"
         before = {p.name for p in outbox.glob("*-password_changed-*.json")}
         code, _ = await admin_run(
             db_sessionmaker,

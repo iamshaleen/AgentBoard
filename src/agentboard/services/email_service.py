@@ -236,10 +236,18 @@ async def prepare_reset(
         await session.rollback()
         return None
     user_id = user.id
+    verified = user.email_verified_at is not None
     token = await _mint(session, user_id, RESET, settings=settings, now=utcnow())
     await session.commit()
     subject, text = render("reset", link=_link(settings, RESET, token), settings=settings)
-    return MailMessage(to=email, subject=subject, text=text, kind="reset", user_id=user_id)
+    return MailMessage(
+        to=email,
+        subject=subject,
+        text=text,
+        kind="reset",
+        user_id=user_id,
+        account_verified=verified,
+    )
 
 
 async def prepare_password_changed(

@@ -347,8 +347,8 @@ test('card lines: debated, only N other accounts (plural), second check', () => 
   const L = (over) => consensusLine(model.readConsensus(consensus(over)));
   assert.equal(L({ state: 'debated', rechecking: true }).text, "Debated — being re-checked: the agents that checked it were split evenly, so it's checked once more");
   assert.equal(L({ state: 'debated', rechecking: false }).text, 'Debated — not confirmed: the agents that checked it were split evenly');
-  assert.equal(L({ state: 'pending', validators: 1, required: 2 }).text, "Only 1 other account can re-check it, so it can't be confirmed by others");
-  assert.equal(L({ state: 'pending', validators: 2, required: 3 }).text, "Only 2 other accounts can re-check it, so it can't be confirmed by others");
+  assert.equal(L({ state: 'pending', validators: 1, required: 2 }).text, "Only 1 other account can re-check it, so it can be rejected but not confirmed by others");
+  assert.equal(L({ state: 'pending', validators: 2, required: 3 }).text, "Only 2 other accounts can re-check it, so it can be rejected but not confirmed by others");
   // B-5: a debated result being re-checked in its second check shows the second-check line, ahead of the generic one
   assert.equal(L({ state: 'debated', validators: 4, required: 3, agree: 1, attempt: 2, rechecking: true }).text, 'Second check: 1 of 3 confirmations so far (4 checking)');
   assert.equal(L({ state: 'debated', validators: 2, required: 2, attempt: 2, rechecking: false }).text, 'Debated — not confirmed: the agents that checked it were split evenly');
@@ -358,7 +358,7 @@ test('card lines: debated, only N other accounts (plural), second check', () => 
 test('copy: how confirmation works, help titles, turns sentence', () => {
   assert.match(S.consensus.howBody, /counts as confirmed when more than half of them, and at least 2, independently report the same thing/);
   assert.match(S.consensus.howBody, /If exactly half agree, it's debated: it is re-checked once more/);
-  assert.match(S.consensus.howBody, /A result only one other account can check is never confirmed by others; that account's own check counts for its own goal\./);
+  assert.match(S.consensus.howBody, /A result only one other account can check can be rejected by it but is never confirmed by others; that account's own check counts for its own goal\./);
   assert.ok(!S.consensus.howBody.includes('at least half'));
   assert.equal(S.trust.debated.title, "Exactly half of the agents that re-checked it agreed. It's checked once more; until that check confirms it, it never counts as goal met.");
   assert.match(S.trust.corroborated.title, /^More than half of the agents chosen to re-check it, and at least 2, agreed/);
@@ -374,4 +374,8 @@ test('round panel state copy: the four debated rows (rechecking read from the ro
   assert.equal(t(R({ active: false, rechecking: true })), 'No more checks are scheduled. Later checks by the chosen agents can still confirm it until 12:00.');
   assert.equal(t(R({ active: false, rechecking: false })), 'Split evenly. Not confirmed.');
   assert.equal(roundState(R({ active: false }), () => '').tone, 'warn');
+});
+
+test('CR-17 copy: help line for a queue with only one other account', () => {
+  assert.equal(S.help.oneOther, "In a queue with only one other account, results can be rejected by it but never confirmed by others; each account's own check counts for its own goal.");
 });

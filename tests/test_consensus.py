@@ -1011,6 +1011,41 @@ class TestInheritanceBlocked:
         assert built[0].consensus.root_disputed is True
         assert built[0].consensus.decided_by == ConsensusDecidedBy.ATTESTATION
 
+    async def test_inheritance_chain_cannot_drift_from_root(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """SL-3 (§18.11.3): every hop agrees with its prev, but inheritance stops once a hop
+        leaves the tolerance of the quorum ROOT; nothing is corroborated without validators.
+
+        Each hop is `prev * 0.981` (a literal `0.98` is 2.04 % of the lower price, just outside
+        the 2 % tolerance, so it would not even agree with its prev)."""
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        root_row = await world.update(root)
+        assert root_row.price_minor == 25000
+        price = root_row.price_minor
+        publishers = [order[2], "a"]  # alternating, never the same user as the prev
+        outcomes: list[tuple[int, Verification, ConsensusDecidedBy | None]] = []
+        for hop in range(1, 5):
+            price = round(price * 0.981)
+            res = await world.pub(
+                publishers[(hop - 1) % 2], at=T0 + (10 + 5 * hop) * MINUTE, price_minor=price
+            )
+            row = await world.update(res.status_update.id)
+            outcomes.append((price, row.verification, row.consensus_decided_by))
+            drift = (
+                abs(price - 25000) * 100 > min(price, 25000) * settings.corroboration_tolerance_pct
+            )
+            if drift:
+                assert row.verification == Verification.UNVERIFIED, (hop, price)
+                assert row.consensus_decided_by is None and row.corroborated_by_status_id is None
+                assert row.consensus_validators > 0  # it gets its own round instead
+            else:
+                assert row.consensus_decided_by == ConsensusDecidedBy.INHERITANCE, (hop, price)
+                assert row.consensus_root_status_id == root
+        assert outcomes[0][1:] == (Verification.CORROBORATED, ConsensusDecidedBy.INHERITANCE)
+        assert all(v == Verification.UNVERIFIED for _, v, _ in outcomes[1:])
+
 
 GoalStatus_MET = policy.GoalStatus.MET
 

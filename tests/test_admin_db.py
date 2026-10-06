@@ -102,7 +102,7 @@ class TestDbCheck:
         code, out, err = await _run(settings, "db-check", capsys=capsys)
         assert code == 1
         lines = out.splitlines()
-        assert lines[0] == "schema drift: 75 difference(s)"
+        assert lines[0] == "schema drift: 76 difference(s)"
         assert len(lines) == 1 + len(OLD_V1_EXPECTED_DRIFT)
         assert "agents.disabled_at: column is missing from the database" in out
         assert "db-reset-dev" in err  # the remedy goes to stderr, stdout stays the report

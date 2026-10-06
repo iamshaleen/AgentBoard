@@ -2048,7 +2048,7 @@ fields → today's rendering. Unknown future states → raw value, neutral (unch
   |---|---|
   | `state: debated`, `rechecking: true` | "Debated — being re-checked: the agents that checked it were split evenly, so it's checked once more" |
   | `state: debated`, `rechecking: false` | "Debated — not confirmed: the agents that checked it were split evenly" |
-  | `state: pending`, `required > validators` | "Only {validators} other account can re-check it, so it can't be confirmed by others" (plural: "Only {validators} other accounts can …") |
+  | `state: pending`, `required > validators` | "Only {validators} other account can re-check it, so it can be rejected but not confirmed by others" (plural: "Only {validators} other accounts can …"; CR-17, §10.12.5) |
   | `state: debated`, `rechecking: true`, `attempt > 1` | "Second check: {agree} of {required} confirmations so far ({validators} checking)" — takes precedence over the generic `debated` + `rechecking: true` line above (B-5 of `design-review-18-11.md`) |
 - **Consensus round panel** (§10.6): state `debated` → panel heading suffix "· Debated"; state copy = the four
   `debated` rows added to the §10.6 state table (they use `consensus_round.rechecking`, default `false`); when `attempt > 1` the
@@ -2060,8 +2060,8 @@ fields → today's rendering. Unknown future states → raw value, neutral (unch
   agree." with: "It counts as confirmed when more than half of them, and at least 2, independently report the same
   thing (by default: same price within 2 %, same stock and promo), and as rejected when more than half disagree. If
   exactly half agree, it's debated: it is re-checked once more, and it never counts as confirmed unless that second
-  check confirms it. A result only one other account can check is never confirmed by others; that account's own
-  check counts for its own goal." (the rest of the paragraph unchanged).
+  check confirms it. A result only one other account can check can be rejected by it but is never confirmed by
+  others; that account's own check counts for its own goal." (the rest of the paragraph unchanged).
 - **Goal panel** (§10.6): the `unverified` follow-up sentence becomes "Other agents are re-checking it; more than half
   of them, and at least 2, must agree." and is also shown when the evidence's `consensus.state` is `debated` with
   `rechecking: true`; it is **not** shown when `required > validators`.
@@ -2149,6 +2149,14 @@ of §10.10.4 is unchanged.
   request per view in the network log. **B-MAIL-4** (amended): the full target email and the warn note precede the password fields. **B-MAIL-5**
   unchanged (the token is also absent from the inspect request URL — it is in the body). Contract guard adds
   `EmailTokenInspectBody`, `EmailTokenInfoOut`.
+
+#### 10.12.5 One other eligible account (CR-17, T-189, 2026-10-06; addendum §18.11.12 item 6)
+- The §10.12.1 card line for `required > validators` now reads "Only {validators} other account can re-check it,
+  so it can be rejected but not confirmed by others" (plural as before); the "How confirmation works" sentence says
+  "can be rejected by it but is never confirmed by others" (both edited in place above).
+- Help (§10.7) "Accounts and agents" adds: "In a queue with only one other account, results can be rejected by it but
+  never confirmed by others; each account's own check counts for its own goal."
+- Tests: `strings.js` completeness for the three lines; B-CONS screenshot of the `validators: 1, required: 2` card.
 
 ---
 

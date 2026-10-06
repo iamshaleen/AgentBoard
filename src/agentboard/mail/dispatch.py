@@ -27,7 +27,9 @@ from agentboard.mail.backends import Mailer
 from agentboard.mail.message import MailMessage
 from agentboard.security.buckets import (
     MAIL_GLOBAL_ACTION,
+    MAIL_RESET_ACTION,
     MAIL_VERIFY_ACTION,
+    RESET_MAIL_USER_ACTION,
     VERIFY_EMAIL_ACTION,
     RateLimitExceeded,
     action_limit,
@@ -39,13 +41,25 @@ from agentboard.security.buckets import (
 from agentboard.security.passwords import email_hash
 from agentboard.services import email_service
 
-__all__ = ["MailDispatcher", "MailJob"]
+__all__ = ["MailDispatcher", "MailJob", "mail_budgets_low"]
 
 logger = logging.getLogger("agentboard.mail")
 
 _NOTICE_TTL_SECONDS = 24 * 3600
 _BACKOFF_SECONDS = (2.0, 10.0)
 _STOP_DRAIN_SECONDS = 5.0
+_BUDGET_LOW_PCT = 20
+_MAIL_BUDGETS = (MAIL_GLOBAL_ACTION, MAIL_VERIFY_ACTION, MAIL_RESET_ACTION)
+
+
+def mail_budgets_low() -> list[str]:
+    """The hourly mail budgets with at most 20 % left (`/healthz` `mail_budget_low`)."""
+    store = get_default_store()
+    return sorted(
+        action
+        for action in _MAIL_BUDGETS
+        if round(100 * store.remaining_fraction(f"{action}:all")) <= _BUDGET_LOW_PCT
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,16 +119,31 @@ class MailDispatcher:
         self._task = asyncio.create_task(self._run(sessionmaker), name="mail-worker")
 
     async def stop(self) -> None:
-        """Let the worker finish the queue for at most 5 s, then cancel it."""
+        """Within 5 s: let the worker finish the queue, send the retries that are already due,
+        then drop the rest with one WARNING `mail.dropped {reason: shutdown, count}` (the tokens
+        stay valid; a resend or a new reset request recovers, CR-16)."""
         task = self._task
         self._task = None
         if task is None:
             return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _STOP_DRAIN_SECONDS
         with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
             await asyncio.wait_for(self._queue.join(), timeout=_STOP_DRAIN_SECONDS)
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+            await asyncio.wait_for(
+                self._run_due_retries(), timeout=max(0.1, deadline - loop.time())
+            )
+        kinds = sorted({m.kind for _, _, m, _ in self._retries})
+        count = len(self._retries) + self._queue.qsize()
+        self._retries.clear()
+        if count:
+            logger.warning(
+                "mail.dropped", extra={"reason": "shutdown", "count": count, "kinds": kinds}
+            )
 
     async def drain(self, sessionmaker: async_sessionmaker[AsyncSession]) -> int:
         """Process every queued job (and every retry, waiting out its delay) in the caller's task
@@ -180,18 +209,27 @@ class MailDispatcher:
             return {"email_hash": email_hash(job.email, pepper=self.settings.api_key_pepper)}
         return {}
 
-    def _cap_keys(self, kind: str) -> list[tuple[str, str]]:
-        """The global buckets a `kind` of mail spends from: everything counts against
-        `mail_global:all`; verify mail also against its own smaller `mail_global:verify`, so
-        sign-up spam can never use the share kept for reset and notice mail."""
+    def _cap_keys(self, kind: str, *, verified: bool = True) -> list[tuple[str, str]]:
+        """The global buckets a mail spends from, all or nothing. Everything counts against
+        `mail_global:all`. Verify mail also spends `mail_global_verify` (cap minus the reserve);
+        reset mail to a **verified** account spends the reserve `mail_global_reset` (notices are
+        excluded from it) and a reset to an **unverified** one spends `mail_global_verify`, as a
+        take-over of an unproven account is as cheap as a sign-up (§18.11.12)."""
         keys = [(MAIL_GLOBAL_ACTION, f"{MAIL_GLOBAL_ACTION}:all")]
-        if kind == email_service.VERIFY:
+        if kind == email_service.VERIFY or (kind == email_service.RESET and not verified):
             keys.insert(0, (MAIL_VERIFY_ACTION, f"{MAIL_VERIFY_ACTION}:all"))
+        elif kind == email_service.RESET:
+            keys.insert(0, (MAIL_RESET_ACTION, f"{MAIL_RESET_ACTION}:all"))
         return keys
 
     def _cap_has_room(self, kind: str) -> bool:
+        """Cheap pre-check before a token is minted. A reset's slice depends on the target
+        account, known only after the build, so only the shared cap is peeked for it."""
         store = get_default_store()
-        for action, key in self._cap_keys(kind):
+        keys = self._cap_keys(kind)
+        if kind == email_service.RESET:
+            keys = [(MAIL_GLOBAL_ACTION, f"{MAIL_GLOBAL_ACTION}:all")]
+        for action, key in keys:
             limit = action_limit(self.settings, action)
             try:
                 peek_rate_limit(
@@ -201,11 +239,11 @@ class MailDispatcher:
                 return False
         return True
 
-    def _cap_consume(self, kind: str) -> bool:
-        """Spend one token of every bucket of `kind`, all or nothing."""
+    def _cap_consume(self, message: MailMessage) -> bool:
+        """Spend one token of every bucket of `message`, all or nothing."""
         store = get_default_store()
         taken: list[tuple[str, str]] = []
-        for action, key in self._cap_keys(kind):
+        for action, key in self._cap_keys(message.kind, verified=message.account_verified):
             limit = action_limit(self.settings, action)
             try:
                 check_rate_limit(
@@ -213,15 +251,48 @@ class MailDispatcher:
                 )
             except RateLimitExceeded:
                 for done_action, done_key in taken:
-                    done = action_limit(self.settings, done_action)
-                    refund_rate_limit(
-                        store,
-                        done_key,
-                        capacity=done.capacity,
-                        period_seconds=done.period_seconds,
-                    )
+                    self._refund(done_action, done_key)
                 return False
             taken.append((action, key))
+        self._note_budgets(taken)
+        return True
+
+    def _refund(self, action: str, key: str) -> None:
+        limit = action_limit(self.settings, action)
+        refund_rate_limit(
+            get_default_store(),
+            key,
+            capacity=limit.capacity,
+            period_seconds=limit.period_seconds,
+        )
+
+    def _note_budgets(self, spent: list[tuple[str, str]]) -> None:
+        """WARNING `mail.budget_low` (once per budget per hour) at 20 % or less remaining."""
+        store = get_default_store()
+        for action, key in spent:
+            remaining = store.remaining_fraction(key)
+            if round(100 * remaining) <= _BUDGET_LOW_PCT and store.once_per(
+                f"budget:{action}", 3600.0
+            ):
+                logger.warning(
+                    "mail.budget_low",
+                    extra={"budget": action, "remaining_pct": round(100 * remaining)},
+                )
+
+    def _reset_user_cap(self, message: MailMessage) -> bool:
+        """The per-account daily cap on reset mails (worker side)."""
+        if message.kind != email_service.RESET or message.user_id is None:
+            return True
+        limit = action_limit(self.settings, RESET_MAIL_USER_ACTION)
+        try:
+            check_rate_limit(
+                get_default_store(),
+                f"{RESET_MAIL_USER_ACTION}:{message.user_id}",
+                capacity=limit.capacity,
+                period_seconds=limit.period_seconds,
+            )
+        except RateLimitExceeded:
+            return False
         return True
 
     def _suppress_global(self, job: MailJob) -> None:
@@ -253,7 +324,15 @@ class MailDispatcher:
         message = await self._build(job, sessionmaker)
         if message is None:
             return
-        if not self._cap_consume(job.kind):
+        if not self._reset_user_cap(message):
+            logger.info(
+                "mail.suppressed",
+                extra={"kind": job.kind, "reason": "user_daily", **self._who(job)},
+            )
+            return
+        if not self._cap_consume(message):
+            if message.kind == email_service.RESET and message.user_id is not None:
+                self._refund(RESET_MAIL_USER_ACTION, f"{RESET_MAIL_USER_ACTION}:{message.user_id}")
             self._suppress_global(job)
             return
         await self.deliver(message, 0)

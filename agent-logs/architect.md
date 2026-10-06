@@ -455,3 +455,6 @@ Model (actually ran): claude-opus-5-5
   `votes_until`, S-5 full email from inspect (mask dropped), S-6 `already_confirmed` + one inspect per view, S-7 UI
   stale-credential 401, S-8 `*_net` follow their per-IP bucket, S-9 `count_other_eligible`. Record: §18.11.11. Docs only.
 - 2026-10-06: §18.10.2 step 3 (token errors before credential), §18.10.4 (5th code), §18.10.5 (12 models), §18.10.8 (IPv6 net factor row) aligned with the built §18.11.5–.8. Docs only.
+
+### T-189 2026-10-06 (claude-opus-5-5) — closure re-check resolutions
+- New §18.11.12: per-proposer arc pin (SQL band, no cap); flood mode for global caps (+ /32 tier, all-or-nothing tiers, recent-success marker, WARNING + /healthz flags); deferred-round slot so a debated claim is not closed busy; reset-mail budgets (verified reserve, unverified → verify budget, 6/day per user); outbox subdirectory; CR-15 nested savepoint; CR-16 stop drains due retries; CR-17 copy. In place: §18.3.2 step 3, §18.3.10, §18.10.6, §18.10.7, §18.10.11, §18.11.1 item 1, §18.11.2 banner; UI_SPEC §10.12.1 + new §10.12.5. Docs only; graph stale.

@@ -76,8 +76,8 @@ class TestOutbox:
     async def test_outbox_writes_0600_json_and_never_logs_body(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        directory = tmp_path / "out" / "box"
-        mailer = OutboxMailer(directory)
+        mailer = OutboxMailer(tmp_path / "out" / "box")
+        directory = mailer.directory  # <dir>/agentboard-outbox (§18.11.12)
         with caplog.at_level(logging.DEBUG):
             await mailer.send(MESSAGE)
         (path,) = directory.glob("*-verify-*.json")

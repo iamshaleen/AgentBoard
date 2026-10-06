@@ -256,6 +256,10 @@ class Settings(BaseSettings):
     rate_limit_email_token_per_hour: int = Field(default=30, gt=0)
     #: Per-/48 network bucket of the four open routes = this x the per-IP limit (§18.11.7).
     rate_limit_ipv6_net_factor: int = Field(default=8, ge=1, le=256)
+    #: Per-/32 tier of the same routes = this x the /48 limit (§18.11.12).
+    rate_limit_ipv6_net32_factor: int = Field(default=4, ge=1, le=256)
+    #: Reset mails per account per day (worker side, §18.11.12 item 4).
+    rate_limit_reset_mail_per_user_per_day: int = Field(default=6, ge=1, le=48)
     #: Global (all-IP) caps on the unauthenticated creators of rate-limit keys (T-184 CR-5/SL-6).
     rate_limit_login_global_per_hour: int = Field(default=10_000, gt=0)
     rate_limit_password_reset_global_per_hour: int = Field(default=2_000, gt=0)
@@ -386,6 +390,11 @@ class Settings(BaseSettings):
             min(self.queue_max_lease_seconds, interval // self.queue_lease_divisor),
         )
         return min(interval, clamped)
+
+    @property
+    def mail_reset_cap_per_hour(self) -> int:
+        """Reset mails to verified accounts per hour: the reserve itself (never below 1)."""
+        return max(1, self.mail_max_per_hour * self.mail_recovery_reserve_percent // 100)
 
     @property
     def mail_verify_cap_per_hour(self) -> int:

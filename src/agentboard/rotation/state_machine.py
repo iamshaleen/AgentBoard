@@ -299,7 +299,7 @@ async def _pick_validator(
     return None
 
 
-async def _reassign(  # noqa: PLR0912  # verify / re-verify / regular / dormant / quarantined
+async def _reassign(  # noqa: PLR0912, PLR0915  # verify / re-verify / regular / dormant / quarantined
     session: AsyncSession,
     queue: TaskQueue,
     plan: _Plan,
@@ -378,6 +378,26 @@ async def _reassign(  # noqa: PLR0912  # verify / re-verify / regular / dormant 
         remaining = max(0, queue.check_interval_seconds - settings.verification_recheck_seconds)
         updates = _idle_updates(now + timedelta(seconds=remaining))
         updates["pending_verification_status_id"] = None
+        deferred = queue.deferred_round_status_id
+        if deferred is not None:
+            # §18.11.12 item 3: the pointer cleared; the waiting claim's round starts now
+            taken, taken_logs = await consensus_rules.take_deferred(
+                session,
+                deferred,
+                now=now,
+                settings=settings,
+                freshness_seconds=policy.freshness_seconds(
+                    queue.check_interval_seconds, queue.lease_seconds, settings
+                ),
+            )
+            logs.extend(taken_logs)
+            updates["deferred_round_status_id"] = None
+            if taken is not None:
+                updates["pending_verification_status_id"] = taken
+                updates["last_round_status_id"] = taken
+                updates["next_check_due_at"] = policy.recheck_due_at(
+                    now, queue.check_interval_seconds, settings
+                )
         return (
             updates,
             "rotation.verification_skipped",

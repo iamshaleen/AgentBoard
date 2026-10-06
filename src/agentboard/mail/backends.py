@@ -24,6 +24,7 @@ from agentboard.config import Settings
 from agentboard.mail.message import MailMessage
 
 __all__ = [
+    "OUTBOX_SUBDIR",
     "DisabledMailer",
     "OutboxDirectoryError",
     "Mailer",
@@ -36,6 +37,8 @@ logger = logging.getLogger("agentboard.mail")
 
 _OUTBOX_MEMORY = 100
 _OUTBOX_DEFAULT_MAX_FILES = 1000
+#: The only directory the outbox backend writes to, chmods or prunes (inside `MAIL_OUTBOX_DIR`).
+OUTBOX_SUBDIR = "agentboard-outbox"
 
 
 class OutboxDirectoryError(RuntimeError):
@@ -57,7 +60,8 @@ class OutboxMailer:
     def __init__(
         self, directory: str | Path, *, max_files: int = _OUTBOX_DEFAULT_MAX_FILES
     ) -> None:
-        self.directory = Path(directory)
+        self.root = Path(directory)
+        self.directory = self.root / OUTBOX_SUBDIR
         self.max_files = max_files
         self.messages: deque[MailMessage] = deque(maxlen=_OUTBOX_MEMORY)
         self._prepared = False
@@ -66,11 +70,14 @@ class OutboxMailer:
         """Create the directory `0700`, force the mode on an existing one and refuse (raise
         `OutboxDirectoryError`) when it is still group/world accessible or owned by someone else.
         Called at startup by `MailDispatcher.start` and lazily before the first write."""
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # The configured directory is the operator's: created if missing with default modes and
+        # never chmod-ed, listed or pruned. Only our own subdirectory is private (§18.11.12).
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.directory.mkdir(mode=0o700, exist_ok=True)
         try:
             os.chmod(self.directory, 0o700)
         except OSError as exc:
-            msg = f"MAIL_OUTBOX_DIR {str(self.directory)!r} cannot be made private (0700): {exc}"
+            msg = f"outbox directory {str(self.directory)!r} cannot be made private (0700): {exc}"
             raise OutboxDirectoryError(msg) from exc
         info = self.directory.stat()
         if info.st_mode & 0o077 or info.st_uid != os.geteuid():

@@ -72,9 +72,9 @@ from agentboard.security.rate_limit import (
     consume_reset_email,
     consume_verify_email,
     enforce_email_token_limit,
-    enforce_login_limit,
     enforce_password_reset_limit,
     enforce_signup_limit,
+    mark_login_ok,
     refund_key_reveal,
     refund_key_rotation,
     refund_login_failure,
@@ -82,6 +82,7 @@ from agentboard.security.rate_limit import (
     refund_verify_email,
     reserve_key_reveal,
     reserve_key_rotation,
+    reserve_login_attempt,
     reserve_login_failure,
     reserve_password_reentry,
 )
@@ -177,7 +178,6 @@ async def signup(body: SignupBody, response: Response, session: Session, mail: M
 @router.post(
     "/v1/auth/login",
     response_model=LoginOut,
-    dependencies=[Depends(enforce_login_limit)],
     summary="Sign in with email + password (returns a console session token)",
 )
 async def login(
@@ -191,6 +191,7 @@ async def login(
     except InvalidEmail:  # still metered under its own hash: no enumeration oracle
         address = body.email.strip().lower()[:254]
     ehash = email_hash(address, pepper=settings.api_key_pepper)
+    reserve_login_attempt(request, ehash)  # every tier, all or nothing; flood mode: marker only
     reserve_login_failure(ip, ehash)  # spent up front; refunded on success (T-166)
     try:
         result = await account_service.login(session, email=body.email, password=body.password)
@@ -206,6 +207,7 @@ async def login(
             refund_login_failure(ip, ehash)
         raise
     refund_login_failure(ip, ehash)
+    mark_login_ok(ehash)  # recognised in flood mode for 30 days (§18.11.12)
     return LoginOut(
         user_id=result.user_id,
         email=result.email,
@@ -434,9 +436,19 @@ async def request_password_reset(
     settings = get_settings()
     if settings.mail_backend == "disabled":
         raise MailUnavailable  # identical for every email: no enumeration (N-4)
-    await enforce_password_reset_limit(request)
-    address = normalise_email(body.email)  # InvalidEmail -> 422; says nothing about accounts
-    ehash = email_hash(address, pepper=settings.api_key_pepper)
+    try:
+        address: str | None = normalise_email(body.email)
+        ehash: str | None = email_hash(address or "", pepper=settings.api_key_pepper)
+    except InvalidEmail:
+        address, ehash = None, None
+    shed = await enforce_password_reset_limit(request, ehash)
+    if address is None or ehash is None:
+        raise InvalidEmail  # 422; says nothing about accounts
+    if shed:  # flood mode, no recent sign-in: the identical 202, no mail (§18.11.12)
+        log_event(
+            "mail.suppressed", level=logging.INFO, kind="reset", email_hash=ehash, reason="flood"
+        )
+        return OkOut()
     if not consume_reset_email(ehash):
         log_event(
             "mail.suppressed", level=logging.INFO, kind="reset", email_hash=ehash, reason="rate"

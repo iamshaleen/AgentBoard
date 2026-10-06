@@ -160,7 +160,7 @@ CREATE TABLE queue_param_refresh (
 """
 
 #: WP-CONSENSUS (T-146, DESIGN_ADDENDUM §18.3.9): what every pre-consensus database lacks, in addition
-#: to its own drift (13 differences).
+#: to its own drift (14 differences).
 CONSENSUS_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
         *(
@@ -180,6 +180,7 @@ CONSENSUS_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
         ),
         ("status_updates", "missing_check", "consensusdecidedby"),
         ("status_validators", "missing_table", ""),
+        ("task_queues", "missing_column", "deferred_round_status_id"),
         ("task_queues", "missing_column", "last_round_status_id"),
     }
 )

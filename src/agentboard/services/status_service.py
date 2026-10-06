@@ -88,6 +88,10 @@ _SECONDS_PER_DAY: Final = 86400
 _PRUNE_BATCH: Final = 500
 
 
+class _VoteNotCounted(Exception):
+    """Raised inside a vote's nested SAVEPOINT to roll it back (CR-15)."""
+
+
 class _PublishGuardLost(Exception):
     """Raised inside the publish SAVEPOINT to trigger its rollback when the
     `rotation_version` guard is lost (§3.8): the lease was reassigned between our read
@@ -472,33 +476,39 @@ async def _cast_votes(
             continue
         agrees = policy.corroborates(update, claim, settings)
         vote = ConsensusVote.AGREE if agrees else ConsensusVote.REJECT
-        cast_vote = await session.execute(
-            sa.update(StatusValidator)
-            .where(
-                StatusValidator.status_update_id == claim_id,
-                StatusValidator.attempt == attempt,
-                StatusValidator.membership_id == membership_id,
-                StatusValidator.vote.is_(None),
-                StatusValidator.skipped_at.is_(None),
-            )
-            .values(vote=vote, voted_at=now, attestation_status_id=update.id)
-            .execution_options(synchronize_session=False)
-        )
-        if _rowcount(cast_vote) != 1:
-            continue  # another publish interleaved and wrote this seat first: count once (S3)
         counter = StatusUpdate.consensus_agree if agrees else StatusUpdate.consensus_reject
-        bumped = await session.execute(
-            sa.update(StatusUpdate)
-            .where(
-                StatusUpdate.id == claim_id,
-                StatusUpdate.consensus_attempt == attempt,
-                StatusUpdate.consensus_closed_at.is_(None),
-            )
-            .values({counter.key: counter + 1})
-            .execution_options(synchronize_session=False)
-        )
-        if _rowcount(bumped) != 1:
-            continue  # the attempt moved on / closed meanwhile (B-2): this vote counts nowhere
+        # CR-15: the vote row and the counter bump are one unit; unless both rowcounts are 1 the
+        # nested SAVEPOINT rolls back (no vote row without a count, no count without a row)
+        try:
+            async with session.begin_nested():
+                cast_vote = await session.execute(
+                    sa.update(StatusValidator)
+                    .where(
+                        StatusValidator.status_update_id == claim_id,
+                        StatusValidator.attempt == attempt,
+                        StatusValidator.membership_id == membership_id,
+                        StatusValidator.vote.is_(None),
+                        StatusValidator.skipped_at.is_(None),
+                    )
+                    .values(vote=vote, voted_at=now, attestation_status_id=update.id)
+                    .execution_options(synchronize_session=False)
+                )
+                if _rowcount(cast_vote) != 1:
+                    raise _VoteNotCounted  # an interleaved publish wrote this seat first (S3)
+                bumped = await session.execute(
+                    sa.update(StatusUpdate)
+                    .where(
+                        StatusUpdate.id == claim_id,
+                        StatusUpdate.consensus_attempt == attempt,
+                        StatusUpdate.consensus_closed_at.is_(None),
+                    )
+                    .values({counter.key: counter + 1})
+                    .execution_options(synchronize_session=False)
+                )
+                if _rowcount(bumped) != 1:
+                    raise _VoteNotCounted  # the attempt moved on / closed meanwhile (B-2)
+        except _VoteNotCounted:
+            continue
         fresh = await _reload(session, claim_id)
         if fresh is None:  # pragma: no cover - the claim cannot vanish inside the SAVEPOINT
             continue
@@ -559,32 +569,53 @@ async def _try_inherit(
     )
 
 
+def _value_band(price: int, tolerance_pct: int) -> tuple[int, int]:
+    """A superset of the prices `policy.same_value` accepts around `price` (§18.11.12 item 1):
+    `hi = p + max(1, p * tol // 100)`, `lo = min(p - 1, ceil(p * 100 / (100 + tol)))`."""
+    hi = price + max(1, price * tolerance_pct // 100)
+    lo = min(price - 1, -(-price * 100 // (100 + tolerance_pct)))
+    return max(lo, 0), hi
+
+
 async def _arc_offset(session: AsyncSession, update: StatusUpdate, *, settings: Settings) -> str:
-    """Where the new claim's validator arc starts (§18.3.2 step 3, SL-2 / B-1 §18.11.2): normally
-    `validator_offset(update.id)`; a claim with the **same value** (`policy.same_value`: currency,
-    stock state and price within the tolerance, promo code ignored) as an earlier `rejected` or
-    finally `debated` (closed) claim of the same **queue, on any platform**, within `W`, reuses the
-    arc of the **oldest** such claim, so re-publishing a refused value meets the same seats.
-    Pruned claims fall back to `update.id`."""
+    """Where the new claim's validator arc starts (§18.3.2 step 3, §18.11.12 item 1): normally
+    `validator_offset(update.id)`; a claim with the same value (`policy.same_value`) as an earlier
+    `rejected` or finally `debated` (closed) claim **of the same proposer** in the same queue, on
+    any platform, within `W`, reuses the arc of the **oldest** such claim. The value band is
+    filtered in SQL (currency, stock state, price between `lo` and `hi`), then `same_value` is
+    checked exactly in Python, oldest first, with no row cap. Pruned claims fall back to
+    `update.id`."""
     window = timedelta(seconds=settings.corroboration_window_seconds)
+    where = [
+        StatusUpdate.queue_id == update.queue_id,
+        StatusUpdate.user_id == update.user_id,
+        StatusUpdate.id != update.id,
+        sa.or_(
+            StatusUpdate.verification == Verification.REJECTED,
+            sa.and_(
+                StatusUpdate.verification == Verification.DEBATED,
+                StatusUpdate.consensus_closed_at.is_not(None),
+            ),
+        ),
+        StatusUpdate.observed_at >= update.observed_at - window,
+        StatusUpdate.in_stock.is_(update.in_stock),
+        (
+            StatusUpdate.currency.is_(None)
+            if update.currency is None
+            else StatusUpdate.currency == update.currency
+        ),
+    ]
+    if update.price_minor is None:
+        where.append(StatusUpdate.price_minor.is_(None))
+    else:
+        low, high = _value_band(update.price_minor, settings.corroboration_tolerance_pct)
+        where.append(StatusUpdate.price_minor.between(low, high))
     refused = (
         (
             await session.execute(
                 sa.select(StatusUpdate)
-                .where(
-                    StatusUpdate.queue_id == update.queue_id,
-                    StatusUpdate.id != update.id,
-                    sa.or_(
-                        StatusUpdate.verification == Verification.REJECTED,
-                        sa.and_(
-                            StatusUpdate.verification == Verification.DEBATED,
-                            StatusUpdate.consensus_closed_at.is_not(None),
-                        ),
-                    ),
-                    StatusUpdate.observed_at >= update.observed_at - window,
-                )
+                .where(*where)
                 .order_by(StatusUpdate.observed_at, StatusUpdate.id)
-                .limit(settings.corroboration_scan_limit)
             )
         )
         .scalars()
@@ -631,29 +662,7 @@ async def _consensus_on_publish(
     return decisions
 
 
-async def _has_open_validator(
-    session: AsyncSession, claim: StatusUpdate, *, now: datetime, settings: Settings
-) -> bool:
-    """Whether an eligible validator of the claim's current attempt has neither voted nor been
-    skipped."""
-    stmt = (
-        sa.select(sa.literal(1))
-        .select_from(StatusValidator)
-        .join(Membership, Membership.id == StatusValidator.membership_id)
-        .join(Agent, Agent.id == Membership.agent_id)
-        .where(
-            StatusValidator.status_update_id == claim.id,
-            StatusValidator.attempt == claim.consensus_attempt,
-            StatusValidator.vote.is_(None),
-            StatusValidator.skipped_at.is_(None),
-            policy.eligible_filter(now, verified_only=settings.email_verification_required),
-        )
-        .limit(1)
-    )
-    return (await session.execute(stmt)).first() is not None
-
-
-async def _rotate_after_publish(
+async def _rotate_after_publish(  # noqa: PLR0912, PLR0915  # round / debates / deferred slot
     session: AsyncSession,
     *,
     queue: TaskQueue,
@@ -711,7 +720,7 @@ async def _rotate_after_publish(
             freshness_seconds=freshness,
             window_seconds=settings.corroboration_window_seconds,
         )
-        and await _has_open_validator(session, target, now=now, settings=settings)
+        and await consensus_rules.has_open_validator(session, target, now=now, settings=settings)
     )
     candidates = list(debated_ids)
     if (
@@ -721,6 +730,7 @@ async def _rotate_after_publish(
         and consensus_rules.wants_reverification(target)
     ):
         candidates.append(target.id)  # its attempt ended (exhausted / stale / disputed)
+    own_round = continues and target is not None and not was_verification_turn
     pointer_after = target.id if continues and target is not None else None
     updates: dict[str, Any] = {
         "current_assignee_id": None,
@@ -734,31 +744,54 @@ async def _rotate_after_publish(
         ),
         "pending_verification_status_id": pointer_after,
     }
-    if continues and target is not None and not was_verification_turn:
+    if own_round and target is not None:
         updates["last_round_status_id"] = target.id
     logs: list[consensus_rules.LogRecord] = []
+    slot = queue.deferred_round_status_id
     debated: list[StatusUpdate] = []
     for claim_id in candidates:
         claim = await _reload(session, claim_id)
         if claim is not None and consensus_rules.is_open(claim):
             debated.append(claim)
     debated.sort(key=lambda c: (to_aware_utc(c.observed_at), c.id), reverse=True)
+    slot_args: dict[str, Any] = {"settings": settings, "now": now, "freshness_seconds": freshness}
     for rank, claim in enumerate(debated):
-        busy = rank > 0 or pointer_after not in {None, claim.id}
-        outcome = await consensus_rules.reverify_or_close(
-            session,
-            claim,
-            now=now,
-            settings=settings,
-            freshness_seconds=freshness,
-            busy=busy,
-        )
-        logs.extend(outcome.logs)
-        if outcome.started:
-            pointer_after = claim.id
-            updates["pending_verification_status_id"] = claim.id
-            updates["last_round_status_id"] = claim.id
+        if rank > 0:  # a non-newest debate of one publish: displaced by the newer one
+            closed = await consensus_rules.reverify_or_close(session, claim, busy=True, **slot_args)
+            logs.extend(closed.logs)
+            continue
+        if pointer_after is None or own_round:
+            # §18.11.12 item 3: the debated claim takes the pointer; this publish's own new round
+            # (if it had one) waits in the deferred slot
+            outcome = await consensus_rules.reverify_or_close(
+                session, claim, busy=False, **slot_args
+            )
+            logs.extend(outcome.logs)
+            if outcome.started:
+                if own_round and target is not None:
+                    slot, offered = await consensus_rules.offer_slot(
+                        session, slot, target, **slot_args
+                    )
+                    logs.extend(offered)
+                pointer_after = claim.id
+                updates["pending_verification_status_id"] = claim.id
+                updates["last_round_status_id"] = claim.id
+                updates["next_check_due_at"] = policy.recheck_due_at(now, interval, settings)
+        else:  # another claim's round continues: the debated claim waits in the slot
+            await consensus_rules.mark_debated(session, claim, now=now)
+            waiting = await _reload(session, claim.id) or claim
+            slot, offered = await consensus_rules.offer_slot(session, slot, waiting, **slot_args)
+            logs.extend(offered)
+    if pointer_after is None and slot is not None:
+        taken, taken_logs = await consensus_rules.take_deferred(session, slot, **slot_args)
+        logs.extend(taken_logs)
+        slot = None
+        if taken is not None:
+            pointer_after = taken
+            updates["pending_verification_status_id"] = taken
+            updates["last_round_status_id"] = taken
             updates["next_check_due_at"] = policy.recheck_due_at(now, interval, settings)
+    updates["deferred_round_status_id"] = slot
     held = await state_machine.guarded_queue_update(session, queue, updates)
     return held, logs
 

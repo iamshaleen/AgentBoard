@@ -58,3 +58,53 @@ If `EMAIL_VERIFICATION_REQUIRED` is switched on later, existing unverified membe
 - Tokens: purpose+scheme+prefix+constant-time hash, one use via conditional UPDATE, revocation on disable/change/set password/reset/verify, no GET side effects, links from `PUBLIC_BASE_URL`; B-1 guard covers login, key create/reveal, password change (race with login and revoke-sessions verified safe; only SL-4 gap).
 - Reserve/refund: all-or-nothing reserve, refund only on correct password or `PasswordChanged`/non-credential errors raised after or without a scrypt oracle; no free-guess path found (cancellation refund gives the attacker no oracle).
 - Enumeration: reset is identical 202/503 for every address and does no DB work on the request path; login treats unknown and known emails identically; sign-up 409 remains (accepted, B-4).
+
+---
+
+# Re-check 2026-10-06 (checkpoint d3727b7)
+
+Read-only review of `git diff 9d562ff..d3727b7 -- src`. Policy arithmetic re-run: required(v=1..6) = 2,2,2,3,3,4; (agree 1, reject 1, v 2) = `debated`; (1,0,v2) undecided until the attempt ends, then `debated`; one reject at v=1 = `rejected`.
+
+## Closure table
+
+| SL | Verdict | Notes |
+|---|---|---|
+| SL-1 | CLOSED (threshold moved, residual below) | Strict majority + `CONSENSUS_MIN_AGREE` 2. Two accounts (claimant + 1 sybil) can no longer corroborate against a lone victim: v=2 needs both seats, a split is `debated`, gets one re-verification, then closes. A lone validator never corroborates. Residual by design: sybils still win with a strict majority of seats, so a lone victim costs the attacker 3 accounts (claimant + 2 sybils). |
+| SL-2 | PARTIAL / OPEN (Low-Medium) | Same-value retries now reuse the arc, but see NEW-1 (value re-roll, truncated lookup) and NEW-2 (stickiness). |
+| SL-3 | CLOSED | `can_inherit` also requires `corroborates(new, root)`; drift is bounded by one tolerance from the confirmed root. |
+| SL-4 | CLOSED | Reset decides via the UPDATE's own `WHERE email_verified_at IS NULL` rowcount and clears the key with an unconditional UPDATE; a key committed under the row lock is cleared. |
+| SL-5 | CLOSED (residual Low, NEW-5) | Global token is spent only after a message is built; verify mail has its own sub-cap, 25 % reserved for reset/notice. |
+| SL-6 | CLOSED for eviction; NEW availability lever (NEW-4) | Pinned global counters, global caps on the unauthenticated key creators, /48 net bucket. |
+| SL-7 | CLOSED | Reset no longer supersedes (up to 3 live tokens). |
+| SL-8 | CLOSED | `eligible_filter(verified_only=...)` is required and used by seating, turns, `_has_open_validator`, `count_other_eligible`. |
+| SL-9 | CLOSED | Verify needs a session/API key of the token's own account (`no_credential` / `other_account` do not spend the token); reset-confirm is unchanged and still takes over a squatted account. |
+| SL-10 | OPEN (Info, accepted) | Per-email login ceiling lockout unchanged. |
+| SL-11 | OPEN (Info, accepted) | Unchanged. |
+
+## NEW findings
+
+### NEW-1 (Medium) The arc pin can be dodged (price re-roll) and fails open (truncated lookup)
+`status_service.py` `_arc_offset`, `policy.same_value`.
+- Dodge: `same_value` treats prices within the 2 % tolerance as one value; any price class >2 % away is a fresh arc. A lie below a victim's target has ~200 distinct classes (1 to 100 USD), so a sybil ring that loses on one price simply moves one tolerance step and rolls a new arc. Rotating accounts does not help the attacker, but varying price does; each try still costs a regular turn and no strike.
+- Fails open: the lookup takes the 10 oldest refused claims of the whole queue (any platform) within W and filters by value in Python (`limit(corroboration_scan_limit)` ordered ascending). With 10 older refusals (planted or natural) the lie's own refusal is never seen and the retry gets a fresh arc.
+- Fix: filter currency/in_stock/price band in SQL; add a per-proposer-user strike (quarantine after N refused claims in W) instead of relying on the arc alone.
+
+### NEW-2 (Medium) The pin makes rejection griefing sticky and attacker-fishable
+Same code. An attacker who holds a sybil minority can publish a TRUE claim at value V repeatedly; each gets a random arc; the first arc that is sybil-dominated is refused and becomes the pinned arc for V (oldest refused claim, any user, any platform, promo ignored) for W. Every honest claim at V then meets the same sybil-dominated seats and is rejected or closed `debated`; honest users cannot re-roll except by moving the price. Before the pin an honest retry got a fresh arc. Fix: pin only for the same proposer or only after N refusals; never let an unrelated user's refusal fix the arc of someone else's value; expire the pin faster than W.
+
+### NEW-3 (Low) A regular-turn publish can force-close a debated claim ("busy")
+`_rotate_after_publish`: `busy = rank > 0 or pointer_after not in {None, claim.id}`. A validator who casts the splitting vote on an older claim C through its own regular-turn publish also starts its own round (pointer = its new claim), so C is closed `debated` with reason `busy` and never gets its re-verification. Any seated sybil can use this to deny the second attempt at will (timing its publish). Fix: let the re-verification take the pointer first (or queue it) when the new claim's round has not started; or do not count `busy` as final for the older claim.
+
+### NEW-4 (Low/Medium, availability) The global caps are a shared denial lever
+`rate_limit.py` `LOGIN_GLOBAL` (10 000/h), `PASSWORD_RESET_GLOBAL` (2 000/h), `SIGNUP_GLOBAL` (2 000/h), pinned. Per-IP (30/10/10 per hour) and per-/48 (x8) caps bound a source, so ~42 /48 networks (or ~330 IPv4 addresses) exhaust the login cap, ~25 /48 networks the reset and sign-up caps; from then on every user, including the owner trying to recover an account, gets 429. The design accepts this as the price of bounding key minting (SL-6), but recovery (reset) and login sharing one flat global bucket with attackers means anonymous traffic can lock all accounts out. Mitigation: give returning clients (valid session, recently successful login IP) a separate allowance, or make the global caps shed per-/48 fairly instead of first-come.
+
+### NEW-5 (Low) The reset share of the mail cap is cheap to exhaust with real addresses
+`dispatch._cap_keys`: 25 % (75/h) is reserved for reset/notice mail. An attacker who signs up ~25 accounts with addresses he controls (unverified is enough) and requests resets 3/h each (reset per-IP 10/h, /48 x8) consumes the reserve; other users' reset mails are then suppressed. Verify spam can no longer reach it, so this is a strictly higher bar than SL-5, not a closure of the class. Mitigation: only count reset mails to unverified accounts against a separate small cap, or require the account to have been verified to receive reset mail beyond N per day.
+
+### NEW-6 (Info) Re-verification mechanics: bounded, no endless debate
+`CONSENSUS_MAX_REVERIFICATIONS` default 1 (max 2) is enforced (`consensus_attempt > max` closes); every transition is guarded by `attempt` and `closed IS NULL` (first writer wins); old-attempt rows are skipped; finalise flips only the deciding attempt's agreeing attestations; votes whose attempt moved on count nowhere. A sybil can force `debated` at even v (cheap) but that ends in at most max+1 attempts and never corroborates, equal to the old rejection griefing. Attempt-2 seats re-roll from `sha256(id#2)` against the current ring, so a lie that split exactly half gets a second random draw (free for minority sybils); the offset is known when the claim is published, but ring position is fixed by server-generated membership ids, so pre-placing sybils gains nothing beyond joining many accounts. Timers: the re-verification attempt is limited by `min(F,W)` from the original `observed_at`, so a slow attempt 1 leaves attempt 2 little time and it closes `stale`: safe, only liveness.
+
+### NEW-7 (Info) `inspect`
+`POST /v1/auth/email-token/inspect` is unauthenticated, writes nothing, shares the per-IP/net `email_token` bucket and answers only to a valid unspent (or used-verify) token, returning that token's normalised address; reasons (`invalid/used/expired`) are only revealed to the holder. No oracle beyond verify itself. Mail-scanner prefetch cannot spend a token (POST only).
+
+Graph stale: yes (no code changed by me).

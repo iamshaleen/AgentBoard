@@ -72,6 +72,16 @@ MAIL_VERIFY_ACTION = "mail_global_verify"
 LOGIN_GLOBAL_ACTION = "login_global"
 PASSWORD_RESET_GLOBAL_ACTION = "password_reset_global"  # noqa: S105  # a bucket name
 SIGNUP_GLOBAL_ACTION = "signup_global"
+#: Reset mail to **verified** accounts has its own slice (the reserve); notices are excluded.
+MAIL_RESET_ACTION = "mail_global_reset"
+RESET_MAIL_USER_ACTION = "reset_mail_user"
+#: Flood-mode recognition marker: `login_ok:{email_hash}`, set by a successful login, 30 days.
+LOGIN_OK_ACTION = "login_ok"
+LOGIN_OK_PERIOD_SECONDS = 30 * 24 * 3600.0
+SIGNUP_NET32_ACTION = "signup_net32"
+LOGIN_NET32_ACTION = "login_net32"
+PASSWORD_RESET_NET32_ACTION = "password_reset_net32"  # noqa: S105  # a bucket name
+EMAIL_TOKEN_NET32_ACTION = "email_token_net32"  # noqa: S105  # a bucket name
 
 #: Run an opportunistic idle-bucket sweep every this many `consume` calls.
 _SWEEP_EVERY = 1024
@@ -170,6 +180,8 @@ PROTECTED_KEY_PREFIXES: tuple[str, ...] = (
     "login_global",
     "password_reset_global",
     "signup_global",
+    "login_ok",
+    "reset_mail_user",
 )
 
 #: Dedicated global counters: a handful of fixed keys that LRU eviction never removes (an attacker
@@ -179,6 +191,7 @@ PINNED_KEY_PREFIXES: tuple[str, ...] = (
     "login_global",
     "password_reset_global",
     "signup_global",
+    "login_ok",
 )
 
 
@@ -193,6 +206,9 @@ class InMemoryBucketStore:
         # Credential-guessing buckets (`PROTECTED_KEY_PREFIXES`): own region, own hard cap.
         self._protected: OrderedDict[str, _Bucket] = OrderedDict()
         self._consumes = 0
+        #: Once-per-period log gates (`once_per`) and the actions last seen in flood mode.
+        self._gates: dict[str, float] = {}
+        self.flooding: set[str] = set()
 
     def __len__(self) -> int:
         return len(self._buckets) + len(self._protected)
@@ -247,6 +263,47 @@ class InMemoryBucketStore:
             return None  # a new bucket starts full
         return bucket.wait_for_token(bucket.projected_tokens(now))
 
+    def remaining_fraction(self, key: str, *, now: float | None = None) -> float:
+        """Tokens left as a fraction of the capacity (`1.0` when the bucket does not exist)."""
+        now = now if now is not None else time.monotonic()
+        bucket = self._region(key).get(key)
+        if bucket is None or bucket.capacity <= 0:
+            return 1.0
+        return bucket.projected_tokens(now) / bucket.capacity
+
+    def mark(self, key: str, *, period_seconds: float, now: float | None = None) -> None:
+        """Set a presence marker: a one-token bucket emptied now, full again after the period."""
+        now = now if now is not None else time.monotonic()
+        region = self._region(key)
+        bucket = region.get(key)
+        if bucket is None:
+            while len(region) >= self.max_buckets:
+                if not self._evict_lru(region):
+                    break
+            bucket = _Bucket(
+                capacity=1.0, tokens=0.0, refill_per_second=1.0 / period_seconds, updated_at=now
+            )
+            region[key] = bucket
+        else:
+            bucket.tokens = 0.0
+            bucket.updated_at = now
+            region.move_to_end(key)
+
+    def is_marked(self, key: str, *, now: float | None = None) -> bool:
+        """A marker set by `mark` that has not yet refilled (its period has not elapsed)."""
+        now = now if now is not None else time.monotonic()
+        bucket = self._region(key).get(key)
+        return bucket is not None and bucket.projected_tokens(now) < 1.0
+
+    def once_per(self, gate: str, seconds: float, *, now: float | None = None) -> bool:
+        """`True` the first time per `seconds` (a log gate: one WARNING per hour)."""
+        now = now if now is not None else time.monotonic()
+        last = self._gates.get(gate)
+        if last is not None and now - last < seconds:
+            return False
+        self._gates[gate] = now
+        return True
+
     def prune(self, now: float | None = None) -> int:
         """Evict buckets that are full and have been idle for at least their period.
 
@@ -272,6 +329,8 @@ class InMemoryBucketStore:
         self._buckets.clear()
         self._protected.clear()
         self._consumes = 0
+        self._gates.clear()
+        self.flooding.clear()
 
 
 _default_store: InMemoryBucketStore | None = None
@@ -406,6 +465,35 @@ def action_limit(settings: Settings, action: RateLimitAction) -> ActionLimit:
             settings.rate_limit_email_token_per_hour * settings.rate_limit_ipv6_net_factor,
             3600.0,
         ),
+        SIGNUP_NET32_ACTION: ActionLimit(
+            settings.rate_limit_signup_per_hour
+            * settings.rate_limit_ipv6_net_factor
+            * settings.rate_limit_ipv6_net32_factor,
+            3600.0,
+        ),
+        LOGIN_NET32_ACTION: ActionLimit(
+            settings.rate_limit_login_per_hour
+            * settings.rate_limit_ipv6_net_factor
+            * settings.rate_limit_ipv6_net32_factor,
+            3600.0,
+        ),
+        PASSWORD_RESET_NET32_ACTION: ActionLimit(
+            settings.rate_limit_password_reset_per_hour
+            * settings.rate_limit_ipv6_net_factor
+            * settings.rate_limit_ipv6_net32_factor,
+            3600.0,
+        ),
+        EMAIL_TOKEN_NET32_ACTION: ActionLimit(
+            settings.rate_limit_email_token_per_hour
+            * settings.rate_limit_ipv6_net_factor
+            * settings.rate_limit_ipv6_net32_factor,
+            3600.0,
+        ),
+        MAIL_RESET_ACTION: ActionLimit(settings.mail_reset_cap_per_hour, 3600.0),
+        RESET_MAIL_USER_ACTION: ActionLimit(
+            settings.rate_limit_reset_mail_per_user_per_day, 86400.0
+        ),
+        LOGIN_OK_ACTION: ActionLimit(1, LOGIN_OK_PERIOD_SECONDS),
         MAIL_GLOBAL_ACTION: ActionLimit(settings.mail_max_per_hour, 3600.0),
         MAIL_VERIFY_ACTION: ActionLimit(settings.mail_verify_cap_per_hour, 3600.0),
         LOGIN_GLOBAL_ACTION: ActionLimit(settings.rate_limit_login_global_per_hour, 3600.0),
@@ -464,6 +552,17 @@ def aggregate_net(ip_str: str) -> str | None:
     if not isinstance(ip, ipaddress.IPv6Address) or ip.ipv4_mapped is not None:
         return None
     return str(ipaddress.ip_network(f"{ip}/48", strict=False))
+
+
+def aggregate_net32(ip_str: str) -> str | None:
+    """The /32 of an IPv6 address (the widest tier of the open routes' limits, §18.11.12)."""
+    try:
+        ip = ipaddress.ip_address(ip_str.split("/")[0])
+    except ValueError:
+        return None
+    if not isinstance(ip, ipaddress.IPv6Address) or ip.ipv4_mapped is not None:
+        return None
+    return str(ipaddress.ip_network(f"{ip}/32", strict=False))
 
 
 def _resolve_raw_client_ip(request: Request, trusted_proxy_cidrs: Sequence[str]) -> str:

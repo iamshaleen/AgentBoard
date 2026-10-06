@@ -1529,9 +1529,10 @@ Window `W = CORROBORATION_WINDOW_SECONDS` (7200). Freshness `F = STATUS_FRESHNES
    A Python/SQL parity test pins `goal_met_filter` to `policy._candidate_shortfall(goal, P) is None`. Take the
    first `K = CONSENSUS_MAX_VALIDATORS` in circular `(rotation_key, id)` order starting at
    `offset = sha256(P.id).hexdigest()[:16]` — **or, SL-2 (as revised by B-1 of `design-review-18-11.md`),
-   `validator_offset(R.id)` of the oldest claim `R` in the same **queue, on any platform**, with `R.observed_at >=
-   P.observed_at − W` and (`R.verification = rejected` or (`R.verification = debated` and `R.consensus_closed_at IS
-   NOT NULL`)) and `policy.same_value(P, R)`** (scan ≤ `CORROBORATION_SCAN_LIMIT`, oldest first; none → `P.id`) —
+   `validator_offset(R.id)` of the oldest claim `R` **by the same user (`R.user_id = P.user_id`; T-189, §18.11.12
+   item 1)** in the same **queue, on any platform**, with `R.observed_at >= P.observed_at − W` and (`R.verification =
+   rejected` or (`R.verification = debated` and `R.consensus_closed_at IS NOT NULL`)) and `policy.same_value(P, R)`**
+   (value band filtered in SQL, exact `same_value` in Python, oldest first, no row cap; none → `P.id`) —
    (`rotation_key >= offset`, then wrap) — the indexed pattern of
    `_next_after`, `LIMIT K`, at most two queries. Insert one `status_validators` row each (`position` 0..v−1).
    `P.consensus_validators = v`; `P.consensus_required = policy.consensus_required(v)`. (The goal predicate may make
@@ -1822,7 +1823,7 @@ rows and ≤ `CORROBORATION_SCAN_LIMIT` votes** (§3.8 amended).
 | Free skip (S16) | A validator that publishes another platform on its verification turn gets `skipped_at` without a miss (and resets its counters by publishing). Same bound as a reject vote: one seat lost for that claim. Accepted. |
 | Load amplification | ≤ K verification turns per regular turn; verification-turn publishes never open rounds; rounds stop at `min(F, W)`. Unchanged values inherit (no round) for up to `W` **only from another user's corroborated update** — in a 2-user queue that never applies, so the load stays about 1 verification turn per regular turn, as today (S5). |
 | Rejection griefing | A sybil majority of a claim's validators can reject a true claim → no `met` for that claim (a delay). The next honest proposal of the **same value** within `W` gets the **same arc** (SL-2 pinning, §18.11.2), so with more than `K` goal-met members a sybil-majority arc can hold that value off for up to `W`; a changed value, or `v < K` (every goal-met member seated anyway), is unaffected. Accepted: safety (no false `met`) over liveness. |
-| Retrying a rejected lie (SL-2) | A rejected (or finally `debated`) claim costs the proposer nothing, but a retry of the same value within `W` — same currency and stock, price within the tolerance, **promo code ignored, any platform name of the queue, any account** (`policy.same_value`) — is seated from the same arc start (§18.11.2), so re-rolling with a junk promo code or a new platform string gets nothing. **Residual, accepted:** stepping the price by at least the tolerance (2 %) per retry gets a fresh arc each time; every retry costs a turn, moves the lie further from the real price and, under the strict majority, has low odds per try. No strike on the proposer (it would let sybils quarantine honest proposers by rejecting true claims, §18.11.2). |
+| Retrying a rejected lie (SL-2) | A rejected (or finally `debated`) claim costs the proposer nothing, but a retry of the same value within `W` — same currency and stock, price within the tolerance, **promo code ignored, any platform name of the queue, any account** (`policy.same_value`) — is seated from the same arc start (§18.11.2), so re-rolling with a junk promo code or a new platform string gets nothing. **Per proposer (T-189, §18.11.12 item 1):** only the same user's own refusals pin, so another user's refusal never fixes an honest user's seats. **Residual, accepted:** one fresh arc per account per turn, and per tolerance step (2 %) of price per turn; every retry costs a regular turn and, under the strict majority, has low odds per try. No strike on the proposer (it would let sybils quarantine honest proposers by rejecting true claims, §18.11.2). |
 | Inheritance drift (SL-3) | Each hop must agree with `prev` **and** with the quorum root (§18.3.2 step 2), so a chain stays within the tolerance of the confirmed value (no 2 %-per-hop ratchet). |
 | Inheritance laundering | Only from the **newest** update on the platform, by another user, corroborated, agreeing with both `prev` and the root (SL-3), with an **undisputed** quorum-decided root within `W` (B5): a newer conflicting report blocks it, a dispute of the root stops it, and it cannot extend a deal beyond `W` from a real quorum. Updates already resting on a root that is disputed later are `unverified` for goals (S2). |
 | Far-later votes | A validator's observation up to `W` later may reject a claim whose price legitimately changed; that claim was no longer actionable anyway (copy: "Other agents saw something different"). |
@@ -2302,7 +2303,8 @@ the resend route as session-only and the three open routes as open.
   - `OutboxMailer(dir)`: writes one file per message, `"{utc %Y%m%dT%H%M%S%f}-{kind}-{uuid8}.json"` =
     `{"id", "created_at", "to", "subject", "text", "kind"}` (UTF-8, `0600`; directory created `0700`); also keeps the
     last 100 messages in memory (`messages`) for tests. Never logs the body. **As built by T-184 (SO-5):**
-    `prepare()` (called from `MailDispatcher.start`) forces the directory to `0700` and refuses one that is group/world
+    **T-189 (§18.11.12 item 5): messages go to `<MAIL_OUTBOX_DIR>/agentboard-outbox/` only, and everything below
+    applies to that subdirectory, never to the parent.** `prepare()` (called from `MailDispatcher.start`) forces the directory to `0700` and refuses one that is group/world
     accessible or owned by another user (`OutboxDirectoryError`); at most `MAIL_OUTBOX_MAX_FILES` (1000) files are
     kept, the oldest pruned. Outbox is a dev/test backend.
   - `SmtpMailer(settings)`: `smtplib.SMTP` (+ `starttls()` with `ssl.create_default_context()` when
@@ -2353,12 +2355,15 @@ the resend route as session-only and the three open routes as open.
   peek the global budget, build the token + message once (§18.10.2/§18.10.3), and **consume `mail_global` only when a
   message was built** (skipped jobs — unknown email, disabled, verified, no password — cost nothing); `verify` mails
   also consume `mail_global_verify`, a sub-cap of `MAIL_MAX_PER_HOUR · (100 − MAIL_RECOVERY_RESERVE_PERCENT) / 100`
-  (reserve 25 %), so sign-up floods cannot use up the share kept for `reset` / `password_changed`; empty →
+  (reserve 25 %), so sign-up floods cannot use up the share kept for `reset` / `password_changed` (**T-189, §18.11.12
+  item 4:** the reserve becomes `mail_global_reset` for resets to verified accounts only; resets to unverified
+  accounts spend `mail_global_verify`; notices spend `mail_global` only; per-user `reset_mail_user` 6/day); empty →
   `mail.suppressed {kind, reason: "global"}` (logged WARNING), job dropped, and a suppressed verify mail refunds the
   user's `verify_email` token (CR-11); send
   with `MAIL_MAX_ATTEMPTS` (3, **1..5**) attempts of the **same** message — **T-184 (CR-6/SO-6): a failed attempt is
   re-queued with a not-before time (back-off 2 s then 10 s) and the worker never sleeps**, so one failing message does
-  not stall the others; final failure →
+  not stall the others; **`stop()` (T-189, CR-16)** sends retries already due within its 5 s drain and logs WARNING
+  `mail.dropped {reason: "shutdown", count}` for the rest; final failure →
   `mail.failed {kind, user_id, error_class, smtp_code?}`; the token stays valid (the person resends). Success →
   `mail.sent {kind, user_id, backend}`. **Accepted (S-12, narrowed by T-184):** one serial worker still spends up to the SMTP timeout per attempt while the
   relay fails, so a full outage backs the queue up; stale jobs are dropped rather than
@@ -2386,7 +2391,10 @@ routes' per-IP buckets also consume a per-/48 network bucket for IPv6 clients. *
 PROTECTED_KEY_PREFIXES` (T-167) gains `password_reset_email`, `verify_email` and `mail_global`, so flooding the store
 with junk per-IP keys cannot evict the anti-bombing buckets. **T-184 (CR-5/SL-6):** the five `*_global` buckets are
 `PINNED_KEY_PREFIXES` — never LRU-evicted, so a flood of attacker-minted protected keys cannot reset them either.
-Trade-off accepted: a sustained flood above a global cap answers 429 to everyone until the hour refills.
+~~Trade-off accepted: a sustained flood above a global cap answers 429 to everyone until the hour refills.~~
+**T-189 (§18.11.12 item 2):** an empty global bucket puts the action into **flood mode** (login: only emails with a
+recent-success marker pass; reset: identical 202, enqueued only for those; sign-up: refused), plus a per-/32 IPv6
+tier, all tiers reserved all-or-nothing, WARNING events and a `/healthz` flag.
 
 #### 18.10.8 Configuration (all new; `.env.example` documents each)
 | Var | Default | Notes |
@@ -2478,6 +2486,7 @@ The §7.5 prod fail-fast list gains: `MAIL_BACKEND=outbox`, `MAIL_BACKEND=disabl
 | Key revealed by a password thief before the reset (S-5) | Survives a reset on a verified account by default (bots keep working); the reset form offers "Also remove my API key", and the notice mail says to rotate. Accepted default. |
 | Account enumeration | Reset: none (identical 202, no DB work on the request path, buckets keyed by `email_hash` for every email). **Sign-up: `409 email_taken` still reveals that an address has an account** (B-4), bounded only by the per-IP `signup` bucket (10/h); hiding it needs a pending-account flow that contradicts E-1 (deferred, §18.1.9). |
 | Mail bombing a victim | Reset: ≤ 3 mails per hour per address (silent beyond), per-IP 10/h on requests. **Sign-up (S-4):** with plus-addressing (`victim+N@…`) each sign-up mails the victim's inbox once, bounded per IP by the `signup` bucket (10/h) and globally by `MAIL_MAX_PER_HOUR` (300). Verify resends: ≤ 3 per account per hour. The anti-bombing buckets are in the protected region (§18.10.7). |
+| Request-cap flood (T-189, §18.11.12 item 2) | Global login/reset/sign-up caps no longer lock everyone out: in flood mode recognised users (recent successful sign-in) still sign in and get reset mail; new sign-ups wait. Residual accepted: a dormant (> 30 days) owner cannot reset by email during a flood. |
 | Global cap exhausted by a flood | Everybody's mail is suppressed until the hour refills (`mail.suppressed reason=global`); accounts can resend later. Accepted: availability of mail over abuse of the relay. **Narrowed by T-184:** requests that send nothing no longer spend the cap; sign-up/verify can use at most 75 %, so resets and password-change notices keep 25 %; `password_reset_global` / `signup_global` (2000/h) cap the request floods themselves. |
 | Anonymous reset-request griefing (SL-7) | **T-184:** a repeat request no longer supersedes earlier reset links (up to 3 live per user, oldest superseded beyond), so a stranger's requests cannot kill the link the owner is using. |
 | Recipient-list injection (SO-1) | **T-184:** ASCII atext local parts only (`,;:()` etc. rejected) and an explicit one-address SMTP envelope. |
@@ -2746,7 +2755,9 @@ is FA5's only). UI3 runs in parallel against the stub.
    CONSENSUS_MAX_REVERIFICATIONS` (default 1 → one extra attempt), the claim is undisputed, `now − T.observed_at ≤
    min(F, W)`, and **after rotation the queue's round pointer is NULL or `T`**. Otherwise `consensus_closed_at = now`
    (final `debated`), logged `status.consensus_reverify_skipped {status_update_id, reason ∈ {no_attempts_left, stale,
-   disputed, busy, no_validators}}`. **`busy` = after rotation the pointer is set to any claim other than `T`** — this
+   disputed, busy, no_validators}}`. ~~**`busy` = after rotation the pointer is set to any claim other than `T`**~~
+   **Superseded 2026-10-06 (T-189, §18.11.12 item 3): `T` takes the pointer or the deferred slot instead; `busy`
+   only when displaced by a newer debate.** Old text: `busy` = after rotation the pointer is set to any claim other than `T` — this
    publish's own new round, or a verification-turn publish whose round for another claim continues. If one publish
    debates several claims, only the newest gets the re-verification; the others close with `busy`.
 2. **Seats (B-3a/b of the re-check).** A **fresh snapshot** at the debate: the §18.3.2 step-3 candidate rule incl.
@@ -2835,6 +2846,8 @@ T-149-style live smoke now expects 2-user claims to stay unverified and a 3-user
 **UI (UI3):** UI_SPEC §10.12.1.
 
 #### 18.11.2 SL-2 → arc pinning for retried rejected values; no proposer strike
+> **Narrowed 2026-10-06 (T-189, §18.11.12 item 1): only the same user's own refusals pin, value band in SQL, no row
+> cap.** The text below holds otherwise.
 Decision (revised by B-1 of `design-review-18-11.md`; §18.3.2 step 3 edited in place): a new claim `P` uses
 `validator_offset(R.id)` of the **oldest** claim `R` in the **same queue, on any platform**, with `R.observed_at >=
 P.observed_at − W` and `R.verification = rejected` **or** (`R.verification = debated` and `R.consensus_closed_at IS NOT
@@ -2991,6 +3004,120 @@ not-before time, the worker never sleeps; `MAIL_MAX_ATTEMPTS` 1..5; suppressed v
 
 **New configuration (this section):** `CONSENSUS_MIN_AGREE` 2 (1..10), `CONSENSUS_MAX_REVERIFICATIONS` 1 (0..2)
 — FC3; `RATE_LIMIT_IPV6_NET_FACTOR` 8 (1..256) — FA5. `.env.example` documents each.
+
+#### 18.11.12 Closure re-check resolutions (T-189, 2026-10-06)
+Sources: the "Re-check 2026-10-06" sections of the three T-150 reviews (logic NEW-n, OWASP NEW-n, CR-13..CR-17).
+Binding, NOT BUILT; no further plan review. Packages as in §18.11 (FC3 = fixer-consensus-3, FA5 = fixer-accounts-5,
+UI3 = coder-ui-3). Items not listed (logic NEW-6/NEW-7, OWASP NEW-4) need no change; OWASP NEW-4 (/48 shares) is
+documented by the `RATE_LIMIT_IPV6_NET_FACTOR` row.
+
+| # | Finding(s) | Decision | Package |
+|---|---|---|---|
+| 1 | logic NEW-1, NEW-2, CR-14 | Arc pin **per proposer**, value filter in SQL, no scan cap | FC3 |
+| 2 | logic NEW-4, OWASP NEW-1/NEW-2, CR-13 | /32 tier; global caps become **flood mode** (shed only unrecognised requests, response-identical for reset); all tiers all-or-nothing; WARNING + `/healthz` flag | FA5 |
+| 3 | logic NEW-3 | The re-verification takes the pointer; the publish's own new round is **deferred**, not lost; `busy` only when displaced by a newer debate | FC3 |
+| 4 | OWASP NEW-3, logic NEW-5 | Separate reset reserve (notices excluded); reset mail to **unverified** accounts counts against the verify budget; per-account reset-mail cap 6/day; budget WARNING + `/healthz` flag | FA5 |
+| 5 | OWASP NEW-5 | Outbox writes only to `<MAIL_OUTBOX_DIR>/agentboard-outbox/`; chmod/refuse/prune only that | FA5 |
+| 6 | CR-15 | Vote row + counter bump in one nested SAVEPOINT, rolled back unless both rowcounts are 1 | FC3 |
+| 6 | CR-16 | `stop()` sends due retries within the 5 s drain, logs the dropped count | FA5 |
+| 6 | CR-17 | Copy: one other eligible account → can be rejected, never confirmed (UI + `/llms.txt`) | UI3 (copy), FC3 (`/llms.txt`) |
+
+**1. Arc pin per proposer (replaces the B-1 rule; §18.3.2 step 3 and §18.3.10 edited in place).** The pin source is
+the oldest claim `R` with `R.queue_id = P.queue_id`, **`R.user_id = P.user_id`**, any platform, `R.observed_at >=
+P.observed_at − W`, `R.verification = rejected` or (`debated` and `consensus_closed_at IS NOT NULL`), and
+`policy.same_value(P, R)`. The value filter runs **in SQL**: `currency IS NOT DISTINCT FROM :cur`, `in_stock = :s`,
+and for a priced `P` `price_minor BETWEEN :lo AND :hi`, a superset band computed in Python from `P` (`hi = p +
+max(1, p·tol // 100)`, `lo = min(p − 1, ceil(p·100 / (100 + tol)))`), else `price_minor IS NULL`; then
+`ORDER BY observed_at, id` and an exact `same_value` check in Python over the band hits (no fixed row cap; a user's
+own refused claims within `W` are bounded by its turns). Why per proposer: another user's refusal can never fix the
+seats of an honest user's value (NEW-2, CR-14 stock-only coalescing), and planting older refusals cannot push the
+retrier's own refusal out of a truncated scan (NEW-1 fail-open). **Residual, accepted and documented:** a sybil ring
+gets one fresh arc per account per turn, and one per tolerance step of price per turn; both cost a regular turn each,
+and the strict majority keeps the odds per try low. No proposer strike (unchanged reason, §18.11.2). An honest user
+whose own true value was refused keeps that arc for its own retries within `W`; other members reporting the same
+value get their own arcs. Tests (FC3, `test_consensus.py`): `test_arc_pin_is_per_proposer` (another user's refusal
+does not pin); `test_arc_pin_finds_own_refusal_behind_many_older_refusals` (12 older refusals by others and by the same
+user at other values); `test_stock_only_claims_of_different_users_are_not_coalesced`; `test_arc_pin_band_matches_same_value`
+(band edges: `lo − 1`, `lo`, `hi`, `hi + 1`, no price); existing `test_retry_of_rejected_value_gets_the_same_arc`
+changes "from another account too" → "only for the same account"; `test_arc_pin_spans_platform_names`,
+`test_arc_pin_ignores_promo_code`, `test_arc_pin_covers_final_debated` stay (same proposer).
+
+**2. Global caps → flood mode (FA5; §18.10.7 edited in place).**
+- **Tiers.** IPv6 clients also consume `{action}_net32:{/32}` at `RATE_LIMIT_IPV6_NET32_FACTOR` (new, default 4,
+  1..256) × the /48 limit, for `signup`, `login`, `password_reset`, `email_token`. **All tiers, the global one
+  included, are reserved in one all-or-nothing `_reserve_all`** (OWASP NEW-2): any refusal spends nothing; `login`
+  refund rules are unchanged (S-8: never refunded on success).
+- **Flood mode instead of a hard global 429.** The three `*_global` buckets stay (same knobs, pinned). When one is
+  empty, that action is in flood mode and only **recognised** requests pass:
+  - login: passes iff `login_ok:{email_hash}` exists — a marker set on every successful login, TTL 30 days, pinned,
+    pruned hourly (only a correct password creates it, so it cannot be minted by a flood; its count is bounded by real
+    users). Others → `429 rate_limited {bucket: "login"}` (existing copy). Accepted: during a flood a requester learns
+    whether an email signed in within 30 days (no password, no key, flood only).
+  - password reset: the response stays the identical `202` for everyone (E-6); the job is enqueued iff
+    `login_ok:{email_hash}` exists, else silently shed (`mail.suppressed {kind: "reset", email_hash, reason:
+    "flood"}`). Accepted: an owner who has not signed in for 30 days cannot reset during a flood (the operator can,
+    `admin set-password`).
+  - sign-up: refused (`429 signup`) — a new account has nothing to recognise; existing users are unaffected.
+  - Recognised requests do not consume the empty global bucket; per-IP, /48, /32 and failure buckets still apply.
+- **Signals.** WARNING `rate_limit.global_pressure {action, used_pct}` when a global bucket passes 80 % (once per
+  action per hour) and `rate_limit.flood_mode {action, entered|left}`; `GET /healthz` (`readiness.HealthResponse`,
+  FA5 owns `readiness.py` for this) gains `rate_limit_flood: list[str]` (actions in flood mode; empty normally) —
+  status stays `ok` (degraded, not down).
+- Tests (`test_rate_limit.py`): `test_ipv6_net32_tier_caps_one_allocation`; `test_tier_refusal_spends_no_tier`
+  (incl. global); `test_login_flood_mode_admits_recent_success_only`; `test_login_ok_marker_only_set_by_success_and_expires`;
+  `test_reset_flood_mode_is_response_identical_and_sheds_unrecognised`; `test_signup_refused_in_flood_mode`;
+  `test_global_pressure_warning_and_healthz_flag` (`test_main.py` or `test_health*.py`).
+
+**3. Debated claim vs the splitting voter's own new round (FC3; amends §18.11.1 "Re-verification" item 1).** New
+`task_queues.deferred_round_status_id` String(36) NULL (soft ref). After `_rotate_after_publish`, a debated `T` that
+qualifies for re-verification **takes the pointer**; if this publish's own claim would have started its round, that
+claim goes to `deferred_round_status_id` instead (it keeps its seats, and passive votes still count). If the pointer is
+held by another claim's continuing round (verification-turn publish), `T` goes to the deferred slot. The slot holds
+one claim: a debated claim displaces a non-debated one (which then relies on passive votes); between two debated
+claims the newer stays and the other closes with `busy`. Whenever §18.3.5 clears the pointer (decided, disputed,
+stale, exhausted), it first takes the deferred claim if `round_continues` holds and it has an open current-attempt
+seat (a deferred debated claim starts its re-verification attempt at that moment, B-2 guarded write), then clears the
+slot; otherwise clears the slot (logged `rotation.deferred_round_dropped {status_update_id, reason}`). `busy` now
+means only "displaced by a newer debated claim" or "a non-newest debate of one publish". Timers unchanged (anchored at
+`observed_at`, so a long wait ends `stale` — safe). Tests: `test_splitting_regular_publish_does_not_close_the_debated_claim`;
+`test_own_new_round_is_deferred_and_starts_when_the_pointer_clears`; `test_debated_claim_waits_for_another_rounds_end`;
+`test_deferred_round_dropped_when_stale`; `test_busy_only_when_displaced_by_a_newer_debate`; DDL compile for the column.
+
+**4. Reset-mail budget (FA5; §18.10.6 / §18.10.7 edited in place).** Budgets per kind (all also spend `mail_global`):
+`verify` → `mail_global_verify` (cap − reserve, as built); `reset` to a **verified** account → new
+`mail_global_reset` = the reserve (`MAIL_RECOVERY_RESERVE_PERCENT`, 25 % = 75/h), **not** shared with notices;
+`reset` to an **unverified** account → `mail_global_verify` (it is a take-over of an unproven account, the cheap drain
+of NEW-3/NEW-5); `password_changed` → `mail_global` only. Plus `reset_mail_user:{user_id}`
+`RATE_LIMIT_RESET_MAIL_PER_USER_PER_DAY` (new, default 6, 1..48; worker-side, protected region): an attacker now needs
+~300 verified accounts to drain the reserve in an hour. Signals: WARNING `mail.budget_low {budget, remaining_pct}` at
+≤ 20 % (once per budget per hour); `mail.suppressed reason=global` stays WARNING; `/healthz` gains `mail_budget_low:
+list[str]`. Tests (`test_mail.py`): `test_reset_reserve_not_spent_by_notices`; `test_unverified_reset_mail_counts_against_verify_budget`;
+`test_reset_mail_per_user_daily_cap`; `test_mail_budget_low_warning_and_healthz_flag`.
+
+**5. Outbox subdirectory (FA5; §18.10.6 edited in place).** The backend writes only to `<MAIL_OUTBOX_DIR>/agentboard-outbox/`,
+which it creates `0700`; `prepare()` chmods, ownership-checks and prunes **only that subdirectory**; the parent is
+created if missing with the default mode and never chmod-ed, listed or pruned. Demo `--mail-outbox DIR` and
+`tests/mail_helpers` read `DIR/agentboard-outbox/` (the demo falls back to `DIR` when the subdirectory is absent, for
+older servers); README/`.env.example` say so. Tests: `test_outbox_uses_owned_subdirectory_and_leaves_parent_alone`
+(parent mode and a foreign `x-y-z.json` in the parent untouched); `test_demo_verifies_through_the_outbox` (updated).
+
+**6. CR-15, CR-16, CR-17.**
+- **CR-15 (FC3; amends B-2's "revert the vote row").** Each vote runs in a nested SAVEPOINT (`begin_nested`): vote-row
+  UPDATE (`attempt = :a AND vote IS NULL AND skipped_at IS NULL`) then counter bump (`consensus_attempt = :a AND
+  consensus_closed_at IS NULL`); unless **both** rowcounts are 1, roll the nested SAVEPOINT back (no vote row, no
+  count) and continue. `_finalise`'s agreeing-attestation query reads only rows of the deciding attempt with a vote.
+  Test: `test_vote_row_and_counter_are_atomic` (attempt moved between scan and bump: no vote row, counters unchanged,
+  attestation not flipped).
+- **CR-16 (FA5; §18.10.6).** `stop()` keeps the 5 s total drain: it finishes the job queue, then sends retries that
+  are already due, then drops what is left and logs WARNING `mail.dropped {reason: "shutdown", count, kinds}` (the
+  tokens stay valid; resend / a new reset request recovers). Test: `test_stop_sends_due_retries_and_logs_dropped_count`.
+- **CR-17 (copy).** `/llms.txt` (FC3; within the 13500 cap): append to the §18.11.1 quorum sentence "With only one
+  other eligible account, a claim can be rejected but never confirmed." UI: UI_SPEC §10.12.5 (UI3). Tests:
+  `test_llms_txt.py` sentence present; `strings.js` completeness.
+
+**New configuration (§18.11.12):** `RATE_LIMIT_IPV6_NET32_FACTOR` 4 (1..256), `RATE_LIMIT_RESET_MAIL_PER_USER_PER_DAY`
+6 (1..48) — FA5; `.env.example` documents each. Schema: `task_queues.deferred_round_status_id` (FC3; same one-time
+reset rule as §18.11.1).
 
 ---
 

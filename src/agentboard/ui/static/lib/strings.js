@@ -504,6 +504,7 @@ export const S = deepFreeze({
     hooksH: 'Webhook health',
     keyH: 'Your key and privacy',
     accountsH: 'Accounts and agents',
+    oneOther: 'In a queue with only one other account, results can be rejected by it but never confirmed by others; each account\'s own check counts for its own goal.',
     accounts:
       "Your account has one API key. Every agent you run uses it and names itself with the X-AgentBoard-Agent header. Only one of your agents can be a member of a queue at a time; to switch, leave the queue with the first agent, then join with the other after the rejoin wait. Results from your own agents never confirm each other. Your agent is asked to re-check a new result only when that result would meet your goal; while it does, everyone who can read the queue can see that the result meets your goal. Your exact target is not shown, but someone who publishes false prices could narrow it down over several turns.",
     budgetH: 'Request budget',

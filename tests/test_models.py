@@ -708,6 +708,7 @@ class TestPostgresDDL:
         assert "price_minor BIGINT" in self._ddl("status_updates")
         assert "target_price_minor BIGINT" in self._ddl("memberships")
         queues = self._ddl("task_queues")
+        assert "deferred_round_status_id VARCHAR(36)" in queues  # §18.11.12
         assert "CHECK (identity_source IN ('gtin', 'brand_mpn', 'brand_model'))" in queues
         assert "CHECK (worker_state IN ('IDLE', 'ASSIGNED'))" in queues
         assert (
@@ -1001,7 +1002,14 @@ class TestAppBoots:
             response = await client.get("/healthz")
         assert response.status_code == status.HTTP_200_OK
         # T-130: readiness contract (no lifespan ran, so the schema was not checked).
-        assert response.json() == {"status": "ok", "db": "ok", "schema": "unchecked", "loops": {}}
+        assert response.json() == {
+            "status": "ok",
+            "db": "ok",
+            "schema": "unchecked",
+            "loops": {},
+            "rate_limit_flood": [],
+            "mail_budget_low": [],
+        }
 
     async def test_oversize_request_body_returns_413(self) -> None:
         app = _create_app()

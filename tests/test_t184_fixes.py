@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from agentboard.api import account as account_api
 from agentboard.config import get_settings
+from agentboard.db import utcnow
 from agentboard.errors import InvalidEmail
 from agentboard.mail import MailMessage, OutboxDirectoryError, OutboxMailer, SmtpMailer
 from agentboard.mail.backends import get_mailer
@@ -163,6 +164,7 @@ async def test_cr2_jobs_that_send_nothing_do_not_burn_the_global_cap(
 async def test_sl5_verify_spam_cannot_starve_reset_mail_and_suppression_warns(
     app: FastAPI,
     client: AsyncClient,
+    db_sessionmaker: SM,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -173,6 +175,13 @@ async def test_sl5_verify_spam_cannot_starve_reset_mail_and_suppression_warns(
     await signup(client, "victim@example.test")
     for n in range(3):
         await signup(client, f"spam{n}@example.test")
+    async with db_sessionmaker() as session:  # the victim confirmed: a reset spends the reserve
+        await session.execute(
+            sa.update(User)
+            .where(User.email == "victim@example.test")
+            .values(email_verified_at=utcnow())
+        )
+        await session.commit()
     with caplog.at_level(logging.INFO, logger="agentboard.mail"):
         await drain_mail(app)
         await client.post("/v1/auth/password-reset", json={"email": "victim@example.test"})
@@ -181,9 +190,7 @@ async def test_sl5_verify_spam_cannot_starve_reset_mail_and_suppression_warns(
     assert kinds.count("verify") == 2  # noqa: PLR2004  # the verify share (3 - 1 reserved)
     assert kinds.count("reset") == 1  # recovery mail still goes out
     suppressed = [r for r in caplog.records if r.getMessage() == "mail.suppressed"]
-    assert [(r.levelno, r.__dict__["reason"]) for r in suppressed] == [
-        (logging.WARNING, "global")
-    ] * 2
+    assert [(r.levelno, r.__dict__["reason"]) for r in suppressed] == [(logging.WARNING, "global")]
 
 
 async def test_cr11_suppressed_verify_gives_the_quota_back(
@@ -341,7 +348,7 @@ async def test_cr5_reset_flood_with_random_emails_is_capped_globally(
         ).status_code
         for n in range(8)
     ]
-    assert codes == [202] * 3 + [TOO_MANY] * 5
+    assert codes == [202] * 8  # flood mode keeps the identical answer and sheds the rest
     minted = [k for k in get_default_store()._protected if k.startswith("password_reset_email")]
     assert len(minted) == 3  # noqa: PLR2004
 
@@ -578,21 +585,21 @@ async def test_so1_smtp_envelope_is_exactly_the_one_recipient(
 
 
 async def test_so5_prepare_tightens_an_existing_loose_directory(tmp_path: Path) -> None:
-    directory = tmp_path / "box"
-    directory.mkdir()
-    directory.chmod(0o755)
-    OutboxMailer(directory).prepare()
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o700  # noqa: PLR2004
+    mailer = OutboxMailer(tmp_path / "box")
+    mailer.directory.mkdir(parents=True)
+    mailer.directory.chmod(0o755)
+    mailer.prepare()
+    assert stat.S_IMODE(mailer.directory.stat().st_mode) == 0o700  # noqa: PLR2004
 
 
 async def test_so5_a_directory_that_stays_loose_is_refused_at_startup(
     tmp_path: Path, db_sessionmaker: SM, monkeypatch: pytest.MonkeyPatch, app: FastAPI
 ) -> None:
-    directory = tmp_path / "shared"
-    directory.mkdir()
-    directory.chmod(0o777)
+    mailer = OutboxMailer(tmp_path / "shared")
+    mailer.directory.mkdir(parents=True)
+    mailer.directory.chmod(0o777)
     monkeypatch.setattr(os, "chmod", lambda *_a, **_k: None)  # cannot be tightened
-    app.state.mail.mailer = OutboxMailer(directory)
+    app.state.mail.mailer = mailer
     with pytest.raises(OutboxDirectoryError, match="0700"):
         app.state.mail.start(db_sessionmaker)
 
@@ -603,7 +610,7 @@ async def test_so5_old_files_are_pruned(tmp_path: Path) -> None:
         await mailer.send(
             MailMessage(to=f"u{n}@example.test", subject="s", text="t", kind="verify")
         )
-    files = sorted((tmp_path / "out").glob("*.json"))
+    files = sorted(mailer.directory.glob("*.json"))
     assert len(files) == 3  # noqa: PLR2004
     assert all("u" in f.read_text() for f in files)
     recipients = [__import__("json").loads(f.read_text())["to"] for f in files]

@@ -102,10 +102,10 @@ class TestChecker:
         self, old_engine: AsyncEngine
     ) -> None:
         drift = await _drift_of(old_engine)
-        # Exactly these 75 differences: nothing more (no INTEGER/BIGINT or VARCHAR width noise,
+        # Exactly these 76 differences: nothing more (no INTEGER/BIGINT or VARCHAR width noise,
         # no extra-index noise), nothing less.
         assert _drift_keys(drift) == OLD_V1_EXPECTED_DRIFT
-        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 75  # noqa: PLR2004
+        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 76  # noqa: PLR2004
         assert drift == sorted(drift)  # deterministic order for messages and tests
 
     async def test_pre_18_schema_is_reported_as_drift(self, tmp_path: Path) -> None:
@@ -117,7 +117,7 @@ class TestChecker:
         finally:
             await engine.dispose()
         assert _drift_keys(drift) == PRE_18_EXPECTED_DRIFT
-        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 36  # noqa: PLR2004
+        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 37  # noqa: PLR2004
         assert ("users", "missing_table", "") in _drift_keys(drift)
 
     async def test_pre_wp_email_database_reports_the_column_and_the_table(
@@ -395,9 +395,9 @@ class TestStartup:
         assert "python -m agentboard.admin db-reset-dev" in message
         assert "agents.disabled_at" in message
         assert "memberships.rotation_key" in message
-        assert "differences (75)" in message
+        assert "differences (76)" in message
         assert "old.db" in message  # the database it looked at
-        assert len(caught.value.drift) == 75  # noqa: PLR2004
+        assert len(caught.value.drift) == 76  # noqa: PLR2004
         # Nothing ran: no DR-2 recovery, no T-116 recompute, no background task.
         assert calls == []
         assert quiet_background == []
@@ -423,7 +423,7 @@ class TestStartup:
         assert records[0]["level"] == "CRITICAL"
         # Short and structured; the full report travels in the exception (uvicorn prints it).
         assert records[0]["message"] == "schema.drift_detected"
-        assert (records[0]["differences"], records[0]["mode"]) == (75, "strict")
+        assert (records[0]["differences"], records[0]["mode"]) == (76, "strict")
         assert "old.db" in records[0]["database"]
 
     async def test_default_path_creates_missing_tables_then_still_refuses_an_old_file(
@@ -489,7 +489,14 @@ class TestStartup:
         assert "starting anyway" in records[0]["message"]
         assert app.state.schema_status.state == "drift"
         assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-        assert response.json() == {"status": "degraded", "db": "ok", "schema": "drift", "loops": {}}
+        assert response.json() == {
+            "status": "degraded",
+            "db": "ok",
+            "schema": "drift",
+            "loops": {},
+            "rate_limit_flood": [],
+            "mail_budget_low": [],
+        }
 
     async def test_off_skips_the_check(
         self,
@@ -537,7 +544,7 @@ class TestStartup:
         assert len(suspected) == 1
         assert suspected[0]["level"] == "ERROR"
         assert "agents.disabled_at" in suspected[0]["message"]
-        assert "differences (75)" in suspected[0]["message"]
+        assert "differences (76)" in suspected[0]["message"]
         assert "db-reset-dev" in suspected[0]["message"]
         assert suspected[0]["failed_step"] == "rotation.recovery_failed"
 
@@ -580,7 +587,14 @@ class TestHealthz:
     async def test_ok_shape_and_no_auth(self, health_client: httpx.AsyncClient) -> None:
         response = await health_client.get("/healthz")  # no Authorization header
         assert response.status_code == HTTPStatus.OK
-        assert response.json() == {"status": "ok", "db": "ok", "schema": "unchecked", "loops": {}}
+        assert response.json() == {
+            "status": "ok",
+            "db": "ok",
+            "schema": "unchecked",
+            "loops": {},
+            "rate_limit_flood": [],
+            "mail_budget_low": [],
+        }
 
     async def test_503_when_the_database_is_unreachable_and_nothing_leaks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -608,6 +622,8 @@ class TestHealthz:
             "db": "unavailable",
             "schema": "unchecked",
             "loops": {},
+            "rate_limit_flood": [],  # static action names only: nothing new can leak
+            "mail_budget_low": [],
         }
         assert "s3cret" not in response.text
         assert response.headers["x-request-id"]  # still goes through the edge

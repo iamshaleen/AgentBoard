@@ -291,8 +291,9 @@ you will touch first:
 | `EMAIL_VERIFICATION_REQUIRED` | `true` | an unverified account's key cannot create, join, set goal/preferences, publish, flag or set webhooks (`403 email_not_verified`); leave and webhook removal still work; refused `false` in prod while sign-up is open |
 | `MAIL_BACKEND` | `outbox` | `outbox` (JSON files in `MAIL_OUTBOX_DIR`, dev), `smtp`, `disabled` (see [Email](#email-verification-and-password-reset)) |
 | `MAIL_MAX_ATTEMPTS` / `MAIL_MAX_PER_HOUR` / `MAIL_RECOVERY_RESERVE_PERCENT` | `3` (1..5) / `300` / `25` | send attempts (failed ones are re-queued, never slept on) / global mails per hour / percent of that cap only reset and notice mail may use |
-| `MAIL_OUTBOX_MAX_FILES` | `1000` | outbox backend: oldest message files beyond this are deleted; the directory must be `0700` and yours (startup refuses otherwise) |
+| `MAIL_OUTBOX_MAX_FILES` | `1000` | outbox backend: writes only to `<MAIL_OUTBOX_DIR>/agentboard-outbox/` (created `0700`, must be yours: startup refuses otherwise); its oldest message files beyond this count are deleted; the parent is never touched |
 | `RATE_LIMIT_LOGIN_GLOBAL_PER_HOUR` / `RATE_LIMIT_PASSWORD_RESET_GLOBAL_PER_HOUR` / `RATE_LIMIT_SIGNUP_GLOBAL_PER_HOUR` | `10000` / `2000` / `2000` | all-IP caps on the unauthenticated routes that create per-email rate-limit keys |
+| `RATE_LIMIT_IPV6_NET32_FACTOR` / `RATE_LIMIT_RESET_MAIL_PER_USER_PER_DAY` | `4` (1..256) / `6` (1..48) | per-/32 tier = factor x the /48 limit; reset mails per account per day. When a global cap above is empty the route is in **flood mode** (only emails that signed in within 30 days can log in or get a reset mail; sign-up is refused; `/healthz` lists `rate_limit_flood`) |
 | `RATE_LIMIT_IPV6_NET_FACTOR` | `8` (1..256) | IPv6 clients also share a per-/48 bucket of this many times the per-IP limit on sign-up, login, reset request and token calls |
 | `PUBLIC_BASE_URL` / `MAIL_FROM` | unset | origin used in mailed links (dev fallback `http://HOST:PORT`) / sender address; both required in prod |
 | `MAX_AGENTS_PER_USER` / `MAX_SESSIONS_PER_USER` | `20` / `10` | agent names per account / live console sessions |

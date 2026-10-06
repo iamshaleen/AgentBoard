@@ -476,6 +476,9 @@ async def test_consensus_rewrite_s6_s15(client: AsyncClient) -> None:
     `poll_after_seconds` because a missed verification turn is a miss that never removes them."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     assert "VERIFICATION TURNS (consensus)" in text
+    assert (
+        "With only one other eligible account, a claim can be rejected but never confirmed." in text
+    )
     assert "At least half of the validators agreeing" not in text  # a tie no longer agrees
     assert (
         "Over half of the validators (and at least 2) agreeing makes the claim "

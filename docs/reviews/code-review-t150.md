@@ -23,3 +23,34 @@ Counts: High 0, Medium 2, Low 7, Info 3.
 
 ## Checked and found consistent with the spec
 Consensus (policy.consensus_required/outcome, vote UPDATE guard with rowcount check, finalise guard, inheritance, one-seat-per-user via UNIQUE(queue,user)), `round_continues` use in publish/reassign/predict, B1 uncharged expiry, S6 no auto-leave on verification miss, email token lifecycle (read-rollback-hash-write, conditional spend, supersede on use/reset/disable/change), REST/MCP parity for the email gate (`unverified_ok` only on leave/webhook remove) and read-only agent resolution, log redaction rules, retention of email tokens.
+
+## Re-check 2026-10-06 (checkpoint d3727b7; code-reviewer-2)
+
+Method: read the changed source against each finding (no suite run). Fixer tests exist for CR-1/2/3/4/5/6/8/9/11 in `tests/test_t184_fixes.py`; I did not execute them.
+
+| CR | Status | Why |
+|---|---|---|
+| CR-1 | CLOSED | `auth._resolve_agent` uses a deterministic uuid5 id and sets `Principal.agent_transient`; `_check_read` folds every transient caller into one `general_read:{user}:transient` bucket, so unknown names allocate nothing. Test `test_cr1_*` asserts it. |
+| CR-2 | CLOSED | `dispatch._process` peeks the caps, builds, and consumes only when a message exists (all-or-nothing with refund). Verify mail also spends a smaller `mail_global_verify` share (25 % reserve for reset/notice). |
+| CR-3 | CLOSED | `_password_attempt` refunds only on `PasswordChanged`, `DomainError`, `HTTPException`; `CancelledError` and unknown errors keep the token spent. `LoginFailed("changed")` now refunds. |
+| CR-4 | CLOSED | All password schema caps come from `passwords.MAX_*`; every new-password field has the same 512 transport cap, current-password fields 128; reset `min_length` dropped. Residual: above 512 chars is a 422 `validation_error`, between 129 and 512 is `weak_password too_long` (consistent across the three routes). |
+| CR-5 | CLOSED | Global `login_global` (10k/h), `password_reset_global` (2k/h), `signup_global` (2k/h) caps are consumed by the `enforce_*` deps and pinned against eviction (`PINNED_KEY_PREFIXES`), so minting 100k protected buckets inside an hour is no longer possible from a flood. See CR-13 for the cost of this. |
+| CR-6 | CLOSED | Retries are a not-before heap drained by the worker; the worker no longer sleeps; `MAIL_MAX_ATTEMPTS` capped at 5. Residual (Info, CR-16): `stop()` joins only the job queue, so pending retries are dropped at shutdown. |
+| CR-7 | CLOSED | Sign-up enqueues no verify job and spends no `verify_email` token when `MAIL_BACKEND=disabled`; `config_warnings()` flags `disabled` + open sign-up + `EMAIL_VERIFICATION_REQUIRED=true`. |
+| CR-8 | CLOSED | `change_password` uses `_guard_unchanged(new_hash=)`; account/agent services use `email_service.VERIFY/RESET`. |
+| CR-9 | CLOSED | `reserve_key_rotation/reveal` are taken up front inside `_password_attempt` and refunded on any `Exception` (never on cancellation, correct since the rotation may have committed). |
+| CR-10 | CLOSED (documented) | Send-time semantics are now stated in `build_event` and §18.11.9 (same `delivery_id`, receivers keep the latest). No code change; acceptable. |
+| CR-11 | CLOSED | Resend refunds when `enqueue` returns False; the dispatcher refunds `verify_email:{uid}` when a verify mail is suppressed. |
+| CR-12 | CLOSED | Tests now cover CR-1 (no bucket allocation), CR-2 (skipped jobs free), CR-3 (cancellation), CR-9 (parallel burst). |
+
+### Skim of §18.11 consensus code (`rotation/consensus.py`, `policy.py`, `_arc_offset`, guarded attempt writes)
+Checked and sound: attempt-scoped vote/skip/counter writes with `closed IS NULL` and attempt guards (first writer wins), `consensus_outcome` / `consensus_outcome_at_end` arithmetic for v = 1..4 and for QUORUM_PCT = 100, `reverify_or_close` reason precedence and `no_attempts_left` boundary, busy ranking in `_rotate_after_publish` (newest debated claim wins the pointer), the tick path (`_reassign`) re-verifying before clearing the pointer, `verified_only` threaded through every `eligible_filter/reliable_filter` caller (it is a required keyword, so a missed caller would raise), and `can_inherit` now also requiring agreement with the root.
+
+New findings:
+- CR-13 (Low, accepted trade-off to confirm) `security/rate_limit.py` `enforce_login_limit` / `enforce_signup_limit` / `enforce_password_reset_limit` + `buckets.PINNED_KEY_PREFIXES`. The new global buckets are consumed by every attempt (including successful logins) and cannot be evicted. An unauthenticated attacker able to rotate source addresses (~340 IPv4 addresses at 30/h each, or a few IPv6 /48s) can exhaust `login_global` (10k/h) and return 429 to every user, indefinitely, for a trivial cost. The fixer log records this as accepted; the remaining risk is that it is a cheap total login outage and operators get no signal except 429s. Suggest: a distinct log event/health flag when a global cap trips, and consider not charging `login_global` for requests whose email already has a recent success from the same /64.
+- CR-14 (Low) `status_service._arc_offset`. A claim whose value is `same_value` as any earlier rejected/closed-debated claim of the queue (any platform, promo ignored) reuses the oldest such claim's arc for `W`. Value classes with no price (plain `in_stock`) match every such claim, so all later stock-only claims on every platform land on one fixed set of K validators, concentrating load and letting a hostile validator coalition on that arc re-reject honest claims for the whole window (design intent is to stop arc shopping, but it also removes the honest publisher's escape). Fix/consider: also require same `platform`, or only pin when the price is present.
+- CR-15 (Info) `status_service._cast_votes`: when the counter bump matches 0 rows (attempt moved/closed inside the same SAVEPOINT) the code `continue`s after the vote row was already written, so the seat shows a vote that no counter includes, and `_finalise`'s agreeing-attestation query (vote rows) can still treat it as agreeing. Rare (needs an interleaved re-verification), but write the bump first or roll the vote row back with a `skipped_at`-style marker.
+- CR-16 (Info) `mail/dispatch.py` `stop()`: waits for `_queue.join()` only; entries in `_retries` (and their already-minted tokens) are lost on shutdown. Acceptable for verify (resend exists) but note it for reset mail.
+- CR-17 (Info) `policy.consensus_required`: with `CONSENSUS_MIN_AGREE` >= 2 a queue with exactly one eligible other validator can never corroborate (and a single dissent rejects). Intended per §18.11.1, but it means two-account queues never produce quorum-corroborated claims; make sure UI/llms.txt say so.
+
+Counts after re-check: CR-1..CR-12 all CLOSED; new: 0 High, 0 Medium, 2 Low (CR-13, CR-14), 3 Info (CR-15..CR-17).

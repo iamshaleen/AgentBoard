@@ -24,8 +24,12 @@ from agentboard.models import Agent, Membership, StatusUpdate, StatusValidator, 
 __all__ = [
     "LogRecord",
     "Reverification",
+    "has_open_validator",
     "is_open",
+    "mark_debated",
+    "offer_slot",
     "reverify_or_close",
+    "take_deferred",
     "seat_validators",
     "select_validators",
     "wants_reverification",
@@ -294,6 +298,146 @@ async def reverify_or_close(
             ),
         ),
     )
+
+
+async def has_open_validator(
+    session: AsyncSession, claim: StatusUpdate, *, now: datetime, settings: Settings
+) -> bool:
+    """Whether an eligible validator of the claim's current attempt has neither voted nor been
+    skipped."""
+    stmt = (
+        sa.select(sa.literal(1))
+        .select_from(StatusValidator)
+        .join(Membership, Membership.id == StatusValidator.membership_id)
+        .join(Agent, Agent.id == Membership.agent_id)
+        .where(
+            StatusValidator.status_update_id == claim.id,
+            StatusValidator.attempt == claim.consensus_attempt,
+            StatusValidator.vote.is_(None),
+            StatusValidator.skipped_at.is_(None),
+            policy.eligible_filter(now, verified_only=settings.email_verification_required),
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
+async def mark_debated(session: AsyncSession, claim: StatusUpdate, *, now: datetime) -> None:
+    """A debated claim that has to wait for the round pointer (§18.11.12 item 3) reads `debated`
+    already; its attempt is unchanged. Guarded like every consensus write."""
+    await session.execute(
+        sa.update(StatusUpdate)
+        .where(
+            StatusUpdate.id == claim.id,
+            StatusUpdate.verification.in_([Verification.UNVERIFIED, Verification.DEBATED]),
+            StatusUpdate.consensus_closed_at.is_(None),
+            StatusUpdate.consensus_attempt == claim.consensus_attempt,
+        )
+        .values(verification=Verification.DEBATED, consensus_debated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def _reload(session: AsyncSession, claim_id: str) -> StatusUpdate | None:
+    return (
+        await session.execute(
+            sa.select(StatusUpdate)
+            .where(StatusUpdate.id == claim_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+async def offer_slot(
+    session: AsyncSession,
+    current: str | None,
+    candidate: StatusUpdate,
+    *,
+    settings: Settings,
+    now: datetime,
+    freshness_seconds: int,
+) -> tuple[str | None, list[LogRecord]]:
+    """Put `candidate` into the one-slot deferred queue (§18.11.12 item 3). Returns the new slot
+    value and log records. A debated claim displaces a non-debated one (which then relies on
+    passive votes); between two debated claims the newer stays and the other closes `busy`; a
+    non-debated candidate never displaces a debated occupant (it is dropped), but replaces a
+    non-debated one."""
+    logs: list[LogRecord] = []
+    occupant = await _reload(session, current) if current is not None else None
+    if occupant is None or occupant.id == candidate.id:
+        return candidate.id, logs
+    candidate_debated = candidate.verification == Verification.DEBATED or wants_reverification(
+        candidate
+    )
+    occupant_debated = occupant.verification == Verification.DEBATED
+    if candidate_debated and occupant_debated:
+        newer, older = (
+            (candidate, occupant)
+            if (to_aware_utc(candidate.observed_at), candidate.id)
+            > (to_aware_utc(occupant.observed_at), occupant.id)
+            else (occupant, candidate)
+        )
+        closed = await reverify_or_close(
+            session,
+            older,
+            now=now,
+            settings=settings,
+            freshness_seconds=freshness_seconds,
+            busy=True,
+        )
+        logs.extend(closed.logs)
+        return newer.id, logs
+    if candidate_debated or not occupant_debated:
+        logs.append(_dropped(occupant.id, "displaced"))
+        return candidate.id, logs
+    logs.append(_dropped(candidate.id, "occupied"))
+    return occupant.id, logs
+
+
+def _dropped(claim_id: str, reason: str) -> LogRecord:
+    return LogRecord(
+        "rotation.deferred_round_dropped", {"status_update_id": claim_id, "reason": reason}
+    )
+
+
+async def take_deferred(  # noqa: PLR0911  # one drop reason per exit
+    session: AsyncSession,
+    claim_id: str,
+    *,
+    now: datetime,
+    settings: Settings,
+    freshness_seconds: int,
+) -> tuple[str | None, list[LogRecord]]:
+    """The round pointer just cleared: start the deferred claim's round if it still can (§18.11.12
+    item 3). Returns the claim id that now holds the pointer (a debated claim starts its
+    re-verification attempt here), or `None` with a `rotation.deferred_round_dropped` record."""
+    claim = await _reload(session, claim_id)
+    if claim is None:
+        return None, [_dropped(claim_id, "pruned")]
+    if not is_open(claim):
+        return None, [_dropped(claim_id, "decided")]
+    if claim.disputed_at is not None:
+        return None, [_dropped(claim_id, "disputed")]
+    if not policy.round_continues(
+        claim,
+        now=now,
+        freshness_seconds=freshness_seconds,
+        window_seconds=settings.corroboration_window_seconds,
+    ):
+        return None, [_dropped(claim_id, "stale")]
+    if await has_open_validator(session, claim, now=now, settings=settings):
+        return claim.id, []
+    if claim.verification == Verification.DEBATED and wants_reverification(claim):
+        outcome = await reverify_or_close(
+            session,
+            claim,
+            now=now,
+            settings=settings,
+            freshness_seconds=freshness_seconds,
+            busy=False,
+        )
+        return (claim.id if outcome.started else None), list(outcome.logs)
+    return None, [_dropped(claim_id, "exhausted")]
 
 
 def recheck_timedelta(interval_seconds: int, settings: Settings) -> timedelta:
