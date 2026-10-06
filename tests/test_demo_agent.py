@@ -44,7 +44,7 @@ from agentboard.webhooks import signer
 from tests.api_harness import build_app, force_due
 from tests.mail_helpers import drain_mail
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 TARGET_MINOR = 24900
 TARGET = "249.00"  # the same goal as an exact decimal amount (the demo sends `amount`)
@@ -642,3 +642,20 @@ async def test_demo_explains_email_not_verified(
     assert caught.value.code == "email_not_verified"
     assert "--mail-outbox <MAIL_OUTBOX_DIR>" in str(caught.value)
     assert "EMAIL_VERIFICATION_REQUIRED=false" in str(caught.value)
+
+
+async def test_demo_skips_the_verify_step_when_the_server_does_not_require_it(
+    app: FastAPI,
+    http: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """T-192: with the email module off the sign-up answer says `email_verification_required:
+    false`; the bot must not wait for a mail (an empty outbox would otherwise raise)."""
+    _set_verification_required(monkeypatch, False)
+    logs: list[str] = []
+    (agent,) = make_agents(http, MockRetailerAdapter(seed=6, manual=True), logs, count=1)
+    agent.mail_outbox = tmp_path  # nothing will ever arrive here
+    await agent.setup()
+    assert agent.queue_id is not None
+    assert not any("mail outbox" in line for line in logs)

@@ -56,21 +56,21 @@ def test_csp_constant_is_spec_string() -> None:
 
 
 def test_index_served(client: TestClient) -> None:
-    r = client.get("/ui/")
+    r = client.get("/")
     assert r.status_code == 200
     assert r.headers["content-type"] == "text/html; charset=utf-8"
     assert r.text.startswith("<!doctype html>")
 
 
-def test_redirect_bare_ui(client: TestClient) -> None:
-    r = client.get("/ui")
-    assert r.status_code == 308
-    assert r.headers["location"] == "/ui/"
+def test_no_ui_prefix_exists(client: TestClient) -> None:
+    for path in ("/ui", "/ui/", "/ui/static/app.js", "/ui/static/styles.css", "/ui/nope"):
+        assert client.get(path).status_code == 404, path
+        assert client.head(path).status_code == 404, path
 
 
 @pytest.mark.parametrize(
     "path",
-    ["/ui", "/ui/", "/ui/static/app.js", "/ui/static/styles.css", "/ui/static/favicon.svg"],
+    ["/", "/static/app.js", "/static/styles.css", "/static/favicon.svg"],
 )
 def test_security_headers(client: TestClient, path: str) -> None:
     r = client.get(path)
@@ -81,44 +81,43 @@ def test_security_headers(client: TestClient, path: str) -> None:
 
 
 def test_security_headers_on_304(client: TestClient) -> None:
-    etag = client.get("/ui/").headers["etag"]
-    r = client.get("/ui/", headers={"If-None-Match": etag})
+    etag = client.get("/").headers["etag"]
+    r = client.get("/", headers={"If-None-Match": etag})
     assert r.status_code == 304
     for name, value in SECURITY_HEADERS.items():
         assert r.headers[name] == value, name
 
 
 def test_cache_and_etag(client: TestClient) -> None:
-    r = client.get("/ui/static/app.js")
+    r = client.get("/static/app.js")
     etag = r.headers["etag"]
     assert r.headers["cache-control"] == "no-cache"
     assert etag.startswith('"') and not etag.startswith("W/") and len(etag) == 34
     # Stable across two independent app instances.
-    assert make_client().get("/ui/static/app.js").headers["etag"] == etag
-    hit = client.get("/ui/static/app.js", headers={"If-None-Match": etag})
+    assert make_client().get("/static/app.js").headers["etag"] == etag
+    hit = client.get("/static/app.js", headers={"If-None-Match": etag})
     assert hit.status_code == 304
     assert hit.content == b""
-    weak = client.get("/ui/static/app.js", headers={"If-None-Match": f"W/{etag}"})
+    weak = client.get("/static/app.js", headers={"If-None-Match": f"W/{etag}"})
     assert weak.status_code == 304
-    listed = client.get("/ui/static/app.js", headers={"If-None-Match": f'"nope", {etag}'})
+    listed = client.get("/static/app.js", headers={"If-None-Match": f'"nope", {etag}'})
     assert listed.status_code == 304
-    star = client.get("/ui/static/app.js", headers={"If-None-Match": "*"})
+    star = client.get("/static/app.js", headers={"If-None-Match": "*"})
     assert star.status_code == 304
-    miss = client.get("/ui/static/app.js", headers={"If-None-Match": '"other"'})
+    miss = client.get("/static/app.js", headers={"If-None-Match": '"other"'})
     assert miss.status_code == 200
     assert miss.content
 
 
 def test_head_matches_get(client: TestClient) -> None:
-    g = client.get("/ui/static/styles.css")
-    h = client.head("/ui/static/styles.css")
+    g = client.get("/static/styles.css")
+    h = client.head("/static/styles.css")
     assert h.status_code == 200
     assert h.content == b""
     assert h.headers["etag"] == g.headers["etag"]
     assert h.headers["content-type"] == g.headers["content-type"]
     assert h.headers["content-security-policy"] == EXPECTED_CSP
-    assert client.head("/ui/").status_code == 200
-    assert client.head("/ui").status_code == 308
+    assert client.head("/").status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -131,7 +130,7 @@ def test_head_matches_get(client: TestClient) -> None:
 )
 def test_mime(client: TestClient, suffix: str, media: str) -> None:
     name = next(p for p in served_files() if p.endswith(suffix))
-    r = client.get(f"/ui/static/{name}")
+    r = client.get(f"/static/{name}")
     assert r.status_code == 200
     assert r.headers["content-type"] == media
     assert MEDIA_TYPES[suffix] == media
@@ -142,7 +141,7 @@ def test_every_static_file_served(client: TestClient) -> None:
     assert "app.js" in files
     assert "lib/format.js" in files
     for rel in files:
-        r = client.get(f"/ui/static/{rel}")
+        r = client.get(f"/static/{rel}")
         assert r.status_code == 200, rel
         assert r.content == (STATIC_DIR / rel).read_bytes(), rel
 
@@ -150,14 +149,14 @@ def test_every_static_file_served(client: TestClient) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "/ui/static/package.json",
-        "/ui/static/index.html",
-        "/ui/static/.hidden",
-        "/ui/static/lib",
-        "/ui/static/lib/",
-        "/ui/static/",
-        "/ui/static/nope.js",
-        "/ui/nope",
+        "/static/package.json",
+        "/static/index.html",
+        "/static/.hidden",
+        "/static/lib",
+        "/static/lib/",
+        "/static/",
+        "/static/nope.js",
+        "/nope",
     ],
 )
 def test_not_served(client: TestClient, path: str) -> None:
@@ -166,21 +165,21 @@ def test_not_served(client: TestClient, path: str) -> None:
 
 
 def test_not_found_uses_json_error_shape(client: TestClient) -> None:
-    r = client.get("/ui/static/nope.js")
+    r = client.get("/static/nope.js")
     assert r.status_code == 404
     assert r.json() == {"detail": {"code": "not_found", "message": "Not found."}}
 
 
 @pytest.mark.parametrize("method", ["post", "put", "delete", "patch"])
 def test_methods(client: TestClient, method: str) -> None:
-    r = getattr(client, method)("/ui/")
+    r = getattr(client, method)("/")
     assert r.status_code == 405
     assert "GET" in r.headers["allow"]
 
 
 def test_no_auth_needed(client: TestClient) -> None:
-    assert client.get("/ui/").status_code == 200
-    assert client.get("/ui/", headers={"Authorization": "Bearer nonsense"}).status_code == 200
+    assert client.get("/").status_code == 200
+    assert client.get("/", headers={"Authorization": "Bearer nonsense"}).status_code == 200
 
 
 def test_ui_isolated_imports() -> None:

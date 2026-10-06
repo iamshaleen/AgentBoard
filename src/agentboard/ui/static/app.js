@@ -9,6 +9,7 @@ import { createPoller } from './lib/scheduler.js';
 import { createStore, createTtlCache } from './lib/store.js';
 import { createTicker } from './lib/ticker.js';
 import { parseHash, buildHash, takeMailToken } from './lib/route.js';
+import { FEATURES } from './lib/features.js';
 import { readMe } from './lib/model.js';
 import { parseError } from './lib/errors.js';
 import { S, fmt } from './lib/strings.js';
@@ -63,7 +64,7 @@ let pendingKey = null;
 /** @type {{name:string, token:string|null, info?:any}|null} */ let held = null;
 function captureMailToken() {
   const t = takeMailToken(globalThis.location, globalThis.history);
-  if (t && t.token !== null) held = t;
+  if (t && t.token !== null && FEATURES.email) held = t;
 }
 captureMailToken();
 /** Email-verification state of the signed-in account (10.10.1). @type {{unverified:boolean, email:string|null}} */
@@ -91,7 +92,7 @@ function setTitle(/** @type {string} */ name) {
 /** @param {any} body login / sign-up / GET /v1/account body */
 function setVerif(body) {
   const b = body && typeof body === 'object' ? body : {};
-  verif = { unverified: b.email_verified_at === null && b.email_verification_required === true, email: typeof b.email === 'string' ? b.email : verif.email };
+  verif = { unverified: mailView.isUnverified(b), email: typeof b.email === 'string' ? b.email : verif.email };
   updateBanner();
 }
 /** One GET /v1/account; resolves to whether the account now has a confirmed email (null when unknown). */
@@ -318,7 +319,11 @@ function startRoute(/** @type {{message?:string, messageRole?:string, tab?:'emai
   freshness.hide();
   viewAbort = new AbortController();
   captureMailToken();
-  const route = parseHash(globalThis.location.hash);
+  let route = parseHash(globalThis.location.hash);
+  if (!FEATURES.email && (route.name === 'verify-email' || route.name === 'reset-password')) {
+    globalThis.history.replaceState(null, '', '#/'); // email features are off: the board (or the sign-in gate) instead
+    route = parseHash('#/');
+  }
   if (held && held.name !== route.name) held = null; // the token is dropped on leave
   store.set({ route });
   const st = store.get();

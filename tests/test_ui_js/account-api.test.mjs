@@ -2,6 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApi } from '../../src/agentboard/ui/static/api.js';
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // the email features are off by default (T-192); these tests exercise them
 
 const TOKEN = 'abs_testtok_0123456789abcdefghijklmnopqrstuvwxyz';
 const PASSWORD = 'correct horse battery';

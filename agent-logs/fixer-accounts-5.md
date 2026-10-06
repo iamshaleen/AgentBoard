@@ -86,3 +86,28 @@ Adapted: healthz shape in `test_schema_check.py` (x3) and `test_models.py`; `tes
 SO-5 uses the subdirectory); `test_mail.py`, `test_password_reset.py` (outbox subdirectory). Targeted run: 756 passed; ruff and mypy clean.
 
 NOT shown red without the fix: the T-189 tests were not re-run against the pre-T-189 tree, so "fails without the fix" is not verified for this batch.
+
+# T-191 (redactor counters, README demo note)
+`logging._is_secret_field`: a sensitive-looking field name keeps plain int/float values (`email_tokens_pruned`), still redacts strings/bools and the
+`abv_/abr_/abs_` / `token=` patterns. Test `test_counters_named_like_secrets_are_kept_but_real_tokens_are_redacted`. README demo section: `--price-hold`,
+a meetable `--target`, two users never reach `corroborated`.
+
+# T-192 email module off by default (`EMAIL_FEATURES_ENABLED`, default false)
+- `config.py`: new flag; validator forces `email_verification_required=False` while off (so every consumer and every response sees false);
+  `_mail_problems`, `_mail_prod_problems` and the mail `config_warnings()` lines apply only when on.
+- `api/account.py`: the five email routes moved to `email_router`; `wiring.configure_app` includes it only when on (404, absent from OpenAPI).
+  Sign-up mints no token / enqueues nothing while off; password-change enqueues no notice. `mail.get_mailer` returns `DisabledMailer` while off;
+  the lifespan does not start the mail worker. `/healthz` `mail_budget_low` stays `[]`. Admin `mail-test` exits "email features are disabled";
+  `admin set-password` sends no notice; `verify-user` unchanged.
+- `/llms.txt`: `web/llms_txt.build_llms_txt(email_features=...)`; the route serves it from settings (off: 13099 chars, no email routes/verification
+  sentence); `LLMS_TXT` is the on-variant (13454 chars).
+- Demo agent: no verify step when the sign-up answer says `email_verification_required: false` (no `--mail-outbox` needed).
+- Tests: `conftest.email_features` (module-scoped, opt-in; `settings_factory` leaves `EMAIL_FEATURES_ENABLED` alone) used by every email/mail/reset/
+  gate module (never global); new `tests/test_t192_email_off.py` (9: defaults, 404 + not in openapi, no token/mail, no notice, unverified create/join/
+  publish, llms.txt, prod without mail settings, DisabledMailer, admin mail-test) + demo skip test. `.env.example` / README document the flag.
+
+# T-193 agent HTML board under /api (backend)
+`web/routes.py`: `/api` (+`/api/`), `/api/queues/{id}`; templates, `queue_links().html`, next-page link, error texts (`registration_moved`,
+`use_account_page`), agents.py description, llms.txt ("Human console: /", open paths `/` + `/static/**`, board `/api`), mail link
+`{base}/#/{route}?token=`, wiring comments updated. Tests adapted (test_html_ui, accounts_auth, llms_txt, rest_api, email_verification) + two new
+(`test_board_is_under_api_and_the_old_paths_are_gone`, `test_every_link_in_the_pages_points_under_api_or_to_the_unmoved_paths`).

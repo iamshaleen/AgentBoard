@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import { installDomShim, allElements, sinks } from './dom-shim.mjs';
 import { NOW, queue, status, round, consensus, account, person } from './fixtures.mjs';
 
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // email features are off by default (T-192); the sign-in copy tests exercise them
 installDomShim();
 const model = await import('../../src/agentboard/ui/static/lib/model.js');
 const { S } = await import('../../src/agentboard/ui/static/lib/strings.js');

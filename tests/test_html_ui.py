@@ -138,10 +138,10 @@ async def test_html_pages_and_json_alternates_require_a_key(
 ) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
     urls = [
-        "/",
-        "/?format=json",
-        f"/queues/{queue_id}",
-        f"/queues/{queue_id}?format=json",
+        "/api",
+        "/api?format=json",
+        f"/api/queues/{queue_id}",
+        f"/api/queues/{queue_id}?format=json",
     ]
     for url in urls:
         assert (await client.get(url)).status_code == HTTPStatus.UNAUTHORIZED, url
@@ -154,14 +154,14 @@ async def test_html_pages_and_json_alternates_require_a_key(
 
 async def test_unauthenticated_response_leaks_nothing(client: AsyncClient, alice: Actor) -> None:
     queue_id, _ = await make_queue_with_status(client, alice, title="Top Secret Gadget")
-    response = await client.get(f"/queues/{queue_id}")
+    response = await client.get(f"/api/queues/{queue_id}")
     assert response.status_code == HTTPStatus.UNAUTHORIZED
     assert "Top Secret Gadget" not in response.text
     assert response.json()["error"]["code"] == "unauthenticated"
 
 
 async def test_unknown_queue_is_404_envelope(client: AsyncClient, alice: Actor) -> None:
-    response = await client.get("/queues/does-not-exist", headers=alice.headers)
+    response = await client.get("/api/queues/does-not-exist", headers=alice.headers)
     assert response.status_code == HTTPStatus.NOT_FOUND
     assert response.json()["error"]["code"] == "queue_not_found"
 
@@ -169,7 +169,7 @@ async def test_unknown_queue_is_404_envelope(client: AsyncClient, alice: Actor) 
 # ---------------------------------------------------------------- stable ids and data-*
 async def test_board_has_stable_ids_and_data_attributes(client: AsyncClient, alice: Actor) -> None:
     queue_id, _ = await make_queue_with_status(client, alice, title="Sony WH-1000XM5")
-    response = await client.get("/", headers=alice.headers)
+    response = await client.get("/api", headers=alice.headers)
     assert response.headers["content-type"] == "text/html; charset=utf-8"
     page = Page(response.text)
 
@@ -195,7 +195,7 @@ async def test_queue_detail_has_stable_ids_and_data_attributes(
     client: AsyncClient, alice: Actor
 ) -> None:
     queue_id, status = await make_queue_with_status(client, alice)
-    response = await client.get(f"/queues/{queue_id}", headers=alice.headers)
+    response = await client.get(f"/api/queues/{queue_id}", headers=alice.headers)
     assert response.status_code == HTTPStatus.OK
     page = Page(response.text)
 
@@ -244,7 +244,7 @@ async def test_queue_without_status_renders_empty_markers(
 ) -> None:
     created = await rest_create_queue(client, alice, gtin=GTIN_B)
     queue_id = created.json()["id"]
-    page = Page((await client.get(f"/queues/{queue_id}", headers=alice.headers)).text)
+    page = Page((await client.get(f"/api/queues/{queue_id}", headers=alice.headers)).text)
     assert "no-status" in page.by_id
     assert "no-history" in page.by_id
     assert page.by_id["latest-status"]["data-goal-reached"] == ""
@@ -256,7 +256,7 @@ async def test_queue_without_status_renders_empty_markers(
 
 async def test_non_member_viewer_flags(client: AsyncClient, alice: Actor, bob: Actor) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
-    page = Page((await client.get(f"/queues/{queue_id}", headers=bob.headers)).text)
+    page = Page((await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text)
     assert page.by_id["viewer"]["data-viewer-is-member"] == "false"
     assert page.by_id["viewer"]["data-viewer-is-assignee"] == "false"
     assert page.by_id["latest-status"]["data-goal-reached"] == ""  # no goal to evaluate
@@ -275,8 +275,8 @@ async def test_goal_reached_is_derived_per_reader(
         f"/v1/queues/{queue_id}/join", json={"goal": tight}, headers=bob.headers
     )
     assert joined.status_code == HTTPStatus.CREATED
-    alice_page = Page((await client.get(f"/queues/{queue_id}", headers=alice.headers)).text)
-    bob_page = Page((await client.get(f"/queues/{queue_id}", headers=bob.headers)).text)
+    alice_page = Page((await client.get(f"/api/queues/{queue_id}", headers=alice.headers)).text)
+    bob_page = Page((await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text)
     assert alice_page.by_id["latest-status"]["data-goal-reached"] == "true"
     assert bob_page.by_id["latest-status"]["data-goal-reached"] == "false"
 
@@ -286,12 +286,12 @@ async def test_board_pagination_and_filters(client: AsyncClient, alice: Actor) -
         (await rest_create_queue(client, alice, gtin=g, title=f"Item {i}")).json()["id"]
         for i, g in enumerate([GTIN_A, GTIN_B, GTIN_C])
     ]
-    first = Page((await client.get("/", params={"limit": 2}, headers=alice.headers)).text)
+    first = Page((await client.get("/api", params={"limit": 2}, headers=alice.headers)).text)
     assert first.by_id["board"]["data-count"] == "2"
     cursor = first.by_id["board"]["data-next-cursor"]
     assert cursor
     next_href = first.by_id["link-next"]["href"]
-    assert next_href.startswith("/?") and "limit=2" in next_href
+    assert next_href.startswith("/api?") and "limit=2" in next_href
     second = Page((await client.get(next_href, headers=alice.headers)).text)
     assert second.by_id["board"]["data-count"] == "1"
     seen = {
@@ -299,16 +299,18 @@ async def test_board_pagination_and_filters(client: AsyncClient, alice: Actor) -
     }
     assert seen == set(ids)
 
-    filtered = Page((await client.get("/", params={"q": "Item 1"}, headers=alice.headers)).text)
+    filtered = Page((await client.get("/api", params={"q": "Item 1"}, headers=alice.headers)).text)
     assert filtered.by_id["board"]["data-count"] == "1"
-    empty = Page((await client.get("/", params={"q": "no such item"}, headers=alice.headers)).text)
+    empty = Page(
+        (await client.get("/api", params={"q": "no such item"}, headers=alice.headers)).text
+    )
     assert "no-queues" in empty.by_id
     # a task_type outside TASK_TYPES_ALLOWED is refused at the edge, like the REST twin
-    refused = await client.get("/", params={"task_type": "nothing"}, headers=alice.headers)
+    refused = await client.get("/api", params={"task_type": "nothing"}, headers=alice.headers)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert refused.json()["error"]["code"] == "invalid_task_type"
     allowed = Page(
-        (await client.get("/", params={"task_type": "price_watch"}, headers=alice.headers)).text
+        (await client.get("/api", params={"task_type": "price_watch"}, headers=alice.headers)).text
     )
     assert allowed.by_id["board"]["data-count"] == "3"
 
@@ -317,7 +319,7 @@ async def test_board_pagination_and_filters(client: AsyncClient, alice: Actor) -
 async def test_pages_show_the_v1_1_read_model(client: AsyncClient, alice: Actor) -> None:
     queue_id, status = await make_queue_with_status(client, alice)
     detail = (await client.get(f"/v1/queues/{queue_id}", headers=alice.headers)).json()
-    html = (await client.get(f"/queues/{queue_id}", headers=alice.headers)).text
+    html = (await client.get(f"/api/queues/{queue_id}", headers=alice.headers)).text
     page = Page(html)
     text = "".join(page.text)
 
@@ -355,7 +357,7 @@ async def test_pages_show_the_v1_1_read_model(client: AsyncClient, alice: Actor)
     assert page.by_id["status-publisher"]["data-publisher-agent-id"] == alice.agent_id
     assert page.by_id["status-publisher"]["data-publisher-queue-publish-count"] == "1"
 
-    board = Page((await client.get("/", headers=alice.headers)).text)
+    board = Page((await client.get("/api", headers=alice.headers)).text)
     assert "content-notice" in board.by_id
     assert board.by_id[f"queue-{queue_id}"]["data-publishers-24h"] == "1"
     assert board.by_id[f"queue-{queue_id}"]["data-check-interval-seconds"] == str(
@@ -373,7 +375,7 @@ async def test_a_reader_who_did_not_publish_sees_unverified(
         f"/v1/queues/{queue_id}/join", json={"goal": GOAL_PRICE}, headers=bob.headers
     )
     assert joined.status_code == HTTPStatus.CREATED
-    bob_page = Page((await client.get(f"/queues/{queue_id}", headers=bob.headers)).text)
+    bob_page = Page((await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text)
     latest = bob_page.by_id["latest-status"]
     assert latest["data-goal-status"] == "unverified"
     assert latest["data-goal-reached"] == ""
@@ -386,31 +388,31 @@ async def test_json_alternates_equal_rest_resources(client: AsyncClient, alice: 
     queue_id, _ = await make_queue_with_status(client, alice)
 
     rest_list = (await client.get("/v1/queues", headers=alice.headers)).json()
-    via_param = await client.get("/", params={"format": "json"}, headers=alice.headers)
-    via_accept = await client.get("/", headers={**alice.headers, "Accept": "application/json"})
+    via_param = await client.get("/api", params={"format": "json"}, headers=alice.headers)
+    via_accept = await client.get("/api", headers={**alice.headers, "Accept": "application/json"})
     assert via_param.headers["content-type"] == "application/json"
     assert via_param.json() == rest_list
     assert via_accept.json() == rest_list
 
     rest_detail = (await client.get(f"/v1/queues/{queue_id}", headers=alice.headers)).json()
     detail_param = await client.get(
-        f"/queues/{queue_id}", params={"format": "json"}, headers=alice.headers
+        f"/api/queues/{queue_id}", params={"format": "json"}, headers=alice.headers
     )
     detail_accept = await client.get(
-        f"/queues/{queue_id}", headers={**alice.headers, "Accept": "application/json"}
+        f"/api/queues/{queue_id}", headers={**alice.headers, "Accept": "application/json"}
     )
     assert rest_detail["latest_status"] is not None
     assert detail_param.json() == rest_detail
     assert detail_accept.json() == rest_detail
-    assert rest_detail["links"]["html"] == f"/queues/{queue_id}"
+    assert rest_detail["links"]["html"] == f"/api/queues/{queue_id}"
 
 
 async def test_content_negotiation_defaults_to_html(client: AsyncClient, alice: Actor) -> None:
     for accept in ("*/*", "text/html,application/xhtml+xml,application/json;q=0.9"):
-        response = await client.get("/", headers={**alice.headers, "Accept": accept})
+        response = await client.get("/api", headers={**alice.headers, "Accept": accept})
         assert response.headers["content-type"].startswith("text/html")
     forced = await client.get(
-        "/", params={"format": "html"}, headers={**alice.headers, "Accept": "application/json"}
+        "/api", params={"format": "html"}, headers={**alice.headers, "Accept": "application/json"}
     )
     assert forced.headers["content-type"].startswith("text/html")
 
@@ -619,13 +621,13 @@ async def test_quote_and_ampersand_text_is_escaped_end_to_end(
     assert published.status_code == HTTPStatus.CREATED, published.text
     status_id = published.json()["status_update"]["id"]
 
-    for url in ("/", f"/queues/{queue_id}"):
+    for url in ("/api", f"/api/queues/{queue_id}"):
         html = (await client.get(url, headers=alice.headers)).text
         page = Page(html)
         names = {name for _, attrs in page.attrs_of for name in attrs}
         assert not {n for n in names if n.startswith("on")}, url
         assert 'onmouseover="alert(1)"' not in html
-    page = Page((await client.get(f"/queues/{queue_id}", headers=alice.headers)).text)
+    page = Page((await client.get(f"/api/queues/{queue_id}", headers=alice.headers)).text)
     text = "".join(page.text)
     assert QUOTE_ATTACKS["title"] in text
     assert QUOTE_ATTACKS["platform_ref"] in text
@@ -637,7 +639,12 @@ async def test_quote_and_ampersand_text_is_escaped_end_to_end(
 # --------------------------------------------------------------------------- headers, shape
 async def test_security_headers_on_html_and_json(client: AsyncClient, alice: Actor) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
-    for url in ("/", f"/queues/{queue_id}", "/?format=json", f"/queues/{queue_id}?format=json"):
+    for url in (
+        "/api",
+        f"/api/queues/{queue_id}",
+        "/api?format=json",
+        f"/api/queues/{queue_id}?format=json",
+    ):
         response = await client.get(url, headers=alice.headers)
         assert response.status_code == HTTPStatus.OK
         csp = response.headers["content-security-policy"]
@@ -655,7 +662,7 @@ async def test_inline_style_matches_csp_hash(client: AsyncClient, alice: Actor) 
     import hashlib
     import re
 
-    response = await client.get("/", headers=alice.headers)
+    response = await client.get("/api", headers=alice.headers)
     style = re.search(r"<style>(.*?)</style>", response.text, re.S)
     assert style is not None
     digest = base64.b64encode(hashlib.sha256(style.group(1).encode()).digest()).decode()
@@ -666,7 +673,7 @@ async def test_pages_are_static_read_only_and_self_contained(
     client: AsyncClient, alice: Actor
 ) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
-    for url in ("/", f"/queues/{queue_id}"):
+    for url in ("/api", f"/api/queues/{queue_id}"):
         page = Page((await client.get(url, headers=alice.headers)).text)
         assert {"script", "form", "input", "button", "iframe", "img"}.isdisjoint(page.tags)
         for tag, attrs in page.attrs_of:
@@ -681,7 +688,7 @@ async def test_pages_are_static_read_only_and_self_contained(
 
 async def test_html_writes_are_not_possible(client: AsyncClient, alice: Actor) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
-    for url in ("/", f"/queues/{queue_id}"):
+    for url in ("/api", f"/api/queues/{queue_id}"):
         for method in ("POST", "PUT", "DELETE"):
             response = await client.request(method, url, headers=alice.headers)
             assert response.status_code in {404, 405}, (method, url)
@@ -713,17 +720,49 @@ async def test_other_members_private_data_is_not_rendered(
         await make_webhook_subscription(session, membership=membership, url=hook_url)
         await session.commit()
 
-    for url in ("/", f"/queues/{queue_id}"):
+    for url in ("/api", f"/api/queues/{queue_id}"):
         html = (await client.get(url, headers=alice.headers)).text
         assert str(PRIVATE_TARGET) not in html
         assert "bob-private-hook" not in html
         assert membership_id not in html
         # (bob's agent id may appear as the *predicted* next assignee, which is public, §18.4)
-    detail_json = (await client.get(f"/queues/{queue_id}?format=json", headers=alice.headers)).text
+    detail_json = (
+        await client.get(f"/api/queues/{queue_id}?format=json", headers=alice.headers)
+    ).text
     assert str(PRIVATE_TARGET) not in detail_json
     assert "bob-private-hook" not in detail_json
 
     # and bob's own page shows bob's own goal, but not alice's
-    bob_html = (await client.get(f"/queues/{queue_id}", headers=bob.headers)).text
+    bob_html = (await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text
     assert str(PRIVATE_TARGET) in bob_html
     assert "30000" not in bob_html
+
+
+# ----------------------------------------------------------- T-193: the board lives under /api
+async def test_board_is_under_api_and_the_old_paths_are_gone(
+    client: AsyncClient, alice: Actor
+) -> None:
+    queue_id, _ = await make_queue_with_status(client, alice)
+    assert (await client.get("/api/", headers=alice.headers)).status_code == HTTPStatus.OK
+    assert (await client.get("/api", headers=alice.headers)).status_code == HTTPStatus.OK
+    # the old agent-board paths no longer answer (`/` is the human console now)
+    assert (
+        await client.get(f"/queues/{queue_id}", headers=alice.headers)
+    ).status_code == HTTPStatus.NOT_FOUND
+
+
+async def test_every_link_in_the_pages_points_under_api_or_to_the_unmoved_paths(
+    client: AsyncClient, alice: Actor
+) -> None:
+    queue_id, _ = await make_queue_with_status(client, alice)
+    allowed = ("/api", "/v1/", "/llms.txt", "/openapi.json", "/healthz")
+    for url in ("/api", f"/api/queues/{queue_id}"):
+        page = Page((await client.get(url, headers=alice.headers)).text)
+        hrefs = [a["href"] for t, a in page.attrs_of if t == "a" and a.get("href")]
+        assert hrefs
+        for href in hrefs:
+            assert href == "/" or href.startswith(allowed), (url, href)
+        assert page.by_id["link-board"]["href"] == "/api"
+        assert page.by_id["link-ui"]["href"] == "/"  # the human console
+    board = Page((await client.get("/api", headers=alice.headers)).text)
+    assert f"/api/queues/{queue_id}" in [a["href"] for t, a in board.attrs_of if t == "a"]

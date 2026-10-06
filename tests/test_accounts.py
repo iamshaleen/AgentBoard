@@ -26,6 +26,8 @@ from agentboard.security.rate_limit import get_default_store
 from agentboard.services import account_service
 from tests.api_harness import build_app, error_of, make_client
 
+pytestmark = pytest.mark.usefixtures("email_features")
+
 EMAIL = "alice@example.test"
 PW = "correct horse battery staple"
 WRONG = "wrong horse battery staple"

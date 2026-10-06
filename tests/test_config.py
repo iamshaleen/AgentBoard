@@ -582,14 +582,15 @@ class TestMailConfig:
     def test_smtp_needs_a_host_username_needs_password_and_tls_modes_exclude_each_other(
         self, settings_factory: SettingsFactory
     ) -> None:
+        on = {"email_features_enabled": True}
         with pytest.raises(ValidationError, match="requires SMTP_HOST"):
-            settings_factory(mail_backend="smtp")
+            settings_factory(mail_backend="smtp", **on)
         with pytest.raises(ValidationError, match="SMTP_USERNAME and SMTP_PASSWORD"):
-            settings_factory(smtp_username="u")
+            settings_factory(smtp_username="u", **on)
         with pytest.raises(ValidationError, match="SMTP_USERNAME and SMTP_PASSWORD"):
-            settings_factory(smtp_password="p")  # noqa: S106
+            settings_factory(smtp_password="p", **on)  # noqa: S106
         with pytest.raises(ValidationError, match="cannot both be true"):
-            settings_factory(smtp_ssl=True, smtp_starttls=True)
+            settings_factory(smtp_ssl=True, smtp_starttls=True, **on)
 
     def test_dev_fallback_base_url_maps_wildcard_hosts_to_loopback(
         self, settings_factory: SettingsFactory
@@ -622,11 +623,16 @@ class TestMailConfig:
     def test_dev_outbox_warns_that_mail_is_not_sent(
         self, settings_factory: SettingsFactory
     ) -> None:
-        warnings = settings_factory(api_key_enc_key=_fernet_key()).config_warnings()
+        warnings = settings_factory(
+            api_key_enc_key=_fernet_key(), email_features_enabled=True
+        ).config_warnings()
         assert warnings == ["Mail is written to MAIL_OUTBOX_DIR, not sent"]
+        assert settings_factory(api_key_enc_key=_fernet_key()).config_warnings() == []  # off
 
     def test_defaults_match_the_design(self, settings_factory: SettingsFactory) -> None:
-        s = settings_factory()
+        assert settings_factory().email_features_enabled is False  # the MVP default (T-192)
+        assert settings_factory().email_verification_required is False  # forced off with it
+        s = settings_factory(email_features_enabled=True)
         assert (s.email_verification_required, s.mail_backend) == (True, "outbox")
         assert (s.email_verify_token_ttl_seconds, s.password_reset_token_ttl_seconds) == (
             172800,

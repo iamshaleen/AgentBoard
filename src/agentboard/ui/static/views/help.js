@@ -5,6 +5,7 @@ import { badge } from '../components/badge.js';
 import { table } from '../components/table.js';
 import { GOAL_STATUSES } from '../lib/model.js';
 import { themeSelect } from './shell.js';
+import { FEATURES } from '../lib/features.js';
 
 const TRUST = [
   ['corroborated', 'ok', 'check'], ['unverified', 'warn', 'clock'], ['rejected', 'bad', 'x'], ['debated', 'warn', 'x'], ['disputed', 'bad', 'alert'], ['stale', 'neutral', 'hourglass'], ['newAgent', 'warn', 'clock'],
@@ -42,7 +43,7 @@ export function renderHelp(ctx) {
     sec(S.help.badgesH, badges.root),
     sec(S.help.markerH, h('p', {}, S.help.marker)),
     sec(S.help.goalsH, goals.root),
-    sec(S.help.accountsH, h('p', {}, S.help.accounts), h('p', {}, S.mail.helpLine), h('p', {}, S.help.oneOther)),
+    sec(S.help.accountsH, h('p', {}, S.help.accounts), FEATURES.email ? h('p', {}, S.mail.helpLine) : null, h('p', {}, S.help.oneOther)),
     sec(S.help.turnsH, h('p', {}, fmt(S.queue.turnsBodyGeneric)), h('h3', {}, S.me.skipHeading), h('ol', {}, S.me.skip.map((x) => h('li', {}, x)))),
     sec(S.help.hooksH, hooks.root),
     sec(S.help.keyH, h('p', {}, S.signin.handlingBody), h('p', {}, S.acct.handlingBody)),

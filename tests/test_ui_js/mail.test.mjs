@@ -4,6 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDomShim, allElements, sinks } from './dom-shim.mjs';
 import { account } from './fixtures.mjs';
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // the email features are off by default (T-192); these tests exercise them
 
 installDomShim();
 const model = await import('../../src/agentboard/ui/static/lib/model.js');

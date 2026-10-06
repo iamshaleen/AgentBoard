@@ -52,7 +52,7 @@ from tests.api_harness import (
     running_mcp,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 PUBLIC_IP_HOOK = "https://93.184.216.34/hook"  # IP literal: no DNS, guard sees a global address
 GOAL_PRICE = {

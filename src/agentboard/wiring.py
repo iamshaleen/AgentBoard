@@ -18,7 +18,7 @@ of silently dropping routes (there is no guarded/lazy loading any more).
 | status REST        | `agentboard.api.status.router`               |
 | webhooks REST      | `agentboard.api.webhooks.router`             |
 | HTML pages         | `agentboard.web.router`                      |
-| human console      | `agentboard.ui.router` (`/ui/`)              |
+| human console      | `agentboard.ui.router` (`/`, `/static/**`)   |
 | MCP at `/mcp`      | `agentboard.mcp_server.mount`                |
 | rotation tick      | `agentboard.rotation.tick.start`             |
 | webhook delivery   | `agentboard.api.webhook_bridge.start_delivery_worker` |
@@ -64,7 +64,7 @@ from agentboard.web import router as web_router
 
 logger = logging.getLogger("agentboard.wiring")
 
-#: Feature routers, registered in this order (`/ui/` and the HTML pages come last).
+#: Feature routers in registration order (console `/`, board `/api`: no overlap).
 ROUTERS: tuple[APIRouter, ...] = (
     account_api.router,
     agents_api.router,
@@ -85,7 +85,11 @@ def configure_app(app: FastAPI) -> None:
         app.state.mail = MailDispatcher(get_mailer(settings), settings)
     for router in ROUTERS:
         app.include_router(router)
-    logger.info("wiring.routers_registered count=%d", len(ROUTERS))
+    count = len(ROUTERS)
+    if get_settings().email_features_enabled:  # T-192: off means these routes do not exist
+        app.include_router(account_api.email_router)
+        count += 1
+    logger.info("wiring.routers_registered count=%d", count)
     mount_mcp(app)
     logger.info("wiring.mcp_mounted path=/mcp")
 
@@ -239,8 +243,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         stack.push_async_callback(worker.stop)
         maintenance_task = start_maintenance(sessionmaker, settings)
         stack.push_async_callback(maintenance_task.stop)
-        mail: MailDispatcher = app.state.mail
-        mail.start(sessionmaker)
-        stack.push_async_callback(mail.stop)
-        logger.info("wiring.background_started tasks=rotation,webhooks,maintenance,mail")
+        tasks = "rotation,webhooks,maintenance"
+        if settings.email_features_enabled:  # T-192: no mail worker while the module is off
+            mail: MailDispatcher = app.state.mail
+            mail.start(sessionmaker)
+            stack.push_async_callback(mail.stop)
+            tasks += ",mail"
+        logger.info("wiring.background_started tasks=%s", tasks)
         yield

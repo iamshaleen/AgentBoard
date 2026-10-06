@@ -174,7 +174,7 @@ async def _trim_live_reset_tokens(session: AsyncSession, user_id: str, *, now: d
 
 
 def _link(settings: Settings, purpose: str, token: str) -> str:
-    return f"{settings.effective_public_base_url}/ui/#/{_ROUTE_FRAGMENT[purpose]}?token={token}"
+    return f"{settings.effective_public_base_url}/#/{_ROUTE_FRAGMENT[purpose]}?token={token}"
 
 
 def _skipped(kind: str, reason: str, **fields: object) -> None:

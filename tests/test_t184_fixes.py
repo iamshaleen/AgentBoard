@@ -44,7 +44,7 @@ from agentboard.services import account_service, agent_service, email_service
 from tests.api_harness import build_app, error_of, make_actor, make_client
 from tests.mail_helpers import drain_mail, latest_message, outbox_messages, token_of
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 SM = async_sessionmaker[AsyncSession]
 EMAIL = "dana@example.test"

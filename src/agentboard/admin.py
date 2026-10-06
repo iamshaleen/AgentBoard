@@ -479,6 +479,12 @@ async def _verify_user(session: AsyncSession, ref: str, operator: str, out: Text
 
 async def _mail_test(to: str, settings: Settings, out: TextIO) -> int:
     """One fixed message (kind `test`, no token) through the configured backend, synchronously."""
+    if not settings.email_features_enabled:
+        print(
+            "error: email features are disabled (EMAIL_FEATURES_ENABLED=false); nothing to test",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
     if settings.mail_backend == "disabled":
         print("error: mail_unavailable: MAIL_BACKEND=disabled sends nothing", file=sys.stderr)
         return EXIT_ERROR
@@ -516,6 +522,8 @@ async def _set_password_cmd(
         print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
         return EXIT_ERROR
     log_event("admin.set_password", level=logging.WARNING, operator=operator, user_id=user_id)
+    if not settings.email_features_enabled:  # no notice mail while the email module is off
+        return EXIT_OK
     # B-3: the CLI builds its own dispatcher and drains it before exiting.
     dispatcher = MailDispatcher(get_mailer(settings), settings)
     dispatcher.enqueue(MailJob(kind="password_changed", user_id=user_id))

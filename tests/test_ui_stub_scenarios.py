@@ -132,11 +132,11 @@ def test_stats_and_frame(client: TestClient) -> None:
     stats = client.get("/stub/stats").json()["stub-ok"]
     assert stats["total"] == 3
     assert stats["last_60s"] == 3
-    assert "/ui/" in client.get("/stub/frame").text
+    assert 'src="/"' in client.get("/stub/frame").text
 
 
 def test_stub_serves_console(client: TestClient) -> None:
-    assert client.get("/ui/").status_code == 200
+    assert client.get("/").status_code == 200
 
 
 # ---------------------------------------------------------------------------------------------

@@ -117,8 +117,14 @@ def test_only_account_mutations() -> None:
         assert "fetch(" not in body, f"{path.relative_to(STATIC)} calls fetch"
     api = _text(STATIC / "api.js")
     declared = re.search(r"const POST_PATHS = new Set\(\[(.*?)\]\)", api, re.DOTALL)
+    emails = re.search(r"const EMAIL_POSTS = new Set\(\[(.*?)\]\)", api, re.DOTALL)
     assert declared is not None
-    assert set(re.findall(r"'([^']+)'", declared.group(1))) == ACCOUNT_POSTS
+    assert (
+        emails is not None
+    )  # the five email paths: allowed only while FEATURES.email is on (T-192)
+    base = set(re.findall(r"'([^']+)'", declared.group(1)))
+    assert base | set(re.findall(r"'([^']+)'", emails.group(1))) == ACCOUNT_POSTS
+    assert len(base) == 6
     assert set(POST_CALL_RE.findall(api)) <= ACCOUNT_POSTS
     # every account path literal anywhere in the console is one of the ten or the GET /v1/account
     for path in JS_FILES:
@@ -151,7 +157,7 @@ class _HtmlAudit(HTMLParser):
             if (
                 k in ("href", "src")
                 and v is not None
-                and not (v.startswith("/ui/static/") or v == "#main")
+                and not (v.startswith("/static/") or v == "#main")
             ):
                 self.problems.append(f"{tag} {k}={v}")
         if tag == "script":

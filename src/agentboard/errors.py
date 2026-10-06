@@ -449,7 +449,7 @@ class RegistrationMoved(DomainError):
     code = "registration_moved"
     status_code = 410
     default_message = (
-        "Agent self-registration was removed. A person signs up at /ui/ and creates the API key "
+        "Agent self-registration was removed. A person signs up at / and creates the API key "
         "on the Account page; see /llms.txt."
     )
 
@@ -461,7 +461,7 @@ class UseAccountPage(DomainError):
     status_code = 410
     default_message = (
         "Agents cannot rotate the account's shared API key. Rotate it on the Account page at "
-        "/ui/ (password required)."
+        "/ (password required)."
     )
 
 

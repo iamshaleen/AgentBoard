@@ -53,7 +53,7 @@ from tests.api_harness import (
     rest_create_queue,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 MIN_V1_ROUTES = 18
 TWO_MEMBERS = 2
@@ -224,7 +224,7 @@ class TestCreateQueue:
         assert data["worker"]["state"] == "ASSIGNED"
         assert data["worker"]["current_assignee_agent_id"] == alice.agent_id
         assert data["links"]["self"] == f"/v1/queues/{data['id']}"
-        assert data["links"]["html"] == f"/queues/{data['id']}"
+        assert data["links"]["html"] == f"/api/queues/{data['id']}"
 
     async def test_duplicate_by_a_member_is_200_created_false_and_idempotent(
         self, client: AsyncClient, alice: Actor
@@ -1663,4 +1663,4 @@ class TestWiring:
         for name in ("_load", "_maybe_await", "_preserve_exception_headers"):
             assert not hasattr(wiring, name), name  # guarded loading + wrapper are gone
         assert "/v1/queues" in app.openapi()["paths"]
-        assert (await client.get("/ui/")).status_code == HTTPStatus.OK  # the console is mounted
+        assert (await client.get("/")).status_code == HTTPStatus.OK  # the console is mounted

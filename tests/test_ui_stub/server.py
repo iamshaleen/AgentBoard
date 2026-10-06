@@ -801,7 +801,7 @@ async def stub_reset() -> Any:
 @app.get("/stub/frame")
 async def stub_frame() -> HTMLResponse:
     return HTMLResponse(
-        '<!doctype html><title>frame test</title><iframe src="/ui/" width="600" height="300"></iframe>'
+        '<!doctype html><title>frame test</title><iframe src="/" width="600" height="300"></iframe>'
     )
 
 

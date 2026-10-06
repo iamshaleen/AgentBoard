@@ -39,6 +39,8 @@ from tests.api_harness import (
 from tests.factories import make_agent, make_user
 from tests.test_mcp_tools import _MIN_ARGS
 
+pytestmark = pytest.mark.usefixtures("email_features")
+
 
 @pytest.fixture(autouse=True)
 def _isolation(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -129,7 +131,7 @@ class TestAgentHeader:
     ) -> None:
         """T-168 (gate-q D4): a key holder cannot fill the agent cap with junk names via reads."""
         assert (await client.get("/v1/queues", headers=named(alice, "bot-a"))).status_code == 200  # noqa: PLR2004
-        page = await client.get("/", headers=named(alice, "bot-b"))
+        page = await client.get("/api", headers=named(alice, "bot-b"))
         assert page.status_code == 200  # noqa: PLR2004
         me = (await client.get("/v1/me", headers=named(alice, "bot-c"))).json()
         assert me["agent"]["name"] == "bot-c"  # resolved as a transient, unsaved agent
@@ -190,9 +192,9 @@ class TestAgentHeader:
         self, client: AsyncClient, alice: Actor, db_sessionmaker: Any
     ) -> None:
         laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
-        page = await client.get("/", headers=laptop.headers, params={"format": "json"})
+        page = await client.get("/api", headers=laptop.headers, params={"format": "json"})
         assert page.status_code == 200  # noqa: PLR2004
-        html = await client.get("/", headers=laptop.headers)
+        html = await client.get("/api", headers=laptop.headers)
         assert f'data-viewer-agent-id="{laptop.agent_id}"' in html.text
 
 
@@ -430,7 +432,7 @@ class TestSessionScopeOverTheRouteTable:
     ) -> None:
         queue = (await rest_create_queue(client, alice)).json()["id"]
         token = await make_session_token(db_sessionmaker, alice)
-        for path in ("/", f"/queues/{queue}"):
+        for path in ("/api", f"/api/queues/{queue}"):
             response = await client.get(path, headers={"Authorization": f"Bearer {token}"})
             assert response.status_code == 401, path  # noqa: PLR2004
             assert error_of(response)["code"] == "invalid_key"

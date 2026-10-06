@@ -9,6 +9,9 @@ import { consensusLine, confirmationsText, roundState, voteView } from '../../sr
 import { createAuth, KEY_STORAGE } from '../../src/agentboard/ui/static/auth.js';
 import { parseHash, buildHash } from '../../src/agentboard/ui/static/lib/route.js';
 import { S, fmt, plural } from '../../src/agentboard/ui/static/lib/strings.js';
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // the email features are off by default (T-192); these tests exercise them
 
 const norm = (s) => s.replace(/ /g, ' ');
 const g = (t) => norm(goalTarget(t, { locale: 'en-US' }).text);

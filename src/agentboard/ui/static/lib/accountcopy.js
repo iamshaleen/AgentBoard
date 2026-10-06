@@ -30,6 +30,7 @@ export const ACCOUNT_COPY = {
     invalidCredentials: "That email and password don't match an account.",
     loginRate: 'Too many sign-in attempts. Try again in {countdown}.',
     emailTaken: 'An account with this email already exists. Sign in instead. If it isn\'t yours or you can\'t sign in, use "Forgot your password?": the reset link goes to that address.',
+    emailTakenPlain: 'An account with this email already exists. Sign in instead.',
     signupDisabled: "This server isn't accepting new accounts. Ask its operator for one.",
     signupRate: 'Too many new accounts from this network. Try again in {countdown}.',
     handling: 'How is my sign-in handled?',

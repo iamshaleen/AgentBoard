@@ -64,6 +64,7 @@ async def verify_latest(
 #: The mail settings a valid `ENV=prod` configuration needs (§18.10.8), as `Settings` kwargs and as
 #: environment variables. The host must be in the test's `ALLOWED_HOSTS` (`board.example.com`).
 PROD_MAIL_SETTINGS: dict[str, Any] = {
+    "email_features_enabled": True,
     "mail_backend": "smtp",
     "smtp_host": "127.0.0.1",
     "mail_from": "AgentBoard <noreply@board.example.com>",
@@ -73,6 +74,7 @@ PROD_MAIL_SETTINGS: dict[str, Any] = {
 
 def prod_mail_env(host: str = "board.example.com") -> dict[str, str]:
     return {
+        "EMAIL_FEATURES_ENABLED": "true",
         "MAIL_BACKEND": "smtp",
         "SMTP_HOST": "127.0.0.1",
         "MAIL_FROM": f"AgentBoard <noreply@{host}>",

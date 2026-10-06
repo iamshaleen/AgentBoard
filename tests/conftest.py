@@ -118,6 +118,21 @@ def _reset_loop_health() -> Iterator[None]:
     health.reset()
 
 
+@pytest.fixture(scope="module")
+def email_features() -> Iterator[None]:
+    """Opt-in (T-192): run a whole test module with `EMAIL_FEATURES_ENABLED=true`, the email
+    module's §18.10 / §18.11 behaviour. The default is off, so only the modules that test that
+    behaviour request it (`pytestmark = pytest.mark.usefixtures("email_features")`). Module scope
+    so it is in place before the function-scoped fixtures build settings and apps."""
+    from agentboard.config import get_settings
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("EMAIL_FEATURES_ENABLED", "true")
+        get_settings.cache_clear()
+        yield
+    get_settings.cache_clear()
+
+
 @pytest_asyncio.fixture
 async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
     """A fresh in-memory SQLite engine with all tables created, torn down after the
@@ -158,7 +173,7 @@ def settings_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Settings]
     """Build `Settings` with production defaults, ignoring `.env` and ambient env vars (except
     the per-session mail outbox directory, so no test writes `./mail-outbox`)."""
     for name in Settings.model_fields:
-        if name != "mail_outbox_dir":
+        if name not in {"mail_outbox_dir", "email_features_enabled"}:
             monkeypatch.delenv(name.upper(), raising=False)
 
     def make(**overrides: Any) -> Settings:

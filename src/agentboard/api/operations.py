@@ -126,7 +126,7 @@ def queue_links(queue_id: str) -> dict[str, str]:
     return {
         "self": f"/v1/queues/{queue_id}",
         "json": f"/v1/queues/{queue_id}",
-        "html": f"/queues/{queue_id}",
+        "html": f"/api/queues/{queue_id}",
         "status_latest": f"/v1/queues/{queue_id}/status/latest",
     }
 

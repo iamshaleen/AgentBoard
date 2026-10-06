@@ -205,6 +205,10 @@ class Settings(BaseSettings):
     password_hash_concurrency: int = Field(default=4, ge=1, le=32)
 
     # --- Email verification and reset (§18.10) -------------------------------------
+    #: Master switch (T-192): off (the MVP default) leaves the whole email module dormant: no
+    #: email routes, no verification gate (`email_verification_required` is forced false), no
+    #: tokens or mail at sign-up, no mail worker, no mail / PUBLIC_BASE_URL prod refusals.
+    email_features_enabled: bool = False
     #: E-2 gate: a key of an unverified account cannot add or change participation.
     email_verification_required: bool = True
     mail_backend: Literal["outbox", "smtp", "disabled"] = "outbox"
@@ -351,6 +355,14 @@ class Settings(BaseSettings):
 
     # --- Cross-field validation -----------------------------------------------------
     @model_validator(mode="after")
+    def _email_features_off(self) -> Self:
+        """With the email module off nothing can ever confirm an address, so the gate must not
+        refuse anyone, whatever EMAIL_VERIFICATION_REQUIRED says."""
+        if not self.email_features_enabled:
+            self.email_verification_required = False
+        return self
+
+    @model_validator(mode="after")
     def _validate_relationships(self) -> Self:
         """Keep the derived queue parameters inside the DB CHECK constraints (§2, CR-4)."""
         problems: list[str] = []
@@ -429,6 +441,8 @@ class Settings(BaseSettings):
     def _mail_problems(self) -> list[str]:
         """Mail settings checks that hold in every environment (§18.10.8)."""
         problems: list[str] = []
+        if not self.email_features_enabled:
+            return problems
         if self.mail_backend == "smtp" and not self.smtp_host:
             problems.append("MAIL_BACKEND=smtp requires SMTP_HOST")
         if (self.smtp_username is None) != (self.smtp_password is None):
@@ -444,6 +458,8 @@ class Settings(BaseSettings):
     def _mail_prod_problems(self) -> list[str]:
         """The `ENV=prod` mail refusals (§18.10.8)."""
         problems: list[str] = []
+        if not self.email_features_enabled:
+            return problems
         if self.mail_backend == "outbox":
             problems.append("MAIL_BACKEND=outbox is not allowed (use smtp)")
         if self.mail_backend == "disabled" and self.signup_enabled:
@@ -540,10 +556,11 @@ class Settings(BaseSettings):
                 "(keys are created without a reversible copy); set one or more Fernet keys to "
                 "enable it"
             )
-        if self.mail_backend == "outbox":
+        if self.email_features_enabled and self.mail_backend == "outbox":
             warnings.append("Mail is written to MAIL_OUTBOX_DIR, not sent")
         if (
-            self.mail_backend == "disabled"
+            self.email_features_enabled
+            and self.mail_backend == "disabled"
             and self.signup_enabled
             and self.email_verification_required
         ):

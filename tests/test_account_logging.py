@@ -25,7 +25,7 @@ from agentboard.security.rate_limit import get_default_store
 from tests.api_harness import build_app, make_client
 from tests.test_accounts import EMAIL, PW, WRONG, bearer, login, signup
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 NEW_PW = "another long passphrase 2026"
 UNKNOWN_EMAIL = "nobody-here@example.test"

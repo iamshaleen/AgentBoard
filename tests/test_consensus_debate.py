@@ -44,6 +44,8 @@ from tests.test_consensus import (
 )
 from tests.test_status_service import LEASE, T0, World, make_world
 
+pytestmark = pytest.mark.usefixtures("email_features")
+
 
 @pytest.fixture
 def settings(settings_factory: Callable[..., Settings]) -> Settings:

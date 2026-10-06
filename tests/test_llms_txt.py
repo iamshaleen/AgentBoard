@@ -23,7 +23,7 @@ from agentboard.mcp_server import TOOL_NAMES
 from agentboard.web.llms_txt import LLMS_TXT
 from tests.api_harness import GTIN_A, build_app, make_client, publish_body, running_mcp
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 # Agents pay tokens for this file: keep it compact. Cap history: 10000 (v1.1 trust rules), raised
 # to 12000 by the orchestrator (T-120, gate-g2 L-1..L-6: rate limits, turn end, default interval,
@@ -56,8 +56,8 @@ async def test_served_without_auth_as_utf8_plain_text(client: AsyncClient) -> No
 
 async def test_only_llms_txt_is_open_among_web_routes(client: AsyncClient) -> None:
     assert (await client.get("/llms.txt")).status_code == HTTPStatus.OK
-    assert (await client.get("/")).status_code == HTTPStatus.UNAUTHORIZED
-    assert (await client.get("/queues/x")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (await client.get("/api")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (await client.get("/api/queues/x")).status_code == HTTPStatus.UNAUTHORIZED
     assert (await client.get("/v1/queues")).status_code == HTTPStatus.UNAUTHORIZED
 
 
@@ -149,7 +149,7 @@ async def test_auth_webhook_limits_and_urls_are_documented(client: AsyncClient) 
         "429",
         "Retry-After",
         '"error"',
-        "/queues/{id}",
+        "/api/queues/{id}",
         "format=json",
     ):
         assert needle in text, needle
@@ -275,8 +275,8 @@ _OPEN_PATHS = (
     "/openapi.json",
     "/docs",
     "/redoc",
-    "/ui/",
-    "/ui/static/**",
+    "/",
+    "/static/**",
 )
 _OPEN_MCP = ("initialize", "tools/list")
 #: Arguments that pass MCP's own validation, so the call reaches the authentication step.
@@ -356,7 +356,7 @@ async def test_every_secured_operation_answers_401_without_a_key(client: AsyncCl
             assert response.status_code == HTTPStatus.UNAUTHORIZED, (method, path)
             probed += 1
     assert probed >= 19  # noqa: PLR2004 - the /v1 operations plus the HTML pages
-    for html_path in ("/", "/queues/x"):
+    for html_path in ("/api", "/api/queues/x"):
         assert (await client.get(html_path)).status_code == HTTPStatus.UNAUTHORIZED, html_path
 
 
@@ -369,13 +369,12 @@ async def test_listed_open_paths_really_are_open_and_serve_no_board_data(
         "/openapi.json",
         "/docs",
         "/redoc",
-        "/ui/",
-        "/ui/static/app.js",
+        "/",
+        "/static/app.js",
     ):
         response = await client.get(path)
         assert response.status_code == HTTPStatus.OK, path
-    assert (await client.get("/ui")).status_code == HTTPStatus.PERMANENT_REDIRECT
-    assert (await client.get("/ui/static/no-such-file.js")).status_code == HTTPStatus.NOT_FOUND
+    assert (await client.get("/static/no-such-file.js")).status_code == HTTPStatus.NOT_FOUND
     assert (await client.get("/mcp")).status_code == HTTPStatus.METHOD_NOT_ALLOWED
     registered = await client.post("/v1/agents/register", json={"display_name": "probe"})
     assert registered.status_code == HTTPStatus.GONE  # open, but only answers 410
@@ -439,7 +438,7 @@ async def test_getting_a_key_the_agent_header_and_the_one_membership_rule_are_st
     the account shares it and names itself with `X-AgentBoard-Agent`; one membership per account."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     for needle in (
-        "Getting a key: a PERSON signs up at /ui/",
+        "Getting a key: a PERSON signs up at /",
         "ACCOUNT's API key",
         "Every agent of the account shares that one key",
         "registration_moved / use_account_page",

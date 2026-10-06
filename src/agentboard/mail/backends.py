@@ -186,7 +186,9 @@ class DisabledMailer:
 
 
 def get_mailer(settings: Settings) -> Mailer:
-    """Pick the configured backend."""
+    """Pick the configured backend; with the email module off (T-192) nothing is ever sent."""
+    if not settings.email_features_enabled:
+        return DisabledMailer()
     if settings.mail_backend == "smtp":
         return SmtpMailer(settings)
     if settings.mail_backend == "disabled":

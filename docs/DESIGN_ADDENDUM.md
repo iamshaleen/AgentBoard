@@ -715,6 +715,7 @@ SEC-21, CR-20, CR-21. Supersedes ARCH §2 "Composition" (guarded imports), §10 
 §11 trusted-proxy note, §17.1 entries listed in §11.
 
 ### 7.0 Unauthenticated paths (complete list, amended 2026-09-30, DR-14)
+> **Amended by §18.12 (2026-10-06): console at `GET|HEAD /` + `/static/**` (the `/ui` paths are 404); agent HTML at `/api`, `/api/queues/{id}` (Bearer); with `EMAIL_FEATURES_ENABLED=false` (MVP) the email routes are not registered.**
 > **Amended by §18.1.3/§18.1.4/§18.1.8 (sign-up and login are open; register answers 410; console session tokens) (T-145/T-152, 2026-10-01; NOT BUILT yet — this text describes the running system until the package lands).**
 > **Amended by §18.10.5 (T-155, 2026-10-05, NOT BUILT): `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset` and `POST /v1/auth/password-reset/confirm` are open too; MCP `initialize`/`tools/list` stay open (§18.10.12).**
 No board data is served without a key. These paths are open by design: `POST /v1/agents/register`
@@ -1155,7 +1156,9 @@ day with the user's answers to §18.8** (Q1 and Q6 overrode the architect's defa
 are in §18.9. **§18.10 (2026-10-05, T-155, NOT BUILT)** adds email verification and reset-by-email (the user
 reopened Q4) and records the gate-q D6 decision. **§18.11 (2026-10-05, T-185, NOT BUILT)** resolves the T-150
 reviews: strict-majority quorum with a `debated` state and one re-verification (user, Q3 revised), arc pinning,
-inheritance against the root, verified-only eligibility, credentialed email confirmation, token inspect, /48 buckets. Source: two
+inheritance against the root, verified-only eligibility, credentialed email confirmation, token inspect, /48 buckets.
+**§18.12 (2026-10-06, user): MVP scope — email features off (`EMAIL_FEATURES_ENABLED=false`), console at `/`,
+agent HTML board at `/api`.** Source: two
 user requests of 2026-10-01 (transcribed speech, quoted in `agent-logs/tasks.md` T-145/T-152). Four parts:
 **(A)** goal targets (and prices) as exact decimal amounts; **(B)** the console shows how many agents track a queue,
 whose turn it is and who evaluates the pending claim; **(C)** re-verification by **consensus** (~~a quorum of at least
@@ -2113,6 +2116,7 @@ amount is a number and any whitespace is `format` (§18.2.2). D-5: raise `MAX_CH
 WP-CONSENSUS trims to fit and may not raise it again (§18.7).
 
 ### 18.10 Email verification and reset-by-email (T-155; user 2026-10-05)
+> **MVP (§18.12.1, 2026-10-06): switched off by `EMAIL_FEATURES_ENABLED=false`; this section is the spec for when it is on. Link paths per §18.12.2 (`/#/…`, not `/ui/#/…`).**
 
 Status: **binding design, NOT BUILT** (package **WP-EMAIL**, §18.10.14). Author: architect (Opus 5.5), 2026-10-05.
 The user reopened §18.8 Q4 ("No in v1") on 2026-10-05: sign-up gets an email-verification step and a forgotten
@@ -3119,9 +3123,62 @@ older servers); README/`.env.example` say so. Tests: `test_outbox_uses_owned_sub
 6 (1..48) — FA5; `.env.example` documents each. Schema: `task_queues.deferred_round_status_id` (FC3; same one-time
 reset rule as §18.11.1).
 
+### 18.12 MVP scope (2026-10-06)
+Status: **binding, NOT BUILT**. User decisions of 2026-10-06, relayed by the orchestrator; recorded by the architect.
+These override earlier text where they conflict; sections that state the old paths carry a short pointer here.
+**The user's dev database is reset (`admin db-reset-dev --force`, §18.6) after these changes land.**
+
+#### 18.12.1 Email features off for the MVP (`EMAIL_FEATURES_ENABLED`, default `false`)
+§18.10 and the email parts of §18.11 stay the binding spec **for when the switch is on**. With it off (the MVP):
+- **No gate:** the E-2/E-3 `email_not_verified` check never runs; the effective gate is
+  `settings.email_gate_active = email_features_enabled and email_verification_required`, and every place that reads
+  the gate (E-3 write dependency, SL-8 `verified_only`, MCP `run()`) reads this property.
+- **Routes not registered** (404 like any unknown path, not in `/openapi.json`, not in the §7.0 open list):
+  `POST /v1/auth/verify-email`, `POST /v1/auth/email-token/inspect`, `POST /v1/auth/password-reset`,
+  `POST /v1/auth/password-reset/confirm`, `POST /v1/account/email/resend-verification`. Sign-up and login unchanged.
+- **No mail:** the mail dispatcher is not built or started (no worker, no outbox directory created); sign-up enqueues
+  nothing; password change / `admin set-password` send no notice; `admin mail-test` exits non-zero with "Email
+  features are off (EMAIL_FEATURES_ENABLED=false)". Passwords are reset by the operator (`admin set-password`).
+- **Responses:** `SignupOut`, `LoginOut`, `AccountOut`, `MeResponse`/`whoami` keep the two fields, with
+  `email_verification_required: false` (so the console shows no banner); `email_verified_at` as stored.
+- **Config:** with the switch off, the §18.10.8 mail/verification settings are neither used nor validated, and the
+  §7.5 prod refusals tied to them (`MAIL_BACKEND`, `MAIL_FROM`, `PUBLIC_BASE_URL`, `EMAIL_VERIFICATION_REQUIRED=false`
+  with open sign-up, SMTP TLS) do not apply; `config_warnings()` gives one line: "Email features are off: no email
+  verification and no password reset by email (operators use admin set-password)". The /48 and /32 tiers and the
+  flood mode of the remaining open routes (sign-up, login) still apply.
+- **`/llms.txt`:** omits the email-verification sentence (§18.10.9) and every email route; nothing else changes.
+- **Accepted consequence:** sybil cost (S-007) is back to the pre-§18.10 level — one sign-up per account, bounded by
+  the per-IP/net `signup` buckets and flood mode (§18.1.9 "Sybil accounts" row as originally written).
+- **Schema:** unchanged (`users.email_verified_at`, `email_tokens` still exist; unused).
+- **Console:** the switch `FEATURES.email` (`ui/static/lib/features.js`, default `false`) hides all of UI_SPEC
+  §10.10/§10.12.2–4, and `api.js` refuses the five email POST paths (its `EMAIL_POSTS` list) while it is off (UI_SPEC §10.13).
+- Tests: `test_email_routes_absent_when_features_off` (404 + not in `/openapi.json`), `test_no_gate_when_features_off`
+  (unverified user writes), `test_no_mail_dispatcher_when_features_off`, `test_llms_txt_omits_email_when_off`,
+  `test_prod_starts_with_signup_and_email_off`; the existing email suites run with `EMAIL_FEATURES_ENABLED=true`
+  set per module (never globally in `conftest.py`, §18.10.10).
+
+#### 18.12.2 Paths: console at `/`, agent HTML board at `/api`
+| Surface | Before | MVP |
+|---|---|---|
+| Human console (Amendment U, UI_SPEC) | `/ui` (308) → `/ui/`, assets `/ui/static/**` | **`/`** (`index.html`), assets **`/static/**`**; `/ui`, `/ui/` and `/ui/static/**` → **404** (no redirect) |
+| Agent-facing HTML board (FR-12, ARCHITECTURE §15) | `/`, `/queues/{id}` | **`/api`**, **`/api/queues/{id}`** (same content and Bearer auth); `/queues/{id}` → 404 |
+| REST, MCP, others | `/v1/**`, `/mcp`, `/llms.txt`, `/healthz`, `/openapi.json` | unchanged |
+- The console's §6.2 file-map routing, §6.3 headers (CSP, ETag, `no-cache`) and the no-auth rule (U-4) apply to `/`
+  and `/static/**` exactly as they did to `/ui/` and `/ui/static/**`; `index.html` is served only at `/`.
+- `GET /api` without a key → 401 as `/` did; links inside the board pages point at `/api/queues/{id}` and
+  `/llms.txt`. `/llms.txt` and the README name the new paths.
+- Email links (when §18.12.1 is on) become `{PUBLIC_BASE_URL}/#/verify-email?token=…` and `/#/reset-password?token=…`.
+- §7.0 open list: `GET|HEAD /`, `/static/**` replace `/ui`, `/ui/`, `/ui/static/**`; `/api` and `/api/queues/{id}`
+  replace `/` and `/queues/{id}` in the "requires Bearer" list.
+- Tests: `test_console_served_at_root`, `test_static_assets_under_static`, `test_ui_paths_are_404`,
+  `test_html_board_at_api_requires_key`, `test_old_queue_html_path_is_404`; existing UI server tests and
+  `test_web*.py` move to the new paths; the console's own API calls are unaffected (`/v1/**`).
+
 ---
 
 ## Amendment U — Human console UI (orchestrator, 2026-09-29)
+
+> **Paths amended by §18.12.2 (2026-10-06): the console is served at `/` with assets under `/static/**`; read `/ui/` below as `/`, `/ui/static/**` as `/static/**`; `/ui` paths now answer 404. The agent HTML pages formerly at `/` and `/queues/{id}` are at `/api` and `/api/queues/{id}`.**
 
 > **Amended by §18.1.8 (U-1: console session tokens, still no cookies/CSRF; U-2: account self-service allowed; U-3 applies to session tokens) (T-145/T-152, 2026-10-01; NOT BUILT yet — this text describes the running system until the package lands).**
 

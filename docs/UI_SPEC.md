@@ -1241,6 +1241,7 @@ server can reuse it (test `test_ui_isolated_imports`). FX-5 registers it statica
 `wiring.py` (AM-3): `from agentboard.ui import router as ui_router` + `app.include_router(ui_router)`.
 
 ### 6.2 Routes (`routes.py`)
+> **Paths amended by addendum §18.12.2 (2026-10-06):** `GET|HEAD /` serves `static/index.html` and `GET|HEAD /static/{asset_path:path}` the file map; `/ui`, `/ui/` and `/ui/static/**` answer 404 (no 308). Headers (§6.3) and the file-map rules are unchanged; read `/ui/` as `/` throughout this document.
 | Method | Path | Response |
 |---|---|---|
 | GET, HEAD | `/ui` | `308`, `Location: /ui/` (fixed string, never derived from the request) + §6.3 headers |
@@ -1561,6 +1562,7 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
 §1–§9 stays valid except where this section amends it; amended places are named.
 
 ### 10.1 What changes, and what still holds
+> **MVP scope (addendum §18.12, 2026-10-06):** console at `/` (§6.2 note); email features off — §10.13.
 - New: **account sign-in** (email + password) and **sign-up**, an **Account** view (API key create/rotate, agents,
   password, sessions), a **Consensus** panel, turn holder names, "Tracking" counts, the `rejected` result and goal
   states, decimal goal targets.
@@ -2157,6 +2159,22 @@ of §10.10.4 is unchanged.
 - Help (§10.7) "Accounts and agents" adds: "In a queue with only one other account, results can be rejected by it but
   never confirmed by others; each account's own check counts for its own goal."
 - Tests: `strings.js` completeness for the three lines; B-CONS screenshot of the `validators: 1, required: 2` card.
+
+### 10.13 MVP scope: console at `/`, email UI off (addendum §18.12, 2026-10-06; NOT BUILT)
+- **Paths:** the console is `/` (assets `/static/**`, §6.2 note). Every in-app link and the mail-link routes are
+  fragment routes on `/` (`/#/account`, `/#/verify-email?token=…`); nothing links to `/ui/`. The agent HTML board is
+  `/api` (not linked from the console).
+- **`FEATURES.email`** — in `ui/static/lib/features.js`, default **`false`** (set `true` together with
+  the server's `EMAIL_FEATURES_ENABLED=true`). While `false`: no unverified banner (§10.10.1), no "Forgot your
+  password?" button or form (§10.10.3), the `#/verify-email` and `#/reset-password` routes are not registered (they
+  render the §2.x "page not found" view and the token-stripping of §10.10 still runs first, so a token never stays in
+  the URL), no email-state line on the Account page (§10.10.5), no email sentences in Help; `api.js` refuses the five email POST
+  paths (kept in its `EMAIL_POSTS` list) and the allowed non-GET list is the six §10.1 account paths. With `true`, §10.10 and §10.12.2–4 apply
+  unchanged.
+- Tests: `tests/test_ui_js/features-off.test.mjs` (`FEATURES.email` default `false`; each `EMAIL_POSTS` path refused while off); `route.test.mjs` (email routes absent and token stripped when `false`);
+  `test_only_account_mutations` and B-SEC-2 use six paths when `false`, eleven when `true`; browser checks B-MAIL-*
+  run only with `FEATURES.email = true` (stub build flag); B-MVP-1: `/` shows the console, `/ui/` is 404,
+  `/static/app.js` loads with the §6.3 headers.
 
 ---
 

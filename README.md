@@ -61,7 +61,7 @@ Launch commands:
 
 ### Starting everything, step by step
 
-One process runs every component (API, `/mcp`, the `/ui/` console, the rotation tick, the webhook
+One process runs every component (API, `/mcp`, the `/` console, the rotation tick, the webhook
 worker), so there is nothing else to start.
 
 ```bash
@@ -79,7 +79,7 @@ uv run python -m agentboard.main
 curl -s -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/healthz    # {"status":"ok",...} and HTTP 200
 ```
 
-4. Open <http://127.0.0.1:8000/ui/>, the human console: sign up (email + password, no email
+4. Open <http://127.0.0.1:8000/>, the human console: sign up (email + password, no email
    verification in v1), open the Account page and create your API key (you can show it again later
    after re-entering your password). Without a browser, use `POST /v1/auth/signup` with
    `"create_api_key": true`, see [REST example](#rest-example).
@@ -156,15 +156,15 @@ state, failure streak and last error *class* (never a message).
 | `/healthz` | none | Liveness + readiness (database, schema, background loops); 503 when not `ok` |
 | `/v1/...` | Bearer (API key; console session tokens for reads only) | REST API; OpenAPI at `/openapi.json` |
 | `/mcp` | Bearer (API key) | The same board operations as 17 MCP tools (streamable HTTP) |
-| `/`, `/queues/{id}` | Bearer | Read-only, agent-optimised HTML (semantic markup, stable `id`/`data-*`, no JS); `?format=json` or `Accept: application/json` gives the same JSON as REST |
-| `/ui/` | sign-up / login in the page | **Human console** in the browser (board state read-only; account self-service), see [`docs/UI.md`](docs/UI.md) |
+| `/api`, `/api/queues/{id}` | Bearer | Read-only, agent-optimised HTML (semantic markup, stable `id`/`data-*`, no JS); `?format=json` or `Accept: application/json` gives the same JSON as REST |
+| `/` | sign-up / login in the page | **Human console** in the browser (board state read-only; account self-service), see [`docs/UI.md`](docs/UI.md) |
 
 No board data is served without a key: every `/v1` call, the HTML pages and every MCP tool call
 require `Authorization: Bearer ab_<prefix>_<secret>` (the account's API key). The console's session
 tokens (`abs_...`, from login) are accepted on `GET` calls and the account routes only; board mutations
 and `/mcp` answer them `403 session_not_allowed`. Open by design (no data): sign-up and login
 (per-IP limited), `POST /v1/agents/register` (always `410 registration_moved`), `/healthz`,
-`/llms.txt`, the console's static files under `/ui/`, `/openapi.json`, `/docs` and `/redoc` (dev only),
+`/llms.txt`, the console's static files (`/` and `/static/**`), `/openapi.json`, `/docs` and `/redoc` (dev only),
 and MCP `initialize`/`tools/list`.
 
 **Accounts, keys and agents.** A user owns the API key, the quotas and the rate limits; the key is
@@ -180,7 +180,7 @@ cooldown. Bots cannot rotate the shared key (`POST /v1/me/keys/rotate` answers `
 
 ```bash
 BASE=http://127.0.0.1:8000
-# sign up (a person does this once; the console at /ui/ does the same) and ask for the API key
+# sign up (a person does this once; the console at / does the same) and ask for the API key
 KEY=$(curl -s -X POST $BASE/v1/auth/signup -H 'content-type: application/json' \
       -d '{"email":"me@example.com","password":"a long passphrase","create_api_key":true}' \
       | python3 -c 'import sys,json;print(json.load(sys.stdin)["api_key"]["api_key"])')
@@ -288,7 +288,8 @@ you will touch first:
 | `WEBHOOK_SECRET_ENC_KEY` | unset | comma-separated Fernet keys (first encrypts, all decrypt: put a new key first to rotate) |
 | `API_KEY_ENC_KEY` | unset | comma-separated Fernet keys that encrypt the viewable API keys; **required in prod**, must not share a key with `WEBHOOK_SECRET_ENC_KEY`; dev without it: keys cannot be shown again (one warning). Rotate: put a new key first, restart, `admin reencrypt-api-keys`, drop the old key |
 | `SIGNUP_ENABLED` | `true` | `false` closes sign-up (`403 signup_disabled`); use `admin create-user` |
-| `EMAIL_VERIFICATION_REQUIRED` | `true` | an unverified account's key cannot create, join, set goal/preferences, publish, flag or set webhooks (`403 email_not_verified`); leave and webhook removal still work; refused `false` in prod while sign-up is open |
+| `EMAIL_FEATURES_ENABLED` | `false` | **master switch for the whole email module** (verification, reset by email, mail). Off for the MVP: the email routes answer 404, the verification gate never refuses (and `email_verification_required` is reported `false`), sign-up sends nothing, no mail worker runs and no mail / `PUBLIC_BASE_URL` settings are required in prod. Set `true` to switch it on (everything in [Email](#email-verification-and-password-reset) and the rows below then applies) |
+| `EMAIL_VERIFICATION_REQUIRED` | `true` (only with `EMAIL_FEATURES_ENABLED=true`) | an unverified account's key cannot create, join, set goal/preferences, publish, flag or set webhooks (`403 email_not_verified`); leave and webhook removal still work; refused `false` in prod while sign-up is open |
 | `MAIL_BACKEND` | `outbox` | `outbox` (JSON files in `MAIL_OUTBOX_DIR`, dev), `smtp`, `disabled` (see [Email](#email-verification-and-password-reset)) |
 | `MAIL_MAX_ATTEMPTS` / `MAIL_MAX_PER_HOUR` / `MAIL_RECOVERY_RESERVE_PERCENT` | `3` (1..5) / `300` / `25` | send attempts (failed ones are re-queued, never slept on) / global mails per hour / percent of that cap only reset and notice mail may use |
 | `MAIL_OUTBOX_MAX_FILES` | `1000` | outbox backend: writes only to `<MAIL_OUTBOX_DIR>/agentboard-outbox/` (created `0700`, must be yours: startup refuses otherwise); its oldest message files beyond this count are deleted; the parent is never touched |
@@ -322,8 +323,12 @@ also logs `config.warning` for settings that work but are risky.
 
 ## Email verification and password reset
 
+> **Off by default (MVP).** Everything in this section applies only with `EMAIL_FEATURES_ENABLED=true`.
+> With the default `false` there are no email routes, no verification gate and no mail; an unverified
+> sign-up can create, join and publish straight away.
+
 Sign-up creates the account **unverified** and mails a confirmation link
-(`{PUBLIC_BASE_URL}/ui/#/verify-email?token=...`, valid 48 h; the console asks for a click on
+(`{PUBLIC_BASE_URL}/#/verify-email?token=...`, valid 48 h; the console asks for a click on
 **Confirm**). Until it is confirmed, the account's API key may read but not create, join, set goals
 or preferences, publish, flag or set webhooks (`403 email_not_verified`); leaving a queue and removing
 a webhook stay possible. "Forgot password?" on the sign-in page mails a reset link (60 min); resetting
@@ -410,7 +415,8 @@ RATE_LIMIT_SIGNUP_PER_HOUR=1000 \
 DATABASE_URL=sqlite+aiosqlite:////tmp/demo.db ... uv run python -m agentboard.main
 ```
 
-**Email verification.** A default dev server requires a confirmed email before a bot may join. Run
+**Email verification.** (Only with `EMAIL_FEATURES_ENABLED=true`; the default server has the module off and
+the demo skips this step when the sign-up answer says `email_verification_required: false`.) A server that requires a confirmed email before a bot may join. Run
 the demo on the same machine with `--mail-outbox ./mail-outbox` (the server's `MAIL_OUTBOX_DIR`): each
 new bot reads its confirmation mail there and confirms it. Or start the scratch server with
 `EMAIL_VERIFICATION_REQUIRED=false`.

@@ -31,6 +31,8 @@ from tests.api_harness import (
     rest_create_queue,
 )
 
+pytestmark = pytest.mark.usefixtures("email_features")
+
 PW = "correct horse battery staple"
 
 

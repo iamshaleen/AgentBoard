@@ -35,3 +35,7 @@
 - Stub: `/v1/auth/email-token/inspect`, verify credential rules.
 - Skipped guards: `test_stub_inspect_matches_the_18_11_dtos` (EmailTokenInspectBody/EmailTokenInfoOut not built); debated cards / `q_debated` are excluded from the status/round DTO guards until `ConsensusOut.state` has `debated` / `ConsensusAttemptOut` exists.
 - Graph stale (new/changed ui files).
+
+## T-193 / T-192
+- T-193: console at `/` (`GET/HEAD`), assets `/static/**`; `/ui*` removed (404); index.html, dom.js href allow-list, stub frame, docs/UI.md and the ui tests updated; no console link pointed at the agent HTML board.
+- T-192: `lib/features.js` `FEATURES.email=false`; gates banner (`isUnverified`), forgot button/form + 409 link/plain copy, account verification line, help line, mail routes (board/sign-in instead, token still stripped), api email paths (runtime guard). Lint test now reads POST_PATHS (6) + EMAIL_POSTS (5). Tests flip the flag ON; new features-off.test.mjs covers OFF.

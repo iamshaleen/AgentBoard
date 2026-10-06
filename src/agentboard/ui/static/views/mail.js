@@ -7,6 +7,7 @@ import { S, fmt } from '../lib/strings.js';
 import { formatCountdown, formatLocal } from '../lib/format.js';
 import { copyFor } from '../lib/errors.js';
 import { banner } from '../components/banner.js';
+import { FEATURES } from '../lib/features.js';
 import { forgotSubmit, lockout, loginMessage, newPasswordProblem, passwordField, renderForgotForm, validEmail } from './signin.js';
 
 const M = S.mail;
@@ -61,6 +62,11 @@ export function resendControl({ api, now, ticker, email, onAlready }) {
   return h('div', { class: 'resend' }, btn, status);
 }
 
+/** Is this login / sign-up / account / me body an unconfirmed account that must confirm (10.10.1)? Never while email features are off. @param {any} b */
+export function isUnverified(b) {
+  return FEATURES.email && Boolean(b) && b.email_verified_at === null && b.email_verification_required === true;
+}
+
 /** The unverified banner (warn, `role=status`, not an alert). @param {{isSession:boolean, email:string|null, resend:any}} o */
 export function mailBanner({ isSession, email, resend }) {
   const text = fmt(M.banner, { email: email ?? '' });
@@ -69,7 +75,7 @@ export function mailBanner({ isSession, email, resend }) {
 
 /** Account page line under the email (10.10.5). @param {any} a @param {any} resend null for a key sign-in */
 export function emailStateLine(a, resend) {
-  if (!a.hasEmailFields) return null;
+  if (!FEATURES.email || !a.hasEmailFields) return null;
   if (a.emailVerifiedAt !== null) return h('p', { class: 'muted' }, fmt(M.confirmedOn, { date: formatLocal(a.emailVerifiedAt, { dateOnly: true }) }));
   if (!a.emailRequired) return h('p', { class: 'muted' }, M.notRequired);
   return h('div', {}, h('p', { class: 'warn-text strong' }, M.notConfirmed), resend ? resendControl({ ...resend, email: a.email }) : h('p', { class: 'muted' }, M.bannerKey));

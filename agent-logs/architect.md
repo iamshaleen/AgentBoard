@@ -458,3 +458,8 @@ Model (actually ran): claude-opus-5-5
 
 ### T-189 2026-10-06 (claude-opus-5-5) — closure re-check resolutions
 - New §18.11.12: per-proposer arc pin (SQL band, no cap); flood mode for global caps (+ /32 tier, all-or-nothing tiers, recent-success marker, WARNING + /healthz flags); deferred-round slot so a debated claim is not closed busy; reset-mail budgets (verified reserve, unverified → verify budget, 6/day per user); outbox subdirectory; CR-15 nested savepoint; CR-16 stop drains due retries; CR-17 copy. In place: §18.3.2 step 3, §18.3.10, §18.10.6, §18.10.7, §18.10.11, §18.11.1 item 1, §18.11.2 banner; UI_SPEC §10.12.1 + new §10.12.5. Docs only; graph stale.
+
+### §18.12 MVP scope 2026-10-06 (claude-opus-5-5)
+- User decisions recorded: EMAIL_FEATURES_ENABLED (default false; gate, email routes, mail, llms.txt email text off; §18.10/§18.11 email = when-on spec); console at / with /static/**, /ui → 404; agent HTML board at /api, /api/queues/{id}. Pointers: §18 status, §7.0, §18.10 banner, Amendment U, ARCHITECTURE HTML route lines, UI_SPEC §6.2/§10.1 + new §10.13, INDEX. Dev DB reset after landing. Docs only.
+- 2026-10-06: §18.12.1/UI_SPEC §10.13 aligned to built names `FEATURES.email` (`lib/features.js`) and `api.js` `EMAIL_POSTS`.
+- 2026-10-06: §10.13 test name → tests/test_ui_js/features-off.test.mjs.

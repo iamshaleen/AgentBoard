@@ -213,7 +213,9 @@ class DemoAgent:
             self.password = secrets.token_urlsafe(24)
             data = await self._signup()
             self.api_key = str(data["api_key"]["api_key"])
-            if self.mail_outbox is not None:
+            # A server with the email module off reports `email_verification_required: false`:
+            # nothing to confirm, so no verify step (and no --mail-outbox needed).
+            if self.mail_outbox is not None and data.get("email_verification_required", True):
                 await self._verify_via_outbox()
         me = await self._request("GET", "/v1/me")
         self.agent_id = str(me["agent_id"])

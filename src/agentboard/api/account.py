@@ -89,6 +89,9 @@ from agentboard.security.rate_limit import (
 from agentboard.services import account_service, email_service
 
 router = APIRouter(tags=["account"], responses=ERROR_RESPONSES)
+#: The email module's routes (verify, resend, reset, token inspect): registered by `wiring` only
+#: when `EMAIL_FEATURES_ENABLED` (T-192); with it off they do not exist (404, not in OpenAPI).
+email_router = APIRouter(tags=["account"], responses=ERROR_RESPONSES)
 
 _NO_STORE = "no-store"
 
@@ -154,7 +157,9 @@ async def signup(body: SignupBody, response: Response, session: Session, mail: M
     result = await account_service.signup(
         session, email=body.email, password=body.password, create_api_key=body.create_api_key
     )
-    if get_settings().mail_backend != "disabled":  # CR-7: nothing to send, so no job / token
+    settings = get_settings()
+    if settings.email_features_enabled and settings.mail_backend != "disabled":
+        # CR-7 / T-192: with the email module off or no mailer there is nothing to send
         mail.enqueue(MailJob(kind="verify", user_id=result.user_id))
         with contextlib.suppress(HTTPException):  # a full bucket cannot happen on a new user
             consume_verify_email(result.user_id)
@@ -359,11 +364,12 @@ async def change_password(
             current_password=body.current_password,
             new_password=body.new_password,
         )
-    mail.enqueue(MailJob(kind="password_changed", user_id=principal.user_id))
+    if get_settings().email_features_enabled:  # no notice mail while the module is off (T-192)
+        mail.enqueue(MailJob(kind="password_changed", user_id=principal.user_id))
     return OkOut()
 
 
-@router.post(
+@email_router.post(
     "/v1/auth/verify-email",
     response_model=VerifyEmailOut,
     dependencies=[Depends(enforce_email_token_limit)],
@@ -383,7 +389,7 @@ async def verify_email(
     return VerifyEmailOut(email_verified_at=verified_at)
 
 
-@router.post(
+@email_router.post(
     "/v1/auth/email-token/inspect",
     response_model=EmailTokenInfoOut,
     dependencies=[Depends(enforce_email_token_limit)],
@@ -402,7 +408,7 @@ async def inspect_email_token(
     )
 
 
-@router.post(
+@email_router.post(
     "/v1/account/email/resend-verification",
     response_model=OkOut,
     status_code=status.HTTP_202_ACCEPTED,
@@ -424,7 +430,7 @@ async def resend_verification(
     return OkOut()
 
 
-@router.post(
+@email_router.post(
     "/v1/auth/password-reset",
     response_model=OkOut,
     status_code=status.HTTP_202_ACCEPTED,
@@ -458,7 +464,7 @@ async def request_password_reset(
     return OkOut()
 
 
-@router.post(
+@email_router.post(
     "/v1/auth/password-reset/confirm",
     response_model=PasswordResetOut,
     dependencies=[Depends(enforce_email_token_limit)],

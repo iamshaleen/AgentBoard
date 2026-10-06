@@ -21,7 +21,7 @@ const SVG_ATTRS = new Set(
 );
 const ARIA_DATA = /^(aria|data)-[a-z0-9-]+$/;
 const HREF = /^#\/[A-Za-z0-9/_\-?=&%.~]*$/;
-const HREF_FIXED = new Set(['/llms.txt', '/ui/']);
+const HREF_FIXED = new Set(['/llms.txt']);
 
 /** @param {string} name @param {string} tag @param {boolean} isSvg @param {Record<string, any>} attrs */
 function checkAttr(name, tag, isSvg, attrs) {

@@ -5,11 +5,13 @@
 // travel only in JSON bodies and responses and are never put on errors, URLs or logs.
 
 import { UiError, fromException, fromHttp, parseError } from './lib/errors.js';
+import { FEATURES } from './lib/features.js';
 
 const PATH_OK = /^\/v1\/[A-Za-z0-9/_.-]*$/;
 /** The only non-GET requests the console may make (U-2 as amended by addendum 18.1.8). */
-const POST_PATHS = new Set(['/v1/auth/signup', '/v1/auth/login', '/v1/auth/logout', '/v1/account/key', '/v1/account/key/reveal', '/v1/account/password',
-  '/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification', '/v1/auth/email-token/inspect']);
+const POST_PATHS = new Set(['/v1/auth/signup', '/v1/auth/login', '/v1/auth/logout', '/v1/account/key', '/v1/account/key/reveal', '/v1/account/password']);
+/** The five email paths (UI_SPEC 10.10, 10.12): allowed only while `FEATURES.email` is on. */
+const EMAIL_POSTS = new Set(['/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification', '/v1/auth/email-token/inspect']);
 
 /** @param {string} path */
 function checkPath(path) {
@@ -147,7 +149,7 @@ export function createApi({
    * @param {{signal?:AbortSignal, useAuth?:boolean, timeoutMs?:number, quiet401?:boolean, skipBudget?:boolean}} [opts]
    */
   function post(path, body, opts = {}) {
-    if (!POST_PATHS.has(path)) throw new Error('api: invalid path');
+    if (!(POST_PATHS.has(path) || (FEATURES.email && EMAIL_POSTS.has(path)))) throw new Error('api: invalid path');
     return call({ method: 'POST', path, body, priority: 'interactive', ...opts });
   }
 

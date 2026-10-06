@@ -5,6 +5,7 @@ import { S, fmt } from '../lib/strings.js';
 import { formatCountdown } from '../lib/format.js';
 import { isWrongPassword } from '../lib/errors.js';
 import { disclosure } from '../components/disclosure.js';
+import { FEATURES } from '../lib/features.js';
 
 const KEY_RE = /^[A-Za-z0-9_-]{20,256}$/;
 
@@ -117,7 +118,7 @@ export function loginMessage(e) {
  * @returns {{message:string, rate:boolean}}
  */
 export function signupMessage(e) {
-  if (e.code === 'email_taken') return { message: S.acct.emailTaken, rate: false };
+  if (e.code === 'email_taken') return { message: FEATURES.email ? S.acct.emailTaken : S.acct.emailTakenPlain, rate: false };
   if (e.code === 'invalid_email') return { message: S.acct.badEmail, rate: false };
   if (e.code === 'weak_password') {
     const reason = e.details && e.details.reason;
@@ -159,7 +160,7 @@ export function renderLoginForm({ onSubmit, onSwitch, onForgot, email = '', mess
   forgot.addEventListener('click', () => onForgot && onForgot(emailIn.value.trim()));
   const form = h('form', { novalidate: true, class: 'signin-form' },
     h('label', { for: 'email' }, S.acct.email), emailIn,
-    h('label', { for: 'password' }, S.acct.password), pw.row, h('p', {}, forgot),
+    h('label', { for: 'password' }, S.acct.password), pw.row, FEATURES.email ? h('p', {}, forgot) : null,
     h('label', { class: 'check', for: 'remember-acct' }, remember, ' ', S.signin.remember),
     submit, err, status,
     h('p', { class: 'muted' }, S.acct.noAccount, ' ', create));
@@ -354,7 +355,7 @@ export function mount(container, ctx, opts = {}) {
     const e = r.error;
     const m = map(e);
     if (m.rate) return { ok: false, disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
-    return { ok: false, message: m.message, forgot: e.code === 'email_taken' };
+    return { ok: false, message: m.message, forgot: FEATURES.email && e.code === 'email_taken' };
   };
   const emailBox = h('div', { class: 'tab-body' });
   let carriedEmail = opts.email ?? '';

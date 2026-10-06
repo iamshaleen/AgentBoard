@@ -25,7 +25,7 @@ from agentboard.security.rate_limit import get_default_store
 from tests.api_harness import build_app, error_of, make_client
 from tests.mail_helpers import drain_mail, latest_message, token_of
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 SM = async_sessionmaker[AsyncSession]
 EMAIL = "squat@example.test"

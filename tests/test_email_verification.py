@@ -39,7 +39,7 @@ from tests.api_harness import (
 )
 from tests.mail_helpers import drain_mail, latest_message, token_of
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 EMAIL = "carol@example.test"
 PW = "correct horse battery staple"
@@ -132,7 +132,7 @@ class TestSignupAndVerify:
         assert response.status_code == 201  # noqa: PLR2004
         await drain_mail(app)
         text = latest_message(app, to=EMAIL).text
-        assert "https://board.example.com/ui/#/verify-email?token=abv_" in text
+        assert "https://board.example.com/#/verify-email?token=abv_" in text
         assert "evil.test" not in text
 
     async def test_verify_token_marks_verified_once(
