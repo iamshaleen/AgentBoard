@@ -60,3 +60,29 @@ No graphify query this round (source already known). Graph stays stale.
 Tests: `tests/test_t186_accounts.py` (21). Existing tests adapted: verify calls now carry a credential (test_email_verification,
 test_password_reset, test_account_logging), open-path lists (test_rest_api, test_accounts_auth, test_llms_txt), test_errors,
 test_config (warning tests set EMAIL_VERIFICATION_REQUIRED=false next to MAIL_BACKEND=disabled).
+
+# T-189 accounts/mail part (DESIGN_ADDENDUM §18.11.12 items 2, 4, 5, CR-16)
+
+No graphify query. Graph stays stale.
+
+Items and files:
+- Item 2, /32 tier + flood mode: `security/buckets.py` (`aggregate_net32`, `*_net32` actions, pinned `login_ok` marker via `mark`/`is_marked`,
+  `remaining_fraction`, `once_per`, `flooding`), `security/rate_limit.py` (`_reserve_open` reserves per-IP, /48, /32 and global all or nothing;
+  `reserve_login_attempt`, `mark_login_ok`, `flood_actions`; `enforce_password_reset_limit(request, ehash)` returns the shed flag;
+  `enforce_login_limit` removed), `api/account.py` (login/reset routes), `readiness.py` (`/healthz` + `rate_limit_flood`, `mail_budget_low`).
+  Signals: WARNING `rate_limit.global_pressure` (80 %, once/hour) and `rate_limit.flood_mode`.
+- Item 4, mail budgets: `mail/dispatch.py` (`mail_global_reset` slice for verified-account resets, unverified resets spend `mail_global_verify`,
+  notices only `mail_global`, per-account daily reset cap, WARNING `mail.budget_low` at 20 %, `mail_budgets_low()`), `mail/message.py`
+  (`account_verified`), `services/email_service.prepare_reset`.
+- Item 5, outbox subdirectory: `mail/backends.py` (`OutboxMailer.root` / `.directory` = `<dir>/agentboard-outbox`, only the subdirectory is
+  chmod-ed, ownership-checked and pruned), `examples/demo_agent/agent.py` (reads the subdirectory, falls back to the parent).
+- CR-16: `MailDispatcher.stop()` sends due retries within the 5 s drain, then WARNING `mail.dropped {reason: shutdown, count, kinds}`.
+- Docs rows: `.env.example`, `README.md`.
+
+Knobs: `RATE_LIMIT_IPV6_NET32_FACTOR` (4, 1..256), `RATE_LIMIT_RESET_MAIL_PER_USER_PER_DAY` (6, 1..48).
+
+Tests: new `tests/test_t189_accounts.py` (14, every §18.11.12 name for these items; in one file instead of test_rate_limit/test_mail/test_main).
+Adapted: healthz shape in `test_schema_check.py` (x3) and `test_models.py`; `test_t184_fixes.py` (SL-5 verified victim, reset flood now 202 for all,
+SO-5 uses the subdirectory); `test_mail.py`, `test_password_reset.py` (outbox subdirectory). Targeted run: 756 passed; ruff and mypy clean.
+
+NOT shown red without the fix: the T-189 tests were not re-run against the pre-T-189 tree, so "fails without the fix" is not verified for this batch.

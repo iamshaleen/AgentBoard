@@ -202,9 +202,10 @@ function mountToken(container, ctx, verify) {
     }
     if (e === null) {
       drop();
+      // the adopted login response still says "unverified": the banner state is refreshed after it, on both paths
       if (login) await ctx.adoptSession(login.session.token, mail, login);
       // one GET /v1/account with whatever this tab holds: a 401 (the reset account's own session) ends it, a 200 keeps it
-      else if (signedIn()) await ctx.refreshVerification();
+      if (verify ? signedIn() : !login && signedIn()) await ctx.refreshVerification();
       const cleared = !verify && res.body.api_key_cleared === true;
       const heading = title(verify ? M.verifiedTitle : M.changedTitle);
       replace(sec, heading, h('p', {}, verify ? M.verifiedBody : cleared && asked ? M.keyRevoked : M.changedBody),

@@ -161,6 +161,7 @@ class TestDebate:
         assert row.corroborated_by_status_id == r2.status_update.id
         assert (await world.update(r1.status_update.id)).consensus_root_status_id == claim_id
         # the attempt-1 agree is not an attestation of the deciding attempt
+        assert attempt1_agree is not None
         old = await world.update(attempt1_agree)
         assert old.consensus_root_status_id != claim_id
 
@@ -341,9 +342,9 @@ class TestSybilSplit:
                 )
                 t += 3
         row = await world.update(lie)
+        assert row.verification != Verification.CORROBORATED
         assert row.verification == Verification.DEBATED
         assert row.consensus_closed_at is not None
-        assert row.verification != Verification.CORROBORATED
 
     async def test_honest_silent_is_still_not_corroborated(
         self, file_sessionmaker: Any, settings: Settings
@@ -368,6 +369,7 @@ class TestSybilSplit:
             if row.consensus_attempt == 2 and assigned == "s":
                 break
             if assigned == "s":
+                assert queue.assigned_at is not None
                 await world.publish_raw(
                     "s",
                     now=queue.assigned_at + timedelta(seconds=10),
@@ -382,6 +384,7 @@ class TestSybilSplit:
                 now = await due_at(world)
             else:
                 assert assigned in {silent, None} or assigned in order
+                assert queue.assigned_at is not None
                 now = queue.assigned_at + timedelta(seconds=LEASE + 1)
         row = await world.update(lie)
         assert row.verification in {Verification.DEBATED, Verification.UNVERIFIED}
@@ -522,6 +525,62 @@ class TestInheritanceAndDebate:
         assert row.corroborated_by_status_id is None
         assert row.verification == Verification.UNVERIFIED
         assert (await world.update(claim)).verification == Verification.DEBATED
+
+
+class TestDebateAtTheEndOfAnAttempt:
+    async def test_debates_from_step1_are_decided_after_rotation(
+        self, file_sessionmaker: Any, settings: Settings
+    ) -> None:
+        """Half the seats agreed and the other seat stays silent: no publish ever splits the claim,
+        rotation ends the attempt and starts the re-verification (§18.11.1)."""
+        world, claim = await both_met(file_sessionmaker, settings)
+        first, second = await seat_names(world, claim)
+        await world.pub(first, at=T0 + 3 * MINUTE, price_minor=25000)  # 1 of 2 agreed
+        assert (await world.update(claim)).consensus_attempt == 1
+        now = await due_at(world)
+        for _ in range(8):
+            queue = await advance(world, now)
+            if (await world.update(claim)).consensus_attempt == 2:
+                break
+            assert queue.assigned_at is not None
+            now = queue.assigned_at + timedelta(seconds=LEASE + 1)
+        row = await world.update(claim)
+        assert (row.verification, row.consensus_attempt) == (Verification.DEBATED, 2)
+        assert row.consensus_closed_at is None
+        assert (row.consensus_agree, row.consensus_reject) == (0, 0)
+        # the silent seat was charged a miss and quarantined, so it is not re-seated
+        assert len(await seats(world, claim, 2)) == row.consensus_validators >= 1
+        assert second in await seat_names(world, claim, 1)
+
+    async def test_no_miss_for_the_closed_attempt(
+        self, file_sessionmaker: Any, settings: Settings
+    ) -> None:
+        """A lease that expires after its round was closed is not a miss (B1/R2)."""
+        world, claim, _, _ = await debated(file_sessionmaker, settings)
+        queue = await advance(world, await due_at(world))
+        assert queue.assigned_at is not None
+        holder = name_of(world, queue.current_assignee_id)
+        assert holder is not None
+        await set_fields(world, claim, consensus_closed_at=queue.assigned_at + MINUTE)
+        after = await advance(world, queue.assigned_at + timedelta(seconds=LEASE + 1))
+        assert after.pending_verification_status_id is None
+        assert (await world.membership(holder)).consecutive_misses == 0
+
+    def test_pct_67_at_least_half_is_debated_not_expired(
+        self, settings_factory: Callable[..., Settings]
+    ) -> None:
+        s67 = settings_factory(consensus_quorum_pct=67)
+        required = policy.consensus_required(4, s67)
+        assert required == 3
+        for agree in (2,):
+            assert policy.consensus_outcome_at_end(agree, 0, 4, required) == Verification.DEBATED
+        assert policy.consensus_outcome_at_end(1, 0, 4, required) is None
+
+    def test_half_of_seats_not_half_of_votes(self) -> None:
+        # v = 4: one agree, one reject, two silent is not "half agreed" -> no debate (expires)
+        assert policy.consensus_outcome_at_end(1, 1, 4, 3) is None
+        assert policy.consensus_outcome_at_end(2, 1, 4, 3) == Verification.DEBATED
+        assert policy.consensus_outcome_at_end(1, 0, 2, 2) == Verification.DEBATED
 
 
 class TestRechecking:
@@ -849,6 +908,7 @@ class TestVerifiedOnly:
             assert assigned != "b"
             if assigned is None:
                 break
+            assert queue.assigned_at is not None
             await world.publish_raw(
                 assigned,
                 now=queue.assigned_at + timedelta(seconds=10),

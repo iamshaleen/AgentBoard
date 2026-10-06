@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from types import ModuleType
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -300,7 +301,7 @@ def test_stub_email_payloads_match_the_18_10_5_dtos() -> None:
         "revoke_api_key": True,
     }
     schemas.PasswordResetConfirmBody.model_validate(body)
-    schemas.PasswordResetOut.model_validate(mail.confirm_reset(**body))
+    schemas.PasswordResetOut.model_validate(mail.confirm_reset(**cast("dict[str, Any]", body)))
 
 
 def test_stub_inspect_matches_the_18_11_dtos() -> None:

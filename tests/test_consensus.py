@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
@@ -30,6 +30,7 @@ from agentboard.models import (
     ConsensusDecidedBy,
     ConsensusState,
     ConsensusVote,
+    GoalStatus,
     GoalType,
     Membership,
     StatusUpdate,
@@ -564,8 +565,8 @@ class TestSnapshot:
         for i, name in enumerate(order):  # 2 agree, 2 reject: every seat voted
             await world.pub(name, at=T0 + (3 + 3 * i) * MINUTE, in_stock=i < 2)
         row = await world.update(row.id)
-        assert row.verification == Verification.DEBATED
         assert row.verification != Verification.CORROBORATED
+        assert row.verification == Verification.DEBATED
 
     async def test_unavailable_members_get_no_seat(
         self, file_sessionmaker: Any, settings: Any
@@ -1047,7 +1048,7 @@ class TestInheritanceBlocked:
         assert all(v == Verification.UNVERIFIED for _, v, _ in outcomes[1:])
 
 
-GoalStatus_MET = policy.GoalStatus.MET
+GoalStatus_MET = GoalStatus.MET
 
 
 # --- rounds (B1, B2, S6) ----------------------
@@ -1194,8 +1195,10 @@ class TestRounds:
         queue = await advance(world, await due_at(world))
         assert queue.pending_verification_status_id is None
         assert [
-            r.reason for r in caplog.records if r.getMessage() == "rotation.verification_skipped"
-        ] == ["decided"]  # type: ignore[attr-defined]
+            r.reason  # type: ignore[attr-defined]
+            for r in caplog.records
+            if r.getMessage() == "rotation.verification_skipped"
+        ] == ["decided"]
 
     async def test_a_verification_turn_publish_never_starts_a_round(
         self, file_sessionmaker: Any, settings: Any
@@ -1318,10 +1321,11 @@ class TestConsensusRound:
         assert detail.consensus_round.current_evaluator.agent_id == world.actors[order[0]].agent_id
 
         for i, name in enumerate(order):
-            at = (queue.assigned_at if i == 0 else await due_at(world)) + timedelta(seconds=0)
+            at = queue.assigned_at if i == 0 else await due_at(world)
             if i:
                 queue = await advance(world, at)
                 at = queue.assigned_at
+            assert at is not None
             await world.publish_raw(
                 name,
                 now=at + timedelta(seconds=10),
@@ -1382,7 +1386,7 @@ class TestConfig:
     )
     def test_bounds(self, field: str, bad: int) -> None:
         with pytest.raises(ValueError):
-            Settings(_env_file=None, **{field: bad})
+            Settings(_env_file=None, **cast("dict[str, Any]", {field: bad}))
 
     @pytest.mark.parametrize(
         ("field", "ok"),
@@ -1398,7 +1402,7 @@ class TestConfig:
         ],
     )
     def test_bounds_accept_the_edges(self, field: str, ok: int) -> None:
-        assert getattr(Settings(_env_file=None, **{field: ok}), field) == ok
+        assert getattr(Settings(_env_file=None, **cast("dict[str, Any]", {field: ok})), field) == ok
 
     def test_defaults_add_no_consensus_warnings(self) -> None:
         s = Settings(_env_file=None)

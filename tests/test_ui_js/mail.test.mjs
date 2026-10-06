@@ -209,6 +209,7 @@ test('verify view signed out: Sign in and confirm logs in, verifies with that se
   await submit(by(c, 'form')[0]);
   await tick();
   assert.deepEqual(log.calls.slice(1), [['login', 'u@example.test'], ['verify', VTOK, 'abs_sess'], ['adopt', 'abs_sess', 'u@example.test']]);
+  assert.equal(log.refreshed, 1); // M-1: the adopted login response is stale (unverified); the banner state is refreshed after the 200
   assert.equal(log.dropped, 1);
   assert.equal(pass.value, '');
   assert.equal(by(c, 'h1')[0].textContent, 'Email confirmed');

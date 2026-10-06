@@ -86,7 +86,7 @@ def verifications(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Counts every scrypt verification the account service starts (a parallel burst must not
     exceed the buckets: the token is spent before the verify, not after)."""
     calls: list[str] = []
-    real = account_service.verify_password
+    real = account_service.verify_password  # type: ignore[attr-defined]
 
     async def counting(password: str, encoded: str) -> bool:
         calls.append(password)
@@ -296,7 +296,7 @@ class TestNoHashesInDebugLogs:
             configure_logging("DEBUG")  # the production setup; replaces the root handlers
             records: list[logging.LogRecord] = []
             capture = logging.Handler()
-            capture.emit = records.append  # type: ignore[method-assign]
+            capture.emit = records.append  # type: ignore[method-assign,assignment]
             logging.getLogger().addHandler(capture)
             created = await signup(client, key=True)
             await client.post("/v1/auth/login", json={"email": EMAIL, "password": PW})

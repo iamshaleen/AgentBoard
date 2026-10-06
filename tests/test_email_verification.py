@@ -326,7 +326,7 @@ class TestSignupAndVerify:
         created = await signup(client)
         await drain_mail(app)
         (existing,) = await rows(db_sessionmaker)
-        real = email_service.generate_email_token
+        real = email_service.generate_email_token  # type: ignore[attr-defined]
         calls: list[str] = []
 
         def colliding(scheme: str, *, pepper: str | None = None) -> GeneratedApiKey:

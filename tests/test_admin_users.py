@@ -490,7 +490,7 @@ class TestEmailCommands:
             db_sessionmaker, "mail-test", "--to", "ops@example.test", settings=settings
         )
         assert (code, out.strip()) == (admin.EXIT_OK, "sent")
-        (path,) = (tmp_path / "box").glob("*-test-*.json")
+        (path,) = (tmp_path / "box" / "agentboard-outbox").glob("*-test-*.json")
         data = json.loads(path.read_text())
         assert (data["to"], data["subject"], data["kind"]) == (
             "ops@example.test",
@@ -543,5 +543,5 @@ class TestEmailCommands:
             settings=settings,
         )
         assert code == admin.EXIT_OK
-        (path,) = (tmp_path / "box").glob("*-password_changed-*.json")
+        (path,) = (tmp_path / "box" / "agentboard-outbox").glob("*-password_changed-*.json")
         assert json.loads(path.read_text())["to"] == "p@example.test"

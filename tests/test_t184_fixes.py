@@ -134,12 +134,12 @@ async def test_cr1_transient_agent_id_is_deterministic(
             seen.append(agent.id)
         return flag
 
-    auth_module._is_transient = spy  # type: ignore[assignment]
+    auth_module._is_transient = spy
     try:
         for _ in range(2):
             await client.get("/v1/queues", headers={**actor.headers, "X-AgentBoard-Agent": "ghost"})
     finally:
-        auth_module._is_transient = real  # type: ignore[assignment]
+        auth_module._is_transient = real
     assert len(seen) == 2 and seen[0] == seen[1]  # noqa: PLR2004
 
 

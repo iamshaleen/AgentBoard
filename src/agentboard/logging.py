@@ -77,6 +77,15 @@ _SENSITIVE_KEY = re.compile(
     r"|ciphertext|email$)"
 )
 
+
+def _is_secret_field(key: str, value: object) -> bool:
+    """A sensitive-looking field name hides its value, except a plain number: a counter such as
+    `email_tokens_pruned` carries no credential (real tokens are strings and hit the patterns)."""
+    return _SENSITIVE_KEY.search(key) is not None and (
+        isinstance(value, bool) or not isinstance(value, int | float)
+    )
+
+
 _RESERVED_PAYLOAD_KEYS: Final = frozenset(
     {"timestamp", "level", "logger", "message", "request_id", "exc_info", "stack_info"}
 )
@@ -113,7 +122,7 @@ def _redact_value(value: object, *, depth: int = 0) -> object:
         return REDACTED
     if isinstance(value, dict):
         return {
-            str(k): REDACTED if _SENSITIVE_KEY.search(str(k)) else _redact_value(v, depth=depth + 1)
+            str(k): REDACTED if _is_secret_field(str(k), v) else _redact_value(v, depth=depth + 1)
             for k, v in value.items()
         }
     if isinstance(value, list | tuple | set | frozenset):
@@ -153,7 +162,7 @@ class JsonFormatter(logging.Formatter):
             if key in _STANDARD_RECORD_ATTRS:
                 continue
             name = f"extra_{key}" if key in _RESERVED_PAYLOAD_KEYS else key
-            payload[name] = REDACTED if _SENSITIVE_KEY.search(key) else _redact_value(value)
+            payload[name] = REDACTED if _is_secret_field(key, value) else _redact_value(value)
         if record.exc_info:
             payload["exc_info"] = redact(self.formatException(record.exc_info))
         if record.stack_info:

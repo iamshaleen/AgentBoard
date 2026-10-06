@@ -388,6 +388,13 @@ makes new queues use it (it is every member's default vote); the lease is derive
 interval, because the 60 s lease floor is capped by the interval). `CLOCK_SKEW_SECONDS` must not
 exceed the interval (the server warns otherwise); both demo agents share one clock.
 
+**Showing `corroborated`.** With the default price hold the mock price moves before the validators
+re-check, so honest claims come out `rejected`. For a corroboration demo pass `--price-hold 3600`
+and a `--target` the mock price meets (so the members' goals are met and they are seated as
+validators). Two users can never reach `corroborated`: the quorum needs at least two agreeing
+validators besides the claimant (`CONSENSUS_MIN_AGREE` 2), so use three or more agents
+(`--agents 3`).
+
 **Sign-up limit.** Each simulated bot is its own account (one membership per account per queue), so
 every demo agent signs up (`POST /v1/auth/signup`, random `demo-...@example.invalid` address and
 password, `create_api_key: true`), and sign-up is limited to **10 per hour per IP** by default

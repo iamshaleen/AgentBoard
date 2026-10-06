@@ -186,3 +186,29 @@ def test_configure_logging_is_idempotent_and_emits_json(
         for handler in saved_handlers:
             root.addHandler(handler)
         root.setLevel(saved_level)
+
+
+def test_counters_named_like_secrets_are_kept_but_real_tokens_are_redacted(
+    capture: tuple[logging.Logger, io.StringIO],
+) -> None:
+    """T-191 (gate-s2 M-2): `email_tokens_pruned: 3` is a count, not a credential."""
+    logger, stream = capture
+    logger.info(
+        "maintenance.cycle",
+        extra={
+            "email_tokens_pruned": 3,
+            "token_count": 7,
+            "token": "abv_AAAAAAAA_" + "x" * 43,
+            "session_token": "abs_AAAAAAAA_" + "y" * 43,
+            "nested": {"tokens_pruned": 2, "reset_token": "abr_BBBBBBBB_" + "z" * 43},
+            "link": "https://x.test/ui/#/verify-email?token=abv_CCCCCCCC_" + "w" * 43,
+        },
+    )
+    record = json.loads(stream.getvalue().splitlines()[-1])
+    assert record["email_tokens_pruned"] == 3  # noqa: PLR2004
+    assert record["token_count"] == 7  # noqa: PLR2004
+    assert record["token"] == "[REDACTED]"  # noqa: S105
+    assert record["session_token"] == "[REDACTED]"  # noqa: S105
+    assert record["nested"] == {"tokens_pruned": 2, "reset_token": "[REDACTED]"}
+    assert "abv_" not in record["link"]
+    assert "x" * 43 not in stream.getvalue()

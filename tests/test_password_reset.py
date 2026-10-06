@@ -322,7 +322,7 @@ class TestConfirm:
         nothing written, the token is not spent."""
         await signup(client)
         token = await request_reset(app, client)
-        real = email_service.hash_password
+        real = email_service.hash_password  # type: ignore[attr-defined]
 
         async def disable_then_hash(password: str) -> str:
             async with db_sessionmaker() as session:
@@ -461,7 +461,7 @@ async def inject_reset_after_verify(
     monkeypatch: pytest.MonkeyPatch, sm: SM, token: str, new_password: str = NEW
 ) -> list[str]:
     """After the next scrypt verification a reset confirm commits (the gap of B-1)."""
-    real = account_service.verify_password
+    real = account_service.verify_password  # type: ignore[attr-defined]
     fired: list[str] = []
 
     async def wrapped(password: str, encoded: str) -> bool:
@@ -578,7 +578,7 @@ class TestRaces:
         """N-1: after the scrypt verification the first statement is the conditional UPDATE."""
         app = build_app(file_sessionmaker)
         statements: list[str] = []
-        real = account_service.verify_password
+        real = account_service.verify_password  # type: ignore[attr-defined]
 
         async def marking(password: str, encoded: str) -> bool:
             ok = await real(password, encoded)

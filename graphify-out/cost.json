@@ -43,6 +43,14 @@
       "files": 181,
       "subagent_total_tokens_reported": 818143,
       "note": "T-151 runner-7: 17 chunk agents; only 9 reported usage (total tokens, no in/out split); 8 hit session rate limit after writing output so usage unknown. 818143 is a lower bound."
+    },
+    {
+      "date": "2026-10-06T04:42:10.486907+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 39,
+      "subagent_total_tokens_reported": 961272,
+      "note": "T-151 runner-7 second incremental (T-189): 9 chunk agents, all reported usage (total tokens, no in/out split)."
     }
   ],
   "total_input_tokens": 0,

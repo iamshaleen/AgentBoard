@@ -14,3 +14,10 @@ Model: Sonnet 5.5 (claude-sonnet-5-5)
 - DESIGN_ADDENDUM.md was being edited by the architect during the run; graph reflects the text read at that time (stale for later edits). Graph is a snapshot of d3727b7 + working-tree docs.
 - graph.html regenerated (aggregated, 462 community nodes). Temp files and chunk files cleaned.
 - Sanity: `graphify explain "email_service.py"` -> src/agentboard/services/email_service.py (degree 52). `graphify query "consensus_outcome reverify_or_close debated"` -> reverify_or_close() in src/agentboard/rotation/consensus.py, select_validators, seat_validators, plus tests/ and agent-logs nodes.
+
+## Second incremental run (T-189)
+- detect_incremental: 39 changed (30 code, 9 docs), 0 deleted. AST 30 files; 9 docs fully read by 9 chunk agents (DESIGN_ADDENDUM 3 slices, UI_SPEC 2, orchestrator.md 2, tasks.md+small logs, README+architect), all cached.
+- build_merge replaced 1421 nodes, dedup 29. Result: 8841 / 24486 / 462 -> 9166 / 24545 / 578 communities (366 labels reused).
+- Health: 0 dangling/missing/collapsed; 24 self-loops. graph.html regenerated. Temp files cleaned.
+- Tokens: cost.json entry subagent_total_tokens_reported=961272 (all 9 agents reported; total only, no in/out split).
+- Sanity: explain "status_service.py" -> src/agentboard/services/status_service.py (degree 78); query "consensus_outcome reverify_or_close debated" -> reverify_or_close() at rotation/consensus.py L164 (post-edit line), plus tests nodes.
