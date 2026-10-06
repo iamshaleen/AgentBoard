@@ -1483,3 +1483,4 @@ failure → Sonnet 5.5.
   - **architect REPORTED §18.12 MVP scope** (+ ARCHITECTURE, UI_SPEC §6.2/§10.1/§10.13, INDEX pointers). Asked to align §10.13 to the built FEATURES.email / features.js names.
   - **fixer-accounts-5 REPORTED T-192 + T-193 backend BUILT** (non-UI suite clean in its run, mypy clean). Checkpoint commit; verifier-t launched for T-195 + T-194.
   - **verifier-t gate-t PASS** (3070/0/17, node 234/234, lint/types clean, live paths as specified) → T-192, T-193, T-195 DONE. **T-194 DONE:** user's dev DB reset (backup agentboard.db.bak-20261006T121401Z), boots on :8000 with console at /. Stray mail-outbox source: OutboxMailer.prepare() (backends.py:76-77) — only with email features on.
+- **2026-10-06 USER: push current code to the existing branch, no PR.** Pushed 3720805..05ecb07 → origin/claude/fervent-tesla-lpumyv (fast-forward); local main checkout in sync (0/0). No PR opened.
