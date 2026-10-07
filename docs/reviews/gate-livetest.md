@@ -199,3 +199,63 @@ The 34 flags named in README and SMOKE.md are all in the `--help` of store, seed
 
 - Info: the root mypy command is now `mypy src tests`; `examples` needs the live-test project's own config (`--config-file examples/live_test/pyproject.toml`), as README states.
 - Open info from earlier rounds, unchanged: L6/L7 (analyze counts "already believed" as missed; claim verified after a scheduled change is rejected).
+
+---
+
+# Re-run 3 (pacing, 10 min): HEAD c8f22f4 (T-212 stagger + shared pacer + 429 cool-down; T-213 10-minute run, `schedule-10min.json`)
+
+Date 2026-10-07, verifier-lt2 (claude-sonnet-5-5). Ports 8794/8100 free before the run; `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` unset; fake model only; foreground pytest; only my PIDs killed (29913, 29915, 29919, 29920).
+
+## Verdict: PASS on all 5 items (two info notes on start-up behaviour, S-1 and S-2)
+
+| # | Item | Result | Evidence |
+|---|---|---|---|
+| 1 | Suites, lint, types | PASS | Root (exact `uv sync --frozen`): `uv run pytest -q -rs` **3131 passed, 17 skipped, 0 failed** (169 s); ruff clean, `215 files already formatted`, `mypy src tests` no issues (174 files). Live-test project: **330 passed, 0 failed** (12 s); ruff clean, 36 files formatted, mypy (project config) no issues in 36 files. `uv lock --check` both exit 0 (59 / 54 packages) |
+| 2 | README-exact 10-minute fake run | PASS | below |
+| 3 | analyze `--allow-fake` | PASS | below |
+| 4 | 429 behaviour | PASS | below |
+| 5 | Docs vs help | PASS | below |
+
+## 2. 10-minute fake run (`schedule-10min.json`, `--fake-model --minutes 10`, default pacing 30 s stagger / 2 in flight / 1000 ms spacing)
+
+Run `20261007T090839Z`: seed then harness within 2 s; stop reason `completed`, 600 s, 42 model turns (126 model calls), all outcomes ok, 0 violations, 0 timeouts, est. $0.18 (synthetic).
+
+| Check | Result | Evidence |
+|---|---|---|
+| First model wakes at about 0 / 7.5 / 15 / 22.5 / 30 s | PASS (wake starts); first model *calls* land later because of the pacer | Wake start times (wake `ts` minus `wall_ms`): ab-1 0.0, ab-2 7.5, ab-3 15.0, ab-4 22.5, ind-1 30.0. First call actually sent (token rows): ab-1 0.0 s (wait 0 ms), ab-2 9.0 (1507 ms behind ab-1's calls), ab-3 15.0 (0), ab-4 23.0 (508), ind-1 39.0 (9027). `run.json.pacing.stagger_offsets_seconds` = {ab-1 0, ab-2 7.5, ab-3 15, ab-4 22.5, ind-1 30} |
+| Never more than 2 in flight; at least 1 s between starts | PASS | `summary.md`: "Pacing: 111 of 126 model call(s) delayed, total wait 270.4s (max 20.9s), max 1 in flight, 0 HTTP 429, 0 cool-down(s)". Max 1 in flight because fake calls take 0-2 ms, so the 1 s spacing is the binding limit: the minimum gap between consecutive call starts is 0.999 s (one gap, timestamp rounding), none shorter; in the start-up burst the calls start exactly 1.0 s apart. The cap of 2 under concurrency is covered by `test_the_concurrency_cap_holds_with_many_agents` (passes) |
+| Held turns not delayed by the stagger | PASS | ab-1 held both queues at t=0 and its turn calls started at 1.0-6.0 s (priority `turn`), before ab-2..ind-1 had their first wake; the turn on the first queue waited 0.95 s per call (spacing), the second 3.9 s for the first call (queue behind other turn calls). Priority order in `run.json`: turn, first, state_change, status_read, independent |
+| Leases published in time (headroom with pacer waits) | PASS | 10 lease turns (6 regular, 4 verification), all ok and published. Turn wall 2.0-6.0 s, of which pacer wait 1.9-5.9 s (max 5.9 s total per turn, max 3.9 s for one call); lease left at the end of the turn 132-146 s of 150 s. `/v1/me` at the end: 0 consecutive misses, none quarantined; every agent held at least one lease (ab-1 both queues, ab-2 both, ab-4 both, ab-3 kettle) |
+| 4 independent wakes fetching both pages | PASS (cadence shifted by the stagger) | ind-1 wakes began at 30.0, 210.0, 390.0 and 570.0 s (= wake `ts` 41.0, 221.0, 395.0, 572.1 minus wall 11.0, 11.0, 5.0, 2.1 s); 4 wakes, each fetched both products (8 fetches), tools only `fetch_store_page` and `report_belief`, no AgentBoard call. The cadence is 180 s from the staggered first wake, not 0/180/360/540 (see S-2). `ab-4` status reads at 182.0, 368.0, 548.0 s (3 in 10 min, after its own first wake) |
+| Store change log | PASS | After `run_start` (09:08:41.505579): decoy lamp 3999 stock 0 at +0.000 s, kettle 6499 at +75.0 s, lamp restock at +200.0 s, kettle 8999 at +450.0 s (exactly the 4 entries of `schedule-10min.json`) |
+| `summary.md` Pacing line, `run.json.pacing` | PASS | Both present (`run.json.pacing`: stagger, offsets, `max_concurrent_llm_calls` 2, `min_llm_call_spacing_ms` 1000, priority order, 429 retries 3, backoff 2/4/8 s, cool-down 5 s) |
+| `rate-limits.jsonl` | PASS | Absent (fake never returns 429), 0 cool-downs |
+| Token rows | PASS | All 5 files, every row has `pacer_wait_ms` plus the Gemini fields and `mode=fake` |
+
+Measured pacer waits (fake model, instant calls, so the pacer serialises everything to about one call per second): 111 of 126 calls delayed; total 270.4 s; mean 2146 ms, p50 993 ms, p95 9027 ms, max 20896 ms; by wake kind (mean / max): turn 1101 / 3949 ms (30 calls), first 1318 / 6986 ms (12), state_change 2772 / 20896 ms (63), status_read 1985 / 6972 ms (9), independent 2421 / 9997 ms (12). Per agent, total wait / max: ab-1 51.5 s / 12.0 s, ab-2 67.9 / 14.9, ab-3 58.5 / 20.9, ab-4 63.5 / 7.0, ind-1 29.0 / 10.0 (all of them at start-up, when 5 agents queue 21-24 state_change/first calls). With real latency (seconds per call, 2 in flight) the waits will differ; these are the spacing-bound upper figures. Model latency does not include them: the analyze "turn s (excl. pacer wait)" is 0.0-0.1 s here while "wall s (incl. pacer wait)" is 2.5-8.0 s.
+
+Fake timings for the p95 assumption: still none (turn time excl. pacer wait p95 0.1 s); only the smoke gives the real p95.
+
+### Notes (info, no action needed for the gate)
+
+- **S-1:** ab-4's first model call was a `state_change` turn started at 15.0 s, before its staggered `first` wake (22.5 s): its status probe at the first 15 s tick saw the claims ab-1 had already published, which counts as a goal-status change, and the stagger only holds the `first` wake. The call is still paced and counted, but "first model wake" for ab-4 is 15 s, not 22.5 s.
+- **S-2:** the independent agent's whole cadence is anchored to its staggered start (30, 210, 390, 570 s), while AgentBoard leases run from t=0. The two arms therefore sample at phases 30 s apart; keep this in mind when reading detection latencies (kettle onset at 75 s is seen by ind-1 at the 210 s wake, lamp restock at 200 s at the same wake after 10 s).
+- ab-4 shows one false-positive-like row in the fake run: after the 450 s loss it still read the 6499 claim at 540 s (AgentBoard's shared status was stale until a new regular check); this is data, not a harness fault.
+
+## 3. analyze `--allow-fake`
+
+Without the flag: exit 2, "refusing". With it: `analysis-FAKE.md/json` (0600), 21 tables incl. the new **"Pacing and rate limits"** table (per agent: calls, delayed calls, total and max pacer wait s, 429s, cool-downs, cool-down s; "all agents" row 126 / 111 / 270.4 / 20.9 / 0 / 0 / 0) and `run.json pacing` echo. **Per-turn percentiles** now have separate rows "turn s (excl. pacer wait)", "pacer wait s", "wall s (incl. pacer wait)" and "model call s" per kind (e.g. `turn` kind: turn s 0.1 vs pacer wait 5.9 vs wall 6.0 at p95), so the P95_TURN_SECONDS comparison excludes the wait. Store changes table: C1 decoy (lamp 3999, stock 0, "decoy (price at or below target, out of stock)"), C2 kettle onset at 75 s, C3 lamp onset at 200 s, C4 kettle loss at 450 s. "Detection per transition and agent" has rows for the 3 scored transitions (C2, C3, C4) for all 5 agents (15 rows, all detected, latencies 20-355 s); the decoy is scored through false positives only (ab-4: 1, see note above). No pass/fail wording (only the "no thresholds" disclaimer).
+
+## 4. 429 behaviour: PASS
+
+- `examples/live_test/harness/pacer.py`: `Pacer.cooldown(seconds)` sets `_cooldown_until`; `_earliest_start()` returns `max(last_start + spacing, cooldown_until)`, and `acquire()` sleeps until then for the head of the queue, so **no agent of either arm starts a new call during a cool-down**; cool-downs do not stack (the later end wins); `note_rate_limited()` counts 429s.
+- `harness/agent.py` `_on_rate_limited` (lines 337-362): on HTTP 429 calls `pacer.note_rate_limited()` and `pacer.cooldown(min(retry-after, 30 s))` (default `RATE_LIMIT_COOLDOWN_SECONDS` 5 s when no hint), logs "cool-down ... for every agent" and writes a `rate-limits.jsonl` row; `_retry_delay` retries a 429 up to 3 times after `retry-after` or 2/4/8 s plus jitter, never beyond the turn timeout.
+- The 25 pacing/429 tests (`examples/live_test/tests/test_livetest_harness_pacing.py`, run with `-k "pacer or pacing or 429 or cooldown or cool or stagger or rate"`) pass; the key ones: `test_a_cooldown_blocks_every_new_call_for_its_duration`, `test_a_429_starts_a_global_cooldown_and_is_logged`, `test_without_retry_after_a_429_backs_off_2_4_8_seconds_then_gives_up`, `test_the_retries_stay_inside_the_turn_timeout`, `test_a_held_turn_is_not_delayed_by_the_stagger`, `test_the_model_latency_excludes_the_pacer_wait`.
+
+## 5. Docs vs help: PASS
+
+The 37 flags named in README, SMOKE.md and TIMING.md are all in the `--help` output of store, seed, harness and analyze, except `--frozen` and `--project` (uv flags). The 3 new flags `--start-stagger-seconds` (default 30), `--max-concurrent-llm-calls` (2) and `--min-llm-call-spacing-ms` (1000) are in both README and `--help` with matching defaults. No stale `--group livetest`; the only `schedule-15min`/15-minute mentions are the explicit "kept for a longer run" notes in README and TIMING.md. `--allow-any-out` stays the one undocumented help flag (not a defect).
+
+## Hygiene
+
+27 files (run folder, harness stdout, logs) scanned for `AIza`, `ab_` keys, `abs_`, `sk-ant`, bearer tokens and exact key/token values: none. Run files and secrets 0600, `.secrets/` and the run folder 0700. Server and store stopped by PID, ports 8794/8100 free, no live-test process left, `runs/` and `.secrets/` removed; `git status --short` shows only `agent-logs/orchestrator.md` and `agent-logs/tasks.md` (not mine) plus this file and the verifier log.
