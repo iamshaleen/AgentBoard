@@ -16,3 +16,9 @@ Model (actually ran): claude-sonnet-5-5
 - Dry run `20261007T072621Z` (15 min fake) PASS (a)-(h) + Gemini token fields + run.json fields + 5-tool allowlist (12 refused). Guards PASS (16 env refusals, 0 outbound connects, 0 clients). No secrets (incl. AIza) in outputs.
 - PIDs started and killed: 18053/18059/18060/18055 (pass 1 server/store), 18153/18159/18155/18160 (dry run). Ports free.
 - graphify not used (verification task); no code edited.
+
+## Re-run 2 (isolated), commit 01a4833
+- Root exact sync: 3131 passed / 17 skipped, no google/anthropic packages. Live-test project: 309 passed. ruff/format/mypy clean in both. Locks OK; root uv.lock vs 1a4f094 only removals (7 packages), pyproject only the livetest group removed; pip-audit clean for both.
+- 5-min fake dry run `20261007T081710Z` PASS; guards 20/20 refused with 0 outbound connects; explicit base_url pinned over GOOGLE_GEMINI_BASE_URL (constructed client inspected).
+- PIDs started and killed: 23459/23461/23465/23466 (guard-pass stack), 23620/23622/23626/23627 (dry run). Ports free.
+- graphify not used; no code edited.

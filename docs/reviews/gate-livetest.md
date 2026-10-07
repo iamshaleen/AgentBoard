@@ -148,3 +148,54 @@ L1 fixed (README:50-52 spells out the three DB names). L2 fixed (analysis files 
 |---|---|---|---|---|
 | G-1 | Medium (blocks "whole suite in the default env") | `tests/test_livetest_harness_llm.py:51` | see 1b: `find_spec("google.genai")` raises when the `google` namespace is absent; the default-env suite cannot even be collected, and the README tests line (271) fails the same way | guard the call with `try/except ModuleNotFoundError` |
 | G-2 | Info | `examples/live_test/harness/loop.py:13` | stale "(30 s)" in the sampler docstring; code and README say 10 s | edit comment |
+
+---
+
+# Re-run 2 (isolated): commit 01a4833 (T-210 fixes + T-211: live-test tooling as its own uv project)
+
+Date 2026-10-07, verifier-lt2 (claude-sonnet-5-5). `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY` unset (the shell's `ANTHROPIC_BASE_URL` was unset for the run commands too); fake model only; no network call to any model API; pytest in the foreground.
+
+## Verdict: PASS on all 7 items (no failures; one info note)
+
+| # | Item | Result | Evidence |
+|---|---|---|---|
+| 1a | Root: exact `uv sync --frozen`, `uv run pytest -q -rs` | PASS | `Checked 57 packages`; `uv pip list` shows no `google*`, `genai`, `anthropic` (httpx 0.27.2, websockets 17.1); **3131 passed, 17 skipped, 0 failed** (170 s); the 17 skips are the same `test_rotation_simulation.py` BL-1 ones. The G-1 collection error of the previous re-run is gone (the SDK-dependent tests moved into the live-test project) |
+| 1b | Live-test project: `uv sync --frozen --project examples/live_test`, `uv run --project examples/live_test pytest -q examples/live_test/tests` | PASS | `Checked 51 packages`; **309 passed, 0 failed** (12 s), separate venv `examples/live_test/.venv` (gitignored by `.venv/`). Also `uv run pytest -q tests/test_livetest_*.py` (README line 278, product project: app, profile, seed): 61 passed |
+| 2 | ruff / format / mypy | PASS | Root: `ruff check .` all passed; `ruff format --check .` 213 files formatted; `mypy src tests` no issues in 174 files. Live-test project: `uv run --project examples/live_test ruff check examples/live_test` all passed; `ruff format --check` 34 files formatted; `mypy --config-file examples/live_test/pyproject.toml examples/live_test` no issues in 34 files (root mypy over `examples` reports 2 missing-import errors for `google.genai`, as expected: not part of the product check) |
+| 3 | Locks | PASS | `uv lock --check` root (59 packages) and `uv lock --check --project examples/live_test` (54 packages): exit 0, root also `--offline`. **Root `uv.lock` vs 1a4f094: 100 lines deleted, 0 added, 0 version changes**: removed only `anthropic, docstring-parser, httpcore2, httpx2, httpx2-jsfetch, jiter, truststore` and the `livetest` group entries; the other 59 packages are identical (httpx 0.27.2, websockets 17.1, every other runtime and dev package). **Root `pyproject.toml` vs 1a4f094: only the removed `livetest = ["anthropic>=1.11,<2"]` group.** pip-audit (`uvx pip-audit --disable-pip --no-deps -r` on `uv export --frozen --no-hashes`) of the root lock (about 160 requirement lines) and of the live-test lock (about 145): "No known vulnerabilities found" for both. Live-test project pins `google-genai>=2.25,<3` (held to releases <= 2026-09-30 via `exclude-newer-package`), `httpx>=0.28.1,<0.29`, `mcp>=1.30,<2`; no `anthropic` and no `import agentboard` under `examples/live_test` |
+| 4 | README-exact fake dry run with the new commands, 5-min smoke schedule | PASS | below |
+| 5 | Guards spot-check | PASS | below |
+| 6 | Hygiene and secrets | PASS | below |
+| 7 | Docs vs help | PASS | below |
+
+## 4. Dry run (5-minute smoke schedule, `schedule-smoke.json`; why not 15 min: the 15-minute run was verified on d00acf6 and nothing in the run path changed except packaging, as agreed)
+
+Commands exactly as README sections 0-2 with `uv run --project examples/live_test` for store, seed, harness, analyze and `uv run python -m agentboard.main` (root) for the server on 8794. Run `20261007T081710Z`: seed then harness within 1 s, stop reason `completed`, 300 s, 21 model turns all ok, 0 violations, 0 timeouts, est. $0.09 (synthetic).
+
+- **Gemini fields:** `run.json` mode `fake`, `provider: google`, `model: gemini-3.5-flash-lite`, `thinking_level: low`, `schema_fallback: false`, `pricing` with source https://ai.google.dev/gemini-api/docs/pricing. Every row of the 5 token JSONL files carries `wake, wake_kind, queue, mode=fake, provider=google, thinking_tokens, prompt_tokens_total, usage_mismatch (false), finish_reason (STOP), attempt`.
+- **MCP:** server log 286 `POST /mcp` 200; REST only non-LLM probes (32 queue samples at 10 s, 21 `/v1/me`). Live `Toolbox` probe: 19 model-facing tools = 17 server + 2 harness; exactly the 5 allowlisted (`whoami, get_queue, get_latest_status, get_status_history, publish_status`) reach the server, the other 12 are refused at dispatch ("disabled in the live test", incl. `flag_status`).
+- **Leases in time:** 5 lease turns, all ok, lease left 135-149 s at turn start, each published: t=0 ab-1 kettle and lamp (regular), 75 s ab-4 kettle (verification), 150 s ab-2 kettle (verification), 195 s ab-4 lamp (regular). `/v1/me` at the end: 0 consecutive misses, none quarantined. In 5 minutes ab-3 holds no lease yet (rotation has not reached it); the 4-agent rotation over both queues was shown on the 15-minute run.
+- **Independent agent:** wakes at 0 and 180 s, both pages each, tools only `fetch_store_page` and `report_belief`, no AgentBoard call. ab-4 status read at 180.1 s.
+- **Watermark/analyze:** `summary.md` "Mode: **FAKE MODEL (synthetic usage...)**"; `analyze` without the flag exits 2 ("refusing"); with `--allow-fake` writes `analysis-FAKE.md/json` (0600), 21 tables, detection rows for C1 (kettle onset) for all 5 agents, no pass/fail wording.
+- Fake wall times: p50 16 ms, max 66 ms (no model latency, says nothing about the real p95).
+
+## 5. Guards
+
+| Guard | Result |
+|---|---|
+| Real mode without `--confirm-spend` | PASS: refused, exit 2 |
+| All 13 `cli.FORBIDDEN_ENV` variables, including the 4 new `GOOGLE_GENAI_DEBUG`, `GOOGLE_GENAI_API_KEY`, `GOOGLE_GENAI_ACCESS_TOKEN`, `GOOGLE_GENAI_DEFAULT_HEADERS`; a differing `GOOGLE_API_KEY`; the 6 proxy variables | PASS: 20 of 20 refused, rc 2, in-process `cli.main` with a dummy `AIza...` key, `socket.connect` patched to raise, and spies on `_make_llm` / `genai.Client`: 0 outbound connects, 0 clients constructed. The control (same-valued `GOOGLE_API_KEY`) passed the guards and only then reached the (blocked) loopback connect |
+| Explicit `base_url` wins over `GOOGLE_GEMINI_BASE_URL` | PASS, by inspection of a really constructed client (no network): with `GOOGLE_GEMINI_BASE_URL=https://evil.example/` set, `GeminiLLM(timeout_seconds=10)` builds `genai.Client` whose `_api_client._http_options.base_url` is `https://generativelanguage.googleapis.com/` (the pinned `GEMINI_BASE_URL`); 0 outbound connects during construction. The CLI additionally refuses the variable before any client exists. Pinned by `examples/live_test/tests/test_livetest_harness_llm.py` (~lines 203, 588) |
+
+## 6. Hygiene and secrets: PASS
+
+32 files (run folder, harness stdout, server/store/seed logs, probe and guard outputs) scanned for `AIza[...]`, `ab_[...]{30,}`, `abs_`, `sk-ant`, bearer tokens, the dummy key, plus exact match of the 4 AgentBoard keys and the operator token: no hits. `.secrets/` 0700, `agents.json` and `operator.token` 0600, run folder 0700, all 22 run files 0600 (including `analysis-FAKE.*`), `livetest.db` 0644 (as before). My server and store PIDs (23620, 23627, 23622, 23626 and the guard-pass set 23459, 23466, 23461, 23465) stopped; ports 8794 and 8100 free; no live-test process left; `runs/` and `.secrets/` removed; `git status --short` shows only `agent-logs/tasks.md` (not mine) plus this file and the verifier log. `examples/live_test/.venv` is ignored by git.
+
+## 7. Docs vs help: PASS
+
+The 34 flags named in README and SMOKE.md are all in the `--help` of store, seed, harness and analyze, except `--frozen` and `--project`, which are `uv` flags. No command still uses `--group livetest`; every `examples.live_test.*` command carries `--project examples/live_test`. SMOKE.md commands (seed, harness `--confirm-spend`, analyze) and README test commands (lines 277-278) run as written. `--allow-any-out` (seed) remains the one help flag the README does not mention (not a defect).
+
+## Notes
+
+- Info: the root mypy command is now `mypy src tests`; `examples` needs the live-test project's own config (`--config-file examples/live_test/pyproject.toml`), as README states.
+- Open info from earlier rounds, unchanged: L6/L7 (analyze counts "already believed" as missed; claim verified after a scheduled change is rejected).
