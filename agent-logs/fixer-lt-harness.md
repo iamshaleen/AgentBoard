@@ -209,3 +209,11 @@ Smoke finding: 12x HTTP 429 in the first ~20 s when all 5 agents fired their fir
 ## T-214 progress: activity.py + Recorder.activity() written; hooks (agent/tools/loop/probe/llm thoughts), README line, 1-min run still to do.
 - T-214 hooks done (agent WAKE/MODEL/RETRY/RATE_LIMIT/COOL-DOWN/OUTCOME, tools TOOL->/TOOL<-/ACTION, probe CODE, loop skip/preempt, llm thoughts); next: suite, 1-min run, README line
 - T-214 DONE: files agents/<agent>.log + timeline.log, README rows added, suite 330 passed, ruff/mypy clean, 1-min fake run checked (no secrets in the logs).
+
+## T-215 progress (start): plan = working-time turn timeout (_work), queue-wait guards (PacerTimeout: lease_expired_waiting / skipped_backlog), fair priority (turn==independent), coalesced state_change, AIMD pacing (defaults 4 / 250 ms), docs. No new test file; adapt existing pacing tests.
+- T-215 code done & suite 330 green; remaining: sanity-read of the new code paths (no rehearsal allowed), README paragraph/defaults
+
+### T-215 done (2026-10-07)
+- Sanity-read of `_work`, `_queue_deadline`, `_call`, `Pacer.acquire` deadline path: no issues. README: flag defaults (4 / 250 ms), working-time-only timeout, one paragraph on AIMD pacing, fair priority, coalescing and the outcomes `lease_expired_waiting` / `skipped_backlog` / `coalesced`.
+- Checks: live-test suite 330 passed; ruff check/format clean; mypy clean (37 files); root tests/test_livetest_*.py 61 passed. No rehearsal, no new test file, no API calls.
+- graphify: no queries run (known files); graph stale (harness, tests, README changed).

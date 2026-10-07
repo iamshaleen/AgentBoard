@@ -16,7 +16,7 @@ import pytest
 from examples.live_test.harness import cli, config
 from examples.live_test.harness.llm import FakeLLM, Usage
 from examples.live_test.harness.loop import run_harness
-from examples.live_test.harness.pacer import PRIORITY_ORDER, Pacer, stagger_offsets
+from examples.live_test.harness.pacer import PRIORITY_GROUPS, Pacer, stagger_offsets
 from examples.live_test.tests.support import (
     BASE,
     FakeAgentBoard,
@@ -127,6 +127,8 @@ async def test_calls_start_at_least_the_spacing_apart() -> None:
 
 
 async def test_priority_order_when_calls_queue_up() -> None:
+    """The two arms' checking turns are EQUAL (FIFO between them); then first, state_change,
+    status_read; round 2+ of a turn before a call that starts one."""
     clock = VirtualClock()
     pacer = Pacer(clock, max_concurrent=1, min_spacing_seconds=0.0)
     order: list[str] = []
@@ -137,17 +139,23 @@ async def test_priority_order_when_calls_queue_up() -> None:
         order.append(kind + ("+" if continuing else ""))
         pacer.release(permit)
 
-    waiting = [
-        asyncio.create_task(call(kind))
-        for kind in ("independent", "status_read", "state_change", "first", "turn")
-    ]
+    waiting = []
+    for kind in ("status_read", "state_change", "independent", "first", "turn"):
+        waiting.append(asyncio.create_task(call(kind)))
+        await asyncio.sleep(0)  # a fixed arrival order: FIFO is decided by it
     waiting.append(asyncio.create_task(call("first", continuing=True)))  # round 2 of a turn
     await asyncio.sleep(0.01)
     assert not order  # nobody got past the busy slot
     pacer.release(blocker)
     await asyncio.gather(*waiting)
-    assert PRIORITY_ORDER == ("turn", "first", "state_change", "status_read", "independent")
-    assert order == ["turn", "first+", "first", "state_change", "status_read", "independent"]
+    assert PRIORITY_GROUPS == (
+        ("turn", "independent"),
+        ("first",),
+        ("state_change",),
+        ("status_read",),
+    )
+    # independent arrived BEFORE turn: equal priority -> FIFO, neither arm jumps the queue
+    assert order == ["independent", "turn", "first+", "first", "state_change", "status_read"]
 
 
 async def test_a_cooldown_blocks_every_new_call_for_its_duration() -> None:
@@ -184,7 +192,7 @@ async def test_a_429_starts_a_global_cooldown_and_is_logged(tmp_path: Path) -> N
     result = await run_harness(cfg, lambda _s: llm, clock=clock)
     assert result.reason == "completed"
     assert llm.times[1] - llm.times[0] >= 7.0  # retry-after honoured (by the cool-down too)
-    row = read_jsonl(cfg.out_dir / "rate-limits.jsonl")[0]
+    row = next(r for r in read_jsonl(cfg.out_dir / "rate-limits.jsonl") if "agent" in r)
     assert (row["agent"], row["attempt"], row["retry_after"], row["cooldown_seconds"]) == (
         "ind-1",
         1,
@@ -245,7 +253,14 @@ async def test_one_pacer_serves_both_arms_and_the_waits_are_recorded(tmp_path: P
     assert f"of {total_calls} model call(s) delayed" in pacing and "max 1 in flight" in pacing
     run = json.loads((cfg.out_dir / "run.json").read_text())["pacing"]
     assert (run["max_concurrent_llm_calls"], run["min_llm_call_spacing_ms"]) == (1, 1000)
-    assert run["priority_order"] == ["turn", "first", "state_change", "status_read", "independent"]
+    assert run["priority_order"] == [
+        ["turn", "independent"],
+        ["first"],
+        ["state_change"],
+        ["status_read"],
+    ]
+    assert run["adaptive_pacing"]["raise_after_seconds"] == 60.0
+    assert run["queue_wait_cap_seconds"] == 120.0
 
 
 async def test_the_model_latency_excludes_the_pacer_wait(tmp_path: Path) -> None:
@@ -262,11 +277,11 @@ async def test_the_model_latency_excludes_the_pacer_wait(tmp_path: Path) -> None
 # ------------------------------------------------------------------ the CLI
 def test_pacing_defaults_and_validation(tmp_path: Path) -> None:
     args = cli.build_parser().parse_args(["--secrets", "x"])
-    assert (args.start_stagger_seconds, args.max_concurrent_llm_calls) == (30.0, 2)
-    assert args.min_llm_call_spacing_ms == 1000
+    assert (args.start_stagger_seconds, args.max_concurrent_llm_calls) == (30.0, 4)
+    assert args.min_llm_call_spacing_ms == 250
     assert (config.DEFAULT_START_STAGGER_SECONDS, config.DEFAULT_MAX_CONCURRENT_LLM_CALLS) == (
         30.0,
-        2,
+        4,
     )
     for bad in (
         ["--start-stagger-seconds", "-1"],

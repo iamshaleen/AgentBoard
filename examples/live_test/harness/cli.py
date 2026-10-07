@@ -129,7 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-concurrent-llm-calls",
         type=int,
         default=DEFAULT_MAX_CONCURRENT_LLM_CALLS,
-        help="at most this many model calls in flight, all agents together "
+        help="at most this many model calls in flight, all agents together: the STARTING limit of "
+        "the adaptive pacing (halved on a 429, +1 per 60 s without one, up to this value) "
         f"(default {DEFAULT_MAX_CONCURRENT_LLM_CALLS})",
     )
     p.add_argument(
@@ -143,7 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--turn-timeout-seconds",
         type=float,
         default=float(profile.TURN_TIMEOUT_SECONDS),
-        help=f"abort a model turn after this long (default {profile.TURN_TIMEOUT_SECONDS})",
+        help="abort a model turn after this much WORKING time: model + tool time, not the wait "
+        f"at the pacer (default {profile.TURN_TIMEOUT_SECONDS})",
     )
     p.add_argument(
         "--cost-cap-usd",

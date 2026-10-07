@@ -162,7 +162,7 @@ Harness flags (`--help` has the full text): `--secrets`, `--store-operator-token
 `--minutes`, `--cost-cap-usd` (global; at most $10 unless `--allow-high-cap`), `--agent-cap-usd`
 (per-agent runaway sub-cap; default min($0.50, global x 0.5), so a $0.50 smoke gets $0.25 per agent;
 pass it explicitly anyway), `--confirm-spend`, `--fake-model`, `--independent`,
-`--independent-wake-seconds`, `--ab-probe-seconds`, `--turn-timeout-seconds`, `--start-stagger-seconds` (default 30: the first model wakes are spread over this window), `--max-concurrent-llm-calls` (default 2), `--min-llm-call-spacing-ms` (default 1000), `--mcp-tools` (a
+`--independent-wake-seconds`, `--ab-probe-seconds`, `--turn-timeout-seconds` (working time only: model and tool time, not the pacer wait), `--start-stagger-seconds` (default 30: the first model wakes are spread over this window), `--max-concurrent-llm-calls` (default 4: the starting and maximum limit of the adaptive pacing), `--min-llm-call-spacing-ms` (default 250), `--mcp-tools` (a
 reported sensitivity only), `--schema-fallback` (see SMOKE.md: simplified tool schemas for **all**
 agents if the API rejects the verbatim MCP schemas), `--store-url`, `--base-url` (must equal the
 value in the secrets file), and the guard overrides `--allow-remote`, `--allow-high-cap`,
@@ -170,11 +170,25 @@ value in the secrets file), and the guard overrides `--allow-remote`, `--allow-h
 
 Pacing (T-212): every model call of both arms goes through one shared pacer, so the five agents no
 longer fire together. First model wakes are staggered (5 agents: 0 / 7.5 / 15 / 22.5 / 30 s; the
-code probe and a held lease are never delayed by it), at most 2 calls are in flight with at least
-1 s between call starts, and the order is the same for both arms. A **429** honours `retry-after`,
-else is retried up to 3 times after 2 / 4 / 8 s plus up to 1 s jitter (inside the turn timeout),
-and starts a cool-down for every agent; 503 and connection errors keep one retry. Waiting at the
-pacer is not model time (`pacer_wait_ms`; turn percentiles exclude it).
+code probe and a held lease are never delayed by it), at most 4 calls are in flight with at least
+250 ms between call starts, and the order is the same for both arms. A **429** honours `retry-after`,
+else is retried up to 3 times after 2 / 4 / 8 s plus up to 1 s jitter (inside the working-time
+budget), and starts a cool-down for every agent; 503 and connection errors keep one retry. Waiting
+at the pacer is not model time (`pacer_wait_ms`; turn percentiles exclude it).
+
+Adaptive pacing and queue guards (T-215): the turn timeout counts working time only (model and tool
+time, retry back-offs), never the wait at the pacer. When calls queue, the order is: the AgentBoard
+held `turn` and the independent agent's cadence wake share the top priority (FIFO between them),
+then `first`, `state_change`, `status_read` (also in `run.json.pacing.priority_order`). A queued
+`state_change` is coalesced: at most one is pending per agent, a newer one replaces the older (log
+`coalesced`). The concurrency limit is AIMD: it starts at `--max-concurrent-llm-calls`, is halved
+on a 429 (never below 1, on top of the cool-down) and raised by 1 after 60 s without a 429, up to
+the starting value; every change is a `pacing_adjusted` line in `harness.log`, `rate-limits.jsonl`
+and the activity log. Two outcomes are not failures: `lease_expired_waiting` (a held turn that could
+no longer be served before its lease expired was abandoned at the pacer) and `skipped_backlog` (any
+other wake queued longer than 120 s was dropped). Together with `coalesced` they never count toward
+the circuit breaker, which sees only real API failures (fatal, transient after retries, malformed,
+empty).
 
 Tool guard: the model sees the server's full MCP tool list, but may call only `whoami`,
 `get_queue`, `get_latest_status`, `get_status_history` and `publish_status` (plus the harness's

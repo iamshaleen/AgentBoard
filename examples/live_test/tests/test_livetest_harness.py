@@ -150,17 +150,13 @@ async def test_a_held_turn_starts_one_model_turn_per_queue_incl_verification(
         ("q-kettle", "agent-ab-1"),
         ("q-lamp", "agent-ab-2"),
     }
-    # others see the new status and get ONE state_change turn per queue; the publisher does not
-    # get one for its own queue (its own turn moved the goal status)
+    # others see the new status and get a state_change turn; the publisher does not get one for
+    # its own queue (its own turn moved the goal status). Two changes seen in one probe are
+    # COALESCED into one turn per agent that covers every product (queue None).
     changes = {(w["agent"], w["queue"]) for w in wakes(cfg, kind="state_change")}
-    assert changes == {
-        ("ab-1", LAMP),
-        ("ab-2", KETTLE),
-        ("ab-3", KETTLE),
-        ("ab-3", LAMP),
-        ("ab-4", KETTLE),
-        ("ab-4", LAMP),
-    }
+    assert changes == {("ab-1", LAMP), ("ab-2", KETTLE), ("ab-3", None), ("ab-4", None)}
+    assert result.recorder.stats["ab-3"].coalesced == 1 == result.recorder.stats["ab-4"].coalesced
+    assert "coalesced:" in (cfg.out_dir / "harness.log").read_text()
     row = turns[0]
     assert row["outcome"] == "ok" and row["llm_calls"] == 3 and row["wall_ms"] >= 0
     assert row["published"] == [row["queue"]] and row["tool_result_chars"]["publish_status"] > 0
@@ -541,7 +537,7 @@ async def test_an_aborted_call_is_charged_a_conservative_estimate(tmp_path: Path
     summary = (cfg.out_dir / "summary.md").read_text()
     assert (
         "ABORTED TURNS: 1" in summary
-        and "turn timeout" in (cfg.out_dir / "harness.log").read_text()
+        and "working-time limit" in (cfg.out_dir / "harness.log").read_text()
     )
 
 

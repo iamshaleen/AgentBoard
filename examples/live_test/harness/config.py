@@ -84,13 +84,21 @@ RATE_LIMIT_RETRIES: Final[int] = 3
 RATE_LIMIT_BACKOFF_SECONDS: Final[tuple[float, ...]] = (2.0, 4.0, 8.0)
 RATE_LIMIT_JITTER_SECONDS: Final[float] = 1.0
 RATE_LIMIT_COOLDOWN_SECONDS: Final[float] = 5.0
-#: Pacing defaults (T-212), identical for both arms: first wakes spread over 30 s, at most 2 model
-#: calls in flight, at least 1 s between two call starts.
+#: Pacing defaults (T-212, T-215), identical for both arms: first wakes spread over 30 s, at most 4
+#: model calls in flight (adaptive: halved on a 429, +1 per 60 s without one), at least 250 ms
+#: between two call starts.
 DEFAULT_START_STAGGER_SECONDS: Final[float] = 30.0
 MAX_START_STAGGER_SECONDS: Final[float] = 120.0
-DEFAULT_MAX_CONCURRENT_LLM_CALLS: Final[int] = 2
+DEFAULT_MAX_CONCURRENT_LLM_CALLS: Final[int] = 4
 MAX_CONCURRENT_LLM_CALLS_LIMIT: Final[int] = 20
-DEFAULT_MIN_LLM_CALL_SPACING_MS: Final[int] = 1000
+DEFAULT_MIN_LLM_CALL_SPACING_MS: Final[int] = 250
+#: Queue-wait guards (T-215). A turn's time limit counts WORKING time only (model + tool time and
+#: retry backoffs), never the wait at the pacer. Waiting is bounded separately: a held lease turn
+#: that cannot be served any more (less than this margin of lease left) is abandoned with outcome
+#: `lease_expired_waiting`; any other wake that has queued for longer than the cap is dropped with
+#: outcome `skipped_backlog`. Neither counts toward the circuit breaker.
+LEASE_ABANDON_MARGIN_SECONDS: Final[float] = 10.0
+QUEUE_WAIT_CAP_SECONDS: Final[float] = 120.0
 RETRYABLE_HTTP_STATUSES: Final[frozenset[int]] = frozenset({429, 503})
 RETRY_BACKOFF_RANGE_SECONDS: Final[tuple[float, float]] = (2.0, 5.0)
 RETRY_AFTER_MAX_SECONDS: Final[float] = 30.0

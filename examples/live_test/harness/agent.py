@@ -16,20 +16,22 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from .activity import MAX_TEXT, trim
 from .clock import Clock
 from .config import (
     AGENT_RESERVE_OUTPUT_TOKENS,
     FATAL_HTTP_STATUSES,
+    LEASE_ABANDON_MARGIN_SECONDS,
     MAX_OUTPUT_TOKENS,
     MAX_ROUNDS_PER_TURN,
     MAX_TOOL_CALLS_PER_RESPONSE,
     MODEL_ID,
     PROVIDER,
+    QUEUE_WAIT_CAP_SECONDS,
     RATE_LIMIT_BACKOFF_SECONDS,
     RATE_LIMIT_COOLDOWN_SECONDS,
     RATE_LIMIT_JITTER_SECONDS,
@@ -56,9 +58,11 @@ from .llm import (
     retry_after_seconds,
     timeout_types,
 )
-from .pacer import Pacer
+from .pacer import Pacer, PacerTimeout
 from .recorder import CostTracker, Recorder, cost_usd, estimate_call_cost, safe_exc
 from .tools import Toolbox, TurnState
+
+T = TypeVar("T")
 
 #: Outcomes of a turn that produced nothing (CR-LT-39).
 EMPTY_OUTCOMES = frozenset({"malformed_function_call", "max_tokens", "refusal"})
@@ -151,9 +155,16 @@ def turn_message(
             "before the lease ends, then report your belief."
         ),
         "state_change": (
-            "AgentBoard's goal status for this product just changed"
-            + (f" from {change[0]} to {change[1]}" if change else "")
-            + ". Read the latest status and report your belief."
+            (
+                "AgentBoard's goal status for this product just changed"
+                + (f" from {change[0]} to {change[1]}" if change else "")
+                + ". Read the latest status and report your belief."
+            )
+            if turn.queue
+            else (
+                "AgentBoard's goal status changed for more than one product (merged into this "
+                "turn). Read the latest status of each product in scope and report your beliefs."
+            )
         ),
         "status_read": (
             "Periodic check. Read AgentBoard's latest status for each product in scope (fetch "
@@ -239,6 +250,8 @@ class AgentRunner:
                 f"(lease until {turn.lease_expires_at}{left})"
             )
         if turn.kind == "state_change":
+            if not turn.queue:
+                return f"goal status changed on several products (merged, scope {scope})"
             moved = f" {change[0]} -> {change[1]}" if change else ""
             return f"goal status on {turn.queue} changed{moved}"
         if turn.kind == "first":
@@ -264,18 +277,19 @@ class AgentRunner:
         )
         self._act("WAKE", f"turn #{turn.number} [{turn.kind}] {self._wake_reason(turn, change)}")
         try:
-            outcome = await asyncio.wait_for(
-                self._conversation(turn, message), timeout=self._cfg.turn_timeout_seconds
-            )
+            # The time limit counts WORKING time only (model + tool time, retry backoffs): see
+            # `_work`. Waiting at the pacer is bounded separately (`_queue_deadline`).
+            outcome = await self._conversation(turn, message)
         except TimeoutError:
             outcome = "timeout"
             stats.timeouts += 1
             self._log(
                 "WARN",
-                f"turn {turn.number} aborted: turn timeout {self._cfg.turn_timeout_seconds}s",
+                f"turn {turn.number} aborted: working-time limit {self._cfg.turn_timeout_seconds}s "
+                f"(used {turn.work_used:.1f}s; pacer wait excluded)",
             )
         except asyncio.CancelledError:
-            outcome = "killed"
+            outcome = "coalesced" if turn.coalesced else "killed"
             raise
         except Exception as exc:
             status = http_status(exc)
@@ -298,6 +312,10 @@ class AgentRunner:
             aborted = turn.aborted
             wall_ms = int((self._clock.monotonic() - started) * 1000)
             kind_stats.wall_ms += wall_ms
+            if outcome == "skipped_backlog":
+                stats.dropped_backlog += 1
+            elif outcome == "lease_expired_waiting":
+                stats.lease_missed_waiting += 1
             missing = [s for s in turn.scope if s not in turn.beliefs]
             turn.empty = outcome in EMPTY_OUTCOMES or (outcome == "ok" and not turn.beliefs)
             if missing and outcome == "ok":
@@ -369,8 +387,38 @@ class AgentRunner:
             if hinted is not None:
                 delay = max(delay, hinted)
         delay = min(delay, RETRY_AFTER_MAX_SECONDS)
-        remaining = self._cfg.turn_timeout_seconds - (self._clock.monotonic() - turn.started)
+        remaining = self._cfg.turn_timeout_seconds - turn.work_used
         return delay if remaining > delay + RETRY_MIN_ROOM_SECONDS else None
+
+    async def _work(self, turn: TurnState, awaitable: Awaitable[T]) -> T:
+        """Run model / tool work against the turn's WORKING-time budget (`--turn-timeout-seconds`).
+        Time at the pacer is not working time: a call queued behind others must not time out."""
+        remaining = self._cfg.turn_timeout_seconds - turn.work_used
+        started = self._clock.monotonic()
+        try:
+            if remaining <= 0:
+                if isinstance(awaitable, Coroutine):
+                    awaitable.close()
+                raise TimeoutError
+            return await asyncio.wait_for(awaitable, timeout=remaining)
+        finally:
+            turn.work_used += max(self._clock.monotonic() - started, 0.0)
+
+    def _queue_deadline(self, turn: TurnState) -> tuple[float, str] | None:
+        """When waiting at the pacer stops being worth it, and the outcome then: a held lease
+        turn is abandoned once too little lease is left to serve it (`lease_expired_waiting`);
+        every other wake is dropped after waiting `QUEUE_WAIT_CAP_SECONDS` in total
+        (`skipped_backlog`)."""
+        now = self._clock.monotonic()
+        if turn.kind == "turn" and turn.lease_expires_at:
+            try:
+                left = (
+                    datetime.fromisoformat(turn.lease_expires_at) - self._clock.utcnow()
+                ).total_seconds()
+            except ValueError:
+                return None
+            return now + left - LEASE_ABANDON_MARGIN_SECONDS, "lease_expired_waiting"
+        return now + max(QUEUE_WAIT_CAP_SECONDS - turn.pacer_wait_ms / 1000, 0.0), "skipped_backlog"
 
     def _on_rate_limited(self, exc: Exception, turn: TurnState, attempt: int) -> None:
         """A 429: count it, log it, and put the shared pacer into a cool-down so that no agent
@@ -420,7 +468,7 @@ class AgentRunner:
             if self._cost.capped:
                 return None, "global"
 
-    async def _call(
+    async def _call(  # noqa: PLR0915 - pacer, spend check, call and retries in one loop
         self,
         turn: TurnState,
         messages: list[dict[str, Any]],
@@ -436,9 +484,27 @@ class AgentRunner:
         delay: float | None = None
         for attempt in range(RATE_LIMIT_RETRIES + 1):
             if delay is not None:
-                await self._clock.sleep(delay)
+                await self._work(turn, self._clock.sleep(delay))  # a retry backoff is work
                 delay = None
-            permit = await self._pacer.acquire(turn.kind, continuing=round_no > 1, label=label)
+            guard = self._queue_deadline(turn)
+            try:
+                permit = await self._pacer.acquire(
+                    turn.kind,
+                    continuing=round_no > 1,
+                    label=label,
+                    deadline=guard[0] if guard else None,
+                )
+            except PacerTimeout as gave_up:
+                turn.call_pacer_wait_ms += gave_up.waited_ms
+                turn.pacer_wait_ms += gave_up.waited_ms
+                outcome = guard[1] if guard else "skipped_backlog"
+                self._log(
+                    "WARN",
+                    f"turn {turn.number} [{turn.kind}] gave up waiting at the pacer after "
+                    f"{gave_up.waited_ms / 1000:.1f}s: {outcome}",
+                )
+                return outcome
+            turn.began = True
             turn.call_pacer_wait_ms += permit.wait_ms
             turn.pacer_wait_ms += permit.wait_ms
             token: int | None = None
@@ -452,8 +518,9 @@ class AgentRunner:
                     return "agent_cap"
                 assert token is not None  # noqa: S101
                 try:
-                    response = await self._llm.create(
-                        system=self._system, messages=messages, tools=tools
+                    response = await self._work(
+                        turn,
+                        self._llm.create(system=self._system, messages=messages, tools=tools),
                     )
                     turn.last_attempt = attempt + 1
                     return response
@@ -609,7 +676,7 @@ class AgentRunner:
                 return "max_tokens"
             if not response.tool_calls:
                 break
-            results = await self._execute(turn, response.tool_calls)
+            results = await self._work(turn, self._execute(turn, response.tool_calls))
             self._log(
                 "INFO",
                 f"turn {turn.number} round {round_no}: "

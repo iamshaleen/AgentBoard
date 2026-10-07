@@ -185,7 +185,7 @@ async def test_a_retry_that_does_not_fit_the_turn_timeout_is_not_made(tmp_path: 
 
 async def test_five_simultaneous_transient_failures_do_not_stop_the_run(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path, run_seconds=400.0)
-    llm = Flaky(cfg, clock, ApiError(429), failures=10)  # every first turn fails both attempts
+    llm = Flaky(cfg, clock, ApiError(429), failures=20)  # every first turn fails all 4 attempts
     result = await run_harness(cfg, lambda _s: llm, clock=clock)
     assert result.reason == "completed"
     assert len(wakes(cfg, outcome="transient")) >= 3

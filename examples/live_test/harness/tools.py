@@ -152,6 +152,13 @@ class TurnState:
     truncated_results: list[tuple[str, int]] = field(default_factory=list)
     #: The turn made no progress (no belief, or ended on a malformed call / max_tokens / refusal).
     empty: bool = False
+    #: Working time spent so far (model + tool time + retry backoffs): the turn's time limit
+    #: counts this, not the wait at the pacer.
+    work_used: float = 0.0
+    #: The turn's first model call has started (a state_change that has not is still pending).
+    began: bool = False
+    #: Replaced by a newer state_change of the same agent (outcome `coalesced`).
+    coalesced: bool = False
     #: An in-flight model call was cancelled or timed out (its usage is an estimate).
     aborted: bool = False
 

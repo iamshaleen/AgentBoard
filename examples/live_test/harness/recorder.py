@@ -148,6 +148,11 @@ class AgentStats:
     transient_turns: int = 0
     #: HTTP 429 responses seen (each also starts a pacer cool-down).
     rate_limited: int = 0
+    #: Queue casualties (T-215): wakes dropped after queuing too long, lease turns abandoned while
+    #: waiting, state_change turns merged into a newer one.
+    dropped_backlog: int = 0
+    lease_missed_waiting: int = 0
+    coalesced: int = 0
     #: MCP tool calls refused at dispatch (SEC-LT-11), MCP results
     #: cut at the size budget, publishes carrying free text (SEC-LT-12/13).
     blocked_calls: int = 0

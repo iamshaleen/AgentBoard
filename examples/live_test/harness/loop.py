@@ -38,7 +38,9 @@ from .config import (
     CONSECUTIVE_FAILURE_LIMIT,
     DEAF_AGENTS_STOP,
     EMPTY_TURN_LIMIT,
+    LEASE_ABANDON_MARGIN_SECONDS,
     MODEL_ID,
+    QUEUE_WAIT_CAP_SECONDS,
     RATE_LIMIT_BACKOFF_SECONDS,
     RATE_LIMIT_COOLDOWN_SECONDS,
     RATE_LIMIT_RETRIES,
@@ -50,7 +52,7 @@ from .config import (
 )
 from .evidence import Evidence, PreflightError, projected_cost_usd
 from .llm import LLMClient
-from .pacer import PRIORITY_ORDER, Pacer, stagger_offsets
+from .pacer import PRIORITY_GROUPS, RAISE_AFTER_SECONDS, Pacer, stagger_offsets
 from .probe import AbProbe
 from .recorder import CostTracker, Recorder, Redactor, safe_exc
 from .tools import Toolbox, TurnState
@@ -58,6 +60,18 @@ from .tools import Toolbox, TurnState
 LlmFactory = Callable[[AgentSpec], LLMClient]
 KILLED_EXIT_CODE = 130
 #: Outcomes of a held turn that are worth one more try inside the lease (CR-LT-28).
+NEUTRAL_OUTCOMES = frozenset(
+    {
+        "stopped",
+        "killed",
+        "agent_cap",
+        # local queue waits and merges are never API failures (T-215)
+        "skipped_backlog",
+        "lease_expired_waiting",
+        "coalesced",
+        "skipped",
+    }
+)
 RERUN_OUTCOMES = frozenset({"error", "timeout", "transient", "refusal", "max_tokens"})
 FINALIZE_TIMEOUT_SECONDS = 30.0
 
@@ -140,7 +154,10 @@ class _Run:
             clock,
             max_concurrent=cfg.max_concurrent_llm_calls,
             min_spacing_seconds=cfg.min_llm_call_spacing_ms / 1000.0,
+            on_adjust=self._pacing_adjusted,
         )
+        #: label -> (turn, task) of the newest state_change turn (coalescing, T-215)
+        self.pending_state: dict[str, tuple[TurnState, asyncio.Task[object]]] = {}
         self.offsets = stagger_offsets([a.label for a in cfg.agents], cfg.start_stagger_seconds)
         self.runners = {
             a.label: AgentRunner(
@@ -237,7 +254,7 @@ class _Run:
             if self.consecutive_failures >= CONSECUTIVE_FAILURE_LIMIT:
                 self.log("ERROR", f"{self.consecutive_failures} consecutive failed turns: stopping")
                 self.stop("errors")
-        elif outcome not in {"stopped", "killed", "agent_cap"}:
+        elif outcome not in NEUTRAL_OUTCOMES:
             self.consecutive_failures = 0
             self.transient_failures = 0
             self.transient_since = None
@@ -306,13 +323,42 @@ class _Run:
             )
             return
         runner = self.runners[label]
+        merged = False
+        if kind == "state_change":
+            # At most ONE pending state_change per agent: a newer one replaces an older one that
+            # has not made its first model call yet; the survivor then covers every product.
+            previous = self.pending_state.get(label)
+            if previous is not None and not previous[1].done() and not previous[0].began:
+                previous[0].coalesced = True
+                self.recorder.stats[label].coalesced += 1
+                previous[1].cancel()
+                merged = True
+                self.log(
+                    "WARN",
+                    f"[{label}] coalesced: the pending state_change turn #{previous[0].number} "
+                    f"is replaced by a newer one (it now covers every product)",
+                )
+                self.recorder.activity(
+                    label,
+                    "WAKE",
+                    f"coalesced: pending state_change turn #{previous[0].number} replaced by a "
+                    "newer goal change; one turn reads every product",
+                    self.clock.utcnow(),
+                )
         turn = runner.new_turn(
-            kind, queue=slug, turn_kind=turn_kind, lease_expires_at=lease_expires_at
+            kind,
+            queue=None if merged else slug,
+            turn_kind=turn_kind,
+            lease_expires_at=lease_expires_at,
         )
         self.slot_kind[(label, slot)] = kind
-        self.slots[(label, slot)] = self._spawn(
-            self._turn_task(label, runner, turn, change), f"turn-{label}-{kind}-{slug}"
+        task = self._spawn(
+            self._turn_task(label, runner, turn, None if merged else change),
+            f"turn-{label}-{kind}-{slug}",
         )
+        self.slots[(label, slot)] = task
+        if kind == "state_change":
+            self.pending_state[label] = (turn, task)
 
     async def _turn_task(
         self,
@@ -369,6 +415,22 @@ class _Run:
             with contextlib.suppress(Exception):
                 await probe.refresh_baseline(turn.queue)
         return True
+
+    def _pacing_adjusted(self, old: int, new: int, reason: str) -> None:
+        """AIMD change of the concurrency limit: log it everywhere (T-215)."""
+        now = self.clock.utcnow()
+        text = f"pacing_adjusted: concurrency limit {old} -> {new} ({reason})"
+        self.log("WARN" if new < old else "INFO", text)
+        self.recorder.activity("pacer", "PACING", text, now)
+        self.recorder.rate_limit(
+            {
+                "ts": now.isoformat(),
+                "type": "pacing_adjusted",
+                "from": old,
+                "to": new,
+                "reason": reason,
+            }
+        )
 
     def _probe_job(self, label: str) -> None:
         running = self.aux.get(f"probe-{label}")
@@ -563,6 +625,17 @@ class _Run:
             )
         if total["truncated_results"]:
             flags.append(f"MCP results truncated at the size budget: {total['truncated_results']}")
+        queue = {
+            name: sum(getattr(s, name) for s in stats)
+            for name in ("dropped_backlog", "lease_missed_waiting", "coalesced")
+        }
+        if any(queue.values()):
+            flags.append(
+                f"queue waits: {queue['lease_missed_waiting']} held lease turn(s) abandoned "
+                f"while waiting (lease_expired_waiting), {queue['dropped_backlog']} wake(s) "
+                f"dropped after queuing too long (skipped_backlog), {queue['coalesced']} "
+                "state_change turn(s) merged (coalesced); none counts toward the breaker"
+            )
         over = self.cost.total_usd - self.cost.cap_usd
         if over > 0:
             flags.append(f"cap overshoot: ${over:.4f} above the global cap")
@@ -619,7 +692,17 @@ class _Run:
                         "stagger_offsets_seconds": self.offsets,
                         "max_concurrent_llm_calls": cfg.max_concurrent_llm_calls,
                         "min_llm_call_spacing_ms": cfg.min_llm_call_spacing_ms,
-                        "priority_order": list(PRIORITY_ORDER),
+                        # equal priorities share a group (FIFO between them), best group first
+                        "priority_order": [list(group) for group in PRIORITY_GROUPS],
+                        "adaptive_pacing": {
+                            "start_limit": cfg.max_concurrent_llm_calls,
+                            "on_429": "halve (min 1), once per burst",
+                            "raise_after_seconds": RAISE_AFTER_SECONDS,
+                            "raise_step": 1,
+                        },
+                        "turn_timeout_counts": "working time only (model + tools + backoffs)",
+                        "queue_wait_cap_seconds": QUEUE_WAIT_CAP_SECONDS,
+                        "lease_abandon_margin_seconds": LEASE_ABANDON_MARGIN_SECONDS,
                         "rate_limit_retries": RATE_LIMIT_RETRIES,
                         "rate_limit_backoff_seconds": list(RATE_LIMIT_BACKOFF_SECONDS),
                         "rate_limit_cooldown_seconds": RATE_LIMIT_COOLDOWN_SECONDS,
