@@ -500,6 +500,21 @@ export function findEvidence(latest, history = []) {
 }
 
 /**
+ * Which fresh platform card carries the "Evidence for your goal" tag (DESIGN_ADDENDUM 18.13): the evidence
+ * itself when it is one of the fresh cards, else the fresh card of the evidence's platform (the evidence is
+ * then an earlier update that the newest one agrees with), else null.
+ * @param {StatusView[]} fresh
+ * @param {StatusView|null} evidence
+ * @returns {string|null}
+ */
+export function evidenceCardId(fresh, evidence) {
+  if (!evidence) return null;
+  if (fresh.some((s) => s.id === evidence.id)) return evidence.id;
+  const card = fresh.find((s) => s.platform === evidence.platform);
+  return card ? card.id : null;
+}
+
+/**
  * Goal panel view model for the reader (UI_SPEC 2.5, 10.6). `meAgentIds` (all of the person's agents)
  * wins over `meAgentId`.
  * @param {ReturnType<typeof readLatest>} latest

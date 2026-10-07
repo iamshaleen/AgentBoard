@@ -60,6 +60,7 @@ __all__ = [
     "is_reliable",
     "latest_by_platform",
     "miss_updates",
+    "needs_agreeing_run",
     "poll_after_seconds",
     "publish_success_updates",
     "quarantine_seconds",
@@ -751,6 +752,91 @@ def _evidence_rank(goal: GoalLike, update: UpdateLike) -> tuple[int, float, str]
     return (price if goal.goal_type == GoalType.PRICE_AT_OR_BELOW else 0, age_key, update.id)
 
 
+def _ends_run(goal: GoalLike, row: UpdateLike) -> bool:
+    """Whether the agreeing run cannot extend past `row` (§18.13.2): the row is disputed, was
+    rejected, or misses the reader's goal (a candidate-met row has no shortfall). The row itself
+    stays in the run; nothing older is reached across it (T-221, SEC-T219-1/-2)."""
+    return (
+        row.disputed_at is not None
+        or row.verification == Verification.REJECTED
+        or _candidate_shortfall(goal, row) is not None
+    )
+
+
+def _agreeing_run[U: UpdateLike](goal: GoalLike, rows: Sequence[U], settings: Settings) -> list[U]:
+    """The agreeing run (§18.13.2): the longest newest-first prefix of `rows` (non-empty) in which
+    every pair of rows agrees (`corroborates`, pairwise so a chain of small steps cannot drift)
+    and no row but the last is one that `_ends_run` (disputed, rejected, goal shortfall): the run
+    stops at the first row that disagrees with a newer run row, and after the first row that
+    ends it, so a standing row is never chosen across a newer row that misses the goal."""
+    run = [rows[0]]
+    if _ends_run(goal, rows[0]):
+        return run
+    for row in rows[1:]:
+        if not all(corroborates(x, row, settings) for x in run):
+            break
+        run.append(row)
+        if _ends_run(goal, row):
+            break
+    return run
+
+
+def needs_agreeing_run(
+    goal: GoalLike,
+    update: UpdateLike,
+    *,
+    reader_user_id: str,
+    disputed_root_ids: Collection[str] = frozenset(),
+) -> bool:
+    """Whether a platform whose newest fresh update is `update` needs its older rows loaded
+    (§18.13.3): the goal is evaluable and the newest row classifies `unverified` for this reader,
+    the only outcome an older agreeing row can raise to `met`. One rule, used by the service."""
+    return (
+        goal.goal_type != GoalType.WATCH_ONLY
+        and _classify(
+            goal, update, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids
+        )
+        == GoalStatus.UNVERIFIED
+    )
+
+
+def _platform_outcome[U: UpdateLike](
+    goal: GoalLike,
+    rows: Sequence[U],
+    *,
+    reader_user_id: str,
+    disputed_root_ids: Collection[str],
+    settings: Settings,
+) -> tuple[GoalStatus, U]:
+    """One platform's outcome over its fresh rows, newest first (§18.13.2): the newest row's
+    classification; if that is `unverified`, the first older row of the agreeing run that
+    `_classify` trusts (`met`: corroborated, or the reader's own) stands in as the evidence. A
+    corroborated row never stands across a newer row (or the newest) that rests on a disputed
+    quorum root, only the reader's own claims do."""
+    newest = rows[0]
+    outcome = _classify(
+        goal, newest, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids
+    )
+    if outcome != GoalStatus.UNVERIFIED:
+        return outcome, newest
+    # A row resting on a disputed quorum root is crossed only by the reader's own claims: an older
+    # corroborated row's trust is quorum trust, which that dispute puts in doubt (SEC-T219-2).
+    crossed_disputed_root = rests_on_disputed_root(newest, disputed_root_ids)
+    for standing in _agreeing_run(goal, rows, settings)[1:]:
+        if (
+            not (crossed_disputed_root and standing.user_id != reader_user_id)
+            and _classify(
+                goal, standing, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids
+            )
+            == GoalStatus.MET
+        ):
+            return GoalStatus.MET, standing
+        crossed_disputed_root = crossed_disputed_root or rests_on_disputed_root(
+            standing, disputed_root_ids
+        )
+    return outcome, newest
+
+
 def evaluate_goal(
     goal: GoalLike | None,
     updates: Sequence[UpdateLike],
@@ -758,15 +844,20 @@ def evaluate_goal(
     reader_user_id: str,
     now: datetime,
     freshness_seconds: int,
+    settings: Settings,
     disputed_root_ids: Collection[str] = frozenset(),
 ) -> GoalEvaluation:
-    """Evaluate one reader's goal over the latest update of each platform (§3.6).
+    """Evaluate one reader's goal per platform (§3.6, §18.13).
 
     `goal` is `None` for a non-member reader (`not_a_member`). `updates` may be any
-    set of a queue's updates; the latest per platform is taken here and only updates
-    with `now - observed_at <= freshness_seconds` are considered. The asymmetry is
-    deliberate: an unverified claim can delay a purchase, never trigger one —
-    `reached` is `True` only for corroborated evidence or the reader's own account's observation.
+    set of a queue's updates; only updates with `now - observed_at <= freshness_seconds` are
+    considered. Each platform is classified by its newest fresh update; when that reads
+    `unverified`, the platform's **agreeing run** (§18.13.2: rows that pairwise agree, up to the
+    first disputed, rejected or goal-missing one) is searched newest first for a row `_classify`
+    trusts for this reader (corroborated, or the reader's own account's), which then stands as the
+    evidence (INV-12: an agreeing newer update never lowers `met`). The asymmetry is deliberate:
+    an unverified claim can delay a purchase, never trigger one — `reached` is `True` only for
+    corroborated evidence or the reader's own account's observation.
     """
     if goal is None:
         return GoalEvaluation(None, GoalStatus.NOT_A_MEMBER, None)
@@ -776,19 +867,25 @@ def evaluate_goal(
     if not latest:
         return GoalEvaluation(None, GoalStatus.NO_STATUS, None)
     aware_now = to_aware_utc(now)
-    fresh = [
-        u
-        for u in latest
-        if (aware_now - to_aware_utc(u.observed_at)).total_seconds() <= freshness_seconds
-    ]
-    if not fresh:
+    by_platform: dict[str, dict[str, UpdateLike]] = {}
+    for u in updates:
+        if (aware_now - to_aware_utc(u.observed_at)).total_seconds() <= freshness_seconds:
+            by_platform.setdefault(u.platform, {})[u.id] = u
+    if not by_platform:
         return GoalEvaluation(None, GoalStatus.STALE, None)
     outcomes = [
-        (
-            _classify(goal, u, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids),
-            u,
+        _platform_outcome(
+            goal,
+            sorted(
+                by_platform[platform].values(),
+                key=lambda r: (to_aware_utc(r.observed_at), r.id),
+                reverse=True,
+            ),
+            reader_user_id=reader_user_id,
+            disputed_root_ids=disputed_root_ids,
+            settings=settings,
         )
-        for u in fresh
+        for platform in sorted(by_platform)
     ]
     for status in _PRECEDENCE:
         matching = [u for outcome, u in outcomes if outcome == status]

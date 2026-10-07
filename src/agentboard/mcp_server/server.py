@@ -494,7 +494,8 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         "the evidence is corroborated by a validator quorum (status.consensus) or published by "
         "your own account, fresh, undisputed and in stock). Output: status_update|null, "
         "latest_by_platform[], goal_reached, goal_status, "
-        "goal_evidence_status_id, content_notice. " + _UNTRUSTED,
+        "goal_evidence_status_id (may be an earlier update of that platform; see history), "
+        "content_notice. " + _UNTRUSTED,
     )
     async def get_latest_status(ctx: Ctx, queue_id: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:

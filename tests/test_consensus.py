@@ -42,6 +42,7 @@ from agentboard.models import (
 from agentboard.rotation.state_machine import advance_rotation
 from agentboard.services import status_service
 from agentboard.services.status_service import StatusPublishInput
+from tests.factories import make_status_update
 from tests.test_status_service import (
     INTERVAL,
     LEASE,
@@ -930,6 +931,12 @@ async def _corroborated_trio(file_sessionmaker: Any, settings: Any) -> tuple[Wor
     return world, a.status_update.id, second.status_update.id if first else ""
 
 
+async def _queue_rows(world: World) -> list[StatusUpdate]:
+    async with world.sm() as session:
+        stmt = sa.select(StatusUpdate).where(StatusUpdate.queue_id == world.queue_id)
+        return list((await session.execute(stmt)).scalars().all())
+
+
 class TestInheritanceBlocked:
     async def test_the_third_validator_inherits(
         self, file_sessionmaker: Any, settings: Any
@@ -998,8 +1005,15 @@ class TestInheritanceBlocked:
         world, root, last = await _corroborated_trio(file_sessionmaker, settings)
         # the newest update is the second validator's attestation; pick a reader that is a member
         # and did not publish it
-        publisher = (await world.update(last)).user_id
-        reader = next(n for n in ("b", "d", "e") if world.actors[n].user_id != publisher)
+        order = await seat_names(world, root)
+        # order[2] published neither attestation; order[0] published the first one (the newest
+        # row's older trusted neighbour), so under §18.13 it keeps `met` by own trust on that row
+        reader = order[2]
+        first_attestation = next(
+            row
+            for row in await _queue_rows(world)
+            if row.user_id == world.actors[order[0]].user_id and row.id != root
+        )
         before = await world.goal(reader, at=T0 + 8 * MINUTE)
         assert before.status == GoalStatus_MET
         real_root = (await world.update(last)).consensus_root_status_id
@@ -1007,6 +1021,8 @@ class TestInheritanceBlocked:
         await set_fields(world, real_root, disputed_at=T0 + 9 * MINUTE)
         after = await world.goal(reader, at=T0 + 10 * MINUTE)
         assert (after.reached, after.status.value) == (None, "unverified")
+        own = await world.goal(order[0], at=T0 + 10 * MINUTE)
+        assert (own.status, own.evidence_status_id) == (GoalStatus.MET, first_attestation.id)
         async with world.sm() as session:
             built = await ops.statuses_out(session, [await session.get(StatusUpdate, last)])  # type: ignore[list-item]
         assert built[0].consensus.root_disputed is True
@@ -1046,6 +1062,270 @@ class TestInheritanceBlocked:
                 assert row.consensus_root_status_id == root
         assert outcomes[0][1:] == (Verification.CORROBORATED, ConsensusDecidedBy.INHERITANCE)
         assert all(v == Verification.UNVERIFIED for _, v, _ in outcomes[1:])
+
+
+class TestGoalMonotonic:
+    """§18.13 (T-219, INV-12): a non-deciding agreeing vote / same-account re-publish never lowers a
+    reader's `met`; the evidence row is an older trusted row of the agreeing run."""
+
+    async def test_non_deciding_vote_keeps_the_proposers_goal_met(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b", "c", "d"],
+            goals={n: price_goal(26000) for n in "abcd"},
+        )
+        t_claim = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(t_claim.status_update.id)
+        assert (claim.consensus_validators, claim.consensus_required) == (3, 2)
+        order = await seat_names(world, claim.id)
+        readers = ["a", *order]
+        seen = [(await world.goal("a", at=T0 + timedelta(seconds=20))).status]
+
+        at1 = T0 + 3 * MINUTE
+        v1 = await world.pub(order[0], at=at1, price_minor=25000)
+        assert (await world.update(claim.id)).verification == Verification.UNVERIFIED
+        reads = {n: await world.goal(n, at=at1 + timedelta(seconds=20)) for n in readers}
+        seen.append(reads["a"].status)
+        assert (reads["a"].status, reads["a"].evidence_status_id) == (GoalStatus.MET, claim.id)
+        assert (reads[order[0]].status, reads[order[0]].evidence_status_id) == (
+            GoalStatus.MET,
+            v1.status_update.id,
+        )
+        assert reads[order[1]].status == GoalStatus.UNVERIFIED
+        assert reads[order[2]].status == GoalStatus.UNVERIFIED
+
+        at2 = T0 + 6 * MINUTE
+        v2 = await world.pub(order[1], at=at2, price_minor=25000)
+        assert (await world.update(claim.id)).verification == Verification.CORROBORATED
+        reads = {n: await world.goal(n, at=at2 + timedelta(seconds=20)) for n in readers}
+        seen.append(reads["a"].status)
+        for name in readers:
+            assert reads[name].status == GoalStatus.MET, name
+            assert reads[name].evidence_status_id == v2.status_update.id, name
+        assert seen == [GoalStatus.MET, GoalStatus.MET, GoalStatus.MET]
+
+    async def test_two_user_proposer_keeps_met_after_the_lone_validators_agree(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b"],
+            goals={"a": price_goal(26000), "b": price_goal(26000)},
+        )
+        t_claim = await world.pub("a", at=T0, price_minor=25000)
+        claim = await world.update(t_claim.status_update.id)
+        await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)
+        assert (await world.update(claim.id)).verification == Verification.UNVERIFIED  # v = 1
+        after = await world.goal("a", at=T0 + 4 * MINUTE)
+        assert (after.status, after.evidence_status_id) == (GoalStatus.MET, claim.id)
+        # no extension past F: T is stale, B's row is still fresh and is not A's
+        late = claim.observed_at + timedelta(seconds=FRESHNESS + 1)
+        assert (await world.goal("a", at=late)).status == GoalStatus.UNVERIFIED
+
+    async def test_same_account_reconfirmation_keeps_others_met(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, root, last = await _corroborated_trio(file_sessionmaker, settings)
+        order = await seat_names(world, root)
+        last_row = await world.update(last)
+        publisher = next(n for n in order if world.actors[n].user_id == last_row.user_id)
+        reader = next(n for n in order if n != publisher and n != order[0])  # published neither
+        again = await world.pub(publisher, at=T0 + 15 * MINUTE, price_minor=25000)
+        assert (await world.update(again.status_update.id)).verification == Verification.UNVERIFIED
+        kept = await world.goal(reader, at=T0 + 16 * MINUTE)
+        assert (kept.status, kept.evidence_status_id) == (GoalStatus.MET, last)
+        late = last_row.observed_at + timedelta(seconds=FRESHNESS + 1)
+        assert (await world.goal(reader, at=late)).status == GoalStatus.UNVERIFIED
+
+    async def test_a_disagreeing_vote_still_lowers(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b", "c", "d"],
+            goals={n: price_goal(26000) for n in "abcd"},
+        )
+        t_claim = await world.pub("a", at=T0, price_minor=25000)
+        order = await seat_names(world, t_claim.status_update.id)
+        at1 = T0 + 3 * MINUTE
+        v1 = await world.pub(order[0], at=at1, price_minor=30000)
+        after = await world.goal("a", at=at1 + timedelta(seconds=20))
+        assert (after.status, after.evidence_status_id) == (
+            GoalStatus.NOT_MET,
+            v1.status_update.id,
+        )
+
+    async def test_standing_attestation_on_a_disputed_root_is_not_met_for_others(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """The extra rows' disputed roots are consulted (S2): the fifth seat holder cannot read
+        `met` through the older attestation once its quorum root is disputed."""
+        names = ["a", "b", "c", "d", "f", "g"]
+        goals = {n: price_goal(26000) for n in names}
+        goals["a"] = price_goal(24000)
+        world = await make_world(file_sessionmaker, settings, names, goals=goals)
+        t_claim = await world.pub("a", at=T0, price_minor=25000)
+        root = t_claim.status_update.id
+        claim = await world.update(root)
+        assert (claim.consensus_validators, claim.consensus_required) == (5, 3)
+        order = await seat_names(world, root)
+        for i in range(3):
+            await world.pub(order[i], at=T0 + (3 + 3 * i) * MINUTE, price_minor=25000)
+        assert (await world.update(root)).verification == Verification.CORROBORATED
+        await set_fields(world, root, disputed_at=T0 + 12 * MINUTE)
+        fourth = await world.pub(order[3], at=T0 + 15 * MINUTE, price_minor=25000)
+        assert (
+            await world.update(fourth.status_update.id)
+        ).verification == Verification.UNVERIFIED  # root disputed: no inheritance
+        fifth = await world.goal(order[4], at=T0 + 16 * MINUTE)
+        assert (fifth.reached, fifth.status) == (None, GoalStatus.UNVERIFIED)
+
+    async def test_agreeing_run_lookback_is_bounded(
+        self,
+        file_sessionmaker: Any,
+        settings: Any,
+        settings_factory: Callable[..., Settings],
+    ) -> None:
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b"],
+            goals={"a": price_goal(26000), "b": price_goal(26000)},
+        )
+        t_claim = await world.pub("a", at=T0, price_minor=25000)
+        await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)  # V1
+        await world.pub("b", at=T0 + 6 * MINUTE, price_minor=25000)  # b again, a later turn
+        now = T0 + 7 * MINUTE
+        found = await world.goal("a", at=now)
+        assert (found.status, found.evidence_status_id) == (
+            GoalStatus.MET,
+            t_claim.status_update.id,
+        )
+        world.settings = settings_factory(corroboration_scan_limit=1)  # newest + 1 older row
+        bounded = await world.goal("a", at=now)
+        assert (bounded.reached, bounded.status) == (None, GoalStatus.UNVERIFIED)
+
+    async def test_an_intermediate_shortfall_row_blocks_the_standing_row(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """SEC-T219-1: a corroborated 25000, an honest 25400 (over everyone's 25000 target, inside
+        the 2 % tolerance), then one more 25000 from the same account as the 25400: nobody may
+        read `met` through the older corroborated row across the newer not-met observation."""
+        names = ["a", "b", "c", "d"]
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: price_goal(25000) for n in names}
+        )
+        t_claim = await world.pub("a", at=T0, price_minor=25000)
+        order = await seat_names(world, t_claim.status_update.id)
+        await world.pub(order[0], at=T0 + 3 * MINUTE, price_minor=25000)
+        await world.pub(order[1], at=T0 + 6 * MINUTE, price_minor=25000)
+        assert (await world.update(t_claim.status_update.id)).verification == (
+            Verification.CORROBORATED
+        )
+        assert (await world.goal(order[2], at=T0 + 7 * MINUTE)).status == GoalStatus.MET
+        honest = await world.pub(order[2], at=T0 + 9 * MINUTE, price_minor=25400)
+        dip = await world.goal(order[2], at=T0 + 10 * MINUTE)
+        assert (dip.status, dip.evidence_status_id) == (GoalStatus.NOT_MET, honest.status_update.id)
+        again = await world.pub(order[2], at=T0 + 12 * MINUTE, price_minor=25000)
+        assert (await world.update(again.status_update.id)).verification == Verification.UNVERIFIED
+        for reader in ("a", order[0], order[1]):
+            read = await world.goal(reader, at=T0 + 13 * MINUTE)
+            assert (read.reached, read.status) == (None, GoalStatus.UNVERIFIED), reader
+            assert read.evidence_status_id == again.status_update.id
+
+    async def test_the_extra_query_runs_only_when_a_platform_needs_the_run(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """CR-T219-2: the window query is issued exactly once for a reader whose newest row reads
+        `unverified`, and never when the newest row is the reader's own or corroborated."""
+        world = await make_world(
+            file_sessionmaker,
+            settings,
+            ["a", "b"],
+            goals={"a": price_goal(26000), "b": price_goal(26000)},
+        )
+        statements: list[str] = []
+
+        def record(
+            _conn: Any, _cursor: Any, statement: str, _params: Any, _ctx: Any, _many: bool
+        ) -> None:
+            statements.append(statement.lower())
+
+        async def window_queries(name: str, at: Any) -> int:
+            statements.clear()
+            await world.goal(name, at=at)
+            return sum("row_number" in stmt for stmt in statements)
+
+        engine = world.sm.kw["bind"].sync_engine
+        sa.event.listen(engine, "before_cursor_execute", record)
+        try:
+            await world.pub("a", at=T0, price_minor=25000)
+            assert await window_queries("a", T0 + MINUTE) == 0  # own newest row
+            await world.pub("b", at=T0 + 3 * MINUTE, price_minor=25000)
+            assert await window_queries("a", T0 + 4 * MINUTE) == 1  # foreign unverified newest
+            assert await window_queries("b", T0 + 4 * MINUTE) == 0  # b's own newest row
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", record)
+
+    async def test_agreeing_run_rows_cap_per_platform_since_and_tie_order(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """CR-T219-3: the cap is a per-platform rank (not global), rows before `since` are
+        dropped, and equal `observed_at` is ordered by id descending."""
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        actor = world.actors["a"]
+        since = T0
+        per_platform = 3
+        async with world.sm() as session:
+            queue = await session.get(TaskQueue, world.queue_id)
+            membership = await session.get(Membership, actor.membership_id)
+            agent = await session.get(Agent, actor.agent_id)
+            assert queue is not None
+            assert membership is not None
+            assert agent is not None
+
+            async def add(platform: str, uid: str, at: Any) -> None:
+                await make_status_update(
+                    session,
+                    queue=queue,
+                    membership=membership,
+                    agent=agent,
+                    id=uid,
+                    platform=platform,
+                    observed_at=at,
+                    created_at=at,
+                )
+
+            for platform in ("amazon", "bestbuy"):
+                await add(platform, f"{platform}-old", since - MINUTE)  # before `since`
+                for i in range(per_platform + 2):
+                    await add(platform, f"{platform}-{i}", since + (i + 1) * MINUTE)
+            # two more amazon rows at the newest instant: the larger id ranks first
+            await add("amazon", "amazon-z", since + 5 * MINUTE)
+            await add("amazon", "amazon-a", since + 5 * MINUTE)
+            await add("elsewhere", "other-1", since + 9 * MINUTE)  # not requested
+            await session.commit()
+            rows = await status_service._agreeing_run_rows(
+                session,
+                queue_id=queue.id,
+                platforms=["amazon", "bestbuy"],
+                since=since,
+                per_platform=per_platform,
+            )
+        # newest `per_platform` rows of EACH platform, ordered (platform, observed_at desc, id desc)
+        assert [r.id for r in rows] == [
+            "amazon-z",
+            "amazon-a",
+            "amazon-4",
+            "bestbuy-4",
+            "bestbuy-3",
+            "bestbuy-2",
+        ]
 
 
 GoalStatus_MET = GoalStatus.MET

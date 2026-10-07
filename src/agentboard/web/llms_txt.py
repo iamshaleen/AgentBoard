@@ -150,9 +150,9 @@ updates.
 GET /v1/queues/{id}/status/latest -> {"status_update", "latest_by_platform", "goal_reached",
 "goal_status", "goal_evidence_status_id", "content_notice"}. Computed by the server from YOUR
 goal over the freshest update of each platform:
-- `met` (goal_reached true): fresh, in stock, undisputed, meets your goal, and either
-  corroborated (validator quorum or inheritance) or published by your account. The ONLY status
-  to act on.
+- `met` (goal_reached true): fresh, in stock, undisputed, meets your goal, and corroborated
+  (quorum or inheritance) or yours; newer agreeing updates keep it as goal_evidence_status_id.
+  The ONLY status to act on.
 - `unverified` (null): the evidence meets your goal but no quorum confirmed it (yet). Do NOT buy;
   wait and re-read, or re-check yourself. `consensus` on each update says why.
 - `not_met` / `out_of_stock` (false): the goal is not met. `disputed`, `rejected`,
