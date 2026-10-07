@@ -34,6 +34,8 @@ PASS/FAIL with evidence → (4) on FAIL, orchestrator routes each failure to a f
 verifier re-runs the gate → (5) only a verifier PASS closes the step. Orchestrator never
 overrides a verifier result with its own run.
 
+**CI parity (learned 2026-10-07, PR #2):** every gate runs the exact `.github/workflows/ci.yml` command chain (`ruff check .`, `ruff format --check .`, `mypy src tests examples`, `pytest --cov=agentboard --cov-fail-under=85`, pip-audit) in the root env, not a narrower variant — gate T-225 ran `mypy src tests` and missed a CI failure.
+
 **Process hygiene (learned):** no broad `pkill -f`; agents that start servers record their PID
 and kill only that PID, on unique ports (verifier 8781, fixers 8782+, reviewers 8771-8773,
 coders 8791-8794).
@@ -1595,3 +1597,5 @@ failure → Sonnet 5.5.
 - 2026-10-07 13:08Z: N=10 smoke set up: fresh DB + agents.json, run dir examples/live_test/runs/20261007T130809Z-smoke3-n10, AgentBoard :8794 tab c12, store :8100 schedule-smoke.json tab c13. USER runs seed --agents 10 + harness --agents 10 --minutes 8 caps $0.50/$0.10.
 - 2026-10-07: smoke 3 (N=10) analysed → T-227 DONE; tabs c12/c13 closed; reports archived. Next: T-226 follow-ups (incl. CR-LT-56 decision from this data), 15-min N=10 real-run schedule (to propose).
 - 2026-10-07: USER: push to claude/fervent-tesla-lpumyv + create PR. Ran gstack /ship: NO_VERSION (no VERSION/CHANGELOG → skipped), origin/main already in HEAD, test/review evidence reused from gates T-220/T-225 + docs/reviews (see PR body).
+- 2026-10-07: pushed 2fcc07b to origin/claude/fervent-tesla-lpumyv (fast-forward from d8a7f13) and opened PR https://github.com/iamshaleen/AgentBoard/pull/2 (base main) via gstack /ship; credential pre-push hook installed (USER chose A); redact scans clean on PR title/body; ship steps 7/8/9/11/14.5 not re-run (evidence reused from gates T-220/T-225 + docs/reviews), stated in PR body. No merge, no auto-merge.
+- 2026-10-07: PR #2 CI failed (mypy src tests examples: google.genai import-not-found in examples/live_test test). fixer-ci (Sonnet, /investigate): added google.* to root mypy ignore_missing_imports override (no lock change); full CI chain locally green (ruff, format 219, mypy 219 files, pytest 3185/17 cov 96.82%, pip-audit clean). Rule added: gates run the exact CI chain.
