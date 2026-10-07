@@ -320,6 +320,15 @@ class Turn:
     attributed: bool
     #: Time the turn waited at the harness's shared pacer (wake `pacer_wait_ms`).
     pacer_wait_ms: float | None = None
+    #: Time the turn waited at its agent's turn gate (wake `gate_wait_ms`, T-216); absent = 0.
+    gate_wait_ms: float | None = None
+
+    @property
+    def has_model_call(self) -> bool:
+        """The turn reached the model. Turns that did not (`superseded`, `preempted` before a call,
+        `coalesced`, `skipped_backlog`, `lease_expired_waiting`) stay in the outcomes table but
+        are left out of every per-turn table: a zero would drag the means down."""
+        return bool(self.rows)
 
     @property
     def pacer_ms(self) -> float:
@@ -645,6 +654,9 @@ def build_turns(data: RunData) -> tuple[list[Turn], int, int]:
             wall_ms=float(wall) if isinstance(wall, int | float) else None,
             pacer_wait_ms=(
                 float(wake["pacer_wait_ms"]) if _is_number(wake.get("pacer_wait_ms")) else None
+            ),
+            gate_wait_ms=(
+                float(wake["gate_wait_ms"]) if _is_number(wake.get("gate_wait_ms")) else None
             ),
             fetched=fetched,
             rows=[],
@@ -993,7 +1005,8 @@ def model_params(
     ind_agents = agents_by_arm.get(ARM_IND, [])
     by_agent: dict[str, list[Turn]] = defaultdict(list)
     for turn in turns:
-        by_agent[turn.agent].append(turn)
+        if turn.has_model_call:  # a turn that never reached the model costs and counts nothing
+            by_agent[turn.agent].append(turn)
     independent_user = mean_or_none([sum(value(t) for t in by_agent[a]) for a in ind_agents])
     fetch_fleet = (
         sum(value(t) for a in ab_agents for t in by_agent[a] if t.kind == "turn")
@@ -1421,6 +1434,34 @@ def _provider_rows(ctx: Ctx) -> list[list[Any]]:
     return rows
 
 
+NOT_RECORDED = "n/a (before T-216/T-217)"
+
+
+def _declared_tools(run_json: Any) -> str:
+    """What each arm's model was shown (`run.json` `declared_tools`, T-217)."""
+    declared = find_key(run_json, ["declared_tools"])
+    if not isinstance(declared, dict) or not declared:
+        return NOT_RECORDED
+    parts = []
+    for arm, info in declared.items():
+        if not isinstance(info, dict):
+            continue
+        mcp: list[Any] = info["mcp"] if isinstance(info.get("mcp"), list) else []
+        local: list[Any] = info["local"] if isinstance(info.get("local"), list) else []
+        parts.append(
+            f"{arm}: {len(mcp)} MCP + {len(local)} harness tools, {info.get('chars')} chars "
+            f"({', '.join(str(n) for n in [*mcp, *local])})"
+        )
+    return "; ".join(parts) or NOT_RECORDED
+
+
+def _turn_policy(run_json: Any) -> str:
+    """How many model turns an agent runs at once (`run.json` pacing, T-216)."""
+    pacing = find_key(run_json, ["pacing"])
+    policy = pacing.get("turns_per_agent") if isinstance(pacing, dict) else None
+    return str(policy) if policy else NOT_RECORDED
+
+
 def _table_run(ctx: Ctx) -> Table:
     data = ctx.data
     extra: list[list[Any]] = []
@@ -1434,6 +1475,8 @@ def _table_run(ctx: Ctx) -> Table:
                 "run.json",
             ],
             ["caps", json.dumps(find_key(data.run_json, ["caps"]), sort_keys=True), "run.json"],
+            ["declared tools", _declared_tools(data.run_json), "run.json"],
+            ["turn policy", _turn_policy(data.run_json), "run.json"],
         ]
     p = PRICES
     agents = ", ".join(f"{a} ({ctx.role.get(a, '?')})" for a in ctx.agents)
@@ -1524,9 +1567,10 @@ def _table_tokens_by_arm(ctx: Ctx) -> Table:
     ]  # fmt: skip
     note = (
         "Compare sums, not single agents. Implicit caching is not controlled (documented minimum "
-        "4,096 tokens, hits not guaranteed): the AgentBoard agents share a ~6k-token prefix "
-        "and can "
-        "hit, the independent agent's ~1.4k-token prefix cannot. A dollar difference that depends "
+        "4,096 tokens, hits not guaranteed): the AgentBoard agents share one prefix (system "
+        "prompt, server instructions, the five declared tools; ~6.4k characters of declarations "
+        "since T-217, so it may now be below the minimum) and can hit if it is long enough, the "
+        "independent agent's shorter prefix cannot. A dollar difference that depends "
         "on cached input must be read together with the cached columns (DESIGN.md 9.5)."
     )
     return Table("tokens_by_arm", "Tokens by arm", columns, rows, [note])
@@ -1536,7 +1580,9 @@ def _table_tokens_by_kind(ctx: Ctx) -> Table:
     rows: list[list[Any]] = []
     for arm in (ARM_AB, ARM_IND):
         for kind in ctx.kinds_seen:
-            selected = [t for t in ctx.turns if t.arm == arm and t.kind == kind]
+            selected = [
+                t for t in ctx.turns if t.arm == arm and t.kind == kind and t.has_model_call
+            ]
             if not selected:
                 continue
             total = _turn_tok(selected)
@@ -1554,7 +1600,10 @@ def _table_tokens_by_kind(ctx: Ctx) -> Table:
     ]  # fmt: skip
     note = (
         "Turn kinds: first (first probe), turn (queue turn, regular or verification), "
-        "state_change (goal-status change), status_read (ab-4 control), independent."
+        "state_change (goal-status change), status_read (ab-4 control), independent. Only turns "
+        "that reached the model count here (a turn with no model call - superseded, preempted "
+        "before a call, coalesced, skipped_backlog, lease_expired_waiting - is in the turn "
+        "outcomes table)."
     )
     return Table("tokens_by_turn_kind", "Tokens by arm and turn kind", columns, rows, [note])
 
@@ -1563,7 +1612,9 @@ def _table_percentiles(ctx: Ctx) -> Table:
     rows: list[list[Any]] = []
     for arm in (ARM_AB, ARM_IND):
         for kind in ctx.kinds_seen:
-            selected = [t for t in ctx.turns if t.arm == arm and t.kind == kind]
+            selected = [
+                t for t in ctx.turns if t.arm == arm and t.kind == kind and t.has_model_call
+            ]
             if not selected:
                 continue
             series = {
@@ -1571,6 +1622,7 @@ def _table_percentiles(ctx: Ctx) -> Table:
                     t.model_time_ms / 1000 for t in selected if t.model_time_ms is not None
                 ],
                 "pacer wait s": [t.pacer_ms / 1000 for t in selected],
+                "gate wait s": [(t.gate_wait_ms or 0.0) / 1000 for t in selected],
                 "wall s (incl. pacer wait)": [
                     t.wall_ms / 1000 for t in selected if t.wall_ms is not None
                 ],
@@ -1598,7 +1650,9 @@ def _table_percentiles(ctx: Ctx) -> Table:
         "the "
         "figure to compare with P95_TURN_SECONDS in profile.py (time spent waiting at the shared "
         "pacer is not model time and is reported on its own rows). `model call s` is the per-call "
-        "`duration_ms` of the token rows."
+        "`duration_ms` of the token rows. `gate wait s` = time a turn waited for its agent's "
+        "previous turn (one model turn per agent at a time, T-216; `gate_wait_ms`, 0 when the "
+        "run predates it). Only turns that reached the model are counted."
     )
     return Table("turn_percentiles", "Per-turn percentiles", columns, rows, [note])
 
@@ -2310,6 +2364,7 @@ def _table_harness_events(ctx: Ctx) -> Table:
                 _count_event(ctx, a, ("flag_status_call",), None),
                 _count_event(ctx, a, ("published_free_text",), None),
                 _count_event(ctx, a, ("arm_damaged",), None),
+                _count_event(ctx, a, ("belief_mismatch",), None),
                 sum(1 for c in mine if c.get("truncated") is True),
                 cut_calls,
                 _finish_reasons(ctx, a),
@@ -2326,7 +2381,8 @@ def _table_harness_events(ctx: Ctx) -> Table:
         "agent", "turns ok", "turns lost to transient errors", "transient API errors retried",
         "timeouts", "fatal API errors", "other turn outcomes", "turns re-run (retry)",
         "tool-call errors", "blocked tool calls", "flag_status calls", "published free text",
-        "arm_damaged records", "MCP results truncated", "tool calls cut by a max_tokens stop",
+        "arm_damaged records", "belief mismatches", "MCP results truncated",
+        "tool calls cut by a max_tokens stop",
         "finish reasons other than STOP", "API attempts beyond the first", "source",
     ]  # fmt: skip
     note = (
@@ -2334,10 +2390,12 @@ def _table_harness_events(ctx: Ctx) -> Table:
         "(`error`, `transient`, `timeout`, `fatal`, ...) and fields (`transient_errors`, "
         "`fatal_errors`, `retry`, `truncated_tool_calls` = tool calls cut by a max_tokens stop); "
         "violation types `blocked_tool_call`, `flag_status_call`, `published_free_text`, "
-        "`arm_damaged`; tool-call rows flagged `blocked` or `truncated` (a truncated MCP result, "
-        "`original_chars` on the row). Zeros may mean the harness does not record that event in "
-        "this run. Fatal API errors (400/401/403/404) stop the run; 429, 529 and 5xx and "
-        "connection errors are transient and retried. Finish reasons (MAX_TOKENS, SAFETY, "
+        "`arm_damaged`, `belief_mismatch` (an accepted report that contradicts what the agent "
+        "observed; it does not change detection scoring); tool-call rows flagged `blocked` or "
+        "`truncated` (a truncated MCP result, `original_chars` on the row). Zeros may mean the "
+        "harness does not record that event in this run. Fatal API errors (400/401/403/404) stop "
+        "the run; 429, 529 and 5xx and connection errors are transient and retried. Finish reasons "
+        "(MAX_TOKENS, SAFETY, "
         "MALFORMED_FUNCTION_CALL, ...) and `attempt` come from the token rows."
     )
     return Table("harness_events", "Harness events", columns, rows, [note])

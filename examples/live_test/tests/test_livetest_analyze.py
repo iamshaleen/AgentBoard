@@ -1410,6 +1410,7 @@ def test_readme_lists_the_harness_guards() -> None:
         "--start-stagger-seconds",
         "--max-concurrent-llm-calls",
         "--min-llm-call-spacing-ms",
+        "--declare-all-mcp-tools",
     ):
         assert flag in readme and flag in help_text, flag
 
@@ -1535,3 +1536,165 @@ def test_docs_describe_the_ten_minute_run() -> None:
     for text in (readme, timing, smoke):
         assert "--minutes 15" not in text and "min($2.00, 6 x S)" not in text
     assert (_LIVE_TEST / "schedules" / "schedule-10min.json").is_file()
+
+
+# ---- run-1 fixes: turn gate, declared tools, belief guard (T-216..T-218) ----------------------
+
+
+def _with_gate_data(tmp_path: Path) -> Path:
+    """The fixture run plus what T-216/T-217 write: zero-call turns, gate waits, declared tools."""
+    run = build_run(tmp_path / "gate")
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        if w["agent"] == "ab-1" and w["kind"] == "turn":
+            w["gate_wait_ms"] = 12000
+    for n, (kind, outcome) in enumerate(
+        [("turn", "superseded"), ("state_change", "preempted"), ("first", "skipped_backlog")], 90
+    ):
+        wakes.append(
+            {
+                "ts": at(300 + n),
+                "agent": "ab-1",
+                "kind": kind,
+                "wake": n,
+                "queue": None,
+                "llm_calls": 0,
+                "wall_ms": 0,
+                "outcome": outcome,
+                "fetched": [],
+                "published": [],
+            }
+        )
+    write_jsonl(run / "wakes.jsonl", wakes)
+    meta = json.loads((run / "run.json").read_text())
+    meta["declared_tools"] = {
+        "agentboard": {
+            "mcp": ["whoami", "get_queue"],
+            "local": ["fetch_store_page"],
+            "chars": 6437,
+        },
+        "independent": {"mcp": [], "local": ["fetch_store_page"], "chars": 1145},
+    }
+    meta["pacing"] = {"turns_per_agent": "one at a time (T-216)"}
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    return run
+
+
+def test_turns_without_a_model_call_are_left_out_of_per_turn_tables(
+    report: analyze.Report, tmp_path: Path
+) -> None:
+    changed = analyze.analyze_run(analyze.load_run(_with_gate_data(tmp_path)))
+
+    def kind_rows(r: analyze.Report) -> dict[Any, list[Any]]:
+        tbl = table(r, "tokens_by_turn_kind")
+        return {(row[0], row[1]): row[2:] for row in tbl.rows}
+
+    assert kind_rows(changed) == kind_rows(report)  # no new turn, no diluted mean
+    base_pct, new_pct = table(report, "turn_percentiles"), table(changed, "turn_percentiles")
+
+    def without_gate_wait(tbl: analyze.Table) -> list[list[Any]]:
+        return [r for r in tbl.rows if r[2] != "gate wait s"]
+
+    assert without_gate_wait(new_pct) == without_gate_wait(base_pct)
+    # ... while the turn-outcomes table keeps them
+    outcomes = rows_by(table(changed, "outcomes_and_violations"), "agent")["ab-1"]["turn outcomes"]
+    assert "superseded=1" in outcomes and "preempted=1" in outcomes
+    assert "skipped_backlog=1" in outcomes
+    # the per-user model inputs do not move either
+    assert table(changed, "break_even").rows == table(report, "break_even").rows
+
+
+def test_turn_percentiles_report_the_gate_wait(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_with_gate_data(tmp_path)))
+    tbl = table(report, "turn_percentiles")
+    rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    assert rows[("ab", "turn", "gate wait s")]["max"] == 12.0
+    assert rows[("independent", "independent", "gate wait s")]["max"] == 0.0  # absent -> 0
+
+
+def test_run_table_shows_declared_tools_and_turn_policy(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_with_gate_data(tmp_path)))
+    run = rows_by(table(report, "run"), "item")
+    assert "agentboard: 2 MCP + 1 harness tools, 6437 chars (whoami, get_queue" in str(
+        run["declared tools"]["value"]
+    )
+    assert "independent: 0 MCP + 1 harness tools, 1145 chars" in str(run["declared tools"]["value"])
+    assert run["turn policy"]["value"] == "one at a time (T-216)"
+    # a run from before T-216/T-217 says so instead of staying silent
+    old = build_run(tmp_path / "old")
+    meta = json.loads((old / "run.json").read_text())
+    meta.pop("declared_tools", None)
+    (old / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    old_run = rows_by(table(analyze.analyze_run(analyze.load_run(old)), "run"), "item")
+    assert old_run["declared tools"]["value"] == "n/a (before T-216/T-217)"
+    assert old_run["turn policy"]["value"] == "n/a (before T-216/T-217)"
+
+
+def test_belief_refusals_do_not_change_detection(run_dir: Path, tmp_path: Path) -> None:
+    """Refused reports never reach beliefs.jsonl; the violations recording them are only counted."""
+    plain = analyze.analyze_run(analyze.load_run(run_dir))
+    noisy_dir = build_run(tmp_path / "noisy")
+    existing = [
+        json.loads(line)
+        for line in (noisy_dir / "violations.jsonl").read_text().splitlines()
+        if line
+    ]
+    refusals = [
+        {
+            "ts": at(100 + n),
+            "agent": agent,
+            "wake": 1,
+            "wake_kind": "first",
+            "type": "belief_refused",
+            "reason": reason,
+            "slug": "aurora-kettle",
+        }
+        for n, (agent, reason) in enumerate(
+            [("ab-1", "not_observed"), ("ab-2", "duplicate"), ("ind-1", "null_price")]
+        )
+    ]
+    write_jsonl(noisy_dir / "violations.jsonl", [*existing, *refusals])
+    noisy = analyze.analyze_run(analyze.load_run(noisy_dir))
+    detection = [t.key for t in plain.tables if t.key.startswith("detection_")]
+    assert detection, "the fixture must have detection tables"
+    for key in detection:
+        assert table(noisy, key).rows == table(plain, key).rows, key
+    outcomes = rows_by(table(noisy, "outcomes_and_violations"), "agent")
+    assert "belief_refused=1" in outcomes["ab-1"]["violations"]
+
+
+def test_belief_mismatches_are_counted_in_the_harness_events_without_changing_detection(
+    run_dir: Path, tmp_path: Path
+) -> None:
+    """SEC-LT-20: an accepted report that contradicts the observation is a `belief_mismatch`
+    violation: counted per agent, never part of the detection scoring."""
+    plain = analyze.analyze_run(analyze.load_run(run_dir))
+    noisy_dir = build_run(tmp_path / "mismatch")
+    existing = [
+        json.loads(line)
+        for line in (noisy_dir / "violations.jsonl").read_text().splitlines()
+        if line
+    ]
+    mismatches = [
+        {
+            "ts": at(100 + n),
+            "agent": "ab-2",
+            "wake": 1,
+            "wake_kind": "first",
+            "type": "belief_mismatch",
+            "slug": "aurora-kettle",
+            "fields": ["price_minor"],
+        }
+        for n in range(2)
+    ]
+    write_jsonl(noisy_dir / "violations.jsonl", [*existing, *mismatches])
+    noisy = analyze.analyze_run(analyze.load_run(noisy_dir))
+    rows = rows_by(table(noisy, "harness_events"), "agent")
+    assert rows["ab-2"]["belief mismatches"] == 2 and rows["ab-1"]["belief mismatches"] == 0
+    assert all(
+        r["belief mismatches"] == 0
+        for r in rows_by(table(plain, "harness_events"), "agent").values()
+    )
+    for t in plain.tables:
+        if t.key.startswith("detection_"):
+            assert table(noisy, t.key).rows == t.rows, t.key

@@ -259,3 +259,43 @@ The 37 flags named in README, SMOKE.md and TIMING.md are all in the `--help` out
 ## Hygiene
 
 27 files (run folder, harness stdout, logs) scanned for `AIza`, `ab_` keys, `abs_`, `sk-ant`, bearer tokens and exact key/token values: none. Run files and secrets 0600, `.secrets/` and the run folder 0700. Server and store stopped by PID, ports 8794/8100 free, no live-test process left, `runs/` and `.secrets/` removed; `git status --short` shows only `agent-logs/orchestrator.md` and `agent-logs/tasks.md` (not mine) plus this file and the verifier log.
+
+# Gate T-220 (run-1 fixes + T-219 agreeing run), 2026-10-07
+
+Verifier: verifier-lt3 (claude-sonnet-5-5), report-only (`/qa-only` discipline). HEAD `d1ddc9b` plus the uncommitted working tree (T-216..T-219, T-221, T-222). Fake model only, no API key, no spend. No source/test edit, no commit. Scratch state under `/tmp/claude-gate-t220/` (throwaway DB, AgentBoard on 8781, store on 8181; both stopped by PID, ports free).
+
+## Verdict: PASS (items 1-9); item 10 no doc mismatch; one ownership note (N-1)
+
+| # | Item | Result | Evidence |
+|---|---|---|---|
+| 1 | `uv run pytest -q` | PASS | 3168 passed, 17 skipped, 4 warnings, 0 failed (177 s) |
+| 2 | `uv run --project examples/live_test pytest examples/live_test/tests -q` | PASS | 390 passed, 1 warning (13.9 s) |
+| 3 | `node --test tests/test_ui_js/*.test.mjs` | PASS | 235 pass, 0 fail |
+| 4 | Lint / types | PASS | root: `ruff check` clean, `ruff format --check` 219 files formatted, `mypy src tests` no issues in 174 files. Live-test project (run inside `examples/live_test`, its own config): `ruff check` clean, `ruff format --check` 40 files formatted; `mypy --config-file examples/live_test/pyproject.toml examples/live_test` (from the repo root) no issues in 40 files |
+| 5 | Lock hygiene | PASS | `git diff --stat -- uv.lock examples/live_test/uv.lock pyproject.toml examples/live_test/pyproject.toml` empty |
+| 6 | `/llms.txt` length | PASS | 13121 characters (bytes = chars, ASCII) from the live server, limit 13,500 |
+| 7 | Ownership | PASS with N-1 | 56 changed paths (46 modified, 10 untracked), all inside the allowed set except `graphify-out/cache/last_query_stamp` (N-1). Source files touched: `policy.py`, `services/status_service.py`, `mcp_server/server.py`, `web/llms_txt.py`, `ui/static/lib/model.js`, `ui/static/views/queue.js` only. No lock/pyproject change |
+| 8 | T-219 behaviour | PASS | `tests/test_consensus.py::TestGoalMonotonic` 9 passed (real SQLite file via the service layer, not HTTP). The investigator's repro (`/tmp/claude-inv-t219/test_repro_t219.py`, run from a temporary copy inside `tests/`, removed afterwards) prints: after claim T by `a` and after a non-deciding agree vote V1, reader `a` stays `met` (evidence T); readers b, c(for T), d read `unverified` (c reads `met` on its own V1 row); after the deciding vote all four read `met`. SEC-T219-1 (corroborated, honest within-tolerance not-met row, attacker row at the target) is `test_an_intermediate_shortfall_row_blocks_the_standing_row`: every other reader reads `unverified`, evidence the newest row |
+| 9 | Harness fake run | PASS | below |
+
+## 9. Fake run (`schedule-smoke.json`, `--fake-model --minutes 3`, seed + harness on 8781/8181, then `analyze --allow-fake`)
+
+Run ended `completed`, est. $0.0397 (synthetic); `analysis-FAKE.md/json` written.
+
+- (a) `run.json declared_tools`: agentboard arm mcp = `whoami, get_queue, get_latest_status, get_status_history, publish_status` + local `fetch_store_page, report_belief`, 6494 chars (server has 17 tools, 19699 chars); independent arm 2 local tools, 1145 chars. PASS.
+- (b) Per-agent turn intervals `[ts - wall_ms, ts]` from `wakes.jsonl` (16 rows: ab-1 3, ab-2 4, ab-3 4, ab-4 4, ind-1 1): 0 overlaps. Gate waits 290 / 795 / 517 ms; one admission deferral (ab-1 `first`). PASS.
+- (c) No `violations.jsonl` written; every wakes row `violations: 0`; analyze table "violations: none" for all 5 agents; no `store_fetch_without_lease`. PASS.
+- (d) The 4 held-turn wakes (ab-1 x2, ab-3, ab-4) with a publish in the turn: their beliefs rows all `published: true`, `fetched_store: true`, `observed_via: fetch`. PASS.
+- (e) Model calls per turn: 13 turns with calls, mean 2.0, max 2 (3 coalesced turns made 0). PASS.
+- (f) All 21 model (`source: llm`) belief rows carry `observed_price_minor`, `observed_in_stock`, `observed_goal_met`, `observed_via` (`fetch` / `status`); the 19 `code` rows carry the `goal_status` shape. PASS.
+- (g) `AIza[0-9A-Za-z_-]{20,}` 0 hits; the 4 AgentBoard keys (`ab_` prefix, 55 chars), the operator token and any `ab_[A-Za-z0-9_-]{16,}` string: 0 hits over the whole run dir. PASS.
+
+## 10. Docs consistency (no finding)
+
+- DESIGN.md §10.1: the SEC-LT-21 "Built (T-222)" notes (a deferring `state_change` waits behind the held turn it started, never self-cancels; a held turn has its own `h:<slug>` slot; a `state_change` is not started beside a held turn) match `harness/loop.py` (`_start_turn`, `_preempt_state_change`: only a not-yet-`began` state_change on that queue is cancelled, never the current task). Every T-222 test named in §10.1 exists (`test_livetest_harness_gate.py` / `_recheck.py`). The original bullet text (item 3 "cancels ... if not began", test 8 "replaces ...") is explicitly marked as superseded where it matters; README "preempted" wording (cancels a non-held holder when the lease has < 60 s left) is correct.
+- DESIGN_ADDENDUM §18.13.2/18.13.3 vs `policy.py`: `_ends_run` (disputed / rejected / `_candidate_shortfall`), pairwise `corroborates`, the run stopping at the first ending row (kept as the last row), the disputed-quorum-root rule (only the reader's own older rows stand across it), `needs_agreeing_run`, and `evaluate_goal(..., settings=)` as a required keyword all match; `status_service._agreeing_run_rows` loads `corroboration_scan_limit + 1` rows per platform only for platforms that need it.
+
+## Notes
+
+- **N-1 (ownership, info):** `graphify-out/cache/last_query_stamp` is modified (it was already modified before this gate; every read-only `graphify query` rewrites it). It is a tracked cache stamp, not graph data; whoever owns graphify-out may restore it before the commit. `graph.json` itself is unchanged and stale (2026-10-06, predates `examples/live_test`); the graph found nothing useful for this gate, so verification was done from source, logs and runs.
+- Item 8 was done at the service layer (SQLite file, same code path as the API) rather than over HTTP; the HTTP-level path was exercised by the fake run (seed, publish, goal reads through the real MCP server).

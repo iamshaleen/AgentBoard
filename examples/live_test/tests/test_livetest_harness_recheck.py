@@ -1,12 +1,13 @@
 """Live-test harness re-check fixes (T-208): CR-LT-25..29, 31, 34, 35 and SEC-LT-11..14. Every test
 here fails without its fix. Fake model / fake AgentBoard / fake store only; no API call."""
 
-# ruff: noqa: PLR2004 - literal test values are the point of these assertions
+# ruff: noqa: PLR2004, ASYNC110 - literal test values; polling for a fake's state
 
 from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from examples.live_test.harness.llm import FakeLLM, LLMResponse, ToolCall, Usage
 from examples.live_test.harness.loop import RunResult, run_harness
 from examples.live_test.harness.mcp_client import McpConnection
 from examples.live_test.harness.recorder import CostTracker, Recorder, Redactor
-from examples.live_test.harness.tools import Toolbox, _minor
+from examples.live_test.harness.tools import Toolbox, ToolError, _minor
 from examples.live_test.tests.support import (
     FAKE_MCP_TOOLS,
     PRODUCTS,
@@ -313,7 +314,18 @@ class SlowStateChange(FakeLLM):
         return await super().create(**kw)
 
 
-async def test_a_held_turn_preempts_a_running_state_change_turn(tmp_path: Path) -> None:
+def timeline(cfg: config.HarnessConfig) -> str:
+    return (
+        (cfg.out_dir / "timeline.log").read_text()
+        if (cfg.out_dir / "timeline.log").exists()
+        else ""
+    )
+
+
+async def test_a_held_turn_waits_for_a_running_state_change_then_runs(tmp_path: Path) -> None:
+    """T-216: one model turn per agent at a time. A state_change that has already called the model
+    is not cancelled for a held turn that has plenty of lease left: the held turn waits at the
+    turn gate, the state_change ends ok, and the verification turn then runs and publishes."""
     cfg, store, ab, clock = world(tmp_path, n_ab=2, n_ind=0, run_seconds=120.0)
     store.state[KETTLE] = (6500, True)
     ab.assign(KETTLE, "agent-ab-1")  # ab-1 publishes -> ab-2 sees a goal change
@@ -324,7 +336,8 @@ async def test_a_held_turn_preempts_a_running_state_change_turn(tmp_path: Path) 
     async def verification_arrives() -> None:
         await started.wait()  # ab-2's state_change is mid-call
         ab.assign(KETTLE, "agent-ab-2", kind="verification")
-        await asyncio.sleep(1.5)
+        while "QUEUED" not in timeline(cfg):  # the held turn is waiting behind it
+            await asyncio.sleep(0.005)
         gate.set()
 
     helper = asyncio.create_task(verification_arrives())
@@ -332,11 +345,46 @@ async def test_a_held_turn_preempts_a_running_state_change_turn(tmp_path: Path) 
     await helper
     rows = wakes(cfg, agent="ab-2")
     state_change = next(w for w in rows if w["kind"] == "state_change")
-    assert state_change["outcome"] == "killed"
+    assert state_change["outcome"] == "ok" and state_change["ended_by"] == "harness"
     verification = [w for w in rows if w["kind"] == "turn"]
     assert verification and verification[0]["turn_kind"] == "verification"
-    assert verification[0]["outcome"] == "ok"
-    assert "preempted by a held turn" in (cfg.out_dir / "harness.log").read_text()
+    assert verification[0]["outcome"] == "ok" and verification[0]["published"] == [KETTLE]
+    assert verification[0]["gate_wait_ms"] >= 0
+    assert [q for q, who, _a in ab.published if who == "agent-ab-2"] == ["q-kettle"]
+    assert "preempted by a held turn" not in (cfg.out_dir / "harness.log").read_text()
+
+
+async def test_a_held_turn_preempts_a_long_non_held_turn_before_its_lease_runs_short(
+    tmp_path: Path,
+) -> None:
+    """T-216: a non-held turn that is still in its model call when a waiting held turn has less
+    than HELD_PREEMPT_LEASE_SECONDS of lease left is cancelled (outcome `preempted`, neutral for
+    the breaker); the held turn is then admitted with about that much lease left and publishes."""
+    cfg, store, ab, clock = world(tmp_path, n_ab=2, n_ind=0, run_seconds=240.0, timeout=300.0)
+    store.state[KETTLE] = (6500, True)
+    ab.assign(KETTLE, "agent-ab-1")
+    started, never = asyncio.Event(), asyncio.Event()  # `never` is never set
+    stuck = SlowStateChange(cfg.products, started, never)
+    plain = FakeLLM(cfg.products)
+
+    async def verification_arrives() -> None:
+        await started.wait()
+        ab.assign(KETTLE, "agent-ab-2", kind="verification")
+
+    helper = asyncio.create_task(verification_arrives())
+    result = await run_harness(cfg, lambda s: stuck if s.label == "ab-2" else plain, clock=clock)
+    await helper
+    assert result.reason == "completed"
+    rows = wakes(cfg, agent="ab-2")
+    state_change = next(w for w in rows if w["kind"] == "state_change")
+    assert state_change["outcome"] == "preempted"
+    held = next(w for w in rows if w["kind"] == "turn")
+    assert held["outcome"] == "ok" and held["published"] == [KETTLE]
+    start = datetime.fromisoformat(held["ts"]) - timedelta(milliseconds=held["wall_ms"])
+    left = (datetime.fromisoformat(held["lease_expires_at"]) - start).total_seconds()
+    assert config.HELD_PREEMPT_LEASE_SECONDS - 15 <= left <= config.HELD_PREEMPT_LEASE_SECONDS + 1
+    assert result.recorder.stats["ab-2"].preempted == 1
+    assert "PREEMPTED" in timeline(cfg) and "turn gate:" in summary(cfg)
 
 
 # ------------------------------------------------------------------ CR-LT-31: reserve and caps
@@ -393,7 +441,11 @@ def call_all(names: list[str]) -> Any:
     )
 
 
-async def test_state_changing_tools_stay_listed_but_are_refused(tmp_path: Path) -> None:
+async def test_an_undeclared_state_changing_tool_is_still_refused_at_dispatch(
+    tmp_path: Path,
+) -> None:
+    """T-217: the twelve tools outside the five are not declared to the model; a model that calls
+    one anyway (it knows it from its training data) is refused at dispatch."""
     cfg, _s, ab, clock = world(tmp_path, n_ab=1, n_ind=0, run_seconds=20.0)
     seen: dict[str, Any] = {}
 
@@ -407,7 +459,7 @@ async def test_state_changing_tools_stay_listed_but_are_refused(tmp_path: Path) 
         return []
 
     result = await run_harness(cfg, lambda _s: Scripted("ab-1", script), clock=clock)
-    assert set(BLOCKED) <= seen["listed"]  # the token cost of the real surface is still measured
+    assert not set(BLOCKED) & seen["listed"]  # not declared: no token cost, no temptation
     assert all(
         r["is_error"] and "disabled in the live test" in r["content"] for r in seen["results"]
     )
@@ -420,6 +472,70 @@ async def test_state_changing_tools_stay_listed_but_are_refused(tmp_path: Path) 
     assert len(rows) == len(BLOCKED) and all(r["blocked"] is True for r in rows)
     assert result.recorder.stats["ab-1"].blocked_calls == len(BLOCKED)
     assert f"blocked_tool_call: {len(BLOCKED)}" in summary(cfg)
+    assert "not declared to the model; refused at dispatch" in summary(cfg)
+
+
+async def test_declare_all_mcp_tools_restores_the_run1_surface(tmp_path: Path) -> None:
+    """`--declare-all-mcp-tools` (a reported sensitivity): every server tool is declared again;
+    the ones outside the five are still refused at dispatch."""
+    cfg, _s, ab, clock = world(tmp_path, n_ab=1, n_ind=0, run_seconds=20.0)
+    cfg.declare_all_mcp_tools = True
+    seen: dict[str, Any] = {}
+
+    def script(
+        _l: str, round_no: int, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> list[ToolCall]:
+        if round_no == 1:
+            seen["listed"] = [t["name"] for t in tools]
+            return [ToolCall("c", "leave_queue", {"queue_id": "q-kettle"})]
+        seen["result"] = messages[-1]["content"][0]
+        return []
+
+    await run_harness(cfg, lambda _s: Scripted("ab-1", script), clock=clock)
+    assert seen["listed"] == [t["name"] for t in ab.tools] + ["fetch_store_page", "report_belief"]
+    assert seen["result"]["is_error"] and "disabled in the live test" in seen["result"]["content"]
+    assert not ab.calls("leave_queue")
+    assert "all 17 MCP tools declared" in summary(cfg)
+    run_json = json.loads((cfg.out_dir / "run.json").read_text())
+    assert run_json["declare_all_mcp_tools"] is True
+    assert run_json["declared_tools"]["agentboard"]["mcp"] == [t["name"] for t in ab.tools]
+
+
+async def test_run_json_records_the_declared_tool_set_and_size(tmp_path: Path) -> None:
+    cfg, _s, _ab, clock = world(tmp_path, run_seconds=20.0)
+    result = await run_harness(cfg, lambda _s: FakeLLM(cfg.products), clock=clock)
+    declared = json.loads((cfg.out_dir / "run.json").read_text())["declared_tools"]
+    assert declared["agentboard"]["mcp"] == [
+        t["name"] for t in FAKE_MCP_TOOLS if t["name"] in config.ALLOWED_MCP_TOOLS
+    ]
+    assert declared["agentboard"]["local"] == ["fetch_store_page", "report_belief"]
+    assert declared["independent"]["mcp"] == [] and declared["independent"]["chars"] > 0
+    assert declared["agentboard"]["server_tool_count"] == len(FAKE_MCP_TOOLS)
+    assert declared["agentboard"]["chars"] < declared["agentboard"]["server_tools_chars"]
+    # the same formula as the token rows: the declaration the model was sent
+    rows = read_jsonl(cfg.out_dir / "tokens-ab-1.jsonl")
+    assert {r["tool_schema_chars"] for r in rows} == {declared["agentboard"]["chars"]}
+    ind_rows = read_jsonl(cfg.out_dir / "tokens-ind-1.jsonl")
+    assert {r["tool_schema_chars"] for r in ind_rows} == {declared["independent"]["chars"]}
+    assert result.recorder.stats["ab-1"].tool_schema_chars == declared["agentboard"]["chars"]
+    assert "Declared tools: AgentBoard 5 MCP + 2 harness" in summary(cfg)
+    assert "independent 0 MCP + 2 harness" in summary(cfg)
+
+
+async def test_a_server_that_lacks_a_needed_tool_fails_the_setup(tmp_path: Path) -> None:
+    cfg, _s, ab, clock = world(tmp_path, n_ab=1, n_ind=0, run_seconds=20.0)
+    ab.tools = [t for t in ab.tools if t["name"] != "get_status_history"]
+    with pytest.raises(ToolError, match="get_status_history"):
+        await run_harness(cfg, lambda _s: FakeLLM(cfg.products), clock=clock)
+    assert "**error**" in summary(cfg)
+
+
+async def test_an_mcp_tools_list_outside_the_declared_five_fails_the_setup(tmp_path: Path) -> None:
+    """CR-LT-42: it must not silently leave the AgentBoard agents without any tool."""
+    cfg, _s, _ab, clock = world(tmp_path, n_ab=1, n_ind=0, run_seconds=20.0)
+    cfg.mcp_tools = frozenset({"flag_status"})
+    with pytest.raises(ToolError, match="would not be declared"):
+        await run_harness(cfg, lambda _s: FakeLLM(cfg.products), clock=clock)
 
 
 async def test_only_the_five_agent_tools_are_allowed(tmp_path: Path) -> None:
@@ -439,8 +555,14 @@ async def test_only_the_five_agent_tools_are_allowed(tmp_path: Path) -> None:
 async def test_the_escape_hatch_lets_mutating_tools_through_and_says_so(tmp_path: Path) -> None:
     cfg, _s, ab, clock = world(tmp_path, n_ab=1, n_ind=0, run_seconds=20.0)
     cfg.allow_mutating_tools = True
-    await run_harness(cfg, lambda _s: Scripted("ab-1", call_all(["leave_queue"])), clock=clock)
+    llm = Scripted("ab-1", call_all(["leave_queue"]))
+    await run_harness(cfg, lambda _s: llm, clock=clock)
+    spies_tools = llm.tool_lists
     assert [c[1] for c in ab.mcp_calls if c[1] == "leave_queue"] == ["leave_queue"]
+    assert {t["name"] for t in spies_tools[0]} == {t["name"] for t in ab.tools} | {
+        "fetch_store_page",
+        "report_belief",
+    }  # --allow-mutating-tools declares all 17 too
     assert not [
         v for v in read_jsonl(cfg.out_dir / "violations.jsonl") if v["type"] == "blocked_tool_call"
     ]
@@ -642,13 +764,15 @@ async def test_an_ok_turn_without_any_belief_is_empty_and_a_productive_turn_rese
         if round_no == 1:
             calls["n"] += 1
             if calls["n"] % 5 == 0:  # one productive turn in five resets the streak
-                return [
-                    ToolCall(
-                        "b",
-                        "report_belief",
-                        {"slug": KETTLE, "price_minor": None, "in_stock": True, "goal_met": False},
-                    )
-                ]
+                return [ToolCall("f", "fetch_store_page", {"slug": KETTLE})]
+        if round_no == 2:  # the page was observed in round 1: the belief may be reported now
+            return [
+                ToolCall(
+                    "b",
+                    "report_belief",
+                    {"slug": KETTLE, "price_minor": 8999, "in_stock": True, "goal_met": False},
+                )
+            ]
         return []
 
     cfg2, _s2, _a2, clock2 = world(

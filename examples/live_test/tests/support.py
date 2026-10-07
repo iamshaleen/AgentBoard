@@ -164,6 +164,12 @@ FAKE_MCP_TOOLS = [
         {"queue_id": {"type": "string"}},
         ["queue_id"],
     ),
+    _tool(
+        "get_status_history",
+        "Status history of a queue, newest first (items).",
+        {"queue_id": {"type": "string"}, "limit": {"type": "integer"}},
+        ["queue_id"],
+    ),
     *[
         _tool(name, f"{name}: state-changing, refused by the harness.", {"queue_id": {}}, [])
         for name in (
@@ -412,6 +418,11 @@ class FakeAgentBoard:
             return self._latest(agent_id, str(args.get("queue_id")))
         if name == "publish_status":
             return self._publish(agent_id, args)
+        if name == "get_status_history":
+            return self._result({"items": self.history.get(str(args.get("queue_id")), [])})
+        if name == "get_queue":
+            queue = str(args.get("queue_id"))
+            return self._result({"id": queue, "latest_status": self.latest.get(queue)})
         if name in {t["name"] for t in self.tools}:
             return self._result({"ok": True, "tool": name})
         return self._tool_error("invalid_request", f"unknown tool {name}")

@@ -104,7 +104,9 @@ async def test_ab_agents_call_the_model_only_on_first_turn_goal_change_and_contr
     stats = result.recorder.stats
     assert all(stats[a].probes >= 19 for a in ("ab-1", "ab-2", "ab-3", "ab-4"))
     assert stats["ind-1"].probes == 0
-    assert len(ab.calls("whoami", "agent-ab-1")) == stats["ab-1"].probes
+    # the code probes, plus one admission check (`whoami` in code) per non-held model turn (T-216)
+    assert len(ab.calls("whoami", "agent-ab-1")) == stats["ab-1"].probes + 1
+    assert stats["ab-1"].admission_checks == 1
     assert all(c == {"active_only": True} for c in ab.calls("whoami"))
     assert store.fetches_by("ab-1") == [] and store.fetches_by("ind-1") == SLUGS * 2
     assert no_queue_detail_calls(ab)
@@ -122,8 +124,17 @@ async def test_a_held_turn_starts_one_model_turn_per_queue_incl_verification(
     ab.assign(LAMP, "agent-ab-2", kind="verification")  # a verification turn counts as a turn
     spies: dict[str, Spy] = {}
 
+    class LateHeld(FakeLLM):
+        """The held turns publish a moment (real time) after the first probes have read the
+        queues, so every agent's probe baseline is the pre-publish state."""
+
+        async def create(self, **kw: Any) -> Any:
+            if "Turn kind: turn" in str(kw["messages"][0]["content"]):
+                await asyncio.sleep(0.05)
+            return await super().create(**kw)
+
     def llm_for(spec: config.AgentSpec) -> Spy:
-        return spies.setdefault(spec.label, Spy(FakeLLM(cfg.products)))
+        return spies.setdefault(spec.label, Spy(LateHeld(cfg.products)))
 
     result = await run_harness(cfg, llm_for, clock=clock)
     assert result.reason == "completed"
@@ -153,12 +164,18 @@ async def test_a_held_turn_starts_one_model_turn_per_queue_incl_verification(
     # others see the new status and get a state_change turn; the publisher does not get one for
     # its own queue (its own turn moved the goal status). Two changes seen in one probe are
     # COALESCED into one turn per agent that covers every product (queue None).
-    changes = {(w["agent"], w["queue"]) for w in wakes(cfg, kind="state_change")}
+    state_changes = wakes(cfg, kind="state_change")
+    changes = {(w["agent"], w["queue"]) for w in state_changes if w["outcome"] != "coalesced"}
     assert changes == {("ab-1", LAMP), ("ab-2", KETTLE), ("ab-3", None), ("ab-4", None)}
+    # the replaced turns were cancelled before they ever ran: they still have their wake row
+    replaced = {(w["agent"], w["queue"]) for w in state_changes if w["outcome"] == "coalesced"}
+    assert replaced == {("ab-3", KETTLE), ("ab-4", KETTLE)}
     assert result.recorder.stats["ab-3"].coalesced == 1 == result.recorder.stats["ab-4"].coalesced
     assert "coalesced:" in (cfg.out_dir / "harness.log").read_text()
     row = turns[0]
-    assert row["outcome"] == "ok" and row["llm_calls"] == 3 and row["wall_ms"] >= 0
+    # fetch, then publish + belief in one response; the harness ends the turn (no closing round)
+    assert row["outcome"] == "ok" and row["llm_calls"] == 2 and row["wall_ms"] >= 0
+    assert row["ended_by"] == "harness"
     assert row["published"] == [row["queue"]] and row["tool_result_chars"]["publish_status"] > 0
     assert no_queue_detail_calls(ab)
 
@@ -345,9 +362,12 @@ async def test_agentboard_errors_reach_the_model_verbatim(tmp_path: Path) -> Non
 
 
 # ------------------------------------------------------------------ MCP tools shown to the model
-async def test_the_model_is_shown_the_servers_tools_and_instructions_unchanged(
+async def test_only_the_five_agentboard_tools_and_the_harness_tools_are_declared(
     tmp_path: Path,
 ) -> None:
+    """T-217 (D-217): the model is shown the five allowed MCP tools verbatim, in the server's
+    order, plus the two harness tools; an independent agent only the two harness tools. The
+    server's instructions still reach the AgentBoard agents unchanged."""
     cfg, _s, ab, clock = world(tmp_path, run_seconds=20.0)
     spies: dict[str, Spy] = {}
 
@@ -358,17 +378,20 @@ async def test_the_model_is_shown_the_servers_tools_and_instructions_unchanged(
     shown = spies["ab-1"].tool_lists[0]
     server_tools = {t["name"]: t for t in ab.tools}
     mcp_shown = [t for t in shown if t["name"] in server_tools]
-    assert [t["name"] for t in mcp_shown] == [t["name"] for t in ab.tools]
+    assert [t["name"] for t in mcp_shown] == [
+        t["name"] for t in ab.tools if t["name"] in config.ALLOWED_MCP_TOOLS
+    ]
+    assert {t["name"] for t in mcp_shown} == config.ALLOWED_MCP_TOOLS
     for tool in mcp_shown:
         server = server_tools[tool["name"]]
         assert tool["description"] == server["description"]
         assert tool["input_schema"] == server["inputSchema"]
     assert [t["name"] for t in shown[len(mcp_shown) :]] == ["fetch_store_page", "report_belief"]
-    assert "get_queue_turn" not in {t["name"] for t in shown}
+    assert len(shown) == 7 and "deactivate_agent" not in {t["name"] for t in shown}
     assert SERVER_INSTRUCTIONS in spies["ab-1"].systems[0]
     # an independent agent sees no AgentBoard tool, prompt text or server instructions
-    ind_tools = {t["name"] for t in spies["ind-1"].tool_lists[0]}
-    assert ind_tools == {"fetch_store_page", "report_belief"}
+    ind_tools = [t["name"] for t in spies["ind-1"].tool_lists[0]]
+    assert ind_tools == ["fetch_store_page", "report_belief"]
     assert "AgentBoard" not in spies["ind-1"].systems[0]
     assert SERVER_INSTRUCTIONS not in spies["ind-1"].systems[0]
     assert ab.mcp_requests > 0
@@ -921,7 +944,9 @@ async def test_report_belief_validates_its_arguments(tmp_path: Path) -> None:
     outcomes: list[tuple[str, bool]] = []
 
     def script(_l: str, round_no: int, messages: list[dict[str, Any]], _t: Any) -> list[ToolCall]:
-        if round_no == 1:
+        if round_no == 1:  # the page is observed in round 1; the reports follow in round 2
+            return [ToolCall("f", "fetch_store_page", {"slug": KETTLE})]
+        if round_no == 2:
             return [
                 ToolCall(
                     "a",
@@ -936,12 +961,12 @@ async def test_report_belief_validates_its_arguments(tmp_path: Path) -> None:
                 ToolCall(
                     "c",
                     "report_belief",
-                    {"slug": KETTLE, "price_minor": None, "in_stock": True, "goal_met": "x"},
+                    {"slug": KETTLE, "price_minor": 8999, "in_stock": True, "goal_met": "x"},
                 ),
                 ToolCall(
                     "d",
                     "report_belief",
-                    {"slug": KETTLE, "price_minor": None, "in_stock": False, "goal_met": False},
+                    {"slug": KETTLE, "price_minor": 8999, "in_stock": False, "goal_met": False},
                 ),
                 ToolCall("e", "not_a_tool", {}),
             ]
@@ -954,7 +979,8 @@ async def test_report_belief_validates_its_arguments(tmp_path: Path) -> None:
     assert [e for _t, e in outcomes] == [True, True, True, False, True]
     assert "unknown tool" in outcomes[4][0]
     beliefs = read_jsonl(cfg.out_dir / "beliefs.jsonl")
-    assert len(beliefs) == 1 and beliefs[0]["source"] == "llm" and beliefs[0]["price_minor"] is None
+    assert len(beliefs) == 1 and beliefs[0]["source"] == "llm" and beliefs[0]["price_minor"] == 8999
+    assert beliefs[0]["observed_via"] == "fetch"
 
 
 async def test_wake_kinds_and_the_projected_cost_are_reported(tmp_path: Path) -> None:

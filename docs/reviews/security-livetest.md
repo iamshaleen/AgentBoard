@@ -425,3 +425,62 @@ Result: **all 16 items below CLOSED. New: 0 High, 0 Medium, 3 Low, 4 Info** (CR-
   `summary.md` and `run.json`.
 * Prompts, tool schemas and AgentBoard test data (fake accounts) go to Google; the key must belong to a paid-tier project (design 9.6),
   otherwise the provider's data-use terms differ.
+
+---
+
+## Run-1 fixes T-216..T-218 (security-reviewer-lt, 2026-10-07)
+
+Scope: uncommitted diff vs d1ddc9b under `examples/live_test/**` and `tests/test_livetest_harness_app.py`, plus the new `harness/gate.py`.
+`/cso` helper refused (`SNAPSHOT_RACE`: Git metadata changed during snapshot), so its rubric was applied by hand to the diff and the call paths
+(Read/Grep; graphify graph predates `examples/live_test/`). `uv run --project examples/live_test pytest examples/live_test/tests -q`: 376 passed.
+**Verdict: APPROVE** (no High/Medium; findings below are Low/Info).
+
+### Held (verified in source and tests)
+* **Dispatch refusal is independent of declaration.** `tools.py` `_dispatch`: any name in `_server_names` outside `ALLOWED_MCP_TOOLS` goes to
+  `_blocked` (error result, `blocked_tool_call` violation, never sent to the server) *before* the `_declared` check; unknown names raise `ToolError`.
+  `_refused()` still depends only on `allow_mutating_tools`. `--declare-all-mcp-tools` only widens `_declared`; `--allow-mutating-tools` is a separate,
+  default-off flag (`cli.py`, `config.py`). `--mcp-tools` can only narrow (`declared & allow`). Tests: `test_an_undeclared_state_changing_tool_is_still_refused_at_dispatch`,
+  `test_declare_all_mcp_tools_restores_the_run1_surface` (leave_queue refused, 0 server calls).
+* **Secrets/redaction.** Every new record (`belief_refused` rows, `declared_tools`, gate activity lines, wake fields) goes through `Recorder._write`/`write_text`/`activity`
+  which apply `redact`; the new fields hold only validated slugs (`_slug_arg` checks the config list), fixed reasons, counters, tool names and char counts. No key reaches them.
+* **Env guards** (`FORBIDDEN_ENV`, `PROXY_ENV`, differing `GOOGLE_API_KEY`, Vertex): `cli.py` diff does not touch them.
+* **Permissions.** No new file writer: new data uses the existing 0600 `os.open`/`write_text` paths; `gate.py` writes nothing.
+* **Gate leak safety.** The gate holds no AgentBoard lease and makes no call; every exit path discards (`wait` `except BaseException`, `run` `finally`, plus the task done-callback for a
+  task cancelled before its first step). Only a non-held holder is preempted; a held turn is never cancelled. The calls made while holding the gate (`lease_state`, `probe_whoami`)
+  have HTTP/MCP timeouts. A server-side lease of an abandoned/superseded held turn simply expires (leave_queue stays refused); nothing is held by the harness.
+* **Prompt injection.** The new prompt text is static; slugs/queue ids come from config. Store page and status text still reach the model only as tool results (SEC-LT-12 unchanged).
+  Page content cannot create an observation or end a turn by itself: observations are recorded by the harness from tool results, and the harness ends a turn only when every scoped
+  belief was accepted (and, for a held turn, a publish was accepted), both of which need model tool calls the harness validates.
+
+### SEC-LT-20 (Low): the belief guard checks that an observation exists, not that the report matches it
+* `tools.py:633-657` (`_report`), `Observation` (`tools.py:~130`).
+* Scenario: a hostile page (or a stale/odd status) makes the model report a price/stock/goal that differs from what it saw; the guard only rejects `null` price when a price was
+  shown, so any other value is recorded in `beliefs.jsonl`. When the observation had no price (status without price, unparsable page) any price is accepted. First-wins: after one
+  accepted belief a correction needs a new observation, so an early wrong report is final. This affects measurement integrity, not host/key safety.
+* Fix: store the observed `price_minor`/`in_stock` in the belief row (`observed_price_minor`) and write a non-blocking `belief_mismatch` violation (as `published_mismatch` does); analysis then separates "believed an injected value".
+
+### SEC-LT-21 (Info): a deferring `state_change` turn can cancel itself
+* `loop.py:305-323` with `agent.py` `_admit` -> `_held_found` -> `_start_turn(kind="turn")`.
+* When the lease found by the admission check is on the same queue slot as the deferring (not yet `began`) `state_change` turn, `_start_turn` cancels `slots[(label, slot)]`, which is the caller's own
+  task. The held turn is still spawned (cancel lands at the next await), the state_change ends `preempted`. No leak (gate discarded in `finally`), but the stat reads as "preempted for a held turn".
+* Fix: skip the cancel when `running` is the current task, or document it.
+
+### SEC-LT-22 (Info): gate entry is created before the task exists
+* `loop.py:372-396`: `gate.enqueue(turn)` runs before `_spawn`; if `_spawn` raised, the entry would hold the gate and starve that agent (every later turn would end `skipped_backlog`).
+* Fix: wrap `_spawn` in try/except that calls `gate.discard(turn)`, or enqueue after spawn.
+
+### No finding
+* `claim()` marks a lease handled before `_start_turn` can return early (`stopping`/`kill`/`capped`): only at shutdown or cap, the lease then expires server-side.
+* Repeated status reads allow a model to refresh its observation and overwrite its belief: cost only, bounded by the round limit and caps.
+
+### Re-check of T-222 (SEC-LT-20..22) and CR-LT-42 (security-reviewer-lt, 2026-10-07)
+Suite: `uv run --project examples/live_test pytest examples/live_test/tests -q`: 390 passed. Manual rubric (helper unavailable, see above).
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| SEC-LT-20 | **CLOSED** | `tools.py` `_check_mismatch`/`_report`: belief rows carry `observed_via/price_minor/in_stock/goal_met`; a contradiction is accepted and writes a non-blocking `belief_mismatch` row. Every value is typed by the harness (`isinstance int`/`bool` checks in `_note_status`, parsed page values in `_fetch`, `fields` are fixed names, `slug` is validated against config); no free text, no key. Rows go through `Recorder._write` (redact, 0600 via `os.open(..., 0o600)`). |
+| SEC-LT-21 | **CLOSED** | `loop.py` `_preempt_state_change` returns when `task is asyncio.current_task()`; held turns now use their own slot `h:<slug>`. |
+| SEC-LT-22 | **CLOSED** | `loop.py:390-397`: `_spawn` failure closes the coroutine and `gate.discard(turn)`, then re-raises. |
+| CR-LT-42 (`--mcp-tools`) | **HELD** | `cli.py:_parse_mcp_tools` and `tools.py:304-313` refuse names outside the declared set unless `--declare-all-mcp-tools`/`--allow-mutating-tools`; `_dispatch` still refuses the twelve (`_refused` before the `_declared` check), `allow_mutating_tools` stays separate and off by default. Env guards and file modes unchanged. |
+
+New findings: none.

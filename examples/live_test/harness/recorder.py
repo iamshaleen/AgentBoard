@@ -153,6 +153,18 @@ class AgentStats:
     dropped_backlog: int = 0
     lease_missed_waiting: int = 0
     coalesced: int = 0
+    #: Turn gate (T-216): held turns whose lease an earlier turn had used (no model call), non-held
+    #: turns cancelled for a held turn, admission checks (`whoami` in code) and the deferrals
+    #: behind a lease they found.
+    superseded: int = 0
+    preempted: int = 0
+    admission_checks: int = 0
+    admission_deferrals: int = 0
+    #: Belief guard (T-218): reports refused (not observed / duplicate / null price), and turns the
+    #: harness ended because every product in scope had its belief.
+    beliefs_refused: int = 0
+    belief_mismatches: int = 0
+    ended_by_harness: int = 0
     #: MCP tool calls refused at dispatch (SEC-LT-11), MCP results
     #: cut at the size budget, publishes carrying free text (SEC-LT-12/13).
     blocked_calls: int = 0
@@ -288,6 +300,8 @@ class Recorder:
     echo: bool = True
     #: One line about the shared pacer (`Pacing:` in summary.md), set by the loop at the end.
     pacing: str = ""
+    #: One line about the tools declared to the model (`declared tools:`), set by the loop.
+    declared: str = ""
     stats: dict[str, AgentStats] = field(init=False)
     _files: dict[str, IO[str]] = field(init=False, default_factory=dict)
     _log: IO[str] = field(init=False)
@@ -404,6 +418,7 @@ class Recorder:
             f"cached input {PRICING.cache_read_per_mtok}"
             f" - source: {PRICING.source}, as of {PRICING.as_of}",
             *([f"- Pacing: {self.pacing}"] if self.pacing else []),
+            *([f"- Declared tools: {self.declared}"] if self.declared else []),
             *[f"- **{flag}**" for flag in flags],
             "",
             "## Per agent",
@@ -516,15 +531,16 @@ class Recorder:
         out = [
             "| agent | whoami probes | status reads | probe errors | probes skipped | "
             "REST lease checks | max_tokens stops | refusals | truncated tool calls | "
-            "aborted turns | agent cap |",
-            "|---|---|---|---|---|---|---|---|---|---|---|",
+            "aborted turns | agent cap | beliefs refused | turns ended by the harness |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for s in self.stats.values():
             out.append(
                 f"| {s.spec.label} | {s.probes} | {s.probe_status_reads} | {s.probe_errors} | "
                 f"{s.probes_skipped} | {s.lease_checks} | {s.max_tokens_stops} | {s.refusals} | "
                 f"{s.truncated_tool_calls} | {s.aborted_turns} | "
-                f"{'REACHED' if s.capped else 'no'} |"
+                f"{'REACHED' if s.capped else 'no'} | {s.beliefs_refused} | "
+                f"{s.ended_by_harness} |"
             )
         return out
 

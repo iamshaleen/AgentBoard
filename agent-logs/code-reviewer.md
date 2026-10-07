@@ -58,3 +58,28 @@ off-by-one), test quality, docs drift and leftover scaffolding. Report with `CR-
 
 ### Outcome
 Verdict APPROVE-WITH-CHANGES: 0 Critical, 2 High, 9 Medium, 11 Low, 3 Nit.
+
+## T-219 review session (2026-10-07)
+- Scope: uncommitted T-219 diff (policy, status_service, model.js, queue.js, llms_txt, six test files). Spec 18.13.
+- Skills: gstack `/review` (core critical/informational pass; Review Army and adversarial steps not run in this
+  report-only delegation, repo rules override); `/codex`: unavailable (no `codex` binary). graphify: `affected
+  "evaluate_goal"` ambiguous (policy vs service node), fell back to grep for callers, verified in source. Graph stale
+  (not written by me).
+- Ran: 5 pytest files (513 passed), node UI tests (235 passed). No source/test edits, no commits.
+- Outcome: APPROVE; 0 High, 0 Medium, 3 Low (stale docstring, no query-count test, no direct `_agreeing_run_rows`
+  test), 3 Nit. Report: `docs/reviews/code-review-t219.md` section "T-219 agreeing run".
+
+## T-219 re-check session (2026-10-07)
+- Re-reviewed T-221 fixes (policy `_ends_run`/disputed-root stop, status_service docstring, MCP description, new tests).
+  pytest (7 files) 688 passed; node UI tests 235 passed. CR-T219-1/2/3/5 CLOSED; 2 new Nits (CR-T219-7/8). APPROVE.
+  Section "Re-check" appended to `docs/reviews/code-review-t219.md`. Graph stale; no source edits.
+
+## Run-1 fixes T-216..T-218 review session (2026-10-07), code-reviewer-lt
+- Scope: uncommitted diff vs d1ddc9b under `examples/live_test/**` and `tests/test_livetest_harness_app.py` (gate.py, agent.py, loop.py, probe.py, tools.py, analyze.py, tests). Spec DESIGN section 10; coder log fixer-lt-harness.md.
+- Skills: gstack `/review` (core critical pass, report-only per repo rules; Review Army/adversarial not run); `/codex` unavailable (no codex binary). graphify: not used (graph of 2026-10-06 predates examples/live_test/; Read/Grep instead); graph not written by me.
+- Ran: live-test suite 376 passed; seed/profile/harness_app 61 passed; ruff check/format clean. One throwaway scratch test (fake run printing beliefs.jsonl) created and removed; no source/test edits, no commits, no servers started.
+- Outcome: APPROVE-WITH-CHANGES, 0 High, 1 Medium (CR-LT-41 `published` flag False for batched held-turn beliefs, reproduced), 4 Low (CR-LT-42..45), 2 Nit (CR-LT-46/47). Report: `docs/reviews/code-review-livetest.md` section "Run-1 fixes T-216..T-218 (review of 2026-10-07)".
+
+## Run-1 fixes T-222 re-check (2026-10-07), code-reviewer-lt
+- Re-reviewed T-222 fixes for CR-LT-41..47 (+ SEC-LT-20/21/22 behaviour changes). live-test suite 390 passed; seed/profile/harness_app 62 passed; ruff clean. No edits, no commits. graphify not used (graph predates examples/live_test); graph stale.
+- Outcome: CR-LT-41..47 CLOSED; 2 Nits (CR-LT-48/49); DESIGN section 10.1 (item 3 `_held_found` bullet, test 14), 10.2 (`--mcp-tools`) and 10.3 (precedence, `observed_*`, `belief_mismatch`, report order) need a wording update. Section "Re-check (T-222 fixes, 2026-10-07)" in `docs/reviews/code-review-livetest.md`.

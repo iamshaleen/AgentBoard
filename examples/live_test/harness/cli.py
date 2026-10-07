@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 from .config import (
     AGENT_CAP_FRACTION,
+    ALLOWED_MCP_TOOLS,
     API_KEY_ENV,
     DEFAULT_AGENT_CAP_USD,
     DEFAULT_COST_CAP_USD,
@@ -170,8 +171,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--mcp-tools",
-        help="comma-separated allowlist of AgentBoard MCP tools shown to the model "
-        "(a reported sensitivity only; default: the server's full list)",
+        help="comma-separated allowlist that NARROWS the AgentBoard MCP tools shown to the model "
+        "(a reported sensitivity only; default: the five allowed tools)",
+    )
+    p.add_argument(
+        "--declare-all-mcp-tools",
+        action="store_true",
+        help="show the model the server's whole MCP tool list (17 tools, the run-1 surface; a "
+        "reported sensitivity only). The tools outside the allowed five are still refused if "
+        "called; by default only the five allowed tools are declared",
     )
     p.add_argument(
         "--fake-model",
@@ -188,8 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-mutating-tools",
         action="store_true",
         help="let the model use the state-changing AgentBoard tools (deactivate_agent, "
-        "leave_queue, set_webhook, ...); by default they are listed but refused (sensitivity "
-        "runs only)",
+        "leave_queue, set_webhook, ...) and declare them; by default they are neither declared "
+        "nor allowed (sensitivity runs only)",
     )
     p.add_argument(
         "--allow-high-cap", action="store_true", help=f"allow a cap above ${MAX_COST_CAP_USD:g}"
@@ -298,6 +306,23 @@ def _validate_pacing(args: argparse.Namespace) -> float:
     return stagger
 
 
+def _parse_mcp_tools(args: argparse.Namespace) -> frozenset[str] | None:
+    """`--mcp-tools`: only NARROWS the declared tools (CR-LT-42)."""
+    if not args.mcp_tools:
+        return None
+    allow = frozenset(n.strip() for n in args.mcp_tools.split(",") if n.strip())
+    widened = args.declare_all_mcp_tools or args.allow_mutating_tools
+    outside = sorted(allow - ALLOWED_MCP_TOOLS) if not widened else []
+    if outside:
+        raise UsageError(
+            f"--mcp-tools only narrows the five declared AgentBoard tools; {outside} would "
+            "not be declared (add --declare-all-mcp-tools to widen the set)"
+        )
+    if not allow:
+        raise UsageError("--mcp-tools names no AgentBoard tool, so none would be declared")
+    return allow
+
+
 def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     """Returns the config and the secrets to redact (never printed)."""
     profile = _profile()
@@ -358,9 +383,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     if args.store_operator_token_file is not None:
         token = load_operator_token(args.store_operator_token_file)
         secrets.append(token)
-    allow = None
-    if args.mcp_tools:
-        allow = frozenset(n.strip() for n in args.mcp_tools.split(",") if n.strip())
+    allow = _parse_mcp_tools(args)
     out = args.out or RUNS_DIR / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     if (out / "harness.log").exists():
         raise UsageError(f"{out} already holds a run; pass a fresh --out directory")
@@ -383,6 +406,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         agent_cap_usd=agent_cap,
         mode=mode,
         mcp_tools=allow,
+        declare_all_mcp_tools=bool(args.declare_all_mcp_tools),
         start_stagger_seconds=stagger,
         max_concurrent_llm_calls=int(args.max_concurrent_llm_calls),
         min_llm_call_spacing_ms=int(args.min_llm_call_spacing_ms),
@@ -398,6 +422,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
             "profile": {n: getattr(profile, n) for n in _PROFILE_NAMES if hasattr(profile, n)},
             "allow_remote": bool(args.allow_remote),
             "allow_mutating_tools": bool(args.allow_mutating_tools),
+            "declare_all_mcp_tools": bool(args.declare_all_mcp_tools),
         },
     )
     return cfg, secrets

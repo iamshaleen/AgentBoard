@@ -8,7 +8,8 @@ folder, one line per event, flushed per line. Line format::
 Tags: WAKE (a model turn starts and why), MODEL (one model call: its text, thought summary when
 the API returns one, tokens), TOOL-> (a tool call and its arguments), TOOL<- (the result in short;
 BLOCKED when refused), ACTION (a fetch, a publish and the server's verdict, a belief), CODE (what
-the token-free code probe recorded), RETRY / RATE_LIMIT / COOL-DOWN, OUTCOME (how a turn ended).
+the token-free code probe recorded), RETRY / RATE_LIMIT / COOL-DOWN, OUTCOME (how a turn ended),
+QUEUED / DEFERRED / SUPERSEDED / PREEMPTED (the one-turn-at-a-time gate, T-216).
 
 Everything passes through the run's `Redactor` (no key, token, `AIza...`, bearer string) and is
 cut to one short line. Logging must never disturb a run: any error here is swallowed.

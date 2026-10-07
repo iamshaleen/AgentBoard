@@ -254,3 +254,79 @@ Summary: 19 CLOSED, 4 ACCEPTED (14, 20, 21, 22), 1 OPEN by design (23), 24 infor
 - Cost accounting under concurrency: reserve, release and charge happen with no `await` in between, so one agent cannot slip between another's release and add; aborted calls are charged once; totals equal per-agent sums.
 - Analyze joins: per-agent `wake` numbers are unique, `(agent, wake, queue)` joins token rows to `wakes.jsonl`; skipped wakes carry no number and are excluded; latency = belief ts minus the change-log ts of the transition (same host clock), windows end at the next goal flip of the same product, `already_believed_before` is excluded, decoys are scored as false positives only. Percentiles are nearest-rank; per-user-hour scales by the planned run length.
 - Store: `run/start` is serialised by the state lock, a second call cancels the old schedule task, markers and `reset` lines are written before the schedule starts, the operator body cap holds on the stream, Host allow-list and token length are enforced.
+
+## Run-1 fixes T-216..T-218 (review of 2026-10-07)
+
+Scope: uncommitted diff vs `d1ddc9b` under `examples/live_test/**` plus `tests/test_livetest_harness_app.py` (new: `harness/gate.py`, `tests/test_livetest_harness_gate.py`, `tests/test_livetest_harness_beliefs.py`). Spec: `docs/live-test/DESIGN.md` section 10; coder log `agent-logs/fixer-lt-harness.md`. Method: gstack `/review` core critical pass (checklist, report-only per repo rules; Review Army and adversarial steps not run in this delegation); `/codex` unavailable (no `codex` binary); graphify not used (graph of 2026-10-06 predates `examples/live_test/`; Read/Grep instead). Ran: `uv run --project examples/live_test pytest examples/live_test/tests -q` (376 passed), `uv run pytest tests/test_livetest_seed.py tests/test_livetest_profile.py tests/test_livetest_harness_app.py -q` (61 passed), ruff check and format check (clean). One throwaway scratch test (a fake run printing `beliefs.jsonl`) was created and deleted again; no source or test edits remain.
+
+**Verdict: APPROVE-WITH-CHANGES.** 0 Critical, 0 High, 1 Medium, 4 Low, 2 Nit. The gate, the declared-tool filter and the belief guard follow the spec and hold up under the scenarios below; the Medium is a wrong evidence field produced by the new batching.
+
+### CR-LT-41 (Medium) `beliefs.jsonl` `published` is False for every batched held-turn belief
+- `harness/tools.py:670` (`"published": slug in turn.published`), `harness/agent.py:872-880` (`asyncio.gather` over the response's calls), prompt text in `harness/agent.py` (`ab_addendum`: "publish and report in the same response").
+- Problem: `report_belief` is synchronous, `publish_status` awaits a network call, so in a batched response the belief record is written first and `turn.published` is still empty. Reproduced with a fake run (held turn on aurora-kettle, accepted publish): the belief row has `fetched_store: true, published: false, observed_via: fetch`. Before T-218 the report came in a later round, so the flag was right. `analyze.py` carries the flag into the "Detection per transition and agent" table (`b.published`, ~line 1824), so every held-turn row now reads "not published". It does not change detection scoring.
+- Fix: run `report_belief` calls after the other calls of a response complete (in `_execute`: gather the MCP/fetch calls, then execute the reports in order), or stamp `published` from `turn.published` when the turn ends. Add a test: held turn, publish+report in one response, belief row `published: true`.
+
+### CR-LT-42 (Low) `--mcp-tools` with names outside the five silently declares no AgentBoard tool
+- `harness/tools.py:296-303` (`declared & allow`).
+- Problem: `--mcp-tools flag_status` (a name the server has) passes the unknown-name check, intersects with the default five to the empty set and the AgentBoard agents run with only the two harness tools; `run.json` records `declared_tools`, but nothing warns. The CLI help says "narrows", the code does what it says, the operator probably did not mean it.
+- Fix: in `setup()` raise (or warn in the log and summary flags) when `allow` names a tool that is not in the declared base set, unless `--declare-all-mcp-tools` / `--allow-mutating-tools` widened it.
+
+### CR-LT-43 (Low) Null-price refusal and `observed_via` depend on which same-round observation finished last
+- `harness/tools.py:579-584` (`_visible` returns the highest-seq observation), `:586-600`, `:639-646`.
+- Problem: tool calls of one response run concurrently, `obs_seq` is assigned at completion. When one round holds a store fetch (price 6500) and a status read (a stale or priceless status), "the latest visible observation" is the one that completed last: the null-price rule and `observed_via` flip with network timing. The spec claims independence of the parallel order for the same-round rule only; this is the remaining order dependence. Effect is small (price non-null reports are never refused; a null report is refused only if the last observation had a price).
+- Fix: define a deterministic precedence (fetch beats status; among equals the highest price-bearing one) or refuse a null price when ANY visible observation had a price, and set `observed_via` by that precedence. Add a test with a fetch and a status read in one round, both completion orders.
+
+### CR-LT-44 (Low) A held turn that is granted the gate after its deadline still runs; a lease that ran out is reported as `superseded`
+- `harness/gate.py:125-130` (the holder check precedes the deadline check), `harness/agent.py:325-337`.
+- Problem: when the gate frees at or just after `lease end - LEASE_ABANDON_MARGIN_SECONDS`, `wait()` returns the grant and the turn proceeds with under 10 s of lease: a model call that cannot finish before the lease ends (a rejected publish or `lease_expired`). If the lease is already gone, `lease_state` returns `held=False` with reason `lease_expired` and the outcome is `superseded` ("lease already used", the `summary.md` text), which hides the signal DESIGN 10.5 asks the operator to watch (`lease_expired_waiting`).
+- Fix: after the grant, a held turn whose deadline has passed ends `lease_expired_waiting` (release the gate, no model call); map `LeaseState.reason in {"lease_expired"}` to `lease_expired_waiting` and keep `superseded` for `no_active_turn` / `not_my_turn`.
+
+### CR-LT-45 (Low) The belief guard's status observations are not tested against the real MCP output shapes
+- `tests/test_livetest_harness_app.py` (runs the real in-process app but only through a held fetch+publish turn), `harness/tools.py:602-621` (`_note_status`).
+- Problem: `_note_status` reads `status_update`, `latest_status` and `items[0]` with `price_minor`; the unit tests use the fake AgentBoard. I checked the real shapes (`api/schemas.py`: `LatestStatusOut.status_update`, `HistoryOut.items` newest first, queue `latest_status`, `StatusOut.price_minor`) and they match, so this is a gap, not a bug; a server schema rename would silently turn every non-held belief into `not_observed` (the whole AgentBoard arm refused, bounded only by the empty-turn breaker).
+- Fix: in the real-app test, run a non-held turn with `get_latest_status` in round 1 and `report_belief` in round 2 and assert the belief is accepted with `observed_via: status`.
+
+### CR-LT-46 (Nit) `_start_turn` overwrites the queue slot of a running `state_change`
+- `harness/loop.py:386-395` (`slot_kind`, `slot_turn`, `slots`).
+- Problem: when a held turn is started on a queue whose `state_change` has already begun (it is left running, correct per spec), the new held turn takes over the slot entries; the `state_change` task is no longer in `slots` while it runs. Harmless today (the gate serialises, `claim` still sees `turn`, drain uses `self.tasks`), but `_running_kind` no longer describes what holds the gate.
+- Fix: none required; if touched, key the slot by turn number or note it in the comment.
+
+### CR-LT-47 (Nit) A state_change cancelled by a held turn before its task ever ran leaves no wake row and no `preempted` count
+- `harness/loop.py:314-325`, `harness/agent.py` `_count_outcome`.
+- Problem: same mechanism as the existing coalescing note in `test_a_turn_cancelled_before_it_starts_never_holds_the_gate` ("no row"): a task cancelled before its first step runs no `finally`. The gate itself does not leak (done-callback), but `stats.preempted` and the wake row are missing for that case (the spec says "its wakes.jsonl row is still written"). Rare: the held turn must be started in the same loop tick as the state_change.
+- Fix: count `preempted` in `_start_turn` when the cancelled task has not started, or write the row from the done-callback.
+
+### Verified correct (T-216..T-218)
+- **Lock release on cancel-before-start:** `_start_turn` enqueues (grants at once), binds the task and adds `add_done_callback(discard)`; `run`'s `finally` and `wait`'s `except BaseException` also discard; `discard` is idempotent and keyed by `turn.number`. The re-run (CR-LT-28) re-enters through `wait` after `run`'s `finally` released the gate, so a waiting held turn of another queue goes first.
+- **Priority and preemption:** key `(rank, lease end, seq)`; held rank 0 (with `independent`), earliest lease first; preemption only from a waiting held turn, only at `lease end - 60 s`, never of a held holder, once; wake-ups use a swap-and-set event captured before the checks, so no lost signal. No deadline-less path can sleep forever (every gate wait has a deadline from `_gate_limits`).
+- **No double dispatch, no deadlock:** `claim` is synchronous check-and-add on `handled`, shared by the probe and `_held_found`; a deferring turn that cancels itself (same-queue state_change not begun) re-enters `wait`, the first suspension delivers the cancel and `discard` runs. The probe loop never awaits a turn; admission calls (`whoami`, `/v1/me`) are bounded by the MCP/HTTP timeouts. Both arms use the same gate class; the independent agent skips only the AgentBoard-specific admission checks.
+- **Declared tools:** `declared` = five (server order, verbatim), or all with `--declare-all-mcp-tools` / `--allow-mutating-tools`, narrowed by `--mcp-tools`; `setup` fails if the server lacks one of the five; dispatch refuses a server tool outside the five before the declared check, so an undeclared call is a `blocked_tool_call`; `--schema-fallback` transforms whatever list it is given (tested, 7 declarations); `run.json` is written after `setup`, so `declared_tools` and `chars` equal the token rows' `tool_schema_chars`.
+- **Belief guard:** same-round observations are invisible (`round_no < turn.round_no`); failed fetches, `whoami`, `publish_status` are not observations; refusals write a violation and nothing to `beliefs.jsonl`; out-of-scope observed beliefs stay accepted; identical code and prompt text for both arms (only the refusal message differs by arm).
+- **End of turn:** for a held turn the rule needs `turn.queue in turn.published`, which is set only for a non-error publish; a rejected publish keeps the turn running to the model's end or the round limit; scope of a held turn is its one queue; the for-else keeps `round_limit` intact.
+- **analyze.py:** `evaluate_detection`, `_beliefs_by_agent` and the transition logic are untouched; changes are limited to per-turn tables (turns without model rows excluded), `gate wait s`, two run-table rows and a note; all as in section 10.3.
+- **Deviations** (spec test 7 uses `first`; admission deferral also for an expired lease still flagged `is_my_turn`; virtual-clock `settle` hook; `ended_by` falls back to the outcome; cache-minimum note reworded): acceptable. The deferral for a stale flag costs at most two extra `whoami` calls per non-held turn.
+- Tests are meaningful: the t=0 overlap test measures real activity-log intervals, the leak test covers the done-callback, the belief tests cover both arms and the same-round rule; the coder's mutation checks are plausible.
+
+### Re-check (T-222 fixes, 2026-10-07)
+
+Ran: live-test suite 390 passed; seed/profile/harness_app 62 passed; ruff check clean. Read the changed code (`agent.py` `_admit`, `_execute`, `record_unstarted`; `loop.py` `_slot`, `_start_turn`, `_preempt_state_change`, `_turn_done`; `tools.py` `_visible`, `_report`, `_check_mismatch`, `setup`; `cli.py` `_parse_mcp_tools`) and the rewritten tests. No edits by me.
+
+| ID | Verdict | Evidence |
+|---|---|---|
+| CR-LT-41 | CLOSED | `_execute` gathers all other calls, then runs `report_belief` in order; test `test_a_belief_sharing_a_response_with_its_publish_says_published`. |
+| CR-LT-42 | CLOSED | Refused at CLI parse (`_parse_mcp_tools`) and in `Toolbox.setup` (`allow - declared`); `--declare-all-mcp-tools` / `--allow-mutating-tools` widen it. |
+| CR-LT-43 | CLOSED | `_visible` picks by (fetch, priced, seq); null price refused when ANY visible observation had a price; duplicate uses the newest visible seq; both-order test. |
+| CR-LT-44 | CLOSED | `_admit` ends a held turn granted after its deadline as `lease_expired_waiting` (releases the gate); `lease_state` reason `lease_expired` maps to it, other reasons stay `superseded`. |
+| CR-LT-45 | CLOSED | Real-app test reads all three status tools through the real server (price 6500, `via: status`) and runs a non-held turn whose belief is accepted via status. |
+| CR-LT-46 | CLOSED | Held turns use slot `h:<slug>`; `_running_kind` checks it first; a state_change is not started beside a held turn of its queue. |
+| CR-LT-47 | CLOSED | `_turn_done` calls `record_unstarted` for a cancelled task whose `run` never started (`turn.ran`); counts `coalesced`/`preempted`/`killed` and writes the wake row. |
+
+Rewritten / updated tests still assert real behaviour: the deferring-state_change test checks order `["turn", "state_change"]`, `admission_deferrals == 1`, state_change `ok`, `preempted == 0`; the pre-start-cancel test now expects the `coalesced` row plus the merged `ok` row and non-overlap; the old coalesce counting test splits `coalesced` from real changes.
+
+**SEC-LT-21 vs DESIGN section 10: yes, wording update needed (docs only; behaviour is the safer one).** Section 10.1 still says (a) item 3, `_held_found` bullet (~lines 719-721): the deferring not-yet-begun state_change on the held queue "is cancelled (outcome `preempted`)"; (b) test 14 (~line 766) `test_a_deferring_state_change_on_the_held_queue_ends_preempted`; (c) the `_start_turn` text (~713) says nothing of slots. Also update: slot `h:<slug>`, `record_unstarted` wake rows (10.1 records), 10.2 `--mcp-tools` only narrows (refused outside the five), 10.3 observation precedence and null-price rule, report-last ordering, `observed_price_minor/in_stock/goal_met` and the non-blocking `belief_mismatch` violation.
+
+New findings:
+- **CR-LT-48 (Nit)** `tests/test_livetest_harness_gate.py:370`: stale comment "a preempted turn is no API failure" in the rewritten deferral test (nothing is preempted there). Fix: reword.
+- **CR-LT-49 (Nit)** `harness/tools.py` `_check_mismatch`: for an AgentBoard status observation `observed_goal_met` is `goal_status == "met"`, so a priceless/unverified status reads as "not met"; a model that follows the prompt reports the same, so no false flag is expected, but the field is not a measurement of the store. Fix: keep as is, document it next to `belief_mismatch` in the README.
+
+**Verdict: APPROVE.** CR-LT-41..47 CLOSED; 2 Nits open; DESIGN 10 needs the wording update above.

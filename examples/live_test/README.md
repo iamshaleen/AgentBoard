@@ -162,8 +162,8 @@ Harness flags (`--help` has the full text): `--secrets`, `--store-operator-token
 `--minutes`, `--cost-cap-usd` (global; at most $10 unless `--allow-high-cap`), `--agent-cap-usd`
 (per-agent runaway sub-cap; default min($0.50, global x 0.5), so a $0.50 smoke gets $0.25 per agent;
 pass it explicitly anyway), `--confirm-spend`, `--fake-model`, `--independent`,
-`--independent-wake-seconds`, `--ab-probe-seconds`, `--turn-timeout-seconds` (working time only: model and tool time, not the pacer wait), `--start-stagger-seconds` (default 30: the first model wakes are spread over this window), `--max-concurrent-llm-calls` (default 4: the starting and maximum limit of the adaptive pacing), `--min-llm-call-spacing-ms` (default 250), `--mcp-tools` (a
-reported sensitivity only), `--schema-fallback` (see SMOKE.md: simplified tool schemas for **all**
+`--independent-wake-seconds`, `--ab-probe-seconds`, `--turn-timeout-seconds` (working time only: model and tool time, not the pacer wait), `--start-stagger-seconds` (default 30: the first model wakes are spread over this window), `--max-concurrent-llm-calls` (default 4: the starting and maximum limit of the adaptive pacing), `--min-llm-call-spacing-ms` (default 250), `--mcp-tools` (narrows the
+declared tools; a reported sensitivity only), `--declare-all-mcp-tools` (declare all 17 server tools, the run-1 surface: a reported sensitivity only), `--schema-fallback` (see SMOKE.md: simplified tool schemas for **all**
 agents if the API rejects the verbatim MCP schemas), `--store-url`, `--base-url` (must equal the
 value in the secrets file), and the guard overrides `--allow-remote`, `--allow-high-cap`,
 `--allow-proxy` and `--allow-mutating-tools` (leave them off).
@@ -190,10 +190,35 @@ other wake queued longer than 120 s was dropped). Together with `coalesced` they
 the circuit breaker, which sees only real API failures (fatal, transient after retries, malformed,
 empty).
 
-Tool guard: the model sees the server's full MCP tool list, but may call only `whoami`,
-`get_queue`, `get_latest_status`, `get_status_history` and `publish_status` (plus the harness's
-`fetch_store_page` and `report_belief`); every other listed MCP tool, `flag_status` included, is
-refused at dispatch and recorded as `blocked_tool_call` (`--allow-mutating-tools` lifts this).
+Tool guard (T-217): the model is declared exactly five AgentBoard MCP tools, `whoami`, `get_queue`,
+`get_latest_status`, `get_status_history` and `publish_status` (the server's own `tools/list`
+entries, verbatim, in the server's order), plus the harness's `fetch_store_page` and
+`report_belief`: about 6.4k characters of declarations instead of 20.8k for all 17 (an independent
+agent: the two harness tools, 1.1k). The other twelve are not declared and, if a model calls one
+anyway, are refused at dispatch and recorded as `blocked_tool_call` (`--allow-mutating-tools` lifts
+this and declares them; `--declare-all-mcp-tools` declares them again but still refuses them).
+`run.json` `declared_tools` records the names and the size per arm; **runs before T-217 declared
+all 17 tools and are not comparable in AgentBoard input tokens.**
+
+One model turn per agent at a time (T-216): every agent of both arms has one turn gate
+(`harness/gate.py`). Held turns are admitted first (earliest lease expiry first), then `first`,
+`state_change`, `status_read`. A `first` / `state_change` / `status_read` wake that finds, in a
+code `whoami` at admission, a lease nobody has started defers behind the held turn (at most twice)
+and its message forbids fetching store pages; a held turn re-checks its lease (`superseded`: an
+earlier turn used it, no model call); a waiting held turn whose lease has less than 60 s left
+cancels a non-held turn that still holds the gate (`preempted`). Neither outcome nor the waits count
+toward the circuit breaker; `wakes.jsonl` has `gate_wait_ms` and `admission_deferrals`, `summary.md`
+a "turn gate:" line, the activity log `QUEUED` / `DEFERRED` / `SUPERSEDED` / `PREEMPTED`.
+
+Fewer rounds per turn (T-218), identical for both arms: the shared prompt asks the model to put
+every tool call it can make into one response and to report each product once; `report_belief` is
+accepted only for a product observed in an **earlier round** of the turn (a fetched page, or an
+AgentBoard `get_latest_status` / `get_queue` / `get_status_history` read; not `whoami`, not
+`publish_status`), once per observation, and not with a null price when the observation had one.
+Refusals are returned to the model, recorded as `belief_refused` in `violations.jsonl` (reason
+`not_observed`, `duplicate`, `null_price`) and never written to `beliefs.jsonl`. The harness ends a
+turn as soon as every product in scope has a belief (and, for a held turn, the publish was
+accepted): no closing model call (`wakes.jsonl` `ended_by` = `harness`). Reports of one response are processed after its other calls, so a belief that shares a response with its publish says `published`. `--mcp-tools` may only narrow the five declared tools (a name outside them is refused at start).
 Environment guard: the harness reads only `GEMINI_API_KEY` and refuses to start for a real run if
 any of `cli.FORBIDDEN_ENV` is set (`GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`,
 `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GENAI_USE_ENTERPRISE`, `GOOGLE_CLOUD_PROJECT`,
@@ -267,19 +292,19 @@ server, and delete `.secrets/agents.json` if you will not seed again.
 
 | File | Content |
 |---|---|
-| `run.json` | `run_id, mode (real/fake), t0, cadences, arms (keys `agentboard`, `independent`, `llm_polling_control`), caps (global and per-agent), `pricing` (rates, source, date), `schema_fallback`, `pacing` (stagger window and per-agent offsets, caps, priority order, 429 policy), projected cost, queues, git commit, profile values` |
+| `run.json` | `run_id, mode (real/fake), t0, cadences, arms (keys `agentboard`, `independent`, `llm_polling_control`), caps (global and per-agent), `pricing` (rates, source, date), `schema_fallback`, `declared_tools` (per arm: `mcp` / `local` tool names, `chars` of the declaration, `server_tool_count`), `declare_all_mcp_tools`, `pacing` (stagger window and per-agent offsets, caps, priority order, 429 policy, `turns_per_agent`, `held_preempt_lease_seconds`), projected cost, queues, git commit, profile values` |
 | `preflight.json` | the pre-flight report (agents active and unquarantined, missed turns, queues pristine, live-test server) |
 | `tokens-<agent>.jsonl` | one line per model call: `ts, agent, kind (arm: ab/independent), wake_kind, queue (slug), mode, provider, model, wake, round, attempt, finish_reason, prompt_tokens_total, input_tokens (uncached), cache_read_input_tokens (cached), cache_creation_input_tokens (always 0), output_tokens, thinking_tokens, tool_use_prompt_tokens, total_tokens, usage_mismatch`, `provider, thinking_level, tool_schema_chars`, plus timing fields (the SDK's `GenerateContentResponseUsageMetadata` mapped as in DESIGN.md 9.4: `prompt_token_count` minus `cached_content_token_count` -> `input_tokens`, `candidates_token_count` -> `output_tokens`, `thoughts_token_count` -> `thinking_tokens`; thinking is billed at the output rate) |
-| `wakes.jsonl` | one line **per model turn** (`wake` is an integer unique per agent: the join key across wakes, tokens, beliefs, tool calls and violations): `kind` (`first`, `turn`, `state_change`, `status_read`, `independent`), `queue` (for `turn`), `llm_calls`, `wall_ms`, `outcome` (ok/timeout/error/killed/stopped/skipped), fetched/published |
+| `wakes.jsonl` | one line **per model turn** (`wake` is an integer unique per agent: the join key across wakes, tokens, beliefs, tool calls and violations): `kind` (`first`, `turn`, `state_change`, `status_read`, `independent`), `queue` (for `turn`), `llm_calls`, `wall_ms`, `outcome` (ok/timeout/error/killed/stopped/skipped, plus `superseded`, `preempted`, `coalesced`, `skipped_backlog`, `lease_expired_waiting`), `gate_wait_ms` (wait for the agent's previous turn; `wall_ms` starts at admission), `admission_deferrals`, `ended_by` (`harness`, `model`, `round_limit`, else the outcome), `beliefs_refused`, fetched/published |
 | `beliefs.jsonl` | `ts, agent, kind, wake, slug, price_minor, in_stock, goal_met, fetched_store, published, source (llm/code)` |
 | `tool-calls.jsonl` | one line per tool call: `ts, agent, wake, wake_kind, queue, tool, is_error, args_chars, tool_result_chars` (page weight per fetch) |
-| `violations.jsonl` | **present only when there is at least one violation** (absent in a clean run): `store_fetch_without_lease`, `published_mismatch`, `blocked_tool_call`, `flag_status_call`, `published_free_text`, `arm_damaged` |
+| `violations.jsonl` | **present only when there is at least one violation** (absent in a clean run): `store_fetch_without_lease`, `published_mismatch`, `blocked_tool_call`, `flag_status_call`, `published_free_text`, `arm_damaged`, `belief_refused` (`reason`, `slug`), `belief_mismatch` (an accepted report whose price, stock or goal contradicts what the model observed: `fields`, `reported`, `observed`; counted in analyze's harness events, never in detection scoring; for an AgentBoard status read `observed_goal_met` is `goal_status == "met"`, so an `unverified` or priceless status counts as not met) |
 | `rate-limits.jsonl` | one row per 429 response: `ts, agent, wake, wake_kind, attempt, retry_after, cooldown_seconds` (present only if a 429 occurred) |
 | `queue-samples.jsonl` | every 10 s per queue: `ts, slug, worker_state, assignee_agent_id, turn_kind, lease_expires_at` (server-side lease evidence) |
 | `status-history-<slug>.json` | end-of-run status history of each queue (claims, consensus state and times) |
 | `whoami-<agent>-end.json` | end-of-run `/v1/me` per agent (misses, quarantine, publish count) |
 | `store-changes.jsonl` | the store change log (ground truth); you pass its path to the store (step 1) |
-| `agents/<agent>.log` | **live activity log**, one per agent (`ab-1`..`ab-4`, `ind-1`): per line UTC time, `t+` seconds from run start, agent, tag and text: `WAKE` (why a model turn started), `MODEL` (round, the model's text, thought summary if the API returns one, tokens, pacer wait), `TOOL->` / `TOOL<-` (tool, arguments, result summary, `BLOCKED` when refused), `ACTION` (store fetch, publish and the server's verdict, belief), `CODE` (token-free probe beliefs), `RETRY` / `RATE_LIMIT` / `COOL-DOWN`, `OUTCOME`. Redacted, flushed per line (`tail -f` it during a run) |
+| `agents/<agent>.log` | **live activity log**, one per agent (`ab-1`..`ab-4`, `ind-1`): per line UTC time, `t+` seconds from run start, agent, tag and text: `WAKE` (why a model turn started), `MODEL` (round, the model's text, thought summary if the API returns one, tokens, pacer wait), `TOOL->` / `TOOL<-` (tool, arguments, result summary, `BLOCKED` when refused), `ACTION` (store fetch, publish and the server's verdict, belief), `CODE` (token-free probe beliefs), `RETRY` / `RATE_LIMIT` / `COOL-DOWN`, `QUEUED` / `DEFERRED` / `SUPERSEDED` / `PREEMPTED` (the turn gate), `OUTCOME`. Redacted, flushed per line (`tail -f` it during a run) |
 | `timeline.log` | the same lines of all agents merged in time order |
 | `harness.log` | every tool call (name + args), skips, timeouts, errors; secrets are redacted |
 | `summary.md` | per-agent totals, `$` estimate, a `Pacing:` line (calls delayed, total wait, max in flight, 429 count, cool-downs), probe counters, stop reason (`completed` / `cost_cap` / `killed` / ...), prices with source and date; carries the **REAL or FAKE MODEL watermark** |

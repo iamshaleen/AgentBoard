@@ -7,8 +7,7 @@ and the effective values: `profile.py` (`tests/test_livetest_profile.py` proves 
 real `policy.effective_params`). `config.py` defaults are untouched. Method and reasoning:
 [`docs/live-test/DESIGN.md`](../../docs/live-test/DESIGN.md) section 3.1.
 
-**Assumption to re-check:** p95 of one AgentBoard **queue turn** (three model calls: fetch the page,
-publish the status, a closing message; ~10k-token page, ~6k-token MCP tool prefix, `thinking_level` `low`)
+**Assumption to re-check:** p95 of one AgentBoard **queue turn** (two model calls since T-218: fetch the page, then publish and report in one response, and the harness ends the turn; ~10k-token page, five declared MCP tools (T-217), `thinking_level` `low`)
 is **60 s** (typical 25-40 s; Flash-Lite is the fastest tier, so a turn will probably take 15-30 s, but the assumption stays: rate-limit retries and a cold first call can slow a turn, and a smaller figure would buy nothing because the interval is fixed at 180 s). The 5-minute smoke measures it; see "Re-check" below. The profile test
 labels every p95-derived inequality an assumption until then.
 

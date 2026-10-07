@@ -87,10 +87,33 @@ class Evidence:
         self._cfg = cfg
         self._rec = recorder
         self._clock = clock
+        self._all_boxes = toolboxes
         self._boxes = {label: tb for label, tb in toolboxes.items() if tb.spec.kind == "ab"}
         self.run_id: str | None = None
         self.store_started_at: str | None = None
         self._run_json: dict[str, Any] = {}
+
+    def declared_tools(self) -> dict[str, Any]:
+        """What each arm's model is shown (T-217): names and declaration size, from the first
+        AgentBoard toolbox and the first independent one (an absent arm is left out)."""
+        out: dict[str, Any] = {}
+        for arm, kind in (("agentboard", "ab"), ("independent", "independent")):
+            box = next((tb for tb in self._all_boxes.values() if tb.spec.kind == kind), None)
+            if box is not None:
+                out[arm] = box.declared_summary()
+        return out
+
+    def declared_line(self) -> str:
+        """`declared_tools` in one line for `summary.md`."""
+        parts = []
+        for arm, label in (("agentboard", "AgentBoard"), ("independent", "independent")):
+            info = self.declared_tools().get(arm)
+            if info is not None:
+                parts.append(
+                    f"{label} {len(info['mcp'])} MCP + {len(info['local'])} harness "
+                    f"({info['chars']} chars)"
+                )
+        return ", ".join(parts)
 
     def _reader(self) -> Toolbox | None:
         return next(iter(self._boxes.values()), None)
@@ -261,6 +284,8 @@ class Evidence:
             "caps": {"global_usd": cfg.cost_cap_usd, "per_agent_usd": cfg.agent_cap_usd},
             "projected_cost_usd": round(projected_cost_usd(cfg), 4),
             "mcp_tools_allowlist": None if cfg.mcp_tools is None else sorted(cfg.mcp_tools),
+            "declare_all_mcp_tools": cfg.declare_all_mcp_tools,
+            "declared_tools": self.declared_tools(),
             "queues": dict(cfg.queues),
             "ab_base_url": cfg.ab_base_url,
             "store_url": cfg.store_url,

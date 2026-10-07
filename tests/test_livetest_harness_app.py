@@ -20,7 +20,13 @@ import pytest
 import pytest_asyncio
 from examples.live_test.harness.agent import AgentRunner
 from examples.live_test.harness.clock import SystemClock
-from examples.live_test.harness.config import AgentSpec, HarnessConfig, ProductSpec
+from examples.live_test.harness.config import (
+    ALLOWED_MCP_TOOLS,
+    AgentSpec,
+    HarnessConfig,
+    ProductSpec,
+)
+from examples.live_test.harness.gate import TurnGate
 from examples.live_test.harness.llm import FakeLLM, estimate_tokens
 from examples.live_test.harness.pacer import Pacer
 from examples.live_test.harness.probe import AbProbe, Dispatch
@@ -176,6 +182,7 @@ async def stack(
             clock,
             lambda *_: None,
             Pacer(clock, max_concurrent=100, min_spacing_seconds=0.0),
+            TurnGate(clock),
         )
         for s in specs
     }
@@ -211,11 +218,19 @@ async def poll_all(stack: Stack) -> dict[str, list[Dispatch]]:
 async def test_the_model_sees_the_real_tool_surface_and_a_publish_is_accepted_under_skew_60(
     stack: Stack, app: FastAPI
 ) -> None:
-    # the real tools/list, verbatim, plus the two harness tools: >= 4k tokens of schemas
+    # T-217: of the real tools/list only the five allowed tools are declared (verbatim, in the
+    # server's order), plus the two harness tools; the other twelve are not shown (the whole list
+    # was >= 4k tokens of schemas)
     box = stack.boxes["ab-1"]
     names = [t["name"] for t in box.schemas]
-    assert names == [*TOOL_NAMES, "fetch_store_page", "report_belief"]
-    assert estimate_tokens(box.schemas) >= 4000
+    assert len(TOOL_NAMES) == 17 and set(ALLOWED_MCP_TOOLS) <= set(TOOL_NAMES)
+    assert names == [
+        *[n for n in TOOL_NAMES if n in ALLOWED_MCP_TOOLS],
+        "fetch_store_page",
+        "report_belief",
+    ]
+    assert len(names) == 7 and estimate_tokens(box.schemas) < 2500
+    assert box.declared_summary()["server_tool_count"] == 17
     assert box.server_instructions and box.server_instructions == app.state.mcp_server.instructions
     assert box.server_instructions in stack.runners["ab-1"]._system
 
@@ -303,3 +318,34 @@ def test_the_harness_modules_import_without_the_model_sdk() -> None:
     for name in ("cli", "llm", "evidence", "loop", "agent", "tools", "probe", "mcp_client"):
         importlib.import_module(f"examples.live_test.harness.{name}")
     assert "google.genai" not in sys.modules
+
+
+async def test_the_real_servers_status_results_count_as_observations(stack: Stack) -> None:
+    """CR-LT-45: `get_latest_status`, `get_queue` and `get_status_history` as the REAL MCP server
+    returns them are observations with their price (a server schema rename would otherwise turn
+    every non-held belief into `not_observed`), and a non-held turn's belief is accepted."""
+    from examples.live_test.harness.tools import TurnState
+
+    dispatches = await poll_all(stack)
+    holder = next(label for label, ds in dispatches.items() if any(d.kind == "turn" for d in ds))
+    runner = stack.runners[holder]
+    assert await runner.run(runner.new_turn("turn", queue=SLUG, turn_kind="regular")) == "ok"
+
+    other = next(label for label in stack.boxes if label != holder)
+    box = stack.boxes[other]
+    probe_turn = TurnState(number=98, kind="first", scope=[SLUG])
+    for round_no, tool in enumerate(("get_latest_status", "get_queue", "get_status_history"), 1):
+        probe_turn.round_no = round_no
+        _text, is_error = await box.execute(tool, {"queue_id": stack.queue_id}, probe_turn)
+        assert not is_error, tool
+        last = probe_turn.observations[SLUG][-1]
+        assert (last.via, last.price_minor) == ("status", 6500), tool
+
+    # a full non-held turn: status read in round 1, belief in round 2, accepted via the status
+    runner = stack.runners[other]
+    first = runner.new_turn("first")
+    assert await runner.run(first) == "ok" and first.beliefs_refused == 0
+    belief = first.beliefs[SLUG]
+    assert belief["observed_via"] == "status" and belief["price_minor"] == 6500
+    assert first.ended_by == "harness"
+    assert read_jsonl(stack.cfg.out_dir / "violations.jsonl") == []

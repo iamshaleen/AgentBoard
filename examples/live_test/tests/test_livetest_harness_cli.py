@@ -106,6 +106,31 @@ def test_flags_override_the_defaults(tmp_path: Path) -> None:
     assert cfg.mcp_tools == frozenset({"whoami", "publish_status"})
 
 
+def test_only_the_five_tools_are_declared_unless_the_sensitivity_flag_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    """T-217: the default declares the five allowed tools; `--declare-all-mcp-tools` is the
+    reported sensitivity (the run-1 surface) and is recorded in run.json's meta."""
+    default = build(tmp_path)
+    assert default.declare_all_mcp_tools is False
+    assert default.meta["declare_all_mcp_tools"] is False
+    (tmp_path / "b").mkdir()
+    flagged = build(tmp_path / "b", "--declare-all-mcp-tools")
+    assert flagged.declare_all_mcp_tools is True
+    assert flagged.meta["declare_all_mcp_tools"] is True
+    assert "--declare-all-mcp-tools" in cli.build_parser().format_help()
+
+
+def test_an_mcp_tools_list_that_would_declare_nothing_is_refused(tmp_path: Path) -> None:
+    """CR-LT-42: `--mcp-tools` only narrows the five declared tools."""
+    with pytest.raises(cli.UsageError, match="flag_status"):
+        build(tmp_path, "--mcp-tools", "flag_status")
+    with pytest.raises(cli.UsageError, match="names no AgentBoard tool"):
+        build(tmp_path, "--mcp-tools", " , ")
+    wide = build(tmp_path, "--mcp-tools", "flag_status", "--declare-all-mcp-tools")
+    assert wide.mcp_tools == frozenset({"flag_status"})
+
+
 def test_zero_minutes_and_zero_independent_agents_are_allowed(tmp_path: Path) -> None:
     cfg = build(tmp_path, "--minutes", "0", "--independent", "0")
     assert cfg.run_seconds == 0.0 and all(a.kind == "ab" for a in cfg.agents)

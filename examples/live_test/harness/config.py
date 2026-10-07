@@ -26,7 +26,7 @@ THINKING_LEVEL: Final[str] = "low"
 #: Shared by thinking and the visible answer; the model limit is 65,536 (design S-6, CR-LT-4).
 #: Cost is only incurred for tokens actually generated.
 MAX_OUTPUT_TOKENS: Final[int] = 16000
-#: Safety bound on LLM round trips inside one turn (a normal AgentBoard turn is 3-4).
+#: Safety bound on LLM round trips inside one turn (a normal turn is 2-3, T-218).
 MAX_ROUNDS_PER_TURN: Final[int] = 8
 #: At most this many tool calls of ONE model response are executed (SEC-LT-2); the rest get an
 #: error result so the conversation stays valid.
@@ -114,13 +114,21 @@ DEAF_AFTER_SECONDS: Final[float] = 150.0
 DEAF_AGENTS_STOP: Final[int] = 2
 #: MCP tool result text handed to the model is cut at this size (SEC-LT-13).
 MAX_MCP_RESULT_CHARS: Final[int] = 40_000
-#: The only AgentBoard tools an agent may call (DESIGN 9.3). The whole server list stays SHOWN to
-#: the model (the token cost of the real surface is the measurement); every other tool is refused
-#: at dispatch with an error result unless `--allow-mutating-tools` (SEC-LT-11): they would end or
-#: change an agent's participation, dispute another agent's status or open an outbound channel.
+#: The only AgentBoard tools an agent may call, and - since T-217 (DESIGN 10.2, D-217) - the only
+#: ones DECLARED to the model, in the server's own `tools/list` order and verbatim (the measurement
+#: describes an MCP host that exposes just the tools a watcher needs). Every other server tool is
+#: still refused at dispatch with an error result unless `--allow-mutating-tools` (SEC-LT-11): they
+#: would end or change an agent's participation, dispute another agent's status or open an
+#: outbound channel. `--declare-all-mcp-tools` shows the whole server list again (the run-1
+#: surface), as a reported sensitivity only; the refusal stays.
 ALLOWED_MCP_TOOLS: Final[frozenset[str]] = frozenset(
     {"whoami", "get_queue", "get_latest_status", "get_status_history", "publish_status"}
 )
+#: T-216 (DESIGN 10.1): a waiting held turn whose lease has less than this many seconds left
+#: cancels the non-held turn of the same agent that holds the turn gate; a non-held turn that finds
+#: a lease at admission defers behind it at most this many times, then runs anyway.
+HELD_PREEMPT_LEASE_SECONDS: Final[float] = 60.0
+MAX_ADMISSION_DEFERRALS: Final[int] = 2
 #: An API response with one of these HTTP statuses is a systematic failure: stop at once.
 FATAL_HTTP_STATUSES: Final[frozenset[int]] = frozenset({400, 401, 403, 404})
 #: The SDK request timeout is this fraction of the turn timeout (it must stay below it).
@@ -226,6 +234,9 @@ class HarnessConfig:
     schema_fallback: bool = False
     #: Optional allowlist of MCP tool names shown to the model (a reported sensitivity only).
     mcp_tools: frozenset[str] | None = None
+    #: Declare every server tool to the model (the run-1 surface; a reported sensitivity only,
+    #: T-217). The tools outside the allowed five are still refused at dispatch.
+    declare_all_mcp_tools: bool = False
     #: Store operator token (arms the schedule via `POST /operator/run/start`); None = no schedule.
     operator_token: str | None = None
     sample_seconds: float = SAMPLE_SECONDS
