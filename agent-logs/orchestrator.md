@@ -1579,3 +1579,5 @@ failure → Sonnet 5.5.
 - 2026-10-07: code-reviewer-lt T-222 re-check APPROVE (CR-LT-41..47 CLOSED; Nits CR-LT-48/49; DESIGN §10 wording stale for SEC-LT-21 + new behaviours). Routed docs/comment-only update to fixer-lt-harness while gate runs.
 - 2026-10-07: fixer-lt-harness docs-only follow-up done (DESIGN §10.1-10.3 updated for T-222, CR-LT-48 comment, CR-LT-49 README). Waiting on gate T-220.
 - 2026-10-07: gate T-220 PASS (verifier-lt3). T-216..T-222 + T-220 → DONE. Next: local commit (no push), graphify-runner refresh per protocol, ask USER about new smoke run (new baseline).
+- 2026-10-07: committed locally d5001ce (T-219/T-221) + f124355 (T-216..T-218, T-222, docs, gstack directive). Not pushed. Launched graphify-runner (/graphify . --update).
+- 2026-10-07: graphify-runner refreshed graph (11369 nodes / 30194 edges, 2026-10-07; covers examples/live_test; no secrets indexed; chunk 13 review docs skimmed). Committed as chore(graph).

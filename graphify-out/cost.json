@@ -51,6 +51,14 @@
       "files": 39,
       "subagent_total_tokens_reported": 961272,
       "note": "T-151 runner-7 second incremental (T-189): 9 chunk agents, all reported usage (total tokens, no in/out split)."
+    },
+    {
+      "date": "2026-10-07T11:34:56.560009+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 198,
+      "subagent_total_tokens_reported": 2233998,
+      "note": "T-216..T-222 wave refresh (graphify-runner): AST 114 code files, 22 chunk agents (58 docs + 26 PNGs, all 84 cached, 22/22 reported usage; total tokens only, no in/out split). Chunk 13 agent skimmed 3 review docs (headings+excerpts), not line-by-line."
     }
   ],
   "total_input_tokens": 0,
