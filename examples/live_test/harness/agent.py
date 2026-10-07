@@ -20,6 +20,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from .activity import MAX_TEXT, trim
 from .clock import Clock
 from .config import (
     AGENT_RESERVE_OUTPUT_TOKENS,
@@ -217,6 +218,35 @@ class AgentRunner:
     def _log(self, level: str, message: str) -> None:
         self._rec.log(level, f"[{self.spec.label}] {message}", self._clock.utcnow())
 
+    def _act(self, tag: str, text: str) -> None:
+        """A line of the human-readable activity log (`agents/<agent>.log`, `timeline.log`)."""
+        self._rec.activity(self.spec.label, tag, text, self._clock.utcnow())
+
+    def _wake_reason(self, turn: TurnState, change: tuple[str, str] | None) -> str:
+        scope = ",".join(turn.scope)
+        if turn.kind == "turn":
+            left = ""
+            if turn.lease_expires_at:
+                try:
+                    seconds = (
+                        datetime.fromisoformat(turn.lease_expires_at) - self._clock.utcnow()
+                    ).total_seconds()
+                    left = f", ~{seconds:.0f}s of lease left"
+                except ValueError:
+                    left = ""
+            return (
+                f"held {turn.turn_kind} turn on {turn.queue} "
+                f"(lease until {turn.lease_expires_at}{left})"
+            )
+        if turn.kind == "state_change":
+            moved = f" {change[0]} -> {change[1]}" if change else ""
+            return f"goal status on {turn.queue} changed{moved}"
+        if turn.kind == "first":
+            return f"first wake: read AgentBoard's state and report beliefs (scope {scope})"
+        if turn.kind == "status_read":
+            return f"periodic status read, the always-LLM control (scope {scope})"
+        return f"independent cadence wake: fetch every product (scope {scope})"
+
     async def run(self, turn: TurnState, *, change: tuple[str, str] | None = None) -> str:
         """Run one turn under the turn timeout and write its `wakes.jsonl` record. Returns the
         outcome: ok | stopped | agent_cap | timeout | error | fatal | killed | max_tokens |
@@ -232,6 +262,7 @@ class AgentRunner:
         message = turn_message(
             self._cfg, turn, self._clock.utcnow(), kind_of_agent=self.spec.kind, change=change
         )
+        self._act("WAKE", f"turn #{turn.number} [{turn.kind}] {self._wake_reason(turn, change)}")
         try:
             outcome = await asyncio.wait_for(
                 self._conversation(turn, message), timeout=self._cfg.turn_timeout_seconds
@@ -271,6 +302,13 @@ class AgentRunner:
             turn.empty = outcome in EMPTY_OUTCOMES or (outcome == "ok" and not turn.beliefs)
             if missing and outcome == "ok":
                 self._log("WARN", f"turn {turn.number}: no belief reported for {missing}")
+            self._act(
+                "OUTCOME",
+                f"turn #{turn.number} [{turn.kind}] {outcome} in {wall_ms / 1000:.1f}s "
+                f"(model calls {turn.llm_calls}, tool calls {turn.tool_calls}, pacer wait "
+                f"{turn.pacer_wait_ms / 1000:.1f}s, beliefs {len(turn.beliefs)}, "
+                f"published {sorted(turn.published) or '-'})",
+            )
             self._rec.wake(
                 {
                     "ts": self._clock.utcnow().isoformat(),
@@ -349,6 +387,12 @@ class AgentRunner:
             f"rate_limited: HTTP 429 on turn {turn.number} attempt {attempt + 1}; "
             f"cool-down {cooldown:.1f}s for every agent",
         )
+        self._act(
+            "RATE_LIMIT",
+            f"HTTP 429 (attempt {attempt + 1}, retry-after "
+            f"{hinted if hinted is not None else '-'})",
+        )
+        self._act("COOL-DOWN", f"no agent starts a model call for {cooldown:.1f}s")
         self._rec.rate_limit(
             {
                 "ts": self._clock.utcnow().isoformat(),
@@ -430,6 +474,9 @@ class AgentRunner:
                     if delay is None:
                         raise
                     self._rec.stats[label].retries += 1
+                    self._act(
+                        "RETRY", f"{safe_exc(exc)[:160]} -> retry {attempt + 1} in {delay:.1f}s"
+                    )
                     self._log(
                         "WARN",
                         f"turn {turn.number}: transient API failure ({safe_exc(exc)}), "
@@ -475,6 +522,20 @@ class AgentRunner:
         kind_stats.cache_creation_input_tokens += usage.cache_creation_input_tokens
         kind_stats.cache_read_input_tokens += usage.cache_read_input_tokens
         kind_stats.cost += cost_usd(usage)
+        self._act(
+            "MODEL",
+            f"round {round_no}: in={usage.input_tokens + usage.cache_read_input_tokens} "
+            f"(cached {usage.cache_read_input_tokens}) out={usage.output_tokens} "
+            f"think={usage.thinking_tokens} finish={reason} pacer_wait="
+            f"{turn.call_pacer_wait_ms / 1000:.1f}s model_time={duration_ms / 1000:.1f}s"
+            + (
+                f" calls=[{', '.join(c.name for c in response.tool_calls)}]"
+                if response.tool_calls
+                else ""
+            )
+            + (f' text="{trim(response.text, MAX_TEXT)}"' if response.text else "")
+            + (f' thought="{trim(response.thoughts, MAX_TEXT)}"' if response.thoughts else ""),
+        )
         self._rec.token(
             self.spec,
             {

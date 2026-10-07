@@ -31,6 +31,7 @@ from typing import Any
 
 import httpx
 
+from .activity import MAX_ARGS, summarise_result, trim
 from .clock import Clock
 from .config import (
     ALLOWED_MCP_TOOLS,
@@ -318,6 +319,9 @@ class Toolbox:
         turn.tool_calls += 1
         if not isinstance(args, dict):
             args = {}
+        self._act(
+            "TOOL->", f"{name} {trim(json.dumps(args, default=str, sort_keys=True), MAX_ARGS)}"
+        )
         try:
             text, is_error = await self._dispatch(name, args, turn)
         except ToolError as exc:
@@ -336,6 +340,12 @@ class Toolbox:
         size = len(text)
         blocked = (
             is_error and self.mcp is not None and name in self._mcp_names and self._refused(name)
+        )
+        self._act(
+            "TOOL<-",
+            ("BLOCKED " if blocked else "")
+            + f"{name} {'ERROR ' if is_error else 'ok '}({size} chars) "
+            + summarise_result(text, is_error=is_error),
         )
         cut = [orig for n, orig in turn.truncated_results if n == name]
         stats.tool_result_chars[name] = stats.tool_result_chars.get(name, 0) + size
@@ -374,6 +384,10 @@ class Toolbox:
                     self._log_warn(f"publish bookkeeping failed: {safe_exc(exc)}")
             return self._bounded(name, result.text, turn), result.is_error
         raise ToolError(f"unknown tool {name!r}")
+
+    def _act(self, tag: str, text: str) -> None:
+        """A line of the human-readable activity log (`agents/<agent>.log`, `timeline.log`)."""
+        self._rec.activity(self.spec.label, tag, text, self._clock.utcnow())
 
     def _log_warn(self, message: str) -> None:
         self._rec.log("WARN", f"[{self.spec.label}] {message}", self._clock.utcnow())
@@ -448,9 +462,18 @@ class Toolbox:
                 + f"\n[truncated by the test harness at {MAX_FETCH_CHARS} characters]"
             )
         stamp = fetched_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._act(
+            "ACTION",
+            f"fetched store page {slug}: price_minor={price} in_stock={in_stock} "
+            f"({len(page)} chars)",
+        )
         return f"fetched_at: {stamp}\n{page}"
 
     def _violation(self, turn: TurnState, slug: str, lease: LeaseState) -> None:
+        self._act(
+            "ACTION",
+            f"VIOLATION: fetched {slug} without holding the turn (lease check: {lease.reason})",
+        )
         turn.violations += 1
         self._rec.stats[self.spec.label].violations += 1
         self._rec.violation(
@@ -492,6 +515,10 @@ class Toolbox:
             "published": slug in turn.published,
         }
         turn.beliefs[slug] = record
+        self._act(
+            "ACTION",
+            f"belief recorded {slug}: goal_met={goal_met} price_minor={price} in_stock={in_stock}",
+        )
         self._rec.stats[self.spec.label].beliefs += 1
         self._rec.belief(record)
         return json.dumps({"ok": True, "slug": slug})
@@ -528,6 +555,13 @@ class Toolbox:
         if slug is None:
             return
         stats = self._rec.stats[self.spec.label]
+        verdict = summarise_result(result.text, is_error=result.is_error)
+        self._act(
+            "ACTION",
+            f"publish {slug}: price={args.get('price', args.get('price_minor'))} "
+            f"in_stock={args.get('in_stock')} observed_at={args.get('observed_at')} -> "
+            f"{'REJECTED' if result.is_error else 'accepted'}: {verdict}",
+        )
         if not result.is_error:
             turn.published.add(slug)
             stats.publishes += 1

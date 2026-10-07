@@ -205,3 +205,7 @@ Smoke finding: 12x HTTP 429 in the first ~20 s when all 5 agents fired their fir
 - Existing tests adapted: 429 is now retried 3x (4 calls), tripwire test uses staggered wakes. One test in the docs fixer's area
   (`test_docs_quote_the_profile_values`) fails only because `profile.RUN_MINUTES` is changing to 10 in parallel and README still says 15.
 - Rehearsal (real processes, fake model, defaults): first wakes at offsets 0 / 7.5 / 15 / 22.5 / 30 s, pacing line in summary.
+
+## T-214 progress: activity.py + Recorder.activity() written; hooks (agent/tools/loop/probe/llm thoughts), README line, 1-min run still to do.
+- T-214 hooks done (agent WAKE/MODEL/RETRY/RATE_LIMIT/COOL-DOWN/OUTCOME, tools TOOL->/TOOL<-/ACTION, probe CODE, loop skip/preempt, llm thoughts); next: suite, 1-min run, README line
+- T-214 DONE: files agents/<agent>.log + timeline.log, README rows added, suite 330 passed, ruff/mypy clean, 1-min fake run checked (no secrets in the logs).

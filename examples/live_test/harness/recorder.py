@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Any
 
+from .activity import ActivityLog
 from .config import (
     MAX_OUTPUT_TOKENS,
     MODEL_ID,
@@ -285,18 +286,27 @@ class Recorder:
     stats: dict[str, AgentStats] = field(init=False)
     _files: dict[str, IO[str]] = field(init=False, default_factory=dict)
     _log: IO[str] = field(init=False)
+    activity_log: ActivityLog = field(init=False)
 
     def __post_init__(self) -> None:
         self.out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.out_dir.chmod(0o700)
         self.stats = {a.label: AgentStats(a) for a in self.agents}
         self._log = self._open("harness.log")
+        (self.out_dir / "agents").mkdir(mode=0o700, exist_ok=True)
+        (self.out_dir / "agents").chmod(0o700)
+        #: `agents/<agent>.log` + `timeline.log`: a readable account of what every agent does.
+        self.activity_log = ActivityLog(self._open, self.redact, [a.label for a in self.agents])
 
     def _open(self, name: str) -> IO[str]:
         fd = os.open(self.out_dir / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         return os.fdopen(fd, "a", encoding="utf-8")
 
     # -- harness.log
+    def activity(self, agent: str, tag: str, text: str, now: datetime) -> None:
+        """One line of the human-readable activity log (`agents/<agent>.log`, `timeline.log`)."""
+        self.activity_log.emit(agent, tag, text, now)
+
     def log(self, level: str, message: str, now: datetime) -> None:
         line = self.redact(f"{now.isoformat()} {level:<5} {one_line(message)}")
         self._log.write(line + "\n")
@@ -350,6 +360,7 @@ class Recorder:
                 handle.flush()
 
     def close(self) -> None:
+        self.activity_log.close()
         for handle in (*self._files.values(), self._log):
             if not handle.closed:
                 handle.flush()

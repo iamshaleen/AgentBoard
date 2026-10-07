@@ -265,6 +265,8 @@ server, and delete `.secrets/agents.json` if you will not seed again.
 | `status-history-<slug>.json` | end-of-run status history of each queue (claims, consensus state and times) |
 | `whoami-<agent>-end.json` | end-of-run `/v1/me` per agent (misses, quarantine, publish count) |
 | `store-changes.jsonl` | the store change log (ground truth); you pass its path to the store (step 1) |
+| `agents/<agent>.log` | **live activity log**, one per agent (`ab-1`..`ab-4`, `ind-1`): per line UTC time, `t+` seconds from run start, agent, tag and text: `WAKE` (why a model turn started), `MODEL` (round, the model's text, thought summary if the API returns one, tokens, pacer wait), `TOOL->` / `TOOL<-` (tool, arguments, result summary, `BLOCKED` when refused), `ACTION` (store fetch, publish and the server's verdict, belief), `CODE` (token-free probe beliefs), `RETRY` / `RATE_LIMIT` / `COOL-DOWN`, `OUTCOME`. Redacted, flushed per line (`tail -f` it during a run) |
+| `timeline.log` | the same lines of all agents merged in time order |
 | `harness.log` | every tool call (name + args), skips, timeouts, errors; secrets are redacted |
 | `summary.md` | per-agent totals, `$` estimate, a `Pacing:` line (calls delayed, total wait, max in flight, 429 count, cool-downs), probe counters, stop reason (`completed` / `cost_cap` / `killed` / ...), prices with source and date; carries the **REAL or FAKE MODEL watermark** |
 | `analysis.md`, `analysis.json` | written by `analyze` |

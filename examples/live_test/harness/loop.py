@@ -278,10 +278,22 @@ class _Run:
         if kind == "turn" and self._running_kind(label, slug or "") == "state_change":
             # a held turn must not wait behind a read-only state_change turn: preempt it
             self.log("WARN", f"[{label}] state_change on {slug} preempted by a held turn")
+            self.recorder.activity(
+                label,
+                "WAKE",
+                f"state_change turn on {slug} cancelled: a held turn outranks it",
+                self.clock.utcnow(),
+            )
             self.slots[(label, slot)].cancel()
         elif self._running(label, slot):
             stats.skipped += 1
             self.log("WARN", f"[{label}] {kind} turn skipped: previous turn still running")
+            self.recorder.activity(
+                label,
+                "WAKE",
+                f"{kind} wake skipped: the previous turn is still running",
+                self.clock.utcnow(),
+            )
             self.recorder.wake(
                 {
                     "ts": self.clock.utcnow().isoformat(),
@@ -599,6 +611,7 @@ class _Run:
             if not self.stopping.is_set():
                 self.started = True
                 self.t0 = self.clock.monotonic()
+                self.recorder.activity_log.t0 = self.clock.utcnow()
                 self.evidence.write_run_json(
                     self.clock.utcnow(),
                     pacing={

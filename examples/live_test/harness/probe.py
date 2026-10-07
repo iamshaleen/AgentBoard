@@ -213,6 +213,13 @@ class AbProbe:
         if last is not None and last[0] == signature and now - last[1] < BELIEF_HEARTBEAT_SECONDS:
             return
         self._last_belief[slug] = (signature, now)
+        self.recorder.activity(
+            self.label,
+            "CODE",
+            f"belief from the shared status (no model) {slug}: goal_status={goal_status} "
+            f"price_minor={update.get('price_minor')} in_stock={update.get('in_stock')}",
+            self.clock.utcnow(),
+        )
         self.recorder.belief(
             {
                 "ts": self.clock.utcnow().isoformat(),

@@ -1541,3 +1541,4 @@ failure → Sonnet 5.5.
   - **fixer-lt-docs T-212/T-213 sync DONE** (live-test suite 330/0; analyze excludes pacer wait from turn p95, new pacing table; DESIGN §8 D-6/D-7). Checkpoint; gate (verifier-lt2) on the 10-min fake run.
 - **2026-10-07 USER: add a per-agent log of tool calls, results and actions ("build that in, no need to test it").** T-214 queued for fixer-lt-harness right after the running gate (verifier-lt2) finishes, to avoid editing files under the gate's test suite.
   - **verifier-lt2 re-run 3 PASS** (T-212/T-213 DONE). **T-214 launched** (per-agent activity log).
+  - **T-214 DONE** (per-agent activity logs). Setting up the real 10-min run.
