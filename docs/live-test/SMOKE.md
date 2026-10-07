@@ -90,7 +90,7 @@ needed). Dearest agent scaled: 3 x 0.20 = $0.60, 3x that = $1.80 > $1.50, so the
    for p95 <= 100 s; that changes both arms' cadence and the schedule arithmetic, so re-read
    DESIGN.md 4d first). The profile test's p95 inequalities stay labelled "assumption" until then.
 2. **Skew / recheck**: 60 / 60 stays unless check 4 shows timestamp errors (then 120 / 120).
-3. **Caps** by the formula above; pass both explicitly, `--cost-cap-usd` and `--agent-cap-usd` (defaults $5.00 / $1.50). The smoke command above sets the sub-cap to the $1.00 smoke cap so it can never exceed the global cap, whatever the harness derives by default.
+3. **Caps** by the formula above; pass both explicitly, `--cost-cap-usd` and `--agent-cap-usd` (defaults $5.00 and min($1.50, global / agents x 1.5)). Leave `--allow-mutating-tools` off: the smoke checks the guarded configuration. The smoke command above sets the sub-cap to the $1.00 smoke cap so it can never exceed the global cap, whatever the harness derives by default.
 4. **Go / no-go for the real run** is the owner's call, with the smoke numbers and the new cost
    estimate in front of them. After any profile or schedule change: new fresh state (README step 1),
    and repeat the smoke if the profile changed.

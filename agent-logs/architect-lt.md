@@ -16,3 +16,6 @@ Model (actually ran): claude-sonnet-5-5
 ## Update after the user's answers D-1..D-4 (orchestrator request)
 - DESIGN.md recalibrated: MCP only; ONE independent agent every 180 s and queue interval 180 s (lease 150 s, p95 turn assumption 60 s per queue turn, margin 72 s; AB code probe 15 s; skew/recheck 60/60; quarantine 180/360; turn timeout 100 s); run 15 min with a 5-minute real smoke first (10-min pilot dropped); schedule rewritten with arithmetic (3 scorable transitions + 1 decoy); cost est. $1.5-2.5, caps $5 global / $1.50 per agent ($1 smoke); no pass/fail bars. Sections 1, 2, 3 (3.1 timing, 3.2 expected activity, 3.3 procedure), 4, 6 (S-1..S-8, LT-2 numbers, F-1..F-21 updated, F-19 now P0 recalibration), 8 (verbatim answers).
 - Previous DESIGN.md copy kept only in the session scratchpad. No graphify queries; docs only.
+
+## T-209 update (provider switch to Gemini)
+- Added DESIGN.md section 9 (research with URLs, accessed 2026-10-07), D-5 in section 8, F-22..F-27 and updates to F-5/F-7/F-10/F-21. Unverified items are marked in the text (per-model rate limits, Flash-Lite caching minimum, retry field name, base-URL env var names, schema keyword acceptance, whether prompt tokens include declarations). Measured in-process the MCP schema keyword set (anyOf/null in 11 tools, $defs/$ref in 5 tools none of which the agents need). Docs only; no graphify use.

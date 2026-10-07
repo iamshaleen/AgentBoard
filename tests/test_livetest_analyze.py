@@ -1180,9 +1180,51 @@ def test_harness_events_surface_when_present_and_tolerate_absence(tmp_path: Path
     events = rows_by(table(report, "harness_events"), "agent")
     assert events["ab-2"]["blocked tool calls"] == 2
     assert events["ab-3"]["published free text"] == 1
-    assert events["ab-1"]["transient errors (outcome error)"] == 3  # 1 error outcome + 2 transient
+    assert events["ab-1"]["turns lost to transient errors"] == 1
+    assert events["ab-1"]["transient API errors retried"] == 2
     assert events["ab-1"]["tool-call errors"] == 1
-    assert events["ab-1"]["MCP results / tool calls truncated"] == 1
+    assert events["ab-1"]["MCP results truncated"] == 1
     assert events["ab-4"]["fatal API errors"] == 1
-    assert events["ind-1"]["MCP results / tool calls truncated"] == 3
+    assert events["ind-1"]["tool calls cut by a max_tokens stop"] == 3
     assert any(w.startswith("ARM DAMAGED marker: run.json.arm_damaged") for w in report.warnings)
+
+
+def test_new_harness_records_are_recognised(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "t208")
+    write_jsonl(
+        run / "violations.jsonl",
+        [
+            {"agent": "ab-2", "type": "blocked_tool_call"},
+            {"agent": "ab-2", "type": "flag_status_call"},
+            {"agent": "ab-2", "type": "arm_damaged", "reason": "membership inactive"},
+        ],
+    )
+    calls = [json.loads(line) for line in (run / "tool-calls.jsonl").read_text().splitlines()]
+    calls.append(
+        {"agent": "ab-2", "wake": 2, "tool": "leave_queue", "blocked": True, "is_error": True}
+    )
+    write_jsonl(run / "tool-calls.jsonl", calls)
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        if w["agent"] == "ab-1" and w["kind"] == "turn":
+            w["outcome"] = "transient"
+            w["retry"] = True
+    write_jsonl(run / "wakes.jsonl", wakes)
+    (run / "summary.md").write_text(
+        "# s\n- **AGENT DEAF**: ab-3 deaf\n- cap overshoot: $0.1\n", encoding="utf-8"
+    )
+    meta = json.loads((run / "run.json").read_text())
+    meta["stop_reason"] = "agents_deaf"
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    report = analyze.analyze_run(analyze.load_run(run))
+    events = rows_by(table(report, "harness_events"), "agent")
+    # the blocked call is a violation and a flagged tool-call row: one event, not two
+    assert events["ab-2"]["blocked tool calls"] == 1
+    assert events["ab-2"]["flag_status calls"] == 1
+    assert events["ab-2"]["arm_damaged records"] == 1
+    assert events["ab-1"]["turns lost to transient errors"] == 1
+    assert events["ab-1"]["turns re-run (retry)"] == 1
+    warnings = " | ".join(report.warnings)
+    assert "run stop reason: agents_deaf" in warnings
+    assert "AGENT DEAF" in warnings and "cap overshoot" in warnings
+    assert "ARM DAMAGED marker: violations.jsonl: arm_damaged (ab-2)" in warnings

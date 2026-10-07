@@ -63,6 +63,8 @@ LEASE_GRACE_SECONDS: Final[float] = 5.0
 MIN_PERCENTILE_N: Final[int] = 20
 #: Rough characters per token, used only to cross-check page weight from `tool_result_chars`.
 CHARS_PER_TOKEN: Final[int] = 4
+#: Flags the harness writes into `summary.md`; they are surfaced as warnings when present.
+SUMMARY_FLAGS: Final[tuple[str, ...]] = ("AGENT DEAF", "ARM DAMAGED", "cap overshoot")
 
 TURN_KINDS: Final[tuple[str, ...]] = (
     "first",
@@ -434,6 +436,9 @@ def load_run(path: Path, *, change_log: Path | None = None) -> RunData:
     violations = optional_jsonl("violations.jsonl") or []
     queue_samples = optional_jsonl("queue-samples.jsonl")
     tool_calls = optional_jsonl("tool-calls.jsonl") or []
+    summary_file = path / "summary.md"
+    if summary_file.is_file():
+        mark(summary_file)
     preflight = path / "preflight.json"
     if preflight.is_file():
         mark(preflight)
@@ -1211,6 +1216,14 @@ def _prepare(data: RunData, targets: dict[str, int] | None, override: float | No
             f"observed span {observed:.0f}s differs from the planned {planned:.0f}s by more than "
             "10%: the run ended early or late; per-user-hour uses the planned length"
         )
+    stop = find_key(data.run_json, ["stop_reason"]) if data.run_json else None
+    if isinstance(stop, str) and stop not in {"completed", ""}:
+        warnings.append(f"run stop reason: {stop} (run.json)")
+    summary = data.path / "summary.md"
+    if summary.is_file():
+        for line in summary.read_text(encoding="utf-8").splitlines():
+            if any(marker in line for marker in SUMMARY_FLAGS):
+                warnings.append(f"summary.md: {line.strip()[:200]}")
     for flag in _damage_flags(data):
         warnings.append(f"ARM DAMAGED marker: {flag}")
     if unattributed:
@@ -2059,70 +2072,82 @@ def _damage_flags(data: RunData) -> list[str]:
     return sorted(set(flags))
 
 
-def _count_event(ctx: Ctx, agent: str, names: tuple[str, ...]) -> int:
-    """Records of `agent` whose violation type, tool-call event or boolean field names an event."""
-    total = sum(
+def _count_event(
+    ctx: Ctx, agent: str, violation_types: tuple[str, ...], call_flag: str | None
+) -> int:
+    """Events of `agent`: violation records of the given types, or tool-call rows with the flag.
+
+    The harness writes both for some events (a blocked call is a violation and a flagged tool-call
+    row); the larger of the two counts is used so one event is never counted twice.
+    """
+    violations = sum(
         1
         for v in ctx.data.violations
-        if v.get("agent") == agent and str(v.get("type", "")) in names
+        if v.get("agent") == agent and str(v.get("type", "")) in violation_types
     )
-    for call in ctx.data.tool_calls:
-        if call.get("agent") == agent and any(call.get(n) is True for n in names):
-            total += 1
-    return total
+    calls = (
+        sum(1 for c in ctx.data.tool_calls if c.get("agent") == agent and c.get(call_flag) is True)
+        if call_flag
+        else 0
+    )
+    return max(violations, calls)
 
 
 def _table_harness_events(ctx: Ctx) -> Table:
-    names_blocked = ("blocked_tool_call", "blocked")
-    names_free = ("published_free_text",)
-    names_trunc = ("mcp_result_truncated", "mcp_truncated", "truncated")
     rows: list[list[Any]] = []
     for a in ctx.agents:
-        wakes = [w for w in ctx.data.wakes if w.get("agent") == a]
         outcomes: dict[str, int] = defaultdict(int)
-        transient = fatal = truncated_calls = 0
-        for w in wakes:
+        transient_extra = fatal_extra = cut_calls = reruns = 0
+        for w in (w for w in ctx.data.wakes if w.get("agent") == a):
             outcomes[str(w.get("outcome", "unknown"))] += 1
-            transient += _as_int(w.get("transient_errors"))
-            fatal += _as_int(w.get("fatal_errors"))
-            truncated_calls += _as_int(w.get("truncated_tool_calls"))
+            transient_extra += _as_int(w.get("transient_errors"))
+            fatal_extra += _as_int(w.get("fatal_errors"))
+            cut_calls += _as_int(w.get("truncated_tool_calls"))
+            reruns += 1 if w.get("retry") is True else 0
         other = {
             k: n
             for k, n in outcomes.items()
-            if k not in {"ok", "error", "timeout", "fatal", "skipped"}
+            if k not in {"ok", "error", "transient", "timeout", "fatal", "skipped"}
         }
-        tool_errors = sum(
-            1 for c in ctx.data.tool_calls if c.get("agent") == a and c.get("is_error") is True
-        )
+        mine = [c for c in ctx.data.tool_calls if c.get("agent") == a]
         rows.append(
             [
                 a,
                 outcomes.get("ok", 0),
-                outcomes.get("error", 0) + transient,
+                outcomes.get("error", 0) + outcomes.get("transient", 0),
+                transient_extra,
                 outcomes.get("timeout", 0),
-                outcomes.get("fatal", 0) + fatal,
+                outcomes.get("fatal", 0) + fatal_extra,
                 ", ".join(f"{k}={n}" for k, n in sorted(other.items())) or None,
-                tool_errors,
-                _count_event(ctx, a, names_blocked),
-                _count_event(ctx, a, names_free),
-                _count_event(ctx, a, names_trunc) + truncated_calls,
+                reruns,
+                sum(1 for c in mine if c.get("is_error") is True),
+                _count_event(ctx, a, ("blocked_tool_call",), "blocked"),
+                _count_event(ctx, a, ("flag_status_call",), None),
+                _count_event(ctx, a, ("published_free_text",), None),
+                _count_event(ctx, a, ("arm_damaged",), None),
+                sum(1 for c in mine if c.get("truncated") is True),
+                cut_calls,
                 _sources(
                     WAKES, "tool-calls.jsonl" if ctx.data.tool_calls else None, "violations.jsonl"
                 ),
             ]
         )
     columns = [
-        "agent", "turns ok", "transient errors (outcome error)", "timeouts", "fatal API errors",
-        "other turn outcomes", "tool-call errors", "blocked tool calls", "published free text",
-        "MCP results / tool calls truncated", "source",
+        "agent", "turns ok", "turns lost to transient errors", "transient API errors retried",
+        "timeouts", "fatal API errors", "other turn outcomes", "turns re-run (retry)",
+        "tool-call errors", "blocked tool calls", "flag_status calls", "published free text",
+        "arm_damaged records", "MCP results truncated", "tool calls cut by a max_tokens stop",
+        "source",
     ]  # fmt: skip
     note = (
-        "Counted from whatever the run folder holds: wake outcomes and `transient_errors` / "
-        "`fatal_errors` / `truncated_tool_calls` fields, violation types `blocked_tool_call` and "
-        "`published_free_text`, tool-call rows flagged `blocked` or `truncated`. A column of zeros "
-        "may mean the harness does not record that event in this run; `n/a` is never invented. "
-        "Fatal API errors (400/401/403/404) stop the run; 429, 529 and 5xx are transient and "
-        "retried by the harness."
+        "Counted from what the run folder holds, with the harness's own names: wake outcomes "
+        "(`error`, `transient`, `timeout`, `fatal`, ...) and fields (`transient_errors`, "
+        "`fatal_errors`, `retry`, `truncated_tool_calls` = tool calls cut by a max_tokens stop); "
+        "violation types `blocked_tool_call`, `flag_status_call`, `published_free_text`, "
+        "`arm_damaged`; tool-call rows flagged `blocked` or `truncated` (a truncated MCP result, "
+        "`original_chars` on the row). Zeros may mean the harness does not record that event in "
+        "this run. Fatal API errors (400/401/403/404) stop the run; 429, 529 and 5xx and "
+        "connection errors are transient and retried."
     )
     return Table("harness_events", "Harness events", columns, rows, [note])
 

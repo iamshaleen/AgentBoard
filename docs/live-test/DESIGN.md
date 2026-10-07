@@ -1,6 +1,6 @@
 # Live test: design, methodology check and evaluation of T-196..T-199
 
-Status: retro architect stage (T-203), written 2026-10-07 against commit `cd33b0d`, **recalibrated the same day to the
+Status: retro architect stage (T-203), written 2026-10-07 against commit `cd33b0d`. **Model provider changed to Google `gemini-3.5-flash-lite` (D-5, section 9); section 9 supersedes every Anthropic/Sonnet-specific statement below.** **Recalibrated the same day to the
 user's answers D-1..D-4 (section 8): MCP only, one independent agent and queue interval both 180 s, a 15-minute run
 preceded by a smoke test, report only (no pass/fail bars).** The live-test tooling was built without an architect or
 review stage; this document fixes the requirements, checks the methodology of the token comparison, grades what exists, and
@@ -438,6 +438,169 @@ Coverage check: all 24 CR-LT and 10 SEC-LT findings appear above; accept/won't-f
   minutes; a 5-minute real smoke first (S-7); the 10-minute pilot is dropped. Section 3.2-3.3, 4d (schedule arithmetic), cost
   est. $1.5-2.5 with caps $5 / $1.50, F-3, F-5, F-13, F-14.
 * **D-4:** "Report only, no bars". No thresholds in section 1; S-8; F-12 has no bars.
+* **D-5:** "instead of the model running sonnet 5.5, they should run google gemini 3.5 flash lite with model identifier gemini-3.5-flash-lite. I have the gemini api key handy and can pass it on when required." Section 9, F-22..F-27; cost falls to about $0.3-0.6 (est.).
 
 Open items for the owner: the real smoke spend (about $0.5-0.7) and the 15-minute run spend (about $1.5-2.5) each need the
 owner's go-ahead and `ANTHROPIC_API_KEY` at run time (T-201); where raw run folders are archived (`runs/` is gitignored).
+
+## 9. Model provider: Gemini (2026-10-07)
+
+**Decision D-5 (user, verbatim):** "instead of the model running sonnet 5.5, they should run google gemini 3.5 flash lite with
+model identifier gemini-3.5-flash-lite. I have the gemini api key handy and can pass it on when required." All 5 test agents
+(4 AgentBoard + 1 independent) run `gemini-3.5-flash-lite`. **This section supersedes every Anthropic- or Sonnet-specific
+statement in sections 1-8**: `claude-sonnet-5-5`, `anthropic` SDK, `cache_control`/`output_config`, cache-write pricing, the
+dollar estimates and caps (S-4), F-7's `max_tokens` text for Anthropic, F-10 and F-21. Design, cadence, lease profile,
+schedule, S-1..S-3, S-5..S-8 and the LT-2 contract are unchanged except where this section says so.
+
+Sources (all accessed 2026-10-07; "unverified" marks what I could not confirm from an official page):
+[models](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite) |
+[pricing](https://ai.google.dev/gemini-api/docs/pricing) |
+[thinking](https://ai.google.dev/gemini-api/docs/thinking) |
+[caching](https://ai.google.dev/gemini-api/docs/caching) |
+[rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) |
+[function calling](https://ai.google.dev/gemini-api/docs/function-calling) |
+[generateContent reference](https://ai.google.dev/api/generate-content) |
+[Interactions API](https://ai.google.dev/gemini-api/docs/interactions) |
+[SDK docs](https://googleapis.github.io/python-genai/) | [SDK repository](https://github.com/googleapis/python-genai) |
+[PyPI](https://pypi.org/project/google-genai/) |
+[Google Cloud retry strategy](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/retry-strategy).
+The pages were read through a summarising fetch tool; every parameter name below must also be confirmed against the pinned SDK
+in F-22's tests and in the smoke.
+
+### 9.1 SDK and client
+
+| Item | Fact | Source |
+|---|---|---|
+| Package | `google-genai`; latest on PyPI **2.28.0 (2 Oct 2026)**, previous 2.27.0 (1 Oct), 2.26.0 (30 Sep), 2.25.0 (22 Sep); Python >= 3.10 | PyPI |
+| Pin | Declare `google-genai>=2.25,<3`; lock to the newest release that is at least 7 days old at install time (2.26.0 today; 2.28.0 is 5 days old); install with `uv sync --frozen --group livetest`; pip-audit the group (F-21) | architect choice (supply-chain rule SEC-LT-10) |
+| API surface | Use **`client.aio.models.generate_content`** (stable, "remains fully supported", usage field names documented, explicit caching available). The newer Interactions API is "recommended for new projects" but its usage object and async patterns were not documented on the pages I could read, so it is not used | Interactions API page |
+| Key env var | `GEMINI_API_KEY` or `GOOGLE_API_KEY`; if both are set **`GOOGLE_API_KEY` wins**. The harness reads **only `GEMINI_API_KEY`**, passes it to `genai.Client(api_key=...)`, and refuses to start if `GOOGLE_API_KEY` is set to a different value | SDK docs |
+| Base-URL guards (the equivalent of the `ANTHROPIC_BASE_URL` guard) | Refuse to start if any of `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GENAI_USE_ENTERPRISE`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` is set, and never pass `http_options.base_url`; also refuse `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` unless `--allow-proxy` (the key would travel through it). The base-URL variable names come from the SDK README summary; unverified against the installed package: F-22 greps the installed `google.genai._api_client` for the names and the test asserts the guard list covers them | SDK README |
+| Timeouts | `types.HttpOptions(timeout=<milliseconds>)` (Google Cloud examples use `120 * 1000`); set **90 000 ms** per request, below the 100 s turn timeout | Cloud retry-strategy page |
+| Retries | `types.HttpRetryOptions(attempts=..., initial_delay=..., http_status_codes=[...])` in `HttpOptions(retry_options=...)`: set **`attempts=1`** so the SDK makes no hidden retries (the README summary says `max_retries=0`; the Cloud page documents `attempts`; unverified which is the installed field, so F-22 inspects `types.HttpRetryOptions.model_fields` and a mocked-transport test proves one request per call). The harness retries itself (9.6) so every attempt is recorded | SDK README, Cloud page |
+| Client lifecycle | One `genai.Client` per agent (own key not needed, but one client keeps accounting per agent); close with `await client.aio.aclose()`; `async_client_args={'trust_env': False}` if the field exists (unverified; otherwise the proxy refusal above applies) | SDK README |
+
+### 9.2 The model
+
+| Item | Fact |
+|---|---|
+| Id | **`gemini-3.5-flash-lite`**, status **Stable**, "fastest, most cost-effective 3.5 model", July 2026 (models page) |
+| Limits | input **1,048,576** tokens, output **65,536** tokens |
+| Capabilities | function calling, thinking, caching (implicit), code execution, structured output (models page) |
+| Thinking | Gemini 3.5 uses **`thinking_level`** (`minimal`, `low`, `medium`, `high`), not `thinking_budget`. **Flash-Lite ships with thinking off by default**; it can be enabled with any of the four levels (thinking page) |
+| **Chosen setting** | **`thinking_level="low"` for all five agents** (identical): thinking off is the model default, but tool arguments here are error-prone (`observed_at`, decimal price strings, `platform`), so a little reasoning is worth its cost; thought tokens are recorded separately so the analysis can show their share. `max_output_tokens` 16000 (S-6; the model limit is 65,536). If the smoke shows `low` is not needed, `minimal` is the cheaper fallback and is then applied to all agents; the level is written to `run.json` |
+
+### 9.3 Function calling with the MCP tools
+
+* Pass the server's MCP `inputSchema` **verbatim** as `types.FunctionDeclaration(name, description, parameters_json_schema=inputSchema)`.
+  `parameters_json_schema` takes a plain JSON Schema; the older `parameters` field is the OpenAPI subset and is not used.
+* Keywords in the real schemas (measured in-process, 17 tools): `type`, `properties`, `required`, `title`, `default`, `enum`,
+  `format`, `minimum`/`maximum`, `minLength`/`maxLength`, `additionalProperties`, **`anyOf` (47 uses, with `{"type":"null"}`)**
+  and **`$defs`/`$ref` (5 tools: `browse_queues`, `create_queue`, `join_queue`, `set_goal`, `flag_status`)**. The four tools
+  the agents actually need (`whoami`, `get_latest_status`, `get_queue`, `publish_status`) use `anyOf` with null and no `$ref`.
+  Public sources say Gemini added support for `anyOf`, `$ref`, `additionalProperties`, `type: null` and `minimum`/`maximum`
+  (Google structured-outputs blog, summarised by a web search, **not confirmed on an official function-calling page**), and that
+  unsupported keywords (for example `propertyNames`) are rejected with a 400. Therefore: the smoke is the proof. If the API
+  rejects a schema, the harness applies one documented, mechanical transformation (inline `$defs`, drop `title`/`default`,
+  keep `anyOf`) identically for all agents and records the transformed size; the full list is still presented, no tool is hidden.
+* **Do not use the SDK's built-in MCP session support** (passing a `ClientSession` in `tools=` with automatic function calling).
+  The harness keeps its own dispatch: `automatic_function_calling=AutomaticFunctionCallingConfig(disable=True)`, so every call is
+  recorded, and mutating tools outside the agent's allowed set are refused at dispatch (agents may only call
+  `whoami`, `get_queue`, `get_latest_status`, `get_status_history`, `publish_status`; the rest of the list is shown to the
+  model but refused with an error result and counted).
+* Parallel function calls: a response can carry several `function_call` parts. Execute them concurrently (as today) and return
+  **one** `user` Content with one `function_response` part per call, in the same order. `FunctionResponse.response` must be a
+  dict: wrap the tool output as `{"result": <parsed JSON or text>}` and errors as `{"error": "..."}` (same wrapper for both arms).
+* **Thought signatures:** with thinking on, "you MUST always resend all thought blocks exactly as they were received": append the
+  model's `candidates[0].content` object unchanged to the history (as the current code does with `assistant_content`).
+* Tool mode `AUTO`; no `ANY`/`VALIDATED` forcing.
+
+### 9.4 Token accounting (`usage_metadata` to our rows)
+
+| API field | Meaning (generateContent reference) | Our column |
+|---|---|---|
+| `prompt_token_count` | total prompt tokens **including cached tokens** (and the function declarations; unverified that declarations are inside it, the smoke compares with `count_tokens`) | `prompt_tokens_total` |
+| `cached_content_token_count` | the cached part of the prompt | `cache_read_input_tokens` |
+| prompt minus cached | uncached prompt | `input_tokens` (fresh input) |
+| `candidates_token_count` | generated tokens, **not** including thoughts per the separate field (docs do not say explicitly; the smoke checks the sum) | `output_tokens` |
+| `thoughts_token_count` | thinking tokens | `thinking_tokens` (new) |
+| `tool_use_prompt_token_count` | tokens of built-in-tool prompts (expected 0 here) | `tool_use_prompt_tokens` (new) |
+| `total_token_count` | sum of all categories | `total_tokens` (new) |
+| (no equivalent) | implicit caching has no separate write charge | `cache_creation_input_tokens` = 0, kept for schema stability |
+
+Consistency check recorded per call and counted in `summary.md` (`usage_mismatch`): `total_tokens == prompt_tokens_total +
+output_tokens + thinking_tokens + tool_use_prompt_tokens`. **Billing:** "response pricing is the sum of output tokens and thinking
+tokens" (thinking page), so thinking is billed at the output rate. Headline "number of tokens" stays raw tokens processed =
+`prompt_tokens_total + output_tokens + thinking_tokens`; fresh tokens = `input_tokens + output_tokens + thinking_tokens`.
+
+### 9.5 Pricing and caching
+
+Standard paid tier, per 1M tokens (pricing page, 2026-10-07): **input $0.30** (text/image/video/audio), **output $2.50 (including
+thinking)**, **cached input $0.03**, explicit-cache storage $1.00 per 1M tokens per hour (unused). No context-size tiers were listed
+for this model. Batch and Flex $0.15 / $1.25 / $0.02 and Priority $0.54 / $4.50 / $0.05 exist but are not used (standard mode,
+synchronous). Dollar formula: `input_tokens*0.30 + cache_read*0.03 + (output_tokens + thinking_tokens)*2.50`, per million.
+`config.py` `PRICING` carries these numbers with the URL and the date; re-check before the run.
+
+Caching: **implicit caching is on by default for Gemini 2.5 and newer** and hits are reported as `cached_content_token_count`; the
+documented minimum is **4,096 tokens for Gemini 3.5 Flash**, with no separate entry for Flash-Lite (unverified for Flash-Lite);
+hits are not guaranteed and the TTL is not documented. Consequences for the comparison: the AgentBoard prefix (~6k tokens of MCP
+schemas + prompt) can qualify, the independent agent's ~1.4k-token prefix cannot; later rounds inside one turn re-send the
+growing context (page included) and may hit. So the cached share is **not controlled**: report raw tokens, fresh tokens, cached
+share and dollars as separate columns for every arm, compare sums not single agents (CR-LT-20), and do not claim a saving that
+depends on cache hits without showing the cached columns. Anthropic's 1.25x cache-write cost no longer exists.
+
+### 9.6 Rate limits and retries
+
+Limits are per project and per tier (RPM, TPM, RPD); Free needs only a project, Tier 1 needs an active billing account, Tier 2
+$100+ spent and 3 days, Tier 3 $1,000+ and 30 days; there is also a spend guard per rolling 10 minutes (Tier 1 $10). **The
+per-model RPM/TPM for `gemini-3.5-flash-lite` are not on the public page** (they are shown in the AI Studio rate-limit dashboard),
+so I cannot quote them: **unverified**. Our load is small: at most 5 concurrent turns, about 100 calls in 15 minutes (about 7 per
+minute, bursts of 5), prompts of 5-25k tokens (bursts of about 100k tokens per minute). Free-tier limits could be too low for this;
+the key must belong to a billing-enabled project (Tier 1) and the owner should read the dashboard before the smoke.
+Retry policy (harness, F-22): 400/401/403/404 are fatal (breaker, F-6); **429 and 503 are retried once** after `Retry-After` or
+2-5 s with jitter if the remaining turn time allows, each attempt recorded (`attempt` field); a second failure fails the turn
+(counted by the breaker); 500/504 fail the turn without retry. Failed requests generate no tokens and are not billed (unverified
+for 503 timeouts: the smoke cost must match the usage sum within a few percent).
+
+### 9.7 Impact on the design
+
+* **Cost (est., replaces section 4's dollar figures).** Raw volume is about the same (about 1.2M raw tokens in the 15-minute run;
+  Gemini's tokenizer differs, assume +-30%), mostly input at $0.30 (less where cached). Input <= $0.35, output plus thinking
+  (about 100 calls x 300-600 tokens) about $0.08-0.15: **about $0.3-0.6 for the 15-minute run, about $0.1-0.2 for the 5-minute
+  smoke** (about 5x cheaper than the Sonnet estimate). **Caps (S-4 updated): global $2.00, per-agent runaway sub-cap $0.50;
+  smoke global $0.50, sub-cap $0.25.** After the smoke the global cap may be lowered to 2x the scaled smoke cost.
+* **p95 turn.** Flash-Lite is the fastest tier, so a turn will likely take 15-30 s (est.), but the profile keeps the assumption
+  **p95 = 60 s** (3.1): rate-limit retries and a cold first call can slow a turn, and a smaller assumption would buy nothing
+  because the interval (180 s) was fixed by D-2. The 150 s lease, 15 s probe and all other 3.1 values are unchanged; the smoke
+  measures the real p95 and the same re-derivation rule applies.
+* **LT-2 additions.** Token rows: `provider`, `model`, `prompt_tokens_total`, `input_tokens` (fresh), `cache_read_input_tokens`,
+  `cache_creation_input_tokens` (always 0), `output_tokens`, `thinking_tokens`, `tool_use_prompt_tokens`, `total_tokens`,
+  `attempt`, `finish_reason`. `run.json`: `provider: "google"`, `model: "gemini-3.5-flash-lite"`, `thinking_level`, `max_output_tokens`,
+  `pricing` {rates, source URL, as_of}, `sdk_version`. Summary: thinking tokens, cached share, `usage_mismatch`, finish-reason
+  counters (max tokens, safety/blocked, malformed function call: names as in the SDK enum, verify). The harness env var is
+  `GEMINI_API_KEY`; `--confirm-spend` stays.
+* **Fairness.** One model, one setting for every agent; the independent arm's smaller prefix and caching difference (9.5) is a
+  reported caveat. The AgentBoard MCP schemas still count (about 5k tokens by chars/4; Gemini's count will differ: record it).
+
+### 9.8 Fix list additions (owner area in brackets; same F-n rules as section 6)
+
+| ID | Area | Pri | Change | Acceptance |
+|---|---|---|---|---|
+| F-22 | harness | P0 | Replace `AnthropicLLM` by `GeminiLLM` (module `harness/llm.py`, same `LLMClient` protocol): `client.aio.models.generate_content`, `GenerateContentConfig(system_instruction, tools=[Tool(function_declarations=[...parameters_json_schema...])], automatic_function_calling disabled, thinking_config=ThinkingConfig(thinking_level="low"), max_output_tokens=16000, http_options(timeout=90000, retry attempts=1))`; history keeps `candidates[0].content` verbatim (thought signatures); function responses as one Content with ordered parts; mutating-tool refusal at dispatch; one retry on 429/503 with `attempt` recorded; `MODEL_ID`/`PROVIDER` defined once in `config.py`; **remove the `anthropic` dependency group and `AnthropicLLM`** (recommended: the user fixed the provider, the dead path is untested attack surface, git history keeps it; the `LLMClient` protocol keeps a future provider cheap); add `google-genai` per 9.1 | Stub-client tests with a fake `google.genai` injected via `sys.modules` (this replaces F-10): kwargs, schema pass-through, parallel calls, thought-signature round trip, usage mapping incl. `None` fields, retry-once, fatal codes; `uv run --group livetest` imports it; no `anthropic` in `pyproject.toml`/`uv.lock` |
+| F-23 | harness | P0 | Guards: read only `GEMINI_API_KEY` (refuse a differing `GOOGLE_API_KEY`), refuse the base-URL, Vertex/enterprise and proxy variables of 9.1 (override `--allow-proxy`), `trust_env` off for our `httpx` clients; `Redactor` regex for Google keys (`AIza[0-9A-Za-z_\-]{20,}`) plus the exact key, applied to logs, JSONL, tracebacks; `PRICING` for 9.5 with source URL and date; cost function with cached and thinking tokens; caps $2.00 / $0.50, smoke $0.50 / $0.25 (S-4); `--confirm-spend` message names the provider and the cap | Tests for each refusal and the redaction; cost test against the 9.5 formula; caps tripped in fake run |
+| F-24 | harness | P0 | Recording per 9.4 and LT-2: token-row columns, `usage_mismatch` counter, `run.json` fields, finish-reason counters, tool-schema size per call, cached share in `summary.md`; `summary.md` explains raw vs fresh | Fake run folder has the new fields; mismatch counter works with a deliberately inconsistent fake usage |
+| F-25 | docs/tooling | P1 | `analyze`: Gemini usage mapping and pricing, thinking tokens as their own column, raw vs fresh vs cached share, dollars per arm, per-agent `usage_mismatch`; N* uses raw tokens and also dollars; page-weight sensitivity unchanged | Test on a fake-run folder with the new columns; no Anthropic-specific field names remain |
+| F-26 | docs | P0 | README, TIMING.md, smoke section: `GEMINI_API_KEY`, `uv sync --group livetest`, new cost and cap numbers, p95 note, refusal list; delete the Sonnet/Anthropic text and pricing; DESIGN sections 1-8 keep a pointer to section 9 | Docs name no Anthropic model or variable |
+| F-27 | harness + docs | P0 (smoke) | Smoke additions: confirm the API accepts the verbatim MCP schemas (else apply the documented transformation), `anyOf`/null arguments are produced correctly, parallel function calls return correctly, `usage_mismatch` = 0, cached share and thought tokens are reported, the free-tier limits are not hit (read the AI Studio dashboard first), smoke cost within 20% of the usage-based estimate | Smoke report lists each item pass/fail (operational, not result bars) |
+| F-7 (updated) | harness | P0 | Finish reasons: count `MAX_TOKENS` and safety/blocked/malformed-function-call stops, do not execute a malformed call; `max_output_tokens` 16000 | as in section 6, with Gemini finish reasons |
+| F-5 (updated) | harness | P0 | Caps and reserve estimate use the 9.5 prices; aborted turn charged input estimate + `max_output_tokens` at the 9.5 rates; SDK retries off (9.1) | as in section 6 |
+| F-21 (re-targeted) | harness | P2 | The supply-chain item applies to `google-genai` (pin and lock per 9.1, `uv sync --frozen`, pip-audit, review the transitive packages) | audit clean or listed |
+| F-10 | harness | superseded by F-22's stub-client tests | | |
+
+Group assignment unchanged: F-22, F-23, F-24, F-5, F-7, F-21 and F-27 (harness part) belong to Group H; F-25 and F-26 to Group D;
+Group S is unaffected except that `livetest.env` needs no change. **What the reviewers must re-check after F-22..F-24:**
+CR-LT-2 (real client path and its stub test), CR-LT-3/SEC-LT-3 (breaker, hidden SDK retries off, timeouts below the turn timeout,
+aborted-call charge), CR-LT-4 (output and thinking limit, finish reasons), CR-LT-8/SEC-LT-2 (caps at the new prices, tool-call
+and fetch limits), CR-LT-9 (summary columns with cached and thinking tokens), SEC-LT-7 (redaction of Google keys, environment
+variable refusals, proxy handling, tracebacks), SEC-LT-10 (new dependency tree, version pin), and the thought-signature round
+trip plus the mutating-tool refusal at dispatch (new).

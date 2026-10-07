@@ -153,11 +153,11 @@ uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
 ```
 
 Harness flags (`--help` has the full text): `--secrets`, `--store-operator-token-file`, `--out`,
-`--minutes`, `--cost-cap-usd` (global), `--agent-cap-usd` (per-agent runaway sub-cap),
+`--minutes`, `--cost-cap-usd` (global), `--agent-cap-usd` (per-agent runaway sub-cap; default min($1.50, global / agents x 1.5), e.g. $0.30 for a $1.00 smoke),
 `--confirm-spend`, `--fake-model`, `--independent`, `--independent-wake-seconds`,
 `--ab-probe-seconds`, `--turn-timeout-seconds`, `--mcp-tools` (a reported sensitivity only),
 `--store-url`, `--base-url` (must equal the value in the secrets file), and the guard overrides
-`--allow-remote`, `--allow-high-cap`, `--allow-anthropic-base-url` (leave them off). Defaults come
+`--allow-remote`, `--allow-high-cap`, `--allow-anthropic-base-url` and `--allow-mutating-tools` (leave them off: by default the 8 state-changing MCP tools stay listed to the model, as on the real server, but are refused at dispatch and recorded as `blocked_tool_call`; `flag_status` is allowed and recorded as `flag_status_call`). Defaults come
 from [`profile.py`](profile.py): AgentBoard probe every `AB_PROBE_SECONDS` (15 s),
 independent wake every `IND_WAKE_SECONDS` (180 s), turn timeout `TURN_TIMEOUT_SECONDS` (100 s), run
 `RUN_MINUTES` (15). Without `--confirm-spend` and an `ANTHROPIC_API_KEY` a non-fake run refuses to
