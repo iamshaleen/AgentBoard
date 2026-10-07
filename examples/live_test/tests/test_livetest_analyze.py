@@ -176,7 +176,7 @@ def build_run(path: Path, mode: str = "real") -> Path:
                 },
                 "arms": {"agentboard": ["ab-1", "ab-2", "ab-3", "ab-4"], "independent": ["ind-1"]},
                 "git_commit": "abc1234",
-                "profile": {"RUN_MINUTES": 15},
+                "profile": {"RUN_MINUTES": 10},
                 "caps": {"global_usd": 5.0, "per_agent_usd": 1.5},
             }
         ),
@@ -611,7 +611,7 @@ def test_tokens_by_turn_kind_attribute_rows_to_wake_kinds(report: analyze.Report
 def test_turn_percentiles_use_nearest_rank(report: analyze.Report) -> None:
     tbl = table(report, "turn_percentiles")
     rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
-    wall = rows[("ab", "turn", "wall s")]
+    wall = rows[("ab", "turn", "turn s (excl. pacer wait)")]
     # wall times 40, 38, 55 s: nearest-rank p50 = 2nd smallest = 40, p90 = p95 = max = 55
     assert (wall["n"], wall["p50"], wall["p90"], wall["p95"], wall["max"]) == (
         3,
@@ -639,7 +639,7 @@ def test_per_user_hour_extrapolates_the_planned_run_length(report: analyze.Repor
     rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
     ind = rows["independent, per user (mean of 1)"]
     assert ind["raw per run"] == 5 * 47050
-    assert ind["raw per user-hour"] == pytest.approx(5 * 47050 * 4)  # 15 min planned -> x4
+    assert ind["raw per user-hour"] == pytest.approx(5 * 47050 * 6)  # 10 min planned -> x6
     fleet = rows["AgentBoard fleet total / 4 agents"]
     assert fleet["raw per run"] == pytest.approx((53810 + 53810 + 17800 + 105860) / 4)
     gated = next(v for k, v in rows.items() if k.startswith("model: AgentBoard gated"))
@@ -709,8 +709,8 @@ def test_page_weight_sensitivity_reprices_fetching_turns(report: analyze.Report)
     rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
     assert {2000, 10000, 30000} <= set(rows)
     # independent turn: 2 pages, 3 rounds -> each page exposed twice (47050 raw per wake at f_m).
-    # At f = 30000: + (30000 - 10025) * 2 pages * 2 exposures per wake, x5 wakes, x4 for the hour
-    expected = (5 * 47050 + 5 * (30000 - 10025) * 2 * 2) * 4
+    # At f = 30000: + (30000 - 10025) * 2 pages * 2 exposures per wake, x5 wakes, x6 for the hour
+    expected = (5 * 47050 + 5 * (30000 - 10025) * 2 * 2) * 6  # x6: 10 minutes planned
     assert rows[30000]["raw independent per user-hour"] == pytest.approx(expected)
     lighter = rows[2000]["raw independent per user-hour"]
     assert (
@@ -1391,7 +1391,7 @@ def test_docs_name_gemini_and_no_anthropic() -> None:
     assert "livetest.db-wal" in readme and "livetest.db-shm" in readme
     assert "only when there is at least one violation" in readme  # gate finding L4
     smoke = (_LIVE_TEST.parents[1] / "docs/live-test/SMOKE.md").read_text(encoding="utf-8")
-    assert "$0.50" in smoke and "$0.25" in smoke and "min($2.00, 6 x S)" in smoke
+    assert "$0.50" in smoke and "$0.25" in smoke and "min($2.00, 4 x S)" in smoke
     assert "usage mismatches" in smoke and "parallel function calls" in smoke
 
 
@@ -1407,5 +1407,131 @@ def test_readme_lists_the_harness_guards() -> None:
         "--schema-fallback",
         "--allow-mutating-tools",
         "--allow-high-cap",
+        "--start-stagger-seconds",
+        "--max-concurrent-llm-calls",
+        "--min-llm-call-spacing-ms",
     ):
         assert flag in readme and flag in help_text, flag
+
+
+# ---- pacing and rate limits (T-212) ------------------------------------------------------------
+
+
+def _pacing_run(tmp_path: Path) -> Path:
+    run = build_run(tmp_path / "pace")
+    rows = [json.loads(line) for line in (run / "tokens-ab-1.jsonl").read_text().splitlines()]
+    for r in rows:
+        r["duration_ms"] = 2000
+    rows[0]["pacer_wait_ms"] = 3000  # first call of ab-1 waited 3 s at the pacer
+    rows[4]["pacer_wait_ms"] = 1000
+    write_jsonl(run / "tokens-ab-1.jsonl", rows)
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        if w["agent"] == "ab-1" and w["kind"] == "turn":
+            w["wall_ms"] = 50000
+            w["pacer_wait_ms"] = 10000  # 40 s of model time
+    write_jsonl(run / "wakes.jsonl", wakes)
+    write_jsonl(
+        run / "rate-limits.jsonl",
+        [
+            {
+                "ts": at(5),
+                "agent": "ab-2",
+                "wake": 1,
+                "attempt": 1,
+                "retry_after": 4.0,
+                "cooldown_seconds": 4.0,
+            },
+            {
+                "ts": at(9),
+                "agent": "ab-2",
+                "wake": 1,
+                "attempt": 2,
+                "retry_after": None,
+                "cooldown_seconds": 5.0,
+            },
+            {
+                "ts": at(50),
+                "agent": "ind-1",
+                "wake": 1,
+                "attempt": 1,
+                "retry_after": None,
+                "cooldown_seconds": 0,
+            },
+        ],
+    )
+    meta = json.loads((run / "run.json").read_text())
+    meta["pacing"] = {"stagger_seconds": 30, "max_concurrent_llm_calls": 2}
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    return run
+
+
+def test_pacing_table_counts_delays_and_429s(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_pacing_run(tmp_path)))
+    tbl = table(report, "pacing")
+    rows = rows_by(tbl, "agent")
+    assert rows["ab-1"]["calls delayed by the pacer"] == 2
+    assert rows["ab-1"]["total pacer wait s"] == pytest.approx(4.0)
+    assert rows["ab-1"]["max pacer wait s"] == pytest.approx(3.0)
+    assert rows["ab-2"]["429 responses"] == 2
+    assert rows["ab-2"]["cool-downs"] == 2
+    assert rows["ab-2"]["total cool-down s"] == pytest.approx(9.0)
+    assert rows["ind-1"]["429 responses"] == 1 and rows["ind-1"]["cool-downs"] == 0
+    total = rows["all agents"]
+    assert total["429 responses"] == 3 and total["calls delayed by the pacer"] == 2
+    assert total["model calls"] == sum(
+        r["model calls"] for k, r in rows.items() if k != "all agents"
+    )
+    assert any(n.startswith("run.json pacing:") for n in tbl.notes)
+    assert "rate-limits.jsonl" in tbl.rows[0][-1]
+
+
+def test_turn_percentiles_exclude_the_pacer_wait(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_pacing_run(tmp_path)))
+    tbl = table(report, "turn_percentiles")
+    rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    # ab turn wall times: ab-1 50 s (10 s pacer wait), ab-2 38 s, ab-4 55 s -> model time 40, 38, 55
+    model = rows[("ab", "turn", "turn s (excl. pacer wait)")]
+    assert (model["p50"], model["max"]) == (40.0, 55.0)
+    wall = rows[("ab", "turn", "wall s (incl. pacer wait)")]
+    assert wall["p50"] == 50.0
+    assert rows[("ab", "turn", "pacer wait s")]["max"] == 10.0
+    assert rows[("ab", "turn", "model call s")]["p50"] == 2.0
+
+
+def test_pacer_wait_falls_back_to_the_token_rows(tmp_path: Path) -> None:
+    run = _pacing_run(tmp_path)
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        w.pop("pacer_wait_ms", None)
+    write_jsonl(run / "wakes.jsonl", wakes)
+    report = analyze.analyze_run(analyze.load_run(run))
+    turn = next(
+        t
+        for t in analyze.build_turns(analyze.load_run(run))[0]
+        if t.agent == "ab-1" and t.kind == "first"
+    )
+    assert turn.pacer_ms == 3000  # sum of its token rows
+    assert table(report, "pacing").rows  # still builds
+
+
+def test_pacing_table_tolerates_a_run_without_pacer_data(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "pacing"), "agent")
+    assert rows["all agents"]["calls delayed by the pacer"] == 0
+    assert rows["all agents"]["429 responses"] == 0
+
+
+def test_docs_describe_the_ten_minute_run() -> None:
+    from examples.live_test import profile
+
+    assert profile.RUN_MINUTES == 10
+    readme = (_LIVE_TEST / "README.md").read_text(encoding="utf-8")
+    timing = (_LIVE_TEST / "TIMING.md").read_text(encoding="utf-8")
+    smoke = (_LIVE_TEST.parents[1] / "docs/live-test/SMOKE.md").read_text(encoding="utf-8")
+    assert "schedule-10min.json" in readme and "--minutes 10" in readme
+    assert "rate-limits.jsonl" in readme and "Pacing:" in readme
+    assert "schedule-10min.json" in timing and "4 wakes" in timing
+    assert "min($2.00, 4 x S)" in smoke
+    for text in (readme, timing, smoke):
+        assert "--minutes 15" not in text and "min($2.00, 6 x S)" not in text
+    assert (_LIVE_TEST / "schedules" / "schedule-10min.json").is_file()

@@ -26,9 +26,14 @@ from .config import (
     API_KEY_ENV,
     DEFAULT_AGENT_CAP_USD,
     DEFAULT_COST_CAP_USD,
+    DEFAULT_MAX_CONCURRENT_LLM_CALLS,
+    DEFAULT_MIN_LLM_CALL_SPACING_MS,
+    DEFAULT_START_STAGGER_SECONDS,
     LLM_TIMEOUT_FRACTION,
+    MAX_CONCURRENT_LLM_CALLS_LIMIT,
     MAX_COST_CAP_USD,
     MAX_INDEPENDENT_AGENTS,
+    MAX_START_STAGGER_SECONDS,
     MODEL_ID,
     AgentSpec,
     HarnessConfig,
@@ -42,6 +47,7 @@ from .recorder import Redactor, safe_exc
 
 RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
 MIN_OPERATOR_TOKEN_LENGTH = 32
+MAX_SPACING_MS = 60_000
 _PROFILE_NAMES = (
     "CHECK_INTERVAL_SECONDS",
     "LEASE_SECONDS",
@@ -110,6 +116,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=float(profile.AB_PROBE_SECONDS),
         help="AgentBoard agents' code probe cadence "
         f"(default profile.AB_PROBE_SECONDS = {profile.AB_PROBE_SECONDS})",
+    )
+    p.add_argument(
+        "--start-stagger-seconds",
+        type=float,
+        default=DEFAULT_START_STAGGER_SECONDS,
+        help="spread the agents' FIRST model wakes evenly over this window (ab-1 at 0 ... the "
+        "independent agent last); held AgentBoard turns are never delayed by it "
+        f"(default {DEFAULT_START_STAGGER_SECONDS:g})",
+    )
+    p.add_argument(
+        "--max-concurrent-llm-calls",
+        type=int,
+        default=DEFAULT_MAX_CONCURRENT_LLM_CALLS,
+        help="at most this many model calls in flight, all agents together "
+        f"(default {DEFAULT_MAX_CONCURRENT_LLM_CALLS})",
+    )
+    p.add_argument(
+        "--min-llm-call-spacing-ms",
+        type=int,
+        default=DEFAULT_MIN_LLM_CALL_SPACING_MS,
+        help="minimum time between two model call starts, all agents together "
+        f"(default {DEFAULT_MIN_LLM_CALL_SPACING_MS})",
     )
     p.add_argument(
         "--turn-timeout-seconds",
@@ -252,6 +280,22 @@ def _normal(url: str) -> str:
     return url.rstrip("/")
 
 
+def _validate_pacing(args: argparse.Namespace) -> float:
+    """Checks the pacing flags (T-212); returns the start-stagger window."""
+    stagger = float(args.start_stagger_seconds)
+    if not math.isfinite(stagger) or not 0 <= stagger <= MAX_START_STAGGER_SECONDS:
+        raise UsageError(
+            f"--start-stagger-seconds must be between 0 and {MAX_START_STAGGER_SECONDS:g}"
+        )
+    if not 1 <= args.max_concurrent_llm_calls <= MAX_CONCURRENT_LLM_CALLS_LIMIT:
+        raise UsageError(
+            f"--max-concurrent-llm-calls must be between 1 and {MAX_CONCURRENT_LLM_CALLS_LIMIT}"
+        )
+    if not 0 <= args.min_llm_call_spacing_ms <= MAX_SPACING_MS:
+        raise UsageError(f"--min-llm-call-spacing-ms must be between 0 and {MAX_SPACING_MS}")
+    return stagger
+
+
 def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     """Returns the config and the secrets to redact (never printed)."""
     profile = _profile()
@@ -283,6 +327,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         raise UsageError(
             f"--turn-timeout-seconds must stay below the lease ({profile.LEASE_SECONDS}s)"
         )
+    stagger = _validate_pacing(args)
     cap = _positive("--cost-cap-usd", args.cost_cap_usd)
     if cap > MAX_COST_CAP_USD and not args.allow_high_cap:
         raise UsageError(f"--cost-cap-usd above ${MAX_COST_CAP_USD:g} needs --allow-high-cap")
@@ -336,6 +381,9 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         agent_cap_usd=agent_cap,
         mode=mode,
         mcp_tools=allow,
+        start_stagger_seconds=stagger,
+        max_concurrent_llm_calls=int(args.max_concurrent_llm_calls),
+        min_llm_call_spacing_ms=int(args.min_llm_call_spacing_ms),
         schema_fallback=bool(args.schema_fallback),
         allow_mutating_tools=bool(args.allow_mutating_tools),
         deaf_after_seconds=float(profile.LEASE_SECONDS),

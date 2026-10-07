@@ -69,7 +69,7 @@ def test_cadence_defaults_come_from_the_profile_and_match_lt2(tmp_path: Path) ->
     assert cfg.probe_seconds == profile.AB_PROBE_SECONDS
     assert cfg.ind_wake_seconds == profile.IND_WAKE_SECONDS
     assert cfg.turn_timeout_seconds == profile.TURN_TIMEOUT_SECONDS
-    assert cfg.run_seconds == 60.0 * profile.RUN_MINUTES == 900.0
+    assert cfg.run_seconds == 60.0 * profile.RUN_MINUTES
     assert (cfg.cost_cap_usd, cfg.agent_cap_usd) == (2.0, 0.5)
     assert [a.label for a in cfg.agents] == ["ab-1", "ab-2", "ab-3", "ab-4", "ind-1"]
     assert cfg.mode == "fake" and cfg.control_agent == "ab-4"

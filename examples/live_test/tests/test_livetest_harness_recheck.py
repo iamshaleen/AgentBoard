@@ -118,7 +118,7 @@ async def test_a_transient_failure_is_retried_and_not_billed(tmp_path: Path) -> 
     stats = result.recorder.stats["ind-1"]
     assert stats.retries == 1 and stats.transient_turns == 0 and stats.aborted_cost == 0
     assert llm.times[1] - llm.times[0] >= 5.0  # retry-after honoured
-    assert "retry 1/1 in 5.0s (not billed)" in (cfg.out_dir / "harness.log").read_text()
+    assert "retry 1 in 5.0s (not billed)" in (cfg.out_dir / "harness.log").read_text()
     assert "transient API failures: 1 retried" in summary(cfg)
 
 
@@ -152,17 +152,19 @@ class GenaiError(Exception):
 
 @pytest.mark.parametrize(
     ("status", "calls", "outcome"),
-    [(429, 2, "transient"), (503, 2, "transient"), (500, 1, "transient"), (504, 1, "transient")],
+    [(429, 4, "transient"), (503, 2, "transient"), (500, 1, "transient"), (504, 1, "transient")],
 )
-async def test_only_429_and_503_are_retried_once(
+async def test_429_is_retried_three_times_503_once_and_500_504_never(
     tmp_path: Path, status: int, calls: int, outcome: str
 ) -> None:
-    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0)
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0, timeout=60.0)
     always = Flaky(cfg, clock, GenaiError(status), failures=99)  # the SDK error carries `.code`
     result = await run_harness(cfg, lambda _s: always, clock=clock)
     assert always.calls == calls and result.recorder.stats["ind-1"].retries == calls - 1
     assert wakes(cfg)[0]["outcome"] == outcome
-    assert always.times[-1] - always.times[0] >= (2.0 if calls == 2 else 0.0)  # backoff 2-5 s
+    gaps = [b - a for a, b in zip(always.times, always.times[1:], strict=False)]
+    floor = [2.0, 4.0, 8.0] if status == 429 else [2.0]  # 2 / 4 / 8 s for a 429, 2-5 s for a 503
+    assert all(gap >= f for gap, f in zip(gaps, floor, strict=False))
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404])
@@ -446,10 +448,13 @@ async def test_the_escape_hatch_lets_mutating_tools_through_and_says_so(tmp_path
 
 
 async def test_the_probe_tripwire_flags_a_damaged_arm(tmp_path: Path) -> None:
-    cfg, _s, ab, clock = world(tmp_path, n_ab=3, n_ind=0, run_seconds=120.0)
+    # staggered first wakes (0 / 20 / 40 s): the damage happens once the probes have a baseline
+    cfg, _s, ab, clock = world(tmp_path, n_ab=3, n_ind=0, run_seconds=120.0, stagger=40.0)
 
     def damage(label: str) -> None:
         del label
+        if clock.t < 20:  # after the probes' first poll took the seeded goals as the baseline
+            return
         ab.goals[("agent-ab-2", "q-kettle")] = {"goal_type": "watch_only"}  # the goal was changed
         ab.hidden.add(("agent-ab-3", "q-lamp"))  # a membership is gone
 

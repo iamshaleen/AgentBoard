@@ -1,6 +1,6 @@
 # Live-test timing profile (T-206, recalibrated)
 
-Goal: in a **15-minute** run (after a 5-minute smoke) with 4 AgentBoard agents (Gemini 3.5 Flash-Lite,
+Goal: in a **10-minute** run (after a 5-minute smoke) with 4 AgentBoard agents (Gemini 3.5 Flash-Lite,
 tool-using turns) on two product queues, a slow model turn must not miss its lease, and the agents
 check at the **180 s cadence** (user decisions D-2, D-3). Server side: `livetest.env`. Harness side
 and the effective values: `profile.py` (`tests/test_livetest_profile.py` proves they agree with the
@@ -58,14 +58,15 @@ wrong for most cycles.** A verification round opens **only for a claim that meet
 member's goal** (`DESIGN_ADDENDUM.md` C-6, K-36). A claim that does not meet anyone's goal opens no
 round: the next turn is a regular one, due `publish + interval` (180 s). So:
 
-* **Regular checks per product in 15 minutes: about 4** (cycle = interval 180 + notice ~15 + turn
-  ~40 = ~235 s; checks at about 0:10, 4:05, 8:00, 11:55; **~8 in total** for two products).
-* **Verification turns: ~2 per goal onset, ~4 in total**, only for goal-met claims (consensus needs
+* **Regular checks per product in 10 minutes: about 3** (cycle = interval 180 + publish after the
+  fetch ~25 + tick 3 + notice 0-15 + turn ~10 = ~220-250 s; checks at about 0:15, 4:00-4:10,
+  7:35-8:30; **~6 in total** for two products).
+* **Verification turns: ~2 per goal onset, ~4 in total** (two onsets), only for goal-met claims (consensus needs
   2 validators, each due 60 s after the previous claim, ~55 s each), run by other members with a
   full 150 s lease of their own.
-* `ab-4` (the LLM-polling control) adds **4 status-read turns** (its first at t = 180 s, then 360, 540, 720 s).
-* In total about **12 AgentBoard queue turns, ~3 per AgentBoard agent**, i.e. ~12 page fetches for 4
-  users, against 10 for **one** independent agent (5 wakes x 2 pages).
+* `ab-4` (the LLM-polling control) adds **3 status-read turns** (its first at t = 180 s, then 360 and 540 s).
+* In total about **10 AgentBoard queue turns, ~2.5 per AgentBoard agent**, i.e. ~10 page fetches for 4
+  users, against 8 for **one** independent agent (**4 wakes** at 0, 180, 360 and 540 s x 2 pages).
 
 ## Expected detection latency (estimates, replaced by measurements in `analysis.md`)
 
@@ -79,13 +80,40 @@ goal LOSS (no round):                            AgentBoard worst ~235 s (3.9 mi
 ```
 
 The consensus delay is the cost of AgentBoard's trust model: about 4 minutes above the independent
-agent for onsets seen by non-publishers. A state must therefore be held >= 9 min after an onset and
->= 5 min after a loss to be detected before it ends, which is what
-[`schedules/schedule-15min.json`](schedules/schedule-15min.json) does (offsets from the harness
-t0: lamp stock 0 at 0:30; kettle price 6499 at 1:30 = onset 1; lamp price 3999 at 1:40 = decoy,
-below target but out of stock; lamp stock 5 at 5:30 = onset 2; kettle price 8999 at 10:00 = loss).
+agent for onsets seen by non-publishers. The 10-minute run is tight for it, so the schedule
+[`schedules/schedule-10min.json`](schedules/schedule-10min.json) is fitted to the check times
+(offsets from the harness t0): **0:00 lamp price 3999 with stock 0 = decoy** (below target but out
+of stock; seen by the first AgentBoard check and the 0 and 180 s independent wakes); **1:15 kettle
+price 6499 = onset 1** (after the first check, first seen at the second check ~4:00-4:10, the
+non-publishers' belief arrives ~6:55-7:50); **3:20 lamp restock = onset 2** (33 s before the
+earliest second check; belief ~6:55-7:50, the run ends at 10:00); **7:30 kettle price 8999 = loss**
+(after the onset-1 belief, before the earliest third check at 7:35). A lamp loss and a second decoy
+seen by AgentBoard do not fit in 10 minutes. The 15-minute schedule
+([`schedule-15min.json`](schedules/schedule-15min.json): lamp stock 0 at 0:30; kettle 6499 at 1:30;
+lamp 3999 at 1:40 = decoy; lamp stock 5 at 5:30; kettle 8999 at 10:00) is kept for a longer run.
 [`schedules/schedule-smoke.json`](schedules/schedule-smoke.json): kettle price 6499 at t=0, so the
 first claim meets the goal and one consensus round completes at ~3:00 within the 5 minutes.
+
+## Staggered start and the shared pacer (T-212)
+
+The smoke saw HTTP 429 in the first seconds when all five agents fired their first call together.
+Since then every model call of **both arms** goes through one shared pacer, and first wakes are
+staggered:
+
+* `--start-stagger-seconds` (default **30**): the first model wakes are spread evenly in agent order
+  (5 agents: 0 / 7.5 / 15 / 22.5 / 30 s). Only the **first model wake** moves (`first` for AgentBoard
+  agents, the first `independent` wake and its cadence); the code probe starts at once and a held
+  turn is started whenever the probe sees it, so a lease is never delayed by the stagger.
+* `--max-concurrent-llm-calls` (default **2**) in flight, `--min-llm-call-spacing-ms` (default
+  **1000**) between call starts, a global cool-down after a 429, priority `turn > first >
+  state_change > status_read > independent` (round 2+ of a turn before a call that starts one). The
+  pacer only decides who waits, never who is served; the order is the same for both arms.
+* A 429 honours `retry-after`, else retries up to 3 times after 2 / 4 / 8 s plus up to 1 s jitter, inside the turn timeout; every 429
+  starts a cool-down for every agent (`rate-limits.jsonl`). 503 and connection errors keep one retry.
+* **Time at the pacer is not model time:** the wake `wall_ms` includes it, `pacer_wait_ms` (wake and
+  token rows) states it, and `duration_ms` of a token row is model time. The lease budget and the
+  p95 re-check use turn time without the pacer wait (`analysis.md` "turn s (excl. pacer wait)"); the
+  wait is reported on its own rows and in the "Pacing and rate limits" table.
 
 ## Timers checked
 
@@ -136,7 +164,7 @@ subprocess `env=`).
 ## Re-check after the smoke (replace the assumed p95)
 
 The smoke ([`docs/live-test/SMOKE.md`](../../docs/live-test/SMOKE.md)) measures the p95 of a queue
-turn (`analysis.md`, per-turn percentiles, kind `turn`, `wall s`; with a handful of turns take the
+turn (`analysis.md`, per-turn percentiles, kind `turn`, `turn s (excl. pacer wait)`; with a handful of turns take the
 maximum). Replace `P95_TURN_SECONDS` in `profile.py` with the measured value and re-derive:
 `lease >= 2 x p95`, notice budget `15 + 3 + p95` with margin >= 60 s, `TURN_TIMEOUT` ~1.7 x p95 and
 below the lease, `interval >= lease`. Update `livetest.env`, `profile.py` and the profile test

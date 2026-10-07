@@ -221,7 +221,7 @@ class Evidence:
         self.store_started_at = str(data["started_at"])
         self._log("INFO", f"store armed: run_id={self.run_id} started_at={self.store_started_at}")
 
-    def write_run_json(self, t0: datetime) -> None:
+    def write_run_json(self, t0: datetime, pacing: dict[str, Any] | None = None) -> None:
         cfg = self._cfg
         ab = [a.label for a in cfg.agents if a.kind == "ab"]
         ind = [a.label for a in cfg.agents if a.kind == "independent"]
@@ -242,6 +242,7 @@ class Evidence:
                 "source": PRICING.source,
                 "as_of": PRICING.as_of,
             },
+            "pacing": pacing,
             "t0": t0.isoformat(),
             "store_started_at": self.store_started_at,
             "cadences": {

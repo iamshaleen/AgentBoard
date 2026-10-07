@@ -1,4 +1,4 @@
-"""Timing profile of the 15-minute AgentBoard live test (T-206, recalibrated to DESIGN.md 3.1).
+"""Timing profile of the 10-minute AgentBoard live test (T-206, recalibrated to DESIGN.md 3.1).
 
 The server half lives in `livetest.env` (read by `agentboard.config.Settings`); this module
 exports the harness half (probe and wake cadence, turn timeout, run length) and the *effective*
@@ -27,8 +27,9 @@ AB_PROBE_SECONDS: Final[int] = 15
 IND_WAKE_SECONDS: Final[int] = 180
 #: The harness aborts a model turn after this long (about 1.7 x p95). Must stay below the lease.
 TURN_TIMEOUT_SECONDS: Final[int] = 100
-#: Length of the real run (user decision D-3); the smoke test runs `SMOKE_MINUTES`.
-RUN_MINUTES: Final[int] = 15
+#: Length of the real run: 15 (D-3), shortened to 10 by the user on 2026-10-07 (T-213); the smoke
+#: test runs `SMOKE_MINUTES`. The matching schedule is `schedules/schedule-10min.json`.
+RUN_MINUTES: Final[int] = 10
 SMOKE_MINUTES: Final[int] = 5
 
 #: Effective queue parameters the server derives from `livetest.env` (policy.effective_params).

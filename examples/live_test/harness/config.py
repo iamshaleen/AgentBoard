@@ -77,6 +77,20 @@ CONSECUTIVE_FAILURE_LIMIT: Final[int] = 5
 #: the turn timeout still bounds everything. 500/504 and other 5xx fail the turn without a retry
 #: but count as transient for the breaker.
 TRANSIENT_RETRIES: Final[int] = 1
+#: A 429 (rate limit) is retried up to 3 times (T-212): after `retry-after` when the API sends it,
+#: else 2 / 4 / 8 s plus up to 1 s of jitter, always inside the turn timeout. Each 429 also puts
+#: the shared pacer into a cool-down (`retry-after`, else 5 s) so no agent starts a new call.
+RATE_LIMIT_RETRIES: Final[int] = 3
+RATE_LIMIT_BACKOFF_SECONDS: Final[tuple[float, ...]] = (2.0, 4.0, 8.0)
+RATE_LIMIT_JITTER_SECONDS: Final[float] = 1.0
+RATE_LIMIT_COOLDOWN_SECONDS: Final[float] = 5.0
+#: Pacing defaults (T-212), identical for both arms: first wakes spread over 30 s, at most 2 model
+#: calls in flight, at least 1 s between two call starts.
+DEFAULT_START_STAGGER_SECONDS: Final[float] = 30.0
+MAX_START_STAGGER_SECONDS: Final[float] = 120.0
+DEFAULT_MAX_CONCURRENT_LLM_CALLS: Final[int] = 2
+MAX_CONCURRENT_LLM_CALLS_LIMIT: Final[int] = 20
+DEFAULT_MIN_LLM_CALL_SPACING_MS: Final[int] = 1000
 RETRYABLE_HTTP_STATUSES: Final[frozenset[int]] = frozenset({429, 503})
 RETRY_BACKOFF_RANGE_SECONDS: Final[tuple[float, float]] = (2.0, 5.0)
 RETRY_AFTER_MAX_SECONDS: Final[float] = 30.0
@@ -193,6 +207,12 @@ class HarnessConfig:
     mcp_timeout_seconds: float = MCP_TIMEOUT_SECONDS
     #: Probe failures lasting this long make an agent "deaf" (CR-LT-27).
     deaf_after_seconds: float = DEAF_AFTER_SECONDS
+    #: Pacing (T-212), the same for every agent: first model wakes are spread over this window,
+    #: at most `max_concurrent_llm_calls` calls are in flight and `min_llm_call_spacing_ms` lies
+    #: between two call starts. A held AgentBoard turn is never delayed by the stagger.
+    start_stagger_seconds: float = DEFAULT_START_STAGGER_SECONDS
+    max_concurrent_llm_calls: int = DEFAULT_MAX_CONCURRENT_LLM_CALLS
+    min_llm_call_spacing_ms: int = DEFAULT_MIN_LLM_CALL_SPACING_MS
     #: Apply the documented schema transformation (inline `$defs`, drop `title`/`default`) to every
     #: function declaration if the API rejects the verbatim MCP `inputSchema`s (DESIGN 9.3).
     schema_fallback: bool = False

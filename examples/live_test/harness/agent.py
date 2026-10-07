@@ -29,6 +29,10 @@ from .config import (
     MAX_TOOL_CALLS_PER_RESPONSE,
     MODEL_ID,
     PROVIDER,
+    RATE_LIMIT_BACKOFF_SECONDS,
+    RATE_LIMIT_COOLDOWN_SECONDS,
+    RATE_LIMIT_JITTER_SECONDS,
+    RATE_LIMIT_RETRIES,
     RESERVE_OUTPUT_TOKENS,
     RESERVE_WAIT_SECONDS,
     RETRY_AFTER_MAX_SECONDS,
@@ -51,6 +55,7 @@ from .llm import (
     retry_after_seconds,
     timeout_types,
 )
+from .pacer import Pacer
 from .recorder import CostTracker, Recorder, cost_usd, estimate_call_cost, safe_exc
 from .tools import Toolbox, TurnState
 
@@ -172,6 +177,7 @@ class AgentRunner:
         cost: CostTracker,
         clock: Clock,
         on_fatal: Callable[[str, int], None],
+        pacer: Pacer,
     ) -> None:
         self.spec = spec
         self._cfg = cfg
@@ -181,6 +187,7 @@ class AgentRunner:
         self._cost = cost
         self._clock = clock
         self._on_fatal = on_fatal
+        self._pacer = pacer
         self._system = ""
         self._counter = 0
 
@@ -286,6 +293,7 @@ class AgentRunner:
                     "missing_beliefs": missing,
                     "tool_result_chars": turn.tool_result_chars,
                     "aborted": aborted,
+                    "pacer_wait_ms": turn.pacer_wait_ms,
                     "retry": turn.retry,
                     "transient_errors": turn.transient_errors,
                     "fatal_errors": turn.fatal_errors,
@@ -305,17 +313,53 @@ class AgentRunner:
         self._cost.charge(self.spec.label, abort_cost)
 
     def _retry_delay(self, exc: Exception, attempt: int, turn: TurnState) -> float | None:
-        """Seconds to wait before retrying a failure, or None (no retry). Only 429 / 503 (and
-        connection errors) are retried, `TRANSIENT_RETRIES` time(s), after `retry-after` or a
-        jittered 2-5 s, and only if that leaves room inside the turn timeout (DESIGN 9.6)."""
-        if attempt >= TRANSIENT_RETRIES or not is_retryable(exc, RETRYABLE_HTTP_STATUSES):
-            return None
-        delay = random.uniform(*RETRY_BACKOFF_RANGE_SECONDS)  # noqa: S311 - jitter, not security
+        """Seconds to wait before retrying a failure, or None (no retry), only if that leaves room
+        inside the turn timeout. A 429 is retried `RATE_LIMIT_RETRIES` times, after `retry-after`
+        when sent, else 2 / 4 / 8 s plus jitter; 503 and connection errors once after `retry-after`
+        or a jittered 2-5 s (DESIGN 9.6); everything else is not retried."""
         hinted = retry_after_seconds(exc)
-        if hinted is not None:
-            delay = min(max(delay, hinted), RETRY_AFTER_MAX_SECONDS)
+        if http_status(exc) == 429:  # noqa: PLR2004
+            if attempt >= RATE_LIMIT_RETRIES:
+                return None
+            backoff = RATE_LIMIT_BACKOFF_SECONDS[min(attempt, len(RATE_LIMIT_BACKOFF_SECONDS) - 1)]
+            jitter = random.uniform(0, RATE_LIMIT_JITTER_SECONDS)  # noqa: S311 - not security
+            delay = hinted if hinted is not None else backoff + jitter
+        else:
+            if attempt >= TRANSIENT_RETRIES or not is_retryable(exc, RETRYABLE_HTTP_STATUSES):
+                return None
+            delay = random.uniform(*RETRY_BACKOFF_RANGE_SECONDS)  # noqa: S311 - jitter
+            if hinted is not None:
+                delay = max(delay, hinted)
+        delay = min(delay, RETRY_AFTER_MAX_SECONDS)
         remaining = self._cfg.turn_timeout_seconds - (self._clock.monotonic() - turn.started)
         return delay if remaining > delay + RETRY_MIN_ROOM_SECONDS else None
+
+    def _on_rate_limited(self, exc: Exception, turn: TurnState, attempt: int) -> None:
+        """A 429: count it, log it, and put the shared pacer into a cool-down so that no agent
+        starts a new call for `retry-after` (else a few seconds)."""
+        hinted = retry_after_seconds(exc)
+        cooldown = min(
+            hinted if hinted is not None else RATE_LIMIT_COOLDOWN_SECONDS, RETRY_AFTER_MAX_SECONDS
+        )
+        self._rec.stats[self.spec.label].rate_limited += 1
+        self._pacer.note_rate_limited()
+        self._pacer.cooldown(cooldown)
+        self._log(
+            "WARN",
+            f"rate_limited: HTTP 429 on turn {turn.number} attempt {attempt + 1}; "
+            f"cool-down {cooldown:.1f}s for every agent",
+        )
+        self._rec.rate_limit(
+            {
+                "ts": self._clock.utcnow().isoformat(),
+                "agent": self.spec.label,
+                "wake": turn.number,
+                "wake_kind": turn.kind,
+                "attempt": attempt + 1,
+                "retry_after": hinted,
+                "cooldown_seconds": cooldown,
+            }
+        )
 
     async def _reserve(self, input_tokens: int) -> tuple[int | None, str | None]:
         """The pre-call spend check; waits while the calls in flight leave no room."""
@@ -333,52 +377,68 @@ class AgentRunner:
                 return None, "global"
 
     async def _call(
-        self, turn: TurnState, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+        self,
+        turn: TurnState,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        round_no: int = 1,
     ) -> LLMResponse | str:
-        """One model call with the pre-call spend check and the transient-failure retries.
+        """One model call: wait for the shared pacer, the spend check, the call, and the retries.
         Returns the response, or the outcome string (`stopped` / `agent_cap`) when the call must
-        not start."""
+        not start. The time spent at the pacer is summed into `turn.call_pacer_wait_ms`."""
         label = self.spec.label
         input_tokens = estimate_tokens([self._system, tools, messages])
+        turn.call_pacer_wait_ms = 0
         delay: float | None = None
-        for attempt in range(TRANSIENT_RETRIES + 1):
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
             if delay is not None:
                 await self._clock.sleep(delay)
                 delay = None
-            token, denial = await self._reserve(input_tokens)
-            if denial == "global":
-                return "stopped"
-            if denial == "agent":
-                self._rec.stats[label].capped = True
-                self._log("WARN", "agent spend sub-cap reached: this agent stops")
-                return "agent_cap"
-            assert token is not None  # noqa: S101
+            permit = await self._pacer.acquire(turn.kind, continuing=round_no > 1, label=label)
+            turn.call_pacer_wait_ms += permit.wait_ms
+            turn.pacer_wait_ms += permit.wait_ms
+            token: int | None = None
             try:
-                response = await self._llm.create(
-                    system=self._system, messages=messages, tools=tools
-                )
-                turn.last_attempt = attempt + 1
-                return response
-            except asyncio.CancelledError:
-                self._charge_aborted(turn, estimate_call_cost(input_tokens, MAX_OUTPUT_TOKENS))
-                raise
-            except Exception as exc:
-                if isinstance(exc, timeout_types()):
-                    # the request may have run to completion: billed, usage unknown
+                token, denial = await self._reserve(input_tokens)
+                if denial == "global":
+                    return "stopped"
+                if denial == "agent":
+                    self._rec.stats[label].capped = True
+                    self._log("WARN", "agent spend sub-cap reached: this agent stops")
+                    return "agent_cap"
+                assert token is not None  # noqa: S101
+                try:
+                    response = await self._llm.create(
+                        system=self._system, messages=messages, tools=tools
+                    )
+                    turn.last_attempt = attempt + 1
+                    return response
+                except asyncio.CancelledError:
                     self._charge_aborted(turn, estimate_call_cost(input_tokens, MAX_OUTPUT_TOKENS))
                     raise
-                delay = self._retry_delay(exc, attempt, turn)
-                turn.transient_errors += int(is_transient(exc, FATAL_HTTP_STATUSES))
-                if delay is None:
-                    raise
-                self._rec.stats[label].retries += 1
-                self._log(
-                    "WARN",
-                    f"turn {turn.number}: transient API failure ({safe_exc(exc)}), "
-                    f"retry {attempt + 1}/{TRANSIENT_RETRIES} in {delay:.1f}s (not billed)",
-                )
+                except Exception as exc:
+                    if isinstance(exc, timeout_types()):
+                        # the request may have run to completion: billed, usage unknown
+                        self._charge_aborted(
+                            turn, estimate_call_cost(input_tokens, MAX_OUTPUT_TOKENS)
+                        )
+                        raise
+                    if http_status(exc) == 429:  # noqa: PLR2004
+                        self._on_rate_limited(exc, turn, attempt)
+                    delay = self._retry_delay(exc, attempt, turn)
+                    turn.transient_errors += int(is_transient(exc, FATAL_HTTP_STATUSES))
+                    if delay is None:
+                        raise
+                    self._rec.stats[label].retries += 1
+                    self._log(
+                        "WARN",
+                        f"turn {turn.number}: transient API failure ({safe_exc(exc)}), "
+                        f"retry {attempt + 1} in {delay:.1f}s (not billed)",
+                    )
             finally:
-                self._cost.release(token)
+                if token is not None:
+                    self._cost.release(token)
+                self._pacer.release(permit)
         raise AssertionError("unreachable")  # pragma: no cover - the loop returns or raises
 
     def _record_call(
@@ -441,6 +501,7 @@ class AgentRunner:
                 "tool_calls": len(response.tool_calls),
                 "tool_schema_chars": tools_chars,
                 "attempt": turn.last_attempt,
+                "pacer_wait_ms": turn.call_pacer_wait_ms,
                 "stop_reason": response.stop_reason,
                 "finish_reason": reason,
             },
@@ -454,10 +515,12 @@ class AgentRunner:
         for round_no in range(1, MAX_ROUNDS_PER_TURN + 1):
             tools = self._tools.schemas
             started = self._clock.monotonic()
-            response = await self._call(turn, messages, tools)
+            response = await self._call(turn, messages, tools, round_no)
             if isinstance(response, str):
                 return response
-            duration_ms = int((self._clock.monotonic() - started) * 1000)
+            duration_ms = max(
+                int((self._clock.monotonic() - started) * 1000) - turn.call_pacer_wait_ms, 0
+            )
             self._record_call(turn, response, tools, duration_ms, round_no)
             messages.append({"role": "assistant", "content": response.assistant_content})
             if response.stop_reason == "malformed_function_call":

@@ -105,7 +105,7 @@ def test_lt2_constants() -> None:
     assert profile.AB_PROBE_SECONDS == 15
     assert profile.IND_WAKE_SECONDS == 180
     assert profile.TURN_TIMEOUT_SECONDS == 100
-    assert profile.RUN_MINUTES == 15
+    assert profile.RUN_MINUTES == 10  # shortened from 15 by the user (T-213)
     assert profile.SMOKE_MINUTES == 5
     assert profile.P95_TURN_SECONDS == 60
     assert not hasattr(profile, "WAKE_SECONDS")  # replaced by AB_PROBE_SECONDS / IND_WAKE_SECONDS
@@ -136,7 +136,8 @@ def test_turn_timeout_probe_and_wake_are_consistent() -> None:
     assert profile.TURN_TIMEOUT_SECONDS > profile.P95_TURN_SECONDS  # do not abort normal turns
     assert profile.AB_PROBE_SECONDS < profile.LEASE_SECONDS
     assert profile.IND_WAKE_SECONDS == profile.CHECK_INTERVAL_SECONDS  # iso-cadence (D-2)
-    assert profile.RUN_MINUTES * 60 > 4 * profile.IND_WAKE_SECONDS  # several wakes in the run
+    # independent wakes at 0, 3, 6, 9 min: four in the run
+    assert (profile.RUN_MINUTES * 60 - 1) // profile.IND_WAKE_SECONDS + 1 == 4
 
 
 def test_probe_is_below_the_servers_poll_hint_by_design(settings: Settings) -> None:
@@ -149,12 +150,12 @@ def test_probe_is_below_the_servers_poll_hint_by_design(settings: Settings) -> N
     assert per_lease >= profile.AB_PROBE_SECONDS
 
 
-def test_each_product_gets_about_four_regular_checks_in_the_run() -> None:
+def test_each_product_gets_about_three_regular_checks_in_the_run() -> None:
     # A check cycle is the interval (next due = publish + interval) plus the probe that notices
     # the turn and the turn itself: about 235 s (DESIGN.md 3.2).
     cycle = profile.CHECK_INTERVAL_SECONDS + profile.AB_PROBE_SECONDS + 40
     assert cycle == 235
-    assert (profile.RUN_MINUTES * 60 - 10) // cycle + 1 == 4  # checks at ~0:10, 4:05, 8:00, 11:55
+    assert (profile.RUN_MINUTES * 60 - 10) // cycle + 1 == 3  # checks at ~0:10, 4:05, 8:00
 
 
 def test_quarantine_is_180_then_360(settings: Settings) -> None:
@@ -168,7 +169,7 @@ def test_one_missed_lease_does_not_bench_an_agent_for_the_whole_run(settings: Se
     assert settings.newcomer_max_misses >= 2  # the first-ever turn can be slow
     assert settings.newcomer_max_misses <= settings.max_consecutive_misses
     first = quarantine_seconds(1, profile.CHECK_INTERVAL_SECONDS, settings)
-    assert first <= run_seconds // 4
+    assert first < run_seconds // 2  # 180 s of a 600 s run, not the rest of it
     assert settings.rejoin_cooldown_seconds <= profile.CHECK_INTERVAL_SECONDS
 
 

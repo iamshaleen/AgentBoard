@@ -63,8 +63,11 @@ class VirtualClock:
             await asyncio.sleep(0.001)
 
     async def sleep(self, seconds: float) -> None:
+        """Concurrent sleepers that started together wake at the SAME virtual instant (the time
+        moves to the latest target, it does not add up)."""
+        target = self.t + max(seconds, 0.0)
         await asyncio.sleep(0)
-        self.t += max(seconds, 0.0)
+        self.t = max(self.t, target)
 
 
 class FakeStore:
@@ -575,6 +578,9 @@ def make_cfg(
     secrets: list[str] | None = None,
     operator_token: str | None = None,
     mode: str = "fake",
+    stagger: float = 0.0,
+    max_calls: int = 100,
+    spacing_ms: int = 0,
 ) -> HarnessConfig:
     agents = [
         AgentSpec(f"ab-{i}", "ab", api_key=f"key-secret-ab-{i}-xxxxxxxx", agent_name=f"ab-{i}")
@@ -595,6 +601,9 @@ def make_cfg(
         agent_cap_usd=agent_cap,
         mode="real" if mode == "real" else "fake",
         operator_token=operator_token,
+        start_stagger_seconds=stagger,
+        max_concurrent_llm_calls=max_calls,
+        min_llm_call_spacing_ms=spacing_ms,
         secrets=[a.api_key for a in agents if a.api_key] + (secrets or []),
         ab_transport=ab.transport,
         store_transport=store.transport,

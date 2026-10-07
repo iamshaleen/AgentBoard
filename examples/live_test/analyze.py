@@ -299,6 +299,8 @@ class TokenRow:
     wake_kind: str | None = None
     finish_reason: str | None = None
     attempt: int = 1
+    duration_ms: float | None = None
+    pacer_wait_ms: float = 0.0
 
 
 @dataclass(slots=True)
@@ -316,6 +318,20 @@ class Turn:
     rows: list[TokenRow]
     ts: datetime | None
     attributed: bool
+    #: Time the turn waited at the harness's shared pacer (wake `pacer_wait_ms`).
+    pacer_wait_ms: float | None = None
+
+    @property
+    def pacer_ms(self) -> float:
+        """Pacer wait of the turn: the wake line's total, else the sum over its token rows."""
+        if self.pacer_wait_ms is not None:
+            return self.pacer_wait_ms
+        return float(sum(r.pacer_wait_ms for r in self.rows))
+
+    @property
+    def model_time_ms(self) -> float | None:
+        """Turn time without the pacer wait (what the lease budget and the p95 are about)."""
+        return None if self.wall_ms is None else max(self.wall_ms - self.pacer_ms, 0.0)
 
     @property
     def tok(self) -> Tok:
@@ -370,6 +386,7 @@ class RunData:
     whoami: dict[str, dict[str, Any]]
     inputs: list[Path]
     incomplete_history: list[str]
+    rate_limits: list[dict[str, Any]]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -431,6 +448,10 @@ def _load_token_rows(path: Path) -> list[TokenRow]:
                     else None
                 ),
                 attempt=_as_int(record.get("attempt")) or 1,
+                duration_ms=(
+                    float(record["duration_ms"]) if _is_number(record.get("duration_ms")) else None
+                ),
+                pacer_wait_ms=float(_as_int(record.get("pacer_wait_ms"))),
                 source=path.name,
             )
         )
@@ -482,6 +503,7 @@ def load_run(path: Path, *, change_log: Path | None = None) -> RunData:
     violations = optional_jsonl("violations.jsonl") or []
     queue_samples = optional_jsonl("queue-samples.jsonl")
     tool_calls = optional_jsonl("tool-calls.jsonl") or []
+    rate_limits = optional_jsonl("rate-limits.jsonl") or []
     summary_file = path / "summary.md"
     if summary_file.is_file():
         mark(summary_file)
@@ -524,6 +546,7 @@ def load_run(path: Path, *, change_log: Path | None = None) -> RunData:
         whoami=whoami,
         inputs=inputs,
         incomplete_history=incomplete_history,
+        rate_limits=rate_limits,
     )
 
 
@@ -620,6 +643,9 @@ def build_turns(data: RunData) -> tuple[list[Turn], int, int]:
             queue=queue,
             outcome=outcome,
             wall_ms=float(wall) if isinstance(wall, int | float) else None,
+            pacer_wait_ms=(
+                float(wake["pacer_wait_ms"]) if _is_number(wake.get("pacer_wait_ms")) else None
+            ),
             fetched=fetched,
             rows=[],
             ts=parse_ts(wake.get("ts")),
@@ -1541,7 +1567,19 @@ def _table_percentiles(ctx: Ctx) -> Table:
             if not selected:
                 continue
             series = {
-                "wall s": [t.wall_ms / 1000 for t in selected if t.wall_ms is not None],
+                "turn s (excl. pacer wait)": [
+                    t.model_time_ms / 1000 for t in selected if t.model_time_ms is not None
+                ],
+                "pacer wait s": [t.pacer_ms / 1000 for t in selected],
+                "wall s (incl. pacer wait)": [
+                    t.wall_ms / 1000 for t in selected if t.wall_ms is not None
+                ],
+                "model call s": [
+                    r.duration_ms / 1000
+                    for t in selected
+                    for r in t.rows
+                    if r.duration_ms is not None
+                ],
                 "raw tokens": [float(t.tok.raw) for t in selected],
                 "LLM calls": [float(t.rounds) for t in selected],
             }
@@ -1556,9 +1594,52 @@ def _table_percentiles(ctx: Ctx) -> Table:
     columns = ["arm", "turn kind", "metric", "n", "p50", "p90", "p95", "max", "source"]
     note = (
         f"Nearest-rank percentiles; n < {MIN_PERCENTILE_N} means p90 and p95 sit at or near the "
-        "maximum. Wall time is the wake `wall_ms` (compare with P95_TURN_SECONDS in profile.py)."
+        "maximum. `turn s (excl. pacer wait)` = wake `wall_ms` minus the turn's `pacer_wait_ms`: "
+        "the "
+        "figure to compare with P95_TURN_SECONDS in profile.py (time spent waiting at the shared "
+        "pacer is not model time and is reported on its own rows). `model call s` is the per-call "
+        "`duration_ms` of the token rows."
     )
     return Table("turn_percentiles", "Per-turn percentiles", columns, rows, [note])
+
+
+def _table_pacing(ctx: Ctx) -> Table:
+    """The shared pacer's effect (calls delayed, waits) and the 429 evidence."""
+    limits = ctx.data.rate_limits
+    rows: list[list[Any]] = []
+    scopes = [*ctx.agents, "all agents"]
+    for scope in scopes:
+        everyone = scope == "all agents"
+        calls = [r for r in ctx.data.token_rows if everyone or r.agent == scope]
+        waits = [r.pacer_wait_ms for r in calls if r.pacer_wait_ms > 0]
+        events = [e for e in limits if everyone or e.get("agent") == scope]
+        cooldowns = [
+            float(e["cooldown_seconds"])
+            for e in events
+            if _is_number(e.get("cooldown_seconds")) and float(e["cooldown_seconds"]) > 0
+        ]
+        rows.append(
+            [
+                scope, len(calls), len(waits), sum(waits) / 1000, max(waits, default=0.0) / 1000,
+                len(events), len(cooldowns), sum(cooldowns),
+                _sources(TOKENS, "rate-limits.jsonl" if limits else None),
+            ]
+        )  # fmt: skip
+    columns = [
+        "agent", "model calls", "calls delayed by the pacer", "total pacer wait s",
+        "max pacer wait s", "429 responses", "cool-downs", "total cool-down s", "source",
+    ]  # fmt: skip
+    notes = [
+        "All agents of both arms go through one shared pacer (concurrency cap, spacing between "
+        "call "
+        "starts, priority, a global cool-down after a 429); it only decides who waits, never who "
+        "is served. Waiting is not model time: turn percentiles exclude it. A 429 starts a "
+        "cool-down for every agent; each row of `rate-limits.jsonl` is one 429."
+    ]
+    pacing = find_key(ctx.data.run_json, ["pacing"]) if ctx.data.run_json else None
+    if pacing:
+        notes.append("run.json pacing: " + json.dumps(pacing, sort_keys=True))
+    return Table("pacing", "Pacing and rate limits", columns, rows, notes)
 
 
 def _table_per_user_hour(ctx: Ctx) -> Table:
@@ -2420,6 +2501,7 @@ def analyze_run(
         _table_tokens_by_arm(ctx),
         _table_tokens_by_kind(ctx),
         _table_percentiles(ctx),
+        _table_pacing(ctx),
         _table_per_user_hour(ctx),
         *_detection_tables(ctx),
         _table_per_check(ctx),

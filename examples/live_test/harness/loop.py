@@ -39,6 +39,9 @@ from .config import (
     DEAF_AGENTS_STOP,
     EMPTY_TURN_LIMIT,
     MODEL_ID,
+    RATE_LIMIT_BACKOFF_SECONDS,
+    RATE_LIMIT_COOLDOWN_SECONDS,
+    RATE_LIMIT_RETRIES,
     TRANSIENT_STREAK_FAILURES,
     TRANSIENT_STREAK_SECONDS,
     TURN_RETRY_MIN_LEASE_SECONDS,
@@ -47,6 +50,7 @@ from .config import (
 )
 from .evidence import Evidence, PreflightError, projected_cost_usd
 from .llm import LLMClient
+from .pacer import PRIORITY_ORDER, Pacer, stagger_offsets
 from .probe import AbProbe
 from .recorder import CostTracker, Recorder, Redactor, safe_exc
 from .tools import Toolbox, TurnState
@@ -131,6 +135,13 @@ class _Run:
             echo=echo,
         )
         self.toolboxes = {a.label: Toolbox(a, cfg, self.recorder, clock) for a in cfg.agents}
+        # ONE pacer for every agent of both arms (fairness), and one stagger plan.
+        self.pacer = Pacer(
+            clock,
+            max_concurrent=cfg.max_concurrent_llm_calls,
+            min_spacing_seconds=cfg.min_llm_call_spacing_ms / 1000.0,
+        )
+        self.offsets = stagger_offsets([a.label for a in cfg.agents], cfg.start_stagger_seconds)
         self.runners = {
             a.label: AgentRunner(
                 a,
@@ -141,6 +152,7 @@ class _Run:
                 self.cost,
                 clock,
                 self._on_fatal,
+                self.pacer,
             )
             for a in cfg.agents
         }
@@ -371,6 +383,8 @@ class _Run:
                 self.log("ERROR", f"agents deaf for more than one lease: {sorted(self.flags.deaf)}")
                 self.stop("agents_deaf")
         for d in dispatches:
+            if d.kind == "first":
+                continue  # the first model wake is scheduled at the agent's stagger offset
             self._start_turn(
                 label,
                 d.kind,
@@ -391,7 +405,19 @@ class _Run:
         jobs: list[_Job] = []
         for spec in cfg.agents:
             label = spec.label
+            offset = self.offsets[label]
             if spec.kind == "ab":
+                # Stagger: only the FIRST model wake is offset; the code probe starts at once and a
+                # held turn (or a goal change) is started by the probe whenever it is seen, so a
+                # lease is never delayed by the stagger (only by the pacer's short waits).
+                jobs.append(
+                    _Job(
+                        f"first-{label}",
+                        float("inf"),
+                        offset,
+                        partial(self._start_turn, label, "first"),
+                    )
+                )
                 jobs.append(
                     _Job(
                         f"probe-{label}",
@@ -414,7 +440,7 @@ class _Run:
                     _Job(
                         f"wake-{label}",
                         cfg.ind_wake_seconds,
-                        0.0,
+                        offset,
                         partial(self._start_turn, label, "independent"),
                     )
                 )
@@ -573,7 +599,19 @@ class _Run:
             if not self.stopping.is_set():
                 self.started = True
                 self.t0 = self.clock.monotonic()
-                self.evidence.write_run_json(self.clock.utcnow())
+                self.evidence.write_run_json(
+                    self.clock.utcnow(),
+                    pacing={
+                        "start_stagger_seconds": cfg.start_stagger_seconds,
+                        "stagger_offsets_seconds": self.offsets,
+                        "max_concurrent_llm_calls": cfg.max_concurrent_llm_calls,
+                        "min_llm_call_spacing_ms": cfg.min_llm_call_spacing_ms,
+                        "priority_order": list(PRIORITY_ORDER),
+                        "rate_limit_retries": RATE_LIMIT_RETRIES,
+                        "rate_limit_backoff_seconds": list(RATE_LIMIT_BACKOFF_SECONDS),
+                        "rate_limit_cooldown_seconds": RATE_LIMIT_COOLDOWN_SECONDS,
+                    },
+                )
                 await self._schedule_loop()
                 await self._drain()
             calls = sum(s.llm_calls for s in self.recorder.stats.values())
@@ -602,6 +640,7 @@ class _Run:
                 f"stop: reason={final} est_cost=${self.cost.total_usd:.4f}",
             )
             self.evidence.finish_run_json(final, ended, damaged=self.damage())
+            self.recorder.pacing = self.pacer.stats.line()
             self.recorder.write_summary(
                 reason=final,
                 started=started,

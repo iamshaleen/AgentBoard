@@ -439,6 +439,8 @@ Coverage check: all 24 CR-LT and 10 SEC-LT findings appear above; accept/won't-f
   est. $1.5-2.5 with caps $5 / $1.50, F-3, F-5, F-13, F-14.
 * **D-4:** "Report only, no bars". No thresholds in section 1; S-8; F-12 has no bars.
 * **D-5:** "instead of the model running sonnet 5.5, they should run google gemini 3.5 flash lite with model identifier gemini-3.5-flash-lite. I have the gemini api key handy and can pass it on when required." Section 9, F-22..F-27; cost falls to about $0.3-0.6 (est.).
+* **D-6 (2026-10-07):** "stagger the agents' API requests" (the smoke saw HTTP 429 when all five agents called together). Implemented as T-212: one shared pacer for both arms (at most 2 calls in flight, 1 s between call starts, a global cool-down after a 429, the same priority order for both arms), first model wakes staggered over 30 s, a 429 policy (`retry-after`, up to 3 retries) and `rate-limits.jsonl`, `run.json` `pacing`. Time at the pacer is not model time: turn percentiles exclude it.
+* **D-7 (2026-10-07):** "run the test for 10 mins instead". The real run is 10 minutes (`RUN_MINUTES` 10, `schedule-10min.json`: decoy at 0:00, kettle onset at 1:15, lamp onset at 3:20, kettle loss at 7:30; about 3 regular checks per product, 4 independent wakes, `ab-4` 3 status reads); the smoke stays 5 minutes. The run cap formula is min($2.00, 2 x S x 10/5) = min($2.00, 4 x S). This supersedes the 15-minute figures in sections 1-9 (schedule, activity estimate, cost); TIMING.md has the 10-minute arithmetic.
 
 Open items for the owner: the real smoke spend (about $0.5-0.7) and the 15-minute run spend (about $1.5-2.5) each need the
 owner's go-ahead and `ANTHROPIC_API_KEY` at run time (T-201); where raw run folders are archived (`runs/` is gitignored).

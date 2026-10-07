@@ -145,6 +145,8 @@ class AgentStats:
     #: Transient API failures retried / turns that ended `transient` (CR-LT-26).
     retries: int = 0
     transient_turns: int = 0
+    #: HTTP 429 responses seen (each also starts a pacer cool-down).
+    rate_limited: int = 0
     #: MCP tool calls refused at dispatch (SEC-LT-11), MCP results
     #: cut at the size budget, publishes carrying free text (SEC-LT-12/13).
     blocked_calls: int = 0
@@ -278,6 +280,8 @@ class Recorder:
     cost: CostTracker
     mode: Mode = "fake"
     echo: bool = True
+    #: One line about the shared pacer (`Pacing:` in summary.md), set by the loop at the end.
+    pacing: str = ""
     stats: dict[str, AgentStats] = field(init=False)
     _files: dict[str, IO[str]] = field(init=False, default_factory=dict)
     _log: IO[str] = field(init=False)
@@ -322,6 +326,9 @@ class Recorder:
 
     def tool_call(self, record: dict[str, Any]) -> None:
         self._write("tool-calls.jsonl", record)
+
+    def rate_limit(self, record: dict[str, Any]) -> None:
+        self._write("rate-limits.jsonl", record)
 
     def queue_sample(self, record: dict[str, Any]) -> None:
         self._write("queue-samples.jsonl", record)
@@ -380,6 +387,7 @@ class Recorder:
             f"output incl. thinking {PRICING.output_per_mtok}, "
             f"cached input {PRICING.cache_read_per_mtok}"
             f" - source: {PRICING.source}, as of {PRICING.as_of}",
+            *([f"- Pacing: {self.pacing}"] if self.pacing else []),
             *[f"- **{flag}**" for flag in flags],
             "",
             "## Per agent",

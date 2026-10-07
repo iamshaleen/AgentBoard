@@ -133,6 +133,10 @@ class TurnState:
     tool_calls: int = 0
     #: Attempt number (1-based) of the model call that succeeded last.
     last_attempt: int = 1
+    #: Milliseconds spent waiting at the shared pacer: of the last model call, and of the whole turn
+    #: (part of the turn's wall time, not model latency).
+    call_pacer_wait_ms: int = 0
+    pacer_wait_ms: int = 0
     #: Products whose fetch slot is taken (claimed BEFORE the first await, so parallel tool calls
     #: of one response cannot all pass the one-fetch-per-product guard, CR-LT-25).
     fetch_claimed: set[str] = field(default_factory=set)

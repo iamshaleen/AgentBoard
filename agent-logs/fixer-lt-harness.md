@@ -180,3 +180,28 @@ Final check: ruff check/format and mypy clean on harness + my tests (19 files); 
 - ruff (root and project config) and mypy (project over 34 files; root over the 3 root livetest tests) clean.
 - One flaky root test seen once while I ran a rehearsal concurrently (`test_webhook_delivery::TestRetries::test_success_after_failures_records_delivered`,
   timing under load): green 3x alone and in the full re-run; not related to this work.
+
+## T-212 (user: stagger the API requests) DONE
+Smoke finding: 12x HTTP 429 in the first ~20 s when all 5 agents fired their first calls together. Implemented, identical for both arms:
+- `harness/pacer.py`: ONE shared `Pacer` (loop creates it, every `AgentRunner` uses it): at most `--max-concurrent-llm-calls` (default 2)
+  in flight, at least `--min-llm-call-spacing-ms` (default 1000) between call starts, a global cool-down, and priority
+  `turn > first > state_change > status_read > independent` (round 2+ of a turn before a call that starts one, then FIFO). Same order for
+  both arms: it only decides who waits. Wait per call is `pacer_wait_ms` (token row; turn total in the wake row); `duration_ms` is
+  model time without it, `wall_ms` keeps it (analysis should leave `pacer_wait_ms` out of turn-time p95).
+- Stagger (`--start-stagger-seconds`, default 30): first model wakes spread evenly in agent order (5 agents: 0 / 7.5 / 15 / 22.5 / 30 s).
+  Rule: the stagger moves ONLY the first model wake (`first` for AgentBoard agents via a one-shot job, the first `independent` wake and
+  its cadence). The code probe starts at once and a held `turn` or a goal change is started by the probe whenever seen, so a lease is
+  never delayed by the stagger (only by short pacer waits, at the front of the queue).
+- 429 policy: `retry-after` honoured; up to 3 retries, 2/4/8 s + <=1 s jitter without a hint, inside the turn timeout (a retry that does
+  not fit is not made); every 429 starts a pacer cool-down (retry-after, else 5 s, cap 30 s) so the retry itself also waits at least that
+  long; 503 / connection errors keep one retry; 500/504 none. `rate_limited` log line + `rate-limits.jsonl` row; `stats.rate_limited`;
+  transient outcomes still feed the breaker.
+- Records: `run.json` `pacing` block (stagger window and per-agent offsets, caps, priority order, 429 policy); `summary.md` "- Pacing: N of M
+  model call(s) delayed, total wait ..., max in flight, 429 count, cool-downs".
+- Tests: `examples/live_test/tests/test_livetest_harness_pacing.py` (15): offsets, staggered first wakes, held turn not delayed, concurrency
+  cap, spacing, priority, cool-down, cancel-safe queue, 429 cool-down/backoff/timeout, same pacer for both arms, latency excludes wait, CLI;
+  each fails with its feature mutated away. Test fakes: `make_cfg` defaults to no pacing (stagger 0, 100 calls, 0 ms) so older tests are unchanged;
+  `VirtualClock.sleep` now moves time to the latest target instead of adding up concurrent sleepers.
+- Existing tests adapted: 429 is now retried 3x (4 calls), tripwire test uses staggered wakes. One test in the docs fixer's area
+  (`test_docs_quote_the_profile_values`) fails only because `profile.RUN_MINUTES` is changing to 10 in parallel and README still says 15.
+- Rehearsal (real processes, fake model, defaults): first wakes at offsets 0 / 7.5 / 15 / 22.5 / 30 s, pacing line in summary.

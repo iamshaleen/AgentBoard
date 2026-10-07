@@ -22,6 +22,7 @@ from examples.live_test.harness.agent import AgentRunner
 from examples.live_test.harness.clock import SystemClock
 from examples.live_test.harness.config import AgentSpec, HarnessConfig, ProductSpec
 from examples.live_test.harness.llm import FakeLLM, estimate_tokens
+from examples.live_test.harness.pacer import Pacer
 from examples.live_test.harness.probe import AbProbe, Dispatch
 from examples.live_test.harness.recorder import CostTracker, Recorder, Redactor
 from examples.live_test.harness.tools import Toolbox
@@ -166,7 +167,15 @@ async def stack(
     spies = {s.label: Spy(FakeLLM(cfg.products)) for s in specs}
     runners = {
         s.label: AgentRunner(
-            s, cfg, spies[s.label], boxes[s.label], recorder, cost, clock, lambda *_: None
+            s,
+            cfg,
+            spies[s.label],
+            boxes[s.label],
+            recorder,
+            cost,
+            clock,
+            lambda *_: None,
+            Pacer(clock, max_concurrent=100, min_spacing_seconds=0.0),
         )
         for s in specs
     }

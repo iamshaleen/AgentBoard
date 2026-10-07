@@ -54,3 +54,8 @@ status schemas); one `graphify query` at the start returned a broad subgraph, th
 - analyze: Gemini usage mapping (uncached input, cached input, output, thinking own column, prompt total, usage_mismatch recomputed per call + warning), Gemini prices ($0.30/$2.50 incl. thinking/$0.03, source URL + 2026-10-07), raw/fresh/cached columns, finish reasons and API attempts in Harness events, provider fields in the run table, page-weight growth now net of output+thinking. L2: analysis files written 0600. L6: `already_correct` outcome (own column, not missed). 52 tests, ruff/mypy clean.
 - docs: README/SMOKE/TIMING Gemini rewrite (GEMINI_API_KEY, caps $2.00/$0.50 and smoke $0.50/$0.25, F-27 readings, no Anthropic text); L1 three DB file names; L4 violations.jsonl only when non-empty.
 - Pin test vs harness PRICING skips until the harness lands Gemini (MODEL_ID starts with "gemini").
+
+## T-212 / T-213 sync (stagger + 10-minute run)
+- README/TIMING/SMOKE: 10-minute run with schedule-10min.json (arithmetic and table in TIMING), 4 independent wakes, ab-4 3 status reads, cap min($2.00, 4 x S), pacing flags and 429 policy, rate-limits.jsonl, run.json pacing, summary Pacing line; DESIGN.md section 8 D-6 and D-7 (single permitted addition).
+- analyze: turn percentiles use wall_ms minus pacer_wait_ms (rows: turn s excl. pacer wait, pacer wait s, wall s incl., model call s from duration_ms); new "Pacing and rate limits" table reads rate-limits.jsonl and run.json pacing. No 900 s default existed (length comes from run.json; fixture now 10 min).
+- `uv run --project examples/live_test pytest -q examples/live_test/tests`: 330 passed; ruff/mypy clean on analyze and its test.

@@ -1,6 +1,6 @@
 # AgentBoard live test: runbook
 
-A **15-minute** run (after a **5-minute smoke test**) that compares **4 AgentBoard agents** with
+A **10-minute** run (after a **5-minute smoke test**) that compares **4 AgentBoard agents** with
 **1 independent agent**, all on **Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`)**, all watching the same two
 products in a test store at the **same 180 s checking cadence**. Question: for the same watch goal,
 how many tokens (and dollars) do agents spend when they coordinate through AgentBoard compared with
@@ -68,13 +68,13 @@ by other users. Use a new `$R` for every start below; never reuse one.
    [`TIMING.md`](TIMING.md). Interval 180 s and lease 150 s are pinned, so agent votes cannot move
    them.
 4. **Terminal B, the store**, with the change log **inside this run folder** and the schedule that
-   fits the run (smoke: `schedule-smoke.json`; real run: `schedule-15min.json`):
+   fits the run (smoke: `schedule-smoke.json`; real run: `schedule-10min.json`):
 
    ```bash
    uv run --project examples/live_test python -m examples.live_test.store --host 127.0.0.1 --port 8100 \
      --operator-token-file examples/live_test/.secrets/operator.token \
      --change-log "$R/store-changes.jsonl" \
-     --schedule examples/live_test/schedules/schedule-15min.json
+     --schedule examples/live_test/schedules/schedule-10min.json
    curl -s http://127.0.0.1:8100/healthz        # -> ok
    ```
 
@@ -146,7 +146,7 @@ uv run --project examples/live_test python -m examples.live_test.analyze "$R"
 ## 4. The real run (spends money: needs the owner's go-ahead)
 
 After the smoke gate is met (SMOKE.md) and the caps are set from it: **repeat step 1 completely**
-(stop, delete DB and `agents.json`, new `$R`, server, store with `schedule-15min.json`), then:
+(stop, delete DB and `agents.json`, new `$R`, server, store with `schedule-10min.json`), then:
 
 ```bash
 export GEMINI_API_KEY=...
@@ -155,18 +155,26 @@ uv run --project examples/live_test python -m examples.live_test.seed --base-url
 && uv run --project examples/live_test python -m examples.live_test.harness \
   --secrets examples/live_test/.secrets/agents.json \
   --store-operator-token-file examples/live_test/.secrets/operator.token \
-  --out "$R" --minutes 15 --cost-cap-usd 2.00 --agent-cap-usd 0.50 --confirm-spend
+  --out "$R" --minutes 10 --cost-cap-usd 2.00 --agent-cap-usd 0.50 --confirm-spend
 ```
 
 Harness flags (`--help` has the full text): `--secrets`, `--store-operator-token-file`, `--out`,
 `--minutes`, `--cost-cap-usd` (global; at most $10 unless `--allow-high-cap`), `--agent-cap-usd`
 (per-agent runaway sub-cap; default min($0.50, global x 0.5), so a $0.50 smoke gets $0.25 per agent;
 pass it explicitly anyway), `--confirm-spend`, `--fake-model`, `--independent`,
-`--independent-wake-seconds`, `--ab-probe-seconds`, `--turn-timeout-seconds`, `--mcp-tools` (a
+`--independent-wake-seconds`, `--ab-probe-seconds`, `--turn-timeout-seconds`, `--start-stagger-seconds` (default 30: the first model wakes are spread over this window), `--max-concurrent-llm-calls` (default 2), `--min-llm-call-spacing-ms` (default 1000), `--mcp-tools` (a
 reported sensitivity only), `--schema-fallback` (see SMOKE.md: simplified tool schemas for **all**
 agents if the API rejects the verbatim MCP schemas), `--store-url`, `--base-url` (must equal the
 value in the secrets file), and the guard overrides `--allow-remote`, `--allow-high-cap`,
 `--allow-proxy` and `--allow-mutating-tools` (leave them off).
+
+Pacing (T-212): every model call of both arms goes through one shared pacer, so the five agents no
+longer fire together. First model wakes are staggered (5 agents: 0 / 7.5 / 15 / 22.5 / 30 s; the
+code probe and a held lease are never delayed by it), at most 2 calls are in flight with at least
+1 s between call starts, and the order is the same for both arms. A **429** honours `retry-after`,
+else is retried up to 3 times after 2 / 4 / 8 s plus up to 1 s jitter (inside the turn timeout),
+and starts a cool-down for every agent; 503 and connection errors keep one retry. Waiting at the
+pacer is not model time (`pacer_wait_ms`; turn percentiles exclude it).
 
 Tool guard: the model sees the server's full MCP tool list, but may call only `whoami`,
 `get_queue`, `get_latest_status`, `get_status_history` and `publish_status` (plus the harness's
@@ -181,14 +189,14 @@ any of `cli.FORBIDDEN_ENV` is set (`GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms) unless `--allow-proxy`. Defaults come
 from [`profile.py`](profile.py): AgentBoard probe every `AB_PROBE_SECONDS` (15 s),
 independent wake every `IND_WAKE_SECONDS` (180 s), turn timeout `TURN_TIMEOUT_SECONDS` (100 s), run
-`RUN_MINUTES` (15). Without `--confirm-spend` and a `GEMINI_API_KEY` a non-fake run refuses to
+`RUN_MINUTES` (10). Without `--confirm-spend` and a `GEMINI_API_KEY` a non-fake run refuses to
 start. The harness: pre-flight (4 agents active and unquarantined, at most one missed turn each,
 both queues pristine, no status yet, the server is the live-test one) -> `POST /operator/run/start`
 on the store -> the run -> end-of-run evidence files -> `summary.md` with a REAL or FAKE watermark.
 
 Expected spend (list prices in `analyze.py` `PRICES`, source and date there: $0.30 input, $2.50
-output including thinking, $0.03 cached input per million tokens): about **$0.3-0.6** for the
-15-minute run (an estimate; the smoke replaces it). Caps: a global cap (**$2.00**, lowered after
+output including thinking, $0.03 cached input per million tokens): about **$0.2-0.4** for the
+10-minute run, about twice the smoke cost (an estimate; the smoke replaces it). Caps: a global cap (**$2.00**, lowered after
 the smoke, see SMOKE.md) stops every agent; per-agent runaway sub-caps (**$0.50**) stop one agent
 and flag `agent_cap`. The cap is a *running estimate* from the API `usage` fields.
 
@@ -230,7 +238,7 @@ server, and delete `.secrets/agents.json` if you will not seed again.
   `store_fetch_without_lease` in `violations.jsonl`.
 * **`ab-4` is the LLM-polling control:** besides the same turns it runs a model turn every 180 s that
   reads `get_latest_status` for both queues (the always-LLM policy at the independent agent's
-  cadence; its first status read is at t = 180 s, so four in 15 minutes). It bounds the cost of an un-gated AgentBoard agent and is reported on its own line.
+  cadence; its first status read is at t = 180 s, so three in 10 minutes). It bounds the cost of an un-gated AgentBoard agent and is reported on its own line.
 * **The independent agent (`ind-1`)** has exactly two tools, `fetch_store_page` and `report_belief`,
   a prompt that never mentions AgentBoard, and runs one model turn every 180 s (skipped if the
   previous one is still running). `--independent N` adds more (default 1); they do not interact.
@@ -245,19 +253,20 @@ server, and delete `.secrets/agents.json` if you will not seed again.
 
 | File | Content |
 |---|---|
-| `run.json` | `run_id, mode (real/fake), t0, cadences, arms (keys `agentboard`, `independent`, `llm_polling_control`), caps (global and per-agent), `pricing` (rates, source, date), `schema_fallback`, projected cost, queues, git commit, profile values` |
+| `run.json` | `run_id, mode (real/fake), t0, cadences, arms (keys `agentboard`, `independent`, `llm_polling_control`), caps (global and per-agent), `pricing` (rates, source, date), `schema_fallback`, `pacing` (stagger window and per-agent offsets, caps, priority order, 429 policy), projected cost, queues, git commit, profile values` |
 | `preflight.json` | the pre-flight report (agents active and unquarantined, missed turns, queues pristine, live-test server) |
 | `tokens-<agent>.jsonl` | one line per model call: `ts, agent, kind (arm: ab/independent), wake_kind, queue (slug), mode, provider, model, wake, round, attempt, finish_reason, prompt_tokens_total, input_tokens (uncached), cache_read_input_tokens (cached), cache_creation_input_tokens (always 0), output_tokens, thinking_tokens, tool_use_prompt_tokens, total_tokens, usage_mismatch`, `provider, thinking_level, tool_schema_chars`, plus timing fields (the SDK's `GenerateContentResponseUsageMetadata` mapped as in DESIGN.md 9.4: `prompt_token_count` minus `cached_content_token_count` -> `input_tokens`, `candidates_token_count` -> `output_tokens`, `thoughts_token_count` -> `thinking_tokens`; thinking is billed at the output rate) |
 | `wakes.jsonl` | one line **per model turn** (`wake` is an integer unique per agent: the join key across wakes, tokens, beliefs, tool calls and violations): `kind` (`first`, `turn`, `state_change`, `status_read`, `independent`), `queue` (for `turn`), `llm_calls`, `wall_ms`, `outcome` (ok/timeout/error/killed/stopped/skipped), fetched/published |
 | `beliefs.jsonl` | `ts, agent, kind, wake, slug, price_minor, in_stock, goal_met, fetched_store, published, source (llm/code)` |
 | `tool-calls.jsonl` | one line per tool call: `ts, agent, wake, wake_kind, queue, tool, is_error, args_chars, tool_result_chars` (page weight per fetch) |
 | `violations.jsonl` | **present only when there is at least one violation** (absent in a clean run): `store_fetch_without_lease`, `published_mismatch`, `blocked_tool_call`, `flag_status_call`, `published_free_text`, `arm_damaged` |
+| `rate-limits.jsonl` | one row per 429 response: `ts, agent, wake, wake_kind, attempt, retry_after, cooldown_seconds` (present only if a 429 occurred) |
 | `queue-samples.jsonl` | every 10 s per queue: `ts, slug, worker_state, assignee_agent_id, turn_kind, lease_expires_at` (server-side lease evidence) |
 | `status-history-<slug>.json` | end-of-run status history of each queue (claims, consensus state and times) |
 | `whoami-<agent>-end.json` | end-of-run `/v1/me` per agent (misses, quarantine, publish count) |
 | `store-changes.jsonl` | the store change log (ground truth); you pass its path to the store (step 1) |
 | `harness.log` | every tool call (name + args), skips, timeouts, errors; secrets are redacted |
-| `summary.md` | per-agent totals, `$` estimate, probe counters, stop reason (`completed` / `cost_cap` / `killed` / ...), prices with source and date; carries the **REAL or FAKE MODEL watermark** |
+| `summary.md` | per-agent totals, `$` estimate, a `Pacing:` line (calls delayed, total wait, max in flight, 429 count, cool-downs), probe counters, stop reason (`completed` / `cost_cap` / `killed` / ...), prices with source and date; carries the **REAL or FAKE MODEL watermark** |
 | `analysis.md`, `analysis.json` | written by `analyze` |
 
 ## Analysis (`analyze`)
@@ -266,7 +275,7 @@ server, and delete `.secrets/agents.json` if you will not seed again.
 fresh, `$`), per user-hour (extrapolated from the run length and labelled so), per product check,
 per detected change and per correct detection; detection latency, false and missed detections per
 agent and store change (t0 = the change log `run_start`), with model (`llm`) and code-read beliefs in separate latency columns and compared like with like per arm; the change -> claim -> corroboration chain
-from the status history; queue-sample and `/v1/me` evidence of lease misses; per-turn percentiles;
+from the status history; queue-sample and `/v1/me` evidence of lease misses; per-turn percentiles (turn time excludes the pacer wait, which has its own rows), a pacing and rate-limits table (calls delayed, total and max wait, 429s, cool-downs);
 harness events (transient vs fatal errors, blocked tool calls, free-text publishes, truncations, ARM DAMAGED markers); the un-gated bound from `ab-4`; break-even group size N*; page-weight sensitivity (2k/10k/30k
 tokens per page). Prices: `gemini-3.5-flash-lite` list prices with source and date in `analyze.py`; tokens are reported as raw (prompt total + output + thinking), fresh (uncached input + output + thinking) and cached input, with thinking tokens in their own column and a per-agent `usage_mismatch` count. Options:
 `--out-dir`, `--allow-fake`, `--change-log`, `--target SLUG=MINOR`, `--duration-seconds`.
