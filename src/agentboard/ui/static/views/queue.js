@@ -5,7 +5,7 @@ import { S, fmt, plural } from '../lib/strings.js';
 import { formatDuration, formatLocal, formatRelative, formatUtc } from '../lib/format.js';
 import { statusPrice } from '../lib/money.js';
 import {
-  findEvidence, goalTypeLabel, goalView, membershipTarget, ownAgentIds, readDeliveries, readHistory, readLatest, readQueue, rotationView,
+  evidenceCardId, findEvidence, goalTypeLabel, goalView, membershipTarget, ownAgentIds, readDeliveries, readHistory, readLatest, readQueue, rotationView,
   platformChanges, platformSnapshot, sparkSeries, stalePlatforms, templateParts, trustBadge, webhookHealth,
 } from '../lib/model.js';
 import { confirmationsText, consensusLine, roundState } from '../lib/consensus.js';
@@ -49,7 +49,7 @@ export function trustNode(status, o = {}) {
   const b = trustBadge(status, o);
   if (b.key === 'absent' || b.key === 'unknown') return null;
   const t = /** @type {Record<string,any>} */ (S.trust)[b.key];
-  return badge({ tone: b.tone, icon: b.icon, label: o.compact ? t.short : t.label, title: t.title, compact: o.compact });
+  return badge({ tone: b.tone, icon: b.icon, label: o.compact ? t.short : t.label, title: t.tip ?? t.title, compact: o.compact });
 }
 
 /** Details list for a status (card and history row). @param {any} s */
@@ -359,8 +359,9 @@ export function mount(container, ctx) {
     keepFocus(platBox, () => {
       const ev = latest ? findEvidence(latest, history()) : null;
       const gv = latest ? goalView(latest, { meAgentIds: mine(), evidence: ev }) : null;
-      const evidenceId = gv && (gv.key === 'met' || gv.key === 'unverified') && ev ? ev.id : null;
       /** @type {any[]} */ let fresh = latest ? latest.latestByPlatform : A && A.latestStatus ? [A.latestStatus] : [];
+      // 18.13: the evidence may be an older update of a fresh platform; the tag lands on that platform's card.
+      const evidenceId = gv && (gv.key === 'met' || gv.key === 'unverified') && ev ? evidenceCardId(fresh, ev) : null;
       const stale = latest ? stalePlatforms(latest, history()) : [];
       const total = fresh.length + stale.length;
       if (latest) {

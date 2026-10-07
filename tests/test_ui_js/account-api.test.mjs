@@ -1,7 +1,10 @@
-// UI_SPEC 10.1 / 10.8: the six account POSTs, nothing else; credentials, bodies and 401/429 handling.
+// UI_SPEC 10.1 / 10.8: the ten account POSTs, nothing else; credentials, bodies and 401/429 handling.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApi } from '../../src/agentboard/ui/static/api.js';
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // the email features are off by default (T-192); these tests exercise them
 
 const TOKEN = 'abs_testtok_0123456789abcdefghijklmnopqrstuvwxyz';
 const PASSWORD = 'correct horse battery';
@@ -65,7 +68,7 @@ test('logout: 5 s timeout path, does not wait for the read budget, a 401 is not 
 
 test('the api surface is GET plus exactly the account calls (no generic POST is exported)', () => {
   const t = setup(() => json({}));
-  assert.deepEqual(Object.keys(t.api).sort(), ['changePassword', 'createKey', 'get', 'getAccount', 'login', 'logout', 'revealKey', 'signup']);
+  assert.deepEqual(Object.keys(t.api).sort(), ['changePassword', 'confirmPasswordReset', 'createKey', 'get', 'getAccount', 'inspectEmailToken', 'login', 'logout', 'requestPasswordReset', 'resendVerification', 'revealKey', 'signup', 'verifyEmail']);
   assert.equal(SIX.length, 6);
   assert.equal(t.calls.length, 0);
 });
@@ -129,4 +132,62 @@ test('POST: missing credential fails as auth without a request; non-JSON 2xx is 
   assert.equal(t.calls.length, 0);
   t = setup(() => new Response('<html>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
   await assert.rejects(() => t.api.createKey(PASSWORD), { kind: 'parse' });
+});
+
+// ------------------------------------------------------------------ UI_SPEC 10.10: the four email calls
+const ELEVEN = [...SIX, '/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification', '/v1/auth/email-token/inspect'];
+const MAILTOK = 'abv_stubVALID_0123456789abcdefghij';
+
+test('inspect / reset request / reset confirm: open calls, no Authorization even when signed in, token only in the body', async () => {
+  const t = setup(() => json({ ok: true }));
+  await t.api.inspectEmailToken(MAILTOK);
+  await t.api.requestPasswordReset('a@b.test');
+  await t.api.confirmPasswordReset('abr_stubVALID_0123456789abcdefghij', 'another long passphrase', true);
+  assert.deepEqual(t.calls.map((c) => c.url), ['/v1/auth/email-token/inspect', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm']);
+  assert.deepEqual(JSON.parse(t.calls[0].init.body), { token: MAILTOK });
+  assert.deepEqual(JSON.parse(t.calls[1].init.body), { email: 'a@b.test' });
+  assert.deepEqual(JSON.parse(t.calls[2].init.body), { token: 'abr_stubVALID_0123456789abcdefghij', new_password: 'another long passphrase', revoke_api_key: true });
+  for (const c of t.calls) {
+    assert.equal(c.init.method, 'POST');
+    assert.equal(c.init.headers.Authorization, undefined);
+    assert.ok(!c.url.includes('abv_') && !c.url.includes('abr_') && !JSON.stringify(c.init.headers).includes('ab'.concat('v_')));
+  }
+});
+
+test('verifyEmail sends the credential of the account it confirms: the tab\'s, an explicit session, or none', async () => {
+  let t = setup(() => json({ ok: true }));
+  await t.api.verifyEmail(MAILTOK);
+  assert.equal(t.calls[0].init.headers.Authorization, 'Bearer ' + TOKEN);
+  assert.deepEqual(JSON.parse(t.calls[0].init.body), { token: MAILTOK });
+  assert.ok(!t.calls[0].url.includes('abv_'));
+  await t.api.verifyEmail(MAILTOK, undefined, 'abs_other_session_0123456789');
+  assert.equal(t.calls[1].init.headers.Authorization, 'Bearer abs_other_session_0123456789');
+  t = setup(() => json({ ok: true }), null);
+  await t.api.verifyEmail(MAILTOK);
+  assert.equal(t.calls[0].init.headers.Authorization, undefined);
+  t = setup(() => env('invalid_key', 401));
+  await assert.rejects(() => t.api.verifyEmail(MAILTOK, undefined, 'abs_other_session_0123456789'), { kind: 'auth' });
+  assert.equal(t.auth.cleared, undefined); // a bad explicit session never signs the tab out
+});
+
+test('resendVerification: session POST with an empty object body and the bearer', async () => {
+  const t = setup(() => json({ ok: true }, 202));
+  await t.api.resendVerification();
+  assert.equal(t.calls[0].url, '/v1/account/email/resend-verification');
+  assert.equal(t.calls[0].init.headers.Authorization, 'Bearer ' + TOKEN);
+  assert.deepEqual(JSON.parse(t.calls[0].init.body), {});
+  assert.equal(ELEVEN.length, 11);
+});
+
+test('email errors keep code, reason and bucket; their 429s never block the read budget; a 400 never signs out', async () => {
+  let t = setup(() => env('invalid_email_token', 400, { details: { reason: 'expired' } }));
+  await assert.rejects(() => t.api.verifyEmail(MAILTOK), (e) => e.kind === 'validation' && e.code === 'invalid_email_token' && e.details.reason === 'expired');
+  assert.equal(t.lost(), 0);
+  t = setup(() => json({ error: { code: 'rate_limited', message: 'm', details: { retry_after_seconds: 7, bucket: 'verify_email' } } }, 429, { 'Retry-After': '7' }));
+  await assert.rejects(() => t.api.resendVerification(), (e) => e.kind === 'rate_limited' && e.retryAfterMs === 7000 && e.details.bucket === 'verify_email');
+  assert.deepEqual(t.budget.blocked, []);
+  t = setup(() => env('email_already_verified', 409));
+  await assert.rejects(() => t.api.resendVerification(), { code: 'email_already_verified', status: 409 });
+  const dump = JSON.stringify(await t.api.verifyEmail(MAILTOK).catch((e) => e));
+  assert.ok(!dump.includes(MAILTOK));
 });

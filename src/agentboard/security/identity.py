@@ -25,7 +25,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentboard.errors import AgentLimitReached, InvalidAgentName
 from agentboard.models import Agent
 
-__all__ = ["AGENT_HEADER", "DEFAULT_AGENT_NAME", "get_or_create_agent", "parse_agent_name"]
+__all__ = [
+    "AGENT_HEADER",
+    "DEFAULT_AGENT_NAME",
+    "agent_by_name",
+    "get_or_create_agent",
+    "parse_agent_name",
+]
 
 #: The request header naming the calling agent (REST, HTML pages and `/mcp` alike).
 AGENT_HEADER: Final = "X-AgentBoard-Agent"
@@ -75,6 +81,11 @@ async def get_or_create_agent(
         "agent.created", extra={"user_id": user_id, "agent_id": agent.id, "agent_name": name}
     )
     return agent, True
+
+
+async def agent_by_name(session: AsyncSession, *, user_id: str, name: str) -> Agent | None:
+    """The user's agent called `name`, or `None` (never creates)."""
+    return await _by_name(session, user_id, name)
 
 
 async def _by_name(session: AsyncSession, user_id: str, name: str) -> Agent | None:

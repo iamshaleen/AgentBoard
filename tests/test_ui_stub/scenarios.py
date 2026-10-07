@@ -35,6 +35,7 @@ KNOWN_TOKENS = {
     "stub-expire",
     "stub-host",
     "stub-account",
+    "stub-email",
     "stub-consensus",
 }
 STATUS_UNTRUSTED = [
@@ -77,6 +78,25 @@ def decode_cursor(cursor: str) -> int | None:
 
 
 # ------------------------------------------------------------------ statuses
+def consensus_for(verification: str | None, corroborated_by: str | None = None) -> dict[str, Any]:
+    """A real-shaped `StatusOut.consensus` (addendum 18.3.7) for a plain stub status; `stub-consensus` builds its own."""
+    state = {"corroborated": "corroborated", "rejected": "rejected"}.get(
+        verification or "", "pending"
+    )
+    done = state != "pending"
+    return {
+        "state": state,
+        "validators": 4,
+        "required": 2,
+        "agree": 2 if state == "corroborated" else 1 if not done else 0,
+        "reject": 3 if state == "rejected" else 0,
+        "decided_by": ("attestation" if corroborated_by else "quorum") if done else None,
+        "root_status_id": None,
+        "root_disputed": False,
+        "decided_at": None,
+    }
+
+
 def status_obj(
     sid: str,
     qid: str,
@@ -119,6 +139,7 @@ def status_obj(
         "disputed_at": iso(t - age_s + 600) if disputed else None,
         "verification": verification,
         "corroborated_by": corroborated_by,
+        "consensus": consensus_for(verification, corroborated_by),
         "publisher": {
             "agent_id": publisher,
             "display_name": name,

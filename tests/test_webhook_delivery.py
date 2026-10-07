@@ -72,6 +72,7 @@ from tests.factories import (
     make_status_update,
     make_webhook_delivery,
 )
+from tests.mail_helpers import PROD_MAIL_SETTINGS, prod_mail_env
 
 PEPPER = "p" * 40
 PUBLIC_IP = "93.184.216.34"
@@ -107,6 +108,7 @@ def prod_settings(enc_key: str, **overrides: Any) -> Settings:
         "api_key_enc_key": [Fernet.generate_key().decode()],
         "webhook_max_attempts": 3,
         "webhook_timeout_seconds": 2,
+        **{**PROD_MAIL_SETTINGS, "public_base_url": "https://test"},
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -615,10 +617,24 @@ class TestDeliverySuccess:
             "created_at",
             "verification",
             "corroborated_by",
+            "consensus",
             "flags_count",
             "disputed",
             "observed_age_seconds",
             "untrusted_fields",
+        }
+        assert set(payload["status_update"]["consensus"]) == {
+            "state",
+            "validators",
+            "required",
+            "agree",
+            "reject",
+            "decided_by",
+            "root_status_id",
+            "root_disputed",
+            "decided_at",
+            "attempt",
+            "rechecking",
         }
         assert set(payload["recipient"]) == {
             "goal_reached",
@@ -664,6 +680,11 @@ class TestDeliverySuccess:
             created_at=now,
             flags_count=0,
             verification=Verification.UNVERIFIED,
+            consensus_validators=0,
+            consensus_required=0,
+            consensus_agree=0,
+            consensus_reject=0,
+            consensus_attempt=1,
         )
         delivery = WebhookDelivery(id="d-1", event_type=WebhookEventType.STATUS_PUBLISHED)
         body = sender.build_event(
@@ -677,6 +698,58 @@ class TestDeliverySuccess:
         )
         assert body["status_update"]["price"] == price
         assert body["status_update"]["price_minor"] == price_minor
+        # §18.3.7: the consensus block rides along (no validators seated here)
+        assert body["status_update"]["consensus"] == {
+            "state": "no_validators",
+            "validators": 0,
+            "required": 0,
+            "agree": 0,
+            "reject": 0,
+            "decided_by": None,
+            "root_status_id": None,
+            "root_disputed": False,
+            "decided_at": None,
+            "attempt": 1,
+            "rechecking": False,
+        }
+
+    def test_webhook_retry_reports_consensus_at_send_time(self) -> None:
+        """CR-10 (§18.11.9): every attempt builds its body at its own signed timestamp, so the
+        `consensus` block of a retry can be newer than the first attempt's (same delivery id)."""
+        now = utcnow()
+        update = StatusUpdate(
+            id="s-2",
+            queue_id="q-1",
+            agent_id="a-1",
+            platform="amazon",
+            price_minor=1000,
+            currency="USD",
+            in_stock=True,
+            observed_at=now,
+            created_at=now,
+            flags_count=0,
+            verification=Verification.UNVERIFIED,
+            consensus_validators=2,
+            consensus_required=2,
+            consensus_agree=1,
+            consensus_reject=0,
+            consensus_attempt=1,
+        )
+        delivery = WebhookDelivery(id="d-2", event_type=WebhookEventType.STATUS_PUBLISHED)
+        recipient = sender.Recipient(
+            goal_reached=None, goal_status="unverified", goal_evidence_status_id=None
+        )
+        first_at = int(now.timestamp()) + 60
+        retry_at = first_at + 7200 + 60  # after the corroboration window W
+        bodies = [
+            sender.build_event(
+                delivery, update, timestamp=at, recipient=recipient, observed_age_seconds=0
+            )
+            for at in (first_at, retry_at)
+        ]
+        assert [b["status_update"]["consensus"]["state"] for b in bodies] == ["pending", "expired"]
+        assert bodies[0]["delivery_id"] == bodies[1]["delivery_id"] == "d-2"
+        assert [b["timestamp"] for b in bodies] == [first_at, retry_at]
 
     async def test_payload_carries_no_secret_material_or_internal_ids(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
@@ -1354,6 +1427,55 @@ class TestRecipientGoalInPayload:
         await run(db_sessionmaker, settings, recorder, now=world.now)
         assert recorder.bodies()[0]["status_update"]["observed_age_seconds"] == 37  # noqa: PLR2004
 
+    async def test_recipient_goal_holds_through_a_non_deciding_agree_vote(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """§18.13 (T-219): the proposer's `status.published` for another account's agreeing,
+        non-deciding update still says `met`, with the proposer's own update as the evidence."""
+        world = await build_goal_world(
+            db_sessionmaker,
+            settings,
+            [(GoalType.PRICE_AT_OR_BELOW, 2500), (GoalType.PRICE_AT_OR_BELOW, 2500)],
+            publisher_index=0,
+        )
+        proposer, voter = world.members
+        proposal_id = world.status_update_id
+        async with db_sessionmaker() as session:
+            queue = await session.get(TaskQueue, world.queue_id)
+            membership = await session.get(Membership, voter.membership_id)
+            agent = await session.get(Agent, voter.agent_id)
+            assert queue is not None
+            assert membership is not None
+            assert agent is not None
+            vote = await make_status_update(
+                session,
+                queue=queue,
+                membership=membership,
+                agent=agent,
+                created_at=world.now + timedelta(seconds=2),
+                observed_at=world.now - timedelta(seconds=20),
+            )
+            await session.commit()
+            world.status_update_id = vote.id
+        await enqueue(db_sessionmaker, settings, world)
+        recorder = Recorder()
+        await run(db_sessionmaker, settings, recorder, now=world.now + timedelta(seconds=3))
+        bodies = [
+            body
+            for request, body in zip(recorder.requests, recorder.bodies(), strict=True)
+            if body["status_update"]["id"] == world.status_update_id
+            and verify(
+                proposer.secret,
+                request.content,
+                request.headers["X-AgentBoard-Signature"],
+                now=world.now.timestamp() + 3,
+            )
+        ]
+        assert len(bodies) == 1
+        assert bodies[0]["recipient"]["goal_status"] == "met"
+        assert bodies[0]["recipient"]["goal_reached"] is True
+        assert bodies[0]["recipient"]["goal_evidence_status_id"] == proposal_id
+
     async def test_a_retry_after_a_dispute_reports_disputed(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:
@@ -1999,6 +2121,8 @@ async def rest_env(
     monkeypatch.setenv("ENV", "prod")
     monkeypatch.setenv("API_KEY_PEPPER", PEPPER)
     monkeypatch.setenv("ALLOWED_HOSTS", "test")
+    for name, value in prod_mail_env("test").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("ALLOW_INSECURE_WEBHOOKS", "false")
     get_settings.cache_clear()
     get_default_store().reset()

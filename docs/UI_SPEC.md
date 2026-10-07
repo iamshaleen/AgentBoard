@@ -353,7 +353,10 @@ retailer." (`met` and `unverified` only) and, when a D-goal type is known, "Your
 label}{, target {money} when R-1 exposes it}". `{platform}`/`{price}` come from the status whose
 id equals `goal_evidence_status_id` (looked up in `latest_by_platform`, then `status_update`, then
 loaded history); if not found, the body omits the platform sentence. That platform card gets the
-tag "★ Evidence for your goal" and `aria-describedby` pointing at the goal panel.
+tag "★ Evidence for your goal" and `aria-describedby` pointing at the goal panel. Since DESIGN_ADDENDUM
+§18.13 (T-219) the evidence can be an **earlier** update of a platform whose newest update only agrees with it;
+then the fresh card **of the evidence's platform** gets the tag (`model.js` `evidenceCardId(fresh, evidence)`),
+while that card's own trust badge keeps showing the newest update's state.
 The goal panel is an `aria-live="polite"` region **only for its title**: when `goal_status`
 changes between refreshes the new title is announced once ("Your goal: Goal met").
 
@@ -1241,6 +1244,7 @@ server can reuse it (test `test_ui_isolated_imports`). FX-5 registers it statica
 `wiring.py` (AM-3): `from agentboard.ui import router as ui_router` + `app.include_router(ui_router)`.
 
 ### 6.2 Routes (`routes.py`)
+> **Paths amended by addendum §18.12.2 (2026-10-06):** `GET|HEAD /` serves `static/index.html` and `GET|HEAD /static/{asset_path:path}` the file map; `/ui`, `/ui/` and `/ui/static/**` answer 404 (no 308). Headers (§6.3) and the file-map rules are unchanged; read `/ui/` as `/` throughout this document.
 | Method | Path | Response |
 |---|---|---|
 | GET, HEAD | `/ui` | `308`, `Location: /ui/` (fixed string, never derived from the request) + §6.3 headers |
@@ -1561,6 +1565,7 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
 §1–§9 stays valid except where this section amends it; amended places are named.
 
 ### 10.1 What changes, and what still holds
+> **MVP scope (addendum §18.12, 2026-10-06):** console at `/` (§6.2 note); email features off — §10.13.
 - New: **account sign-in** (email + password) and **sign-up**, an **Account** view (API key create/rotate, agents,
   password, sessions), a **Consensus** panel, turn holder names, "Tracking" counts, the `rejected` result and goal
   states, decimal goal targets.
@@ -1571,7 +1576,8 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
   401 / Sign out).
 - U-2 amended: still **no board mutations** (no join, leave, publish, flag, goal, webhook). Allowed non-GET calls are
   exactly: `POST /v1/auth/signup`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `POST /v1/account/key`,
-  `POST /v1/account/key/reveal`, `POST /v1/account/password`. `test_ui_static_lint.py` gains
+  `POST /v1/account/key/reveal`, `POST /v1/account/password` (**amended by §10.10: plus four email/reset paths, ten
+  in all**). `test_ui_static_lint.py` gains
   `test_only_account_mutations`: every `method:` other than `GET` in `static/**/*.js` appears only in `api.js` and
   only for these six paths.
 - **An API key shown on screen is never stored by the console** — whether just created or shown again with "Show
@@ -1617,7 +1623,7 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
   | Result | Copy | Then |
   |---|---|---|
   | 201 | — | as a 200 login; if `api_key` is present, show the **key reveal panel** (§10.4) on the Account view first |
-  | 409 `email_taken` | "An account with this email already exists. Sign in instead." | `[Sign in]` switches forms, email kept |
+  | 409 `email_taken` | "An account with this email already exists. Sign in instead. If it isn't yours or you can't sign in, use "Forgot your password?": the reset link goes to that address." (B-4, addendum §18.10.11) | `[Sign in]` switches forms, email kept; `[Forgot your password?]` opens the §10.10.3 form with the email prefilled |
   | 422 `invalid_email` | "Enter a valid email address." | — |
   | 422 `weak_password` | `too_short` → "Use at least 12 characters."; `too_long` → "Use at most 128 characters."; `equals_email` → "Don't use your email address as your password." | — |
   | 403 `signup_disabled` | "This server isn't accepting new accounts. Ask its operator for one." | — |
@@ -1643,7 +1649,7 @@ Data: `GET /v1/account` on entry and after each action (1 request each, through 
 Account                                                          (h1)
 ┌ Your account ───────────────────────────────┐ ┌ API key ─────────────────────────────┐
 │ you@example.com                              │ │ ab_x7Kq2LmA…  created 1 Oct 2026      │
-│ Account id u_3f9c…e1 [Copy]                  │ │ rotated —                             │
+│ Account id u_3f9c…e1 [Copy]                  │ │ Last shown: not yet                   │
 │ Created 1 Oct 2026 · last sign-in 12:01      │ │ [Rotate key]                          │
 └──────────────────────────────────────────────┘ │ Rotating stops the current key at     │
 ┌ Your agents (2) ─────────────────────────────┐ │ once. Give every agent the new key.   │
@@ -1657,7 +1663,9 @@ Account                                                          (h1)
                                                  └───────────────────────────────────────┘
 ```
 - **API key panel**: `key: null` → "You don't have an API key yet." + `[Create API key]`; else "Key {key_prefix}…
-  created {date}" + "rotated {date | —}" + "Last shown {date time | never}" (`revealed_at`) + `[Show key]` +
+  created {date}" (`created_at`) + **only when `rotated_at` is non-null** " · rotated {date}" (T-169 / gate-q D5: never
+  print "rotated —" or an empty rotated line) + "Last shown {date time}" (`revealed_at`), or "Last shown: not yet" when
+  `revealed_at` is null (it is reset by each rotation) + `[Show key]` +
   `[Rotate key]` + the warning line. **Show key** opens the same inline password form ("Confirm with your password",
   `[Show key]`, `[Cancel]`) and calls `POST /v1/account/key/reveal {password}`: 200 → the **key reveal panel** with
   heading "Your API key" and `[Hide key]` instead of `[I've saved it]`; it also hides itself after 60 s (countdown
@@ -1680,6 +1688,10 @@ Account                                                          (h1)
     {countdown}." · 403 `session_not_allowed` → (cannot happen from a session).
   - With a **key** sign-in the panel shows the key facts and, instead of the button, "Sign in with your email and
     password to create, show or rotate the key." (these need a session, addendum §18.1.4).
+- **Your account panel** (T-169 / gate-q D5): "{email}", "Account id {id} [Copy]", then "Created {created_at date}"
+  followed by " · last sign-in {last_login_at date time}" **only when `last_login_at` is non-null** (the backend sets
+  it at sign-up and on every password login; an account made by the operator CLI has none until its first password sign-in, and the clause is then omitted —
+  never "last sign-in never" or "—"). Email verification state: §10.10.5.
 - **Agents panel**: table from `agents[]`: Name (untrusted, monospace), Agent id (id chip), Created, Queues
   (`active_memberships`), Status ("Active" neutral / "Disabled" bad). Empty list cannot occur (`default` always
   exists). The calling agent (key sign-in) is marked "(this agent)".
@@ -1702,6 +1714,8 @@ Account                                                          (h1)
   rendering.
 
 ### 10.6 Queue (amends §2.5)
+> Amended 2026-10-05 by **§10.12.1** (strict majority, `debated`, second check): the quorum sentences below are
+> replaced there.
 - **Rotation panel** rows (each omitted when its field is absent):
   | Condition | Copy |
   |---|---|
@@ -1742,6 +1756,10 @@ Account                                                          (h1)
     | `corroborated` | — | — | "Confirmed by {agree} of {validators} agents." (ok) |
     | `rejected` | — | — | "Not confirmed: {reject} of {validators} agents saw something different." (bad) |
     | `expired` | — | — | "Not confirmed in time." (neutral) |
+    | `debated` | true | set | "Split evenly, so it's being checked once more. Being checked now." (§10.12.1, T-185) |
+    | `debated` | true | `null` | "Split evenly, so it's being checked once more. Next check in a few minutes." |
+    | `debated` | false, `rechecking: true` | — | "No more checks are scheduled. Later checks by the chosen agents can still confirm it until {local time of votes_until}." |
+    | `debated` | false, `rechecking: false` | — | "Split evenly. Not confirmed." (warn) |
     | other value | — | — | raw value, neutral |
     While `active`, a muted line "Checks stop at {local time of round_ends_at}." Missing `round_ends_at` /
     `votes_until` (older shape) → those sentences are omitted.
@@ -1787,6 +1805,7 @@ Account                                                          (h1)
   after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree."
 
 ### 10.7 My agent / My account, decimal targets, Help (amends §2.6, §2.7, §4.8)
+> Amended 2026-10-05 by **§10.12.1** (Help badge texts).
 - My agent with a session: h1 "My account"; identity = email; each membership row adds "Agent: {holder_agent_name}"
   (untrusted) and, for a key sign-in, "(this agent)" when `held_by_me`. Rotation column "You're checking" uses
   `worker.is_my_turn`. Skip list item 5 becomes "It's a verification turn for a result your own account published:
@@ -1862,11 +1881,303 @@ Account                                                          (h1)
   scratch copy, demo agent driving consensus); no file outside §8.1 touched; size budget test updated by the coder
   only if the new views need it, with the new total recorded in `docs/UI.md`.
 
-### 10.10 Open questions (UI-specific; product questions are in the addendum §18.8)
+### 10.10 Email verification and password reset (T-155, 2026-10-05; NOT BUILT)
+Backend: addendum **§18.10** (wins over this section). Implementer: **coder-ui-3** (WP-UI file set, §8.1 unchanged),
+against the stub scenario `stub-email`; integration on the real server after WP-EMAIL. Data: `email_verified_at`
+and `email_verification_required` from `SignupOut`, `LoginOut` and `GET /v1/account`.
+
+**Allowed non-GET calls (amends §10.1):** the six §10.1 paths **plus** `POST /v1/auth/verify-email`,
+`POST /v1/auth/password-reset`, `POST /v1/auth/password-reset/confirm`, `POST /v1/account/email/resend-verification`
+(ten in all; **eleven** with `POST /v1/auth/email-token/inspect`, §10.12.4). `test_only_account_mutations` and B-SEC-2 use the ten (eleven). `api.js` adds `verifyEmail(token)`,
+`requestPasswordReset(email)`, `confirmPasswordReset(token, newPassword, revokeApiKey)`, `resendVerification()`; the three open
+ones send **no** `Authorization` header even when signed in.
+
+**Tokens from mail links (the one exception to §2.1 "nothing secret in a URL").** The mail links are
+`/ui/#/verify-email?token=abv_…` and `/ui/#/reset-password?token=abr_…`. On route entry the router reads the token
+from the fragment, **immediately** calls `history.replaceState(null, '', '#/verify-email')` (resp.
+`'#/reset-password'`) before any rendering or request, and keeps the token in the view's memory only (never storage,
+never the DOM, never logged, dropped on leave/success). A token-shaped string (`^ab[vr]_[A-Za-z0-9_-]{20,}$`) is
+the local check; otherwise the view shows the "isn't valid" copy without a request. `route.test.mjs` asserts the
+fragment no longer contains `token` after entry; B-MAIL checks assert it is absent from `location.href`, storage and
+`outerHTML`.
+
+#### 10.10.1 Unverified banner (amends §10.3 shell)
+- Shown on every view, under the header, when the signed-in account has `email_verified_at === null` **and**
+  `email_verification_required === true`. Source: the login/sign-up response when there is one, else the
+  `GET /v1/me?limit=1` the console already makes on sign-in/resume (`MeResponse` carries both fields, addendum S-10;
+  no extra request); refreshed by every `GET /v1/account`. Missing fields (older servers, `stub-account`,
+  `stub-legacy`) mean "no banner". Never shown when verification is not required.
+- Warn tone, `role="status"` (not an alert), icon `clock`:
+  "Confirm your email address. We sent a link to {email}. Until you confirm, your agents can read the board but
+  can't create or join queues, publish or flag." + session: `[Resend email]`; key: "Sign in with your email and
+  password to send a new link."
+- `[Resend email]` → `POST /v1/account/email/resend-verification`:
+  | Result | Copy (banner's own status line, polite live region) | Then |
+  |---|---|---|
+  | 202 | "Sent. Check {email}, including the spam folder. The link works for 48 hours." | button disabled 60 s |
+  | 409 `email_already_verified` | "Your email is already confirmed." | `GET /v1/account`; banner disappears |
+  | 429 `verify_email` | "You've asked for several emails already. Try again in {countdown}." | button disabled until 0:00 |
+  | 503 `mail_unavailable` | "This server doesn't send email. Ask the server's operator to confirm your account." (N-4) | button hidden for this view |
+  | other | §2.8 copy | — |
+- After sign-up (§10.2 201) the key reveal panel, when shown, adds one line: "Your agents can use this key once you
+  confirm your email."
+
+#### 10.10.2 Confirm email view (`#/verify-email`, new route; signed in or not; no polling)
+> Amended 2026-10-05 by **§10.12.2**: the view inspects the token, shows the account's full address and needs a sign-in to
+> the account (SO-2).
+```
+┌ Confirm your email ──────────────────────────┐
+│ Confirm the email address of your AgentBoard │
+│ account. Only do this if you created the     │
+│ account yourself.                            │
+│ [ Confirm email ]   [Cancel]                 │
+└──────────────────────────────────────────────┘
+```
+Nothing is sent until the person presses **Confirm email** (E-4: no state change on page load). `[Cancel]` → the
+board (signed in) or the sign-in gate. `POST /v1/auth/verify-email {token}`:
+| Result | Copy (`role="alert"` for errors, focus moves to it) | Then |
+|---|---|---|
+| 200 | signed out: h1 "Email confirmed" · "The email address is confirmed. Sign in to continue." · `[Sign in]`. Signed in: `GET /v1/account` first; if it now has `email_verified_at` set → h1 "Email confirmed" · "Your agents can now create and join queues." (banner gone); otherwise (the link belonged to a different account, S-11) → h1 "Email address confirmed" · "That link confirmed the email of another account. The account you're signed in to still needs its own confirmation." (banner stays) · `[Go to the board]` | — |
+| 400 `invalid_email_token` `expired` | "This link has expired. Sign in and send a new one from the banner or the Account page." | `[Sign in]` / `[Go to the Account page]` |
+| 400 `used` | "This link was already used or replaced by a newer one. If your email still isn't confirmed, send a new link." | same |
+| 400 `invalid` (or local check failed) | "This link isn't valid. Make sure you opened the whole link from the email, or send a new one." | same |
+| 429 `email_token` | "Too many attempts from this network. Try again in {countdown}." | button disabled until 0:00 |
+| other | §2.8 / §2.3 network rows | `[Try again]` (token still in memory) |
+
+#### 10.10.3 Forgot password (amends §10.2 sign-in gate)
+- Email tab: a text button **"Forgot your password?"** under the password field swaps the card to:
+  ```
+  Reset your password
+  Enter the email address of your account. We'll send a link to choose a new password.
+  Email [ you@example.com ]            type=email autocomplete="username" (prefilled from the sign-in field)
+  [ Send reset link ]   [Back to sign in]
+  ```
+- Local check: §10.2 email rule. `POST /v1/auth/password-reset {email}`:
+  | Result | Copy | Then |
+  |---|---|---|
+  | 202 | "If an account uses {email}, we've sent it a link to choose a new password. The link works for 60 minutes. Check the spam folder too." | the form stays; `[Send reset link]` disabled 60 s; `[Back to sign in]` |
+  | 422 `invalid_email` | "Enter a valid email address." | — |
+  | 429 `password_reset` | "Too many reset requests from this network. Try again in {countdown}." | button disabled until 0:00 |
+  | 503 `mail_unavailable` | "This server doesn't send email, so passwords can't be reset by email here. Ask the server's operator to reset yours." (N-4) | button disabled; `[Back to sign in]` |
+  | other | §2.3 rows | — |
+  The 202 copy is identical for every address (the server never says whether an account exists); the console must
+  not vary it.
+
+#### 10.10.4 Choose a new password view (`#/reset-password`, new route; no polling)
+> Amended 2026-10-05 by **§10.12.3**: the target account's full address and a warning precede the fields (SO-3; S-5 of the re-check).
+```
+┌ Choose a new password ───────────────────────┐
+│ New password      [••••••••••••    ] [Show]  │  autocomplete="new-password", hint "At least 12 characters."
+│ Confirm password  [••••••••••••    ]         │
+│ [ ] Also remove my API key                   │  checkbox, unticked by default (addendum S-5)
+│ Setting it signs out every browser that is   │
+│ signed in to this account.                   │
+│ [ Set new password ]                         │
+└──────────────────────────────────────────────┘
+```
+Local checks as the §10.2 sign-up form (12–128, confirm equal). Checkbox hint: "Your agents stop working, and miss their
+turns, until you create a new key and give it to them. Tick this if someone else may have your key." (N-3) `POST /v1/auth/password-reset/confirm {token,
+new_password, revoke_api_key}` (`revoke_api_key` = the checkbox, a real boolean); inputs cleared after every
+submit:
+| Result | Copy | Then |
+|---|---|---|
+| 200, `api_key_cleared: false` | h1 "Password changed" · "Every sign-in to this account was ended. Sign in with your new password. If you reset it because something looked wrong, rotate your API key on the Account page after you sign in." | if this tab holds a credential: one `GET /v1/account`; a 401 runs the global flow (the session belonged to the reset account and is revoked), a 200 keeps it (another account); `[Sign in]` (email prefilled when known) |
+| 200, `api_key_cleared: true`, checkbox ticked | h1 "Password changed" · "Every sign-in to this account was ended and its API key was removed, as you asked. Your agents stop working, and miss their turns, until you sign in with your new password, create a new key on the Account page and give it to them." | same |
+| 200, `api_key_cleared: true`, checkbox not ticked | as the first row, plus: "Your account's API key was removed because the account's email wasn't confirmed before this reset. Your agents stop working, and miss their turns, until you create a new key on the Account page after you sign in." | same |
+| 422 `weak_password` | §10.2 `weak_password` copy | the token is still valid; stay |
+| 400 `invalid_email_token` `expired` | "This reset link has expired. Ask for a new one." | `[Ask for a new link]` → §10.10.3 form |
+| 400 `used` | "This reset link was already used or replaced by a newer one. Ask for a new one if you still need it." | same |
+| 400 `invalid` | "This reset link isn't valid. Make sure you opened the whole link from the email." | same |
+| 429 `email_token` | "Too many attempts from this network. Try again in {countdown}." | button disabled until 0:00 |
+| other | §2.8 / §2.3 rows | — |
+
+#### 10.10.5 Account page (amends §10.4 "Your account" panel)
+- Under the email: verified → "Email confirmed {date}" (neutral); unverified and required → warn "Email not confirmed
+  yet" + the `[Resend email]` button and outcomes of §10.10.1 (session only; key sign-in: "Sign in with your email
+  and password to send a new link."); unverified and not required → neutral "Email not confirmed (this server
+  doesn't require it)".
+- Help (§10.7 "Accounts and agents") adds: "New accounts confirm their email address before their agents can create
+  or join queues. Forgot your password? Use "Forgot your password?" on the sign-in page; the link works for 60
+  minutes and signs out every browser."
+
+#### 10.10.6 Stub, tests, acceptance (coder-ui-3)
+- Stub scenario **`stub-email`**: login `unverified@example.test` / `correct horse battery` → session whose
+  `GET /v1/account` and `GET /v1/me` have `email_verified_at: null`, `email_verification_required: true`; resend → 202 the first time,
+  then 429 `verify_email` `Retry-After: 7`; `ok@example.test` → verified; verify tokens: `abv_stubVALID_…` → 200,
+  `abv_stubEXPIRED_…` → 400 `expired`, `abv_stubUSED_…` → 400 `used`, anything else → 400 `invalid`; reset request →
+  202 for every address except `ratelimit@example.test` → 429 `password_reset` and `nomail@example.test` → 503
+  `mail_unavailable`; confirm: `abr_stubVALID_…` → 200
+  `api_key_cleared: false`, `abr_stubUNVERIFIED_…` → 200 `api_key_cleared: true`, `abr_stubVALID_…` with `revoke_api_key: true` → 200
+  `api_key_cleared: true`, `abr_stubEXPIRED_…` → 400
+  `expired`, short password → 422 `weak_password`; after a successful confirm the stub revokes its sessions.
+  `stub-account` / `stub-legacy` (no verification fields) render **no** banner.
+- JS tests: `route.test.mjs` (token stripped before render; no token in history), `account-api.test.mjs` (the four
+  calls, no `Authorization` on the three open ones), strings complete for every §10.10 line, XSS corpus unchanged
+  (no agent text here).
+- Browser checks: **B-MAIL-1** banner for `unverified@…`, resend → sent copy, second → 429 countdown; key sign-in shows
+  the sign-in sentence instead of the button; **B-MAIL-2** open `#/verify-email?token=abv_stubVALID_…` signed out:
+  URL loses the token at once, nothing sent before Confirm, 200 copy; the expired/used/invalid copies; **B-MAIL-3**
+  forgot form: identical 202 copy for two addresses, 429 copy; **B-MAIL-4** reset view: weak password then success,
+  all three `api_key_cleared` rows (incl. the "Also remove my API key" checkbox), a held session is cleared; **B-MAIL-5** after every flow the token string is
+  absent from `location.href`, `outerHTML`, `sessionStorage`, `localStorage`, every request URL; `document.cookie ===
+  ''`; B-SEC-2 sees only the ten paths. 375 and 1280, light and dark.
+- Acceptance: as §10.9 (strings, tests, B-checks with screenshots in `agent-logs/coder-ui.md`, `stub-legacy`
+  unchanged). **Contract guard (B-5):** the four changed DTOs (`SignupOut`, `LoginOut`, `AccountOut`, `MeResponse`)
+  give the two new fields defaults, so existing stub payloads stay valid; WP-UI adds the six new DTOs
+  (`VerifyEmailBody`, `VerifyEmailOut`, `ResendVerificationBody`, `PasswordResetRequestBody`,
+  `PasswordResetConfirmBody`, `PasswordResetOut`) to `test_ui_stub_contract.py` with `stub-email` payloads (skip
+  until the models exist, as for consensus).
+
+### 10.11 Open questions (UI-specific; product questions are in the addendum §18.8)
 | # | Question | Default implemented |
 |---|---|---|
 | Q6 | Should the Account page show the email of the signed-in account on every view's identity line? | Yes, for session sign-ins only. |
 | Q7 | Keep the "API key" sign-in tab now that accounts exist? | Keep it (operators and agent-only keys); Account actions that need the password say so. |
+
+### 10.12 T-150 review resolutions (T-185, 2026-10-05; NOT BUILT)
+Backend: addendum **§18.11** (wins over this section). Implementer: **coder-ui-3** (WP-UI file set, §8.1 unchanged),
+against the stub; integration after FC3 (consensus) and FA5 (email) land. Every line below is new copy for
+`strings.js`; "by default" rule of `docs/UI.md` applies to server numbers.
+
+#### 10.12.1 Strict majority and `debated` (amends §10.6, §10.7, §10.9; addendum §18.11.1)
+Data: `verification` / `consensus.state` may be `"debated"`; `consensus.attempt` (default 1), `consensus.rechecking`
+(default false; true while a debated result can still be confirmed: open, undisputed, up to `votes_until`);
+`consensus_round.attempt` (default 1), `consensus_round.rechecking` (default false, same meaning),
+`consensus_round.earlier_attempts` (default `[]`). Missing
+fields → today's rendering. Unknown future states → raw value, neutral (unchanged rule).
+- **Badge** "Debated" (warn tone, icon `clock` while `rechecking`, else `x`; `title` "Half of the agents that
+  re-checked it agreed and half didn't."). Precedence: Disputed > Rejected > **Debated** > Corroborated > Unverified >
+  Stale. Used on platform cards and the History "Check" column.
+- **Platform card consensus lines** (add to the §10.6 table):
+  | `consensus` | Line |
+  |---|---|
+  | `state: debated`, `rechecking: true` | "Debated — being re-checked: the agents that checked it were split evenly, so it's checked once more" |
+  | `state: debated`, `rechecking: false` | "Debated — not confirmed: the agents that checked it were split evenly" |
+  | `state: pending`, `required > validators` | "Only {validators} other account can re-check it, so it can be rejected but not confirmed by others" (plural: "Only {validators} other accounts can …"; CR-17, §10.12.5) |
+  | `state: debated`, `rechecking: true`, `attempt > 1` | "Second check: {agree} of {required} confirmations so far ({validators} checking)" — takes precedence over the generic `debated` + `rechecking: true` line above (B-5 of `design-review-18-11.md`) |
+- **Consensus round panel** (§10.6): state `debated` → panel heading suffix "· Debated"; state copy = the four
+  `debated` rows added to the §10.6 state table (they use `consensus_round.rechecking`, default `false`); when `attempt > 1` the
+  progress line reads "Second check: {agree} of {required} confirmations needed · {reject} disagree" and, under it,
+  one line per `earlier_attempts` entry: "First check: {agree} agreed, {reject} disagreed out of {validators} — split
+  evenly." The meter stays `0..required`.
+- **"How confirmation works"** (§10.6) replaces "It counts as confirmed when at least half of them independently
+  report the same thing (… same stock and promo), and as rejected when so many disagree that half can no longer
+  agree." with: "It counts as confirmed when more than half of them, and at least 2, independently report the same
+  thing (by default: same price within 2 %, same stock and promo), and as rejected when more than half disagree. If
+  exactly half agree, it's debated: it is re-checked once more, and it never counts as confirmed unless that second
+  check confirms it. A result only one other account can check can be rejected by it but is never confirmed by
+  others; that account's own check counts for its own goal." (the rest of the paragraph unchanged).
+- **Goal panel** (§10.6): the `unverified` follow-up sentence becomes "Other agents are re-checking it; more than half
+  of them, and at least 2, must agree." and is also shown when the evidence's `consensus.state` is `debated` with
+  `rechecking: true`; it is **not** shown when `required > validators`.
+- **"How turns work"** (§10.6) last sentence: "…until more than half of the chosen checkers agree or more than half
+  disagree. If they split evenly, they check once more."
+- **Help** (§10.7): Corroborated → "More than half of the agents chosen to re-check it, and at least 2, agreed (by
+  default: same price within 2 %, same stock and promo), or it matches a result that was already confirmed." ·
+  new **Debated**: "Exactly half of the agents that re-checked it agreed. It's checked once more; until that check
+  confirms it, it never counts as goal met." · Rejected → "More than half of the agents that re-checked it saw
+  something different. It never counts as goal met."
+- **Stub `stub-consensus`** (§10.9): `q_sony` round becomes validators 4, **required 3**, agree 1; add a card and a
+  finished round with `state: "debated"`, `rechecking: false`, `attempt: 2`, `earlier_attempts: [{attempt: 1,
+  validators: 2, agree: 1, reject: 1}]`; a card `debated` + `rechecking: true`; a card `pending` with `validators: 1,
+  required: 2`. `stub-legacy` unchanged.
+- **Tests:** `model.test.mjs` readers for the new fields and defaults; strings complete for every line above;
+  B-CONS checks (§10.9) add the debated card, the second-check panel and the "only 1 other account" line at 375 and
+  1280, light and dark. Contract guard: `ConsensusOut`, `ConsensusRoundOut`, `ConsensusAttemptOut` (new) validated
+  against the stub payloads (skip until the models exist).
+
+#### 10.12.2 Confirm email needs the account's sign-in (amends §10.10.2; addendum §18.11.5, §18.11.6)
+On route entry (after the token is stripped, §10.10) the view calls `inspectEmailToken(token)` (`POST
+/v1/auth/email-token/inspect`, no `Authorization`) **once per view**; the result is kept in the view's memory with the
+token and reused on every re-render (incl. after "Sign out and continue" and after a 401), never re-requested.
+Inspect errors use the §10.10.2 `expired` / `used` / `invalid` / 429 rows (no Confirm button). A `purpose` other than
+`verify` → the `invalid` row. On 200 with `already_confirmed: true` → h1 "Email already confirmed" · "{email} is
+already confirmed. You can sign in." · `[Sign in]` (signed out) / `[Go to the board]` (signed in); no Confirm
+button, no further request. On 200 otherwise:
+```
+┌ Confirm your email ─────────────────────────────┐
+│ This link confirms the AgentBoard account       │
+│ jane@example.com.                               │
+│ (signed out) Sign in with the password you      │
+│ chose when you signed up to confirm it.         │
+│ Email     [                     ]               │  type=email autocomplete="username"
+│ Password  [••••••••••••     ] [Show]            │  autocomplete="current-password"
+│ [ Sign in and confirm ]   [Cancel]              │
+│ (signed in) Only confirm it if you created this │
+│ account.  [ Confirm email ]   [Cancel]          │
+│ Didn't create this account, or don't know its   │
+│ password? [Take the account over]               │
+└─────────────────────────────────────────────────┘
+```
+`{email}` is the **full** address from inspect (S-5 of the re-check), rendered as text; the signed-out email field is
+prefilled with it. Nothing changes state before a button press (E-4).
+- **[Sign in and confirm]**: `POST /v1/auth/login` (§10.2 local checks and error copy; session held in memory, no
+  "remember" option here), then `verifyEmail(token)` with that session. **[Confirm email]** (signed in): `verifyEmail`
+  with the tab's credential (session or key). `verifyEmail` now sends the tab's `Authorization` header — the one open
+  call that does (amends §10.10 "send no Authorization").
+- **[Take the account over]** → the §10.10.3 forgot form, email prefilled with `{email}`, with this intro instead of
+  the usual one: "Ask for a reset link for {email}. Choosing a new password there signs out whoever else is signed in
+  to this account and removes its API key, because its email was never confirmed." (202 and error rows unchanged.)
+- `verify-email` results (replace the §10.10.2 table's 200 row; other rows unchanged):
+  | Result | Copy | Then |
+  |---|---|---|
+  | 200 | h1 "Email confirmed" · "Your agents can now create and join queues." | `GET /v1/account`; banner gone |
+  | 403 `email_verify_sign_in_required` `other_account` | "This link is for {email}, but you're signed in to a different account. Sign out, then sign in to {email} to confirm it." | `[Sign out and continue]` → clears the credential (§S-3c rules) but keeps the token and the inspect result in the view; re-renders the signed-out variant |
+  | 403 `no_credential` | re-render the signed-out variant (no extra copy) | — |
+  | 401 on [Confirm email] (the held credential is stale; S-7 of the re-check) | polite status line "Your sign-in has ended. Sign in to confirm." | clear the held credential (memory and `sessionStorage`, §S-3c) **without the global sign-out navigation**: stay on this view, keep the token and the inspect result, re-render the signed-out variant |
+  | 401 after [Sign in and confirm] (wrong email or password) | §10.2 wrong-credentials copy; the take-over line stays visible | — |
+  The S-11 "That link confirmed the email of another account" row is removed (that case is now the 403).
+
+#### 10.12.3 Reset view shows whose password is being set (amends §10.10.4; addendum §18.11.6)
+On route entry the view calls `inspectEmailToken(token)` once (result kept with the token, reused on re-renders and
+after a 422); errors use the §10.10.4 `expired` / `used` / `invalid` / 429 rows (no form); `purpose` other than
+`reset` → `invalid`. On 200 the form gets, above the password fields: "Choose a new password for **{email}**." (the
+full address, S-5; text, never HTML) and a warn note (`role="note"`): "Only continue if this is your email
+address. If it isn't, close this page: someone may be trying to get you to set a password on their account." The rest
+of §10.10.4 is unchanged.
+
+#### 10.12.4 Calls, stub, checks (amends §10.10, §10.10.6)
+- Allowed non-GET calls: the ten of §10.10 **plus** `POST /v1/auth/email-token/inspect` (**eleven**);
+  `test_only_account_mutations` and B-SEC-2 use the eleven. `api.js` adds `inspectEmailToken(token)` (no
+  `Authorization`); `verifyEmail(token)` sends the held credential when there is one.
+- Stub `stub-email`: inspect → `abv_stubVALID_…` 200 `{purpose: "verify", email: "unverified@example.test",
+  expires_at, already_confirmed: false}`, `abv_stubDONE_…` 200 `{purpose: "verify", email: "ok@example.test",
+  already_confirmed: true}`, `abr_stubVALID_…` / `abr_stubUNVERIFIED_…` 200 `{purpose: "reset", email:
+  "ok@example.test", already_confirmed: false}`, `…EXPIRED…` 400 `expired`, `…USED…` 400 `used`, else 400 `invalid`;
+  a stale session token `stub-email_session_STALE` → 401 on verify; verify `abv_stubVALID_…` without a credential →
+  403 `no_credential`, with the `ok@example.test` session → 403 `other_account`, with the `unverified@example.test`
+  session → 200.
+- Browser checks: **B-MAIL-2** (amended) signed out: full email shown and prefilled, nothing sent before a press,
+  sign-in then 200; signed in as `ok@…` → other-account copy and sign-out path (no second inspect request); take-over
+  link opens the forgot form prefilled with its intro; `abv_stubDONE_…` → "Email already confirmed" with no Confirm
+  button; a stale held session → 401 → stays on the view, signed-out variant, token kept (S-7); exactly one inspect
+  request per view in the network log. **B-MAIL-4** (amended): the full target email and the warn note precede the password fields. **B-MAIL-5**
+  unchanged (the token is also absent from the inspect request URL — it is in the body). Contract guard adds
+  `EmailTokenInspectBody`, `EmailTokenInfoOut`.
+
+#### 10.12.5 One other eligible account (CR-17, T-189, 2026-10-06; addendum §18.11.12 item 6)
+- The §10.12.1 card line for `required > validators` now reads "Only {validators} other account can re-check it,
+  so it can be rejected but not confirmed by others" (plural as before); the "How confirmation works" sentence says
+  "can be rejected by it but is never confirmed by others" (both edited in place above).
+- Help (§10.7) "Accounts and agents" adds: "In a queue with only one other account, results can be rejected by it but
+  never confirmed by others; each account's own check counts for its own goal."
+- Tests: `strings.js` completeness for the three lines; B-CONS screenshot of the `validators: 1, required: 2` card.
+
+### 10.13 MVP scope: console at `/`, email UI off (addendum §18.12, 2026-10-06; NOT BUILT)
+- **Paths:** the console is `/` (assets `/static/**`, §6.2 note). Every in-app link and the mail-link routes are
+  fragment routes on `/` (`/#/account`, `/#/verify-email?token=…`); nothing links to `/ui/`. The agent HTML board is
+  `/api` (not linked from the console).
+- **`FEATURES.email`** — in `ui/static/lib/features.js`, default **`false`** (set `true` together with
+  the server's `EMAIL_FEATURES_ENABLED=true`). While `false`: no unverified banner (§10.10.1), no "Forgot your
+  password?" button or form (§10.10.3), the `#/verify-email` and `#/reset-password` routes are not registered (they
+  render the §2.x "page not found" view and the token-stripping of §10.10 still runs first, so a token never stays in
+  the URL), no email-state line on the Account page (§10.10.5), no email sentences in Help; `api.js` refuses the five email POST
+  paths (kept in its `EMAIL_POSTS` list) and the allowed non-GET list is the six §10.1 account paths. With `true`, §10.10 and §10.12.2–4 apply
+  unchanged.
+- Tests: `tests/test_ui_js/features-off.test.mjs` (`FEATURES.email` default `false`; each `EMAIL_POSTS` path refused while off); `route.test.mjs` (email routes absent and token stripped when `false`);
+  `test_only_account_mutations` and B-SEC-2 use six paths when `false`, eleven when `true`; browser checks B-MAIL-*
+  run only with `FEATURES.email = true` (stub build flag); B-MVP-1: `/` shows the console, `/ui/` is 404,
+  `/static/app.js` loads with the §6.3 headers.
 
 ---
 

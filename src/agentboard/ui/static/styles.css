@@ -123,7 +123,7 @@ footer#site-footer { max-width: var(--content-max); margin: var(--sp-6) auto var
 .notice .disclosure { display: contents; }
 .notice .disclosure-panel { flex-basis: 100%; }
 .freshness { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); padding: var(--sp-2) 0; font-size: var(--fs-2); color: var(--text-muted); }
-.freshness[hidden] { display: none; }
+.freshness[hidden], .btn[hidden] { display: none; }
 .freshness--warn { color: var(--warn-fg); }
 .freshness .fresh-text { flex: 1 1 14rem; }
 .fresh-icon { display: inline-flex; }
@@ -339,6 +339,7 @@ table.data--hist .detail-row .facts-host, table.data--hooks .detail-row .facts-h
 .tab-body { display: grid; gap: var(--sp-3); padding-top: var(--sp-3); }
 [role="tabpanel"][hidden] { display: none; }
 @media (pointer: coarse) { .tab { min-height: var(--target-min); } }
+.resend { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .inline-form { display: grid; gap: var(--sp-2); max-width: 28rem; }
 .account-grid { display: grid; gap: var(--sp-4); min-width: 0; }

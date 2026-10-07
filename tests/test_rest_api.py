@@ -53,7 +53,7 @@ from tests.api_harness import (
     rest_create_queue,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 MIN_V1_ROUTES = 18
 TWO_MEMBERS = 2
@@ -155,8 +155,17 @@ class TestAuthRequiredEverywhere:
         """Sweep every /v1 operation of the OpenAPI document (FastAPI 0.141 keeps included
         routers lazy, so `app.routes` cannot be iterated): no key -> 401. The only open ones
         (DESIGN_ADDENDUM §7.0): sign-up, login and the removed register route (410)."""
-        open_paths = {"/v1/agents/register", "/v1/auth/signup", "/v1/auth/login"}
+        email_paths = {  # §18.10.5: open, and an empty body is a 422, not a 401
+            "/v1/auth/verify-email",
+            "/v1/auth/email-token/inspect",
+            "/v1/auth/password-reset",
+            "/v1/auth/password-reset/confirm",
+        }
+        open_paths = {"/v1/agents/register", "/v1/auth/signup", "/v1/auth/login", *email_paths}
         async with make_client(app) as anon:
+            for email_path in sorted(email_paths):
+                response = await anon.post(email_path, json={})
+                assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, email_path
             swept = 0
             for route_path, operations in app.openapi()["paths"].items():
                 if not route_path.startswith("/v1") or route_path in open_paths:
@@ -215,7 +224,7 @@ class TestCreateQueue:
         assert data["worker"]["state"] == "ASSIGNED"
         assert data["worker"]["current_assignee_agent_id"] == alice.agent_id
         assert data["links"]["self"] == f"/v1/queues/{data['id']}"
-        assert data["links"]["html"] == f"/queues/{data['id']}"
+        assert data["links"]["html"] == f"/api/queues/{data['id']}"
 
     async def test_duplicate_by_a_member_is_200_created_false_and_idempotent(
         self, client: AsyncClient, alice: Actor
@@ -1311,11 +1320,19 @@ class TestReadContract:
         queue_items = [
             responses["browse"].json()["items"][0],
             responses["search"].json()["queue"],
-            responses["detail"].json(),
             responses["create"].json(),
         ]
         for queue in queue_items:
-            assert queue["untrusted_fields"] == ["title"]
+            assert queue["untrusted_fields"] == ["title", "worker.current_assignee_name"]
+        assert responses["detail"].json()["untrusted_fields"] == [  # §18.3.7, §18.4
+            "title",
+            "worker.current_assignee_name",
+            "worker.next_assignee.agent_name",
+            "consensus_round.proposer.agent_name",
+            "consensus_round.current_evaluator.agent_name",
+            "consensus_round.next_evaluator.agent_name",
+            "consensus_round.votes[].agent_name",
+        ]
         statuses = [
             responses["detail"].json()["latest_status"],
             responses["latest"].json()["status_update"],
@@ -1646,4 +1663,4 @@ class TestWiring:
         for name in ("_load", "_maybe_await", "_preserve_exception_headers"):
             assert not hasattr(wiring, name), name  # guarded loading + wrapper are gone
         assert "/v1/queues" in app.openapi()["paths"]
-        assert (await client.get("/ui/")).status_code == HTTPStatus.OK  # the console is mounted
+        assert (await client.get("/")).status_code == HTTPStatus.OK  # the console is mounted

@@ -1,4 +1,4 @@
-"""Static routes for the human console (`/ui/`).
+"""Static routes for the human console (`/` and `/static/**`; there is no `/ui`).
 
 Design notes (UI_SPEC section 6):
 
@@ -131,20 +131,14 @@ def _not_found() -> HTTPException:
     return HTTPException(404, detail={"code": "not_found", "message": "Not found."})
 
 
-@router.api_route("/ui", methods=["GET", "HEAD"])
-async def ui_redirect() -> Response:
-    """Bare `/ui` -> `/ui/` with a fixed Location (never derived from the request)."""
-    return Response(status_code=308, headers=_headers({"Location": "/ui/"}))
-
-
-@router.api_route("/ui/", methods=["GET", "HEAD"])
+@router.api_route("/", methods=["GET", "HEAD"])
 async def ui_index(request: Request) -> Response:
     if _INDEX is None:  # pragma: no cover - only if the package is broken
         raise _not_found()
     return _serve(request, _INDEX)
 
 
-@router.api_route("/ui/static/{asset_path:path}", methods=["GET", "HEAD"])
+@router.api_route("/static/{asset_path:path}", methods=["GET", "HEAD"])
 async def ui_static(asset_path: str, request: Request) -> Response:
     asset = _FILES.get(asset_path)
     if asset is None:

@@ -1,14 +1,17 @@
 // @ts-check
-// The console's only network access: same-origin GET /v1/** with a Bearer credential, plus the six
-// account POSTs of UI_SPEC 10.1 (and nothing else). No retries here; retry policy belongs to the
+// The console's only network access: same-origin GET /v1/** with a Bearer credential, plus the eleven
+// account POSTs of UI_SPEC 10.1, 10.10 and 10.12 (and nothing else). No retries here; retry policy belongs to the
 // pollers. The credential exists only in the `headers` object given to fetch; passwords and keys
 // travel only in JSON bodies and responses and are never put on errors, URLs or logs.
 
 import { UiError, fromException, fromHttp, parseError } from './lib/errors.js';
+import { FEATURES } from './lib/features.js';
 
 const PATH_OK = /^\/v1\/[A-Za-z0-9/_.-]*$/;
 /** The only non-GET requests the console may make (U-2 as amended by addendum 18.1.8). */
 const POST_PATHS = new Set(['/v1/auth/signup', '/v1/auth/login', '/v1/auth/logout', '/v1/account/key', '/v1/account/key/reveal', '/v1/account/password']);
+/** The five email paths (UI_SPEC 10.10, 10.12): allowed only while `FEATURES.email` is on. */
+const EMAIL_POSTS = new Set(['/v1/auth/verify-email', '/v1/auth/password-reset', '/v1/auth/password-reset/confirm', '/v1/account/email/resend-verification', '/v1/auth/email-token/inspect']);
 
 /** @param {string} path */
 function checkPath(path) {
@@ -35,10 +38,10 @@ export function createApi({
 }) {
   /**
    * @param {{method:string, path:string, query?:Record<string, unknown>, body?:Record<string, unknown>|null,
-   *          signal?:AbortSignal, priority?:'interactive'|'background', useAuth?:boolean, timeoutMs?:number, quiet401?:boolean, skipBudget?:boolean}} o
+   *          signal?:AbortSignal, priority?:'interactive'|'background', useAuth?:boolean, timeoutMs?:number, quiet401?:boolean, skipBudget?:boolean, bearer?:string|null}} o
    * @returns {Promise<{body:Record<string, any>, requestId:string, date:string|null}>}
    */
-  async function call({ method, path, query = {}, body: payload = null, signal, priority = 'background', useAuth = true, timeoutMs: limitMs = timeoutMs, quiet401 = false, skipBudget = false }) {
+  async function call({ method, path, query = {}, body: payload = null, signal, priority = 'background', useAuth = true, timeoutMs: limitMs = timeoutMs, quiet401 = false, skipBudget = false, bearer = null }) {
     checkPath(path);
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) {
@@ -47,7 +50,7 @@ export function createApi({
     }
     const qs = params.toString();
     const url = qs ? `${path}?${qs}` : path;
-    const key = useAuth ? auth.get() : null;
+    const key = bearer ?? (useAuth ? auth.get() : null);
     if (useAuth && !key) throw new UiError({ kind: 'auth', status: 401 });
     if (!skipBudget) await budget.take(priority, signal);
     if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -146,7 +149,7 @@ export function createApi({
    * @param {{signal?:AbortSignal, useAuth?:boolean, timeoutMs?:number, quiet401?:boolean, skipBudget?:boolean}} [opts]
    */
   function post(path, body, opts = {}) {
-    if (!POST_PATHS.has(path)) throw new Error('api: invalid path');
+    if (!(POST_PATHS.has(path) || (FEATURES.email && EMAIL_POSTS.has(path)))) throw new Error('api: invalid path');
     return call({ method: 'POST', path, body, priority: 'interactive', ...opts });
   }
 
@@ -163,5 +166,14 @@ export function createApi({
     revealKey: (/** @type {string} */ password, signal) => post('/v1/account/key/reveal', { password }, { signal }),
     changePassword: (current, next, signal) =>
       post('/v1/account/password', { current_password: current, new_password: next }, { signal }),
+    // UI_SPEC 10.10: the open calls never send Authorization, even when signed in; the token travels only in the body.
+    // 10.12.2: verify carries the credential of the account it confirms (the tab's, or a fresh session given as `bearer`)
+    verifyEmail: (/** @type {string} */ token, signal, /** @type {string|null} */ bearer = null) =>
+      post('/v1/auth/verify-email', { token }, bearer ? { useAuth: false, bearer, signal } : { useAuth: auth.get() !== null, signal }),
+    inspectEmailToken: (/** @type {string} */ token, signal) => post('/v1/auth/email-token/inspect', { token }, { useAuth: false, signal }),
+    requestPasswordReset: (/** @type {string} */ email, signal) => post('/v1/auth/password-reset', { email }, { useAuth: false, signal }),
+    confirmPasswordReset: (/** @type {string} */ token, /** @type {string} */ newPassword, /** @type {boolean} */ revokeApiKey, signal) =>
+      post('/v1/auth/password-reset/confirm', { token, new_password: newPassword, revoke_api_key: revokeApiKey === true }, { useAuth: false, signal }),
+    resendVerification: (signal) => post('/v1/account/email/resend-verification', {}, { signal }),
   };
 }

@@ -15,7 +15,7 @@
 <tbody>
 {% for item in result.items %}
 <tr id="queue-{{ item.id }}" data-queue-id="{{ item.id }}" data-task-type="{{ item.task_type }}" data-product-key="{{ item.product_key }}" data-identity-source="{{ item.identity_source|d }}" data-worker-state="{{ item.worker.state|d }}" data-assignee-agent-id="{{ item.worker.current_assignee_agent_id|d }}" data-lease-expires-at="{{ item.worker.lease_expires_at|d }}" data-next-check-due-at="{{ item.worker.next_check_due_at|d }}" data-members-count="{{ item.members_count }}" data-publishers-24h="{{ item.publishers_24h }}" data-archived="{{ item.archived|d }}" data-check-interval-seconds="{{ item.check_interval_seconds }}" data-lease-seconds="{{ item.lease_seconds }}">
-<th scope="row"><a href="/queues/{{ item.id }}">{{ untrusted(item.title) }}</a></th>
+<th scope="row"><a href="/api/queues/{{ item.id }}">{{ untrusted(item.title) }}</a></th>
 <td>{{ item.task_type }}</td>
 <td>{{ item.product_key }}</td>
 <td>{{ item.worker.state|d }}</td>

@@ -41,7 +41,7 @@ def test_integration_headers_not_overwritten(
     reset_engine_state()
     try:
         with TestClient(create_app(), follow_redirects=False) as client:
-            r = client.get("/ui/")
+            r = client.get("/")
             assert r.status_code == 200
             assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
             assert "require-trusted-types-for 'script'" in r.headers["content-security-policy"]

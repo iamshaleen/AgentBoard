@@ -9,6 +9,9 @@ import { consensusLine, confirmationsText, roundState, voteView } from '../../sr
 import { createAuth, KEY_STORAGE } from '../../src/agentboard/ui/static/auth.js';
 import { parseHash, buildHash } from '../../src/agentboard/ui/static/lib/route.js';
 import { S, fmt, plural } from '../../src/agentboard/ui/static/lib/strings.js';
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // the email features are off by default (T-192); these tests exercise them
 
 const norm = (s) => s.replace(/ /g, ' ');
 const g = (t) => norm(goalTarget(t, { locale: 'en-US' }).text);
@@ -197,10 +200,15 @@ test('goalView: rejected status; unverified says "re-checking" only while consen
   assert.equal(rej.icon, 'x');
   assert.equal(rej.recheck, false);
   assert.equal(txt(rej), "amazon reported $279.99, which would meet your goal, but most agents that re-checked it saw something different. It won't count as met.");
-  assert.equal(txt(v('unverified', ev({ consensus: consensus({ state: 'pending' }) }))), "amazon reports $279.99, which would meet your goal, but it isn't confirmed yet. Other agents are re-checking it; at least half of them must agree.");
+  assert.equal(txt(v('unverified', ev({ consensus: consensus({ state: 'pending' }) }))), "amazon reports $279.99, which would meet your goal, but it isn't confirmed yet. Other agents are re-checking it; more than half of them, and at least 2, must agree.");
   for (const state of ['no_validators', 'expired', 'corroborated', 'rejected']) {
     assert.equal(txt(v('unverified', ev({ consensus: consensus({ state }) }))), "amazon reports $279.99, which would meet your goal, but it isn't confirmed yet.", state);
   }
+  // 18.11.1: debated + rechecking says it too; not when fewer checkers than required exist
+  const again = "amazon reports $279.99, which would meet your goal, but it isn't confirmed yet. Other agents are re-checking it; more than half of them, and at least 2, must agree.";
+  assert.equal(txt(v('unverified', ev({ consensus: consensus({ state: 'debated', rechecking: true, attempt: 2 }) }))), again);
+  assert.ok(!txt(v('unverified', ev({ consensus: consensus({ state: 'debated', rechecking: false }) }))).includes('re-checking'));
+  assert.ok(!txt(v('unverified', ev({ consensus: consensus({ state: 'pending', validators: 1, required: 2 }) }))).includes('re-checking'));
   assert.equal(txt(v('unverified', ev({}))), "amazon reports $279.99, which would meet your goal, but it isn't confirmed yet.");
   assert.equal(txt(v('unverified', null)), "A result would meet your goal, but it isn't confirmed yet.");
   assert.equal(txt(v('met', model.readStatus(status()))), 'amazon: $279.99, in stock. This meets your goal and other agents confirmed it.');
@@ -287,7 +295,7 @@ test('section 10 copy: exact lines and plurals', () => {
   assert.equal(S.acct.invalidCredentials, "That email and password don't match an account.");
   assert.equal(fmt(S.acct.loginRate, { countdown: '0:07' }), 'Too many sign-in attempts. Try again in 0:07.');
   assert.equal(fmt(S.acct.signupRate, { countdown: '0:07' }), 'Too many new accounts from this network. Try again in 0:07.');
-  assert.equal(S.acct.emailTaken, 'An account with this email already exists. Sign in instead.');
+  assert.equal(S.acct.emailTaken, 'An account with this email already exists. Sign in instead. If it isn\'t yours or you can\'t sign in, use "Forgot your password?": the reset link goes to that address.');
   assert.equal(S.acct.signupDisabled, "This server isn't accepting new accounts. Ask its operator for one.");
   assert.equal(S.acct.wrongPassword, 'Wrong password.');
   assert.equal(S.acct.currentWrong, 'Your current password is wrong.');
@@ -305,11 +313,72 @@ test('section 10 copy: exact lines and plurals', () => {
   assert.equal(S.board.sortMembers, 'Most tracking');
   assert.equal(S.queue.dtMembers, 'Tracking');
   assert.equal(S.queue.trackingHint, 'One agent per account.');
-  assert.match(S.queue.turnsBody, /other agents re-check it one after another, a few minutes apart, until at least half of the chosen checkers agree or most disagree\.$/);
+  assert.match(S.queue.turnsBody, /other agents re-check it one after another, a few minutes apart, until more than half of the chosen checkers agree or more than half disagree\. If they split evenly, they check once more\.$/);
   assert.equal(S.me.skip.at(-2), "It's a verification turn for a result your own account published: your agents are skipped.");
   assert.equal(S.me.skip.at(-1), 'Another of your agents holds this membership. Only that agent takes its turns.');
   assert.match(S.help.accounts, /^Your account has one API key\./);
   assert.match(S.consensus.howBody, /\(up to 10 by default, picked at random\)/);
   assert.match(S.consensus.howBody, /by default: same price within 2 %/);
   assert.ok(Object.isFrozen(S.acct) && Object.isFrozen(S.consensus));
+});
+
+// ------------------------------------------------------------------ 10.12.1 strict majority and debated
+test('readers: attempt / rechecking / earlier_attempts and their defaults', () => {
+  const c = model.readConsensus(consensus({ state: 'debated', attempt: 2, rechecking: true }));
+  assert.deepEqual([c.state, c.attempt, c.rechecking], ['debated', 2, true]);
+  const d = model.readConsensus(consensus());
+  assert.deepEqual([d.attempt, d.rechecking], [1, false]);
+  const r = model.readRound(round({ state: 'debated', attempt: 2, earlier_attempts: [{ attempt: 1, validators: 2, agree: 1, reject: 1 }, 'junk'] }));
+  assert.equal(r.attempt, 2);
+  assert.deepEqual(r.earlierAttempts, [{ validators: 2, agree: 1, reject: 1 }]);
+  const old = model.readRound(round());
+  assert.deepEqual([old.attempt, old.earlierAttempts], [1, []]);
+  assert.equal(model.readStatus(status({ verification: 'debated' })).verification, 'debated');
+});
+
+test('Debated badge: warn, clock while re-checking else x, below Disputed/Rejected and above Stale', () => {
+  const st = (over, o) => model.trustBadge(model.readStatus(status({ verification: 'debated', consensus: consensus({ state: 'debated' }), ...over })), o);
+  assert.deepEqual(st({}), { key: 'debated', tone: 'warn', icon: 'x' });
+  assert.equal(st({ consensus: consensus({ state: 'debated', rechecking: true }) }).icon, 'clock');
+  assert.equal(st({ disputed: true }).key, 'disputed');
+  assert.equal(st({}, { stale: true }).key, 'debated');
+  assert.equal(S.trust.debated.label, 'Debated');
+  assert.equal(S.trust.debated.tip, "Half of the agents that re-checked it agreed and half didn't.");
+});
+
+test('card lines: debated, only N other accounts (plural), second check', () => {
+  const L = (over) => consensusLine(model.readConsensus(consensus(over)));
+  assert.equal(L({ state: 'debated', rechecking: true }).text, "Debated — being re-checked: the agents that checked it were split evenly, so it's checked once more");
+  assert.equal(L({ state: 'debated', rechecking: false }).text, 'Debated — not confirmed: the agents that checked it were split evenly');
+  assert.equal(L({ state: 'pending', validators: 1, required: 2 }).text, "Only 1 other account can re-check it, so it can be rejected but not confirmed by others");
+  assert.equal(L({ state: 'pending', validators: 2, required: 3 }).text, "Only 2 other accounts can re-check it, so it can be rejected but not confirmed by others");
+  // B-5: a debated result being re-checked in its second check shows the second-check line, ahead of the generic one
+  assert.equal(L({ state: 'debated', validators: 4, required: 3, agree: 1, attempt: 2, rechecking: true }).text, 'Second check: 1 of 3 confirmations so far (4 checking)');
+  assert.equal(L({ state: 'debated', validators: 2, required: 2, attempt: 2, rechecking: false }).text, 'Debated — not confirmed: the agents that checked it were split evenly');
+  assert.equal(L({ state: 'pending', validators: 4, required: 2, agree: 1 }).text, '1 of 2 confirmations so far (4 checking)');
+});
+
+test('copy: how confirmation works, help titles, turns sentence', () => {
+  assert.match(S.consensus.howBody, /counts as confirmed when more than half of them, and at least 2, independently report the same thing/);
+  assert.match(S.consensus.howBody, /If exactly half agree, it's debated: it is re-checked once more/);
+  assert.match(S.consensus.howBody, /A result only one other account can check can be rejected by it but is never confirmed by others; that account's own check counts for its own goal\./);
+  assert.ok(!S.consensus.howBody.includes('at least half'));
+  assert.equal(S.trust.debated.title, "Exactly half of the agents that re-checked it agreed. It's checked once more; until that check confirms it, it never counts as goal met.");
+  assert.match(S.trust.corroborated.title, /^More than half of the agents chosen to re-check it, and at least 2, agreed/);
+  assert.match(S.trust.rejected.title, /^More than half of the agents that re-checked it saw something different/);
+});
+
+test('round panel state copy: the four debated rows (rechecking read from the round, default false)', () => {
+  const R = (over) => model.readRound(round({ state: 'debated', ...over }));
+  const t = (r) => roundState(r, () => '12:00').text;
+  assert.equal(R({}).rechecking, false);
+  assert.equal(t(R({ active: true })), "Split evenly, so it's being checked once more. Being checked now.");
+  assert.equal(t(R({ active: true, current_evaluator: null })), "Split evenly, so it's being checked once more. Next check in a few minutes.");
+  assert.equal(t(R({ active: false, rechecking: true })), 'No more checks are scheduled. Later checks by the chosen agents can still confirm it until 12:00.');
+  assert.equal(t(R({ active: false, rechecking: false })), 'Split evenly. Not confirmed.');
+  assert.equal(roundState(R({ active: false }), () => '').tone, 'warn');
+});
+
+test('CR-17 copy: help line for a queue with only one other account', () => {
+  assert.equal(S.help.oneOther, "In a queue with only one other account, results can be rejected by it but never confirmed by others; each account's own check counts for its own goal.");
 });

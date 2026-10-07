@@ -27,6 +27,7 @@ from agentboard.webhooks.ssrf_guard import (
     address_block_reason,
     validate_webhook_url,
 )
+from tests.mail_helpers import PROD_MAIL_SETTINGS
 
 SECRET = "whsec_ssrf_test_secret"  # noqa: S105 - test value
 BODY = b'{"event":"status.published"}'
@@ -49,6 +50,7 @@ def _settings(**overrides: Any) -> Settings:
         "allowed_hosts": "agentboard.example.com",
         "webhook_secret_enc_key": [Fernet.generate_key().decode()],
         "api_key_enc_key": [Fernet.generate_key().decode()],
+        **{**PROD_MAIL_SETTINGS, "public_base_url": "https://agentboard.example.com"},
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)

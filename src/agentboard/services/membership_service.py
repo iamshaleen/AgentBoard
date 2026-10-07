@@ -58,6 +58,7 @@ from agentboard.models import (
     GoalType,
     Membership,
     TaskQueue,
+    User,
     WebhookSubscription,
     WorkerState,
 )
@@ -233,10 +234,28 @@ async def _wake_and_advance(
         return
     due = fresh.next_check_due_at
     waiting = fresh.worker_state == WorkerState.IDLE and (due is None or now < to_aware_utc(due))
+    verified_only = settings.email_verification_required
+    user_verified = (
+        await session.execute(
+            sa.select(User.email_verified_at).where(User.id == membership.user_id)
+        )
+    ).scalar_one_or_none() is not None
     if (
         waiting
-        and policy.is_eligible(membership, agent_disabled=agent.disabled, now=now)
-        and await count_other_eligible(session, queue_id, exclude_user_id=agent.user_id, now=now)
+        and policy.is_eligible(
+            membership,
+            agent_disabled=agent.disabled,
+            now=now,
+            verified_only=verified_only,
+            user_verified=user_verified,
+        )
+        and await count_other_eligible(
+            session,
+            queue_id,
+            exclude_user_id=agent.user_id,
+            now=now,
+            verified_only=verified_only,
+        )
         == 0
     ):
         await guarded_queue_update(session, fresh, {"next_check_due_at": now})

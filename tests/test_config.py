@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from agentboard.config import Settings, get_settings
 from agentboard.policy import effective_params
+from tests.mail_helpers import PROD_MAIL_SETTINGS
 
 SettingsFactory = Callable[..., Settings]
 
@@ -119,6 +120,7 @@ class TestDefaults:
             webhook_secret_enc_key=_fernet_key(),
             api_key_enc_key=_fernet_key(),
             allowed_hosts="board.example.com",
+            **PROD_MAIL_SETTINGS,
         )
         assert prod.api_docs_enabled is False
         assert prod.model_copy(update={"enable_api_docs": True}).api_docs_enabled is True
@@ -298,26 +300,42 @@ class TestConfigWarnings:
     }
 
     def test_no_warnings_with_the_defaults(self, settings_factory: SettingsFactory) -> None:
-        assert settings_factory(api_key_enc_key=_fernet_key()).config_warnings() == []
+        assert (
+            settings_factory(
+                api_key_enc_key=_fernet_key(),
+                mail_backend="disabled",
+                email_verification_required=False,
+            ).config_warnings()
+            == []
+        )
 
     def test_dev_without_api_key_enc_key_warns_once_that_keys_cannot_be_shown_again(
         self, settings_factory: SettingsFactory
     ) -> None:
         """§18.1.11: dev starts without `API_KEY_ENC_KEY` and says so (one warning)."""
-        (warning,) = settings_factory().config_warnings()
+        (warning,) = settings_factory(
+            mail_backend="disabled", email_verification_required=False
+        ).config_warnings()
         assert warning.startswith("API_KEY_ENC_KEY is not set")
         assert "cannot be shown again" in warning
 
     def test_fast_demo_settings_validate_silently_and_give_a_30s_lease(
         self, settings_factory: SettingsFactory
     ) -> None:
-        s = settings_factory(api_key_enc_key=_fernet_key(), **self.FAST_DEMO)
+        s = settings_factory(
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            **self.FAST_DEMO,
+        )
         assert s.config_warnings() == []
         assert effective_params([30], s) == (30, 30)
 
     def test_w1_interval_below_clock_skew(self, settings_factory: SettingsFactory) -> None:
         s = settings_factory(
             api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
             queue_min_interval_seconds=30,
             default_check_interval_seconds=30,
         )
@@ -328,7 +346,12 @@ class TestConfigWarnings:
     def test_w2_corroboration_window_shorter_than_a_check_cycle(
         self, settings_factory: SettingsFactory
     ) -> None:
-        s = settings_factory(api_key_enc_key=_fernet_key(), corroboration_window_seconds=3000)
+        s = settings_factory(
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            corroboration_window_seconds=3000,
+        )
         (warning,) = s.config_warnings()
         assert warning.startswith("CORROBORATION_WINDOW_SECONDS is shorter than one check cycle")
         assert warning.endswith("(twice the retailer checks)")
@@ -336,7 +359,12 @@ class TestConfigWarnings:
     def test_w3_tick_more_than_a_quarter_of_the_shortest_lease(
         self, settings_factory: SettingsFactory
     ) -> None:
-        s = settings_factory(api_key_enc_key=_fernet_key(), rotation_tick_seconds=30)
+        s = settings_factory(
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            rotation_tick_seconds=30,
+        )
         (warning,) = s.config_warnings()
         assert warning.startswith(
             "ROTATION_TICK_SECONDS is more than a quarter of the shortest lease (100 s): "
@@ -352,7 +380,12 @@ class TestConfigWarnings:
     def test_w4_unused_webhook_host_knobs_when_set(
         self, settings_factory: SettingsFactory, overrides: dict[str, int]
     ) -> None:
-        (warning,) = settings_factory(api_key_enc_key=_fernet_key(), **overrides).config_warnings()
+        (warning,) = settings_factory(
+            api_key_enc_key=_fernet_key(),
+            mail_backend="disabled",
+            email_verification_required=False,
+            **overrides,
+        ).config_warnings()
         assert warning == (
             "WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host "
             "webhook fairness is not implemented: they have no effect"
@@ -363,6 +396,8 @@ class TestConfigWarnings:
     ) -> None:
         monkeypatch.setenv("WEBHOOK_HOST_MAX_INFLIGHT", "2")
         monkeypatch.setenv("API_KEY_ENC_KEY", _fernet_key())
+        monkeypatch.setenv("MAIL_BACKEND", "disabled")
+        monkeypatch.setenv("EMAIL_VERIFICATION_REQUIRED", "false")
         s = Settings(_env_file=None)
         assert len(s.config_warnings()) == 1
 
@@ -376,6 +411,8 @@ class TestConfigWarnings:
         monkeypatch.setenv("DEFAULT_CHECK_INTERVAL_SECONDS", "30")
         monkeypatch.setenv("WEBHOOK_HOST_RATE_PER_MINUTE", "60")
         monkeypatch.setenv("API_KEY_ENC_KEY", _fernet_key())
+        monkeypatch.setenv("MAIL_BACKEND", "disabled")
+        monkeypatch.setenv("EMAIL_VERIFICATION_REQUIRED", "false")
         get_settings.cache_clear()
         try:
             with caplog.at_level(logging.WARNING, logger="agentboard.config"):
@@ -397,6 +434,7 @@ class TestProdFailFast:
             "webhook_secret_enc_key": _fernet_key(),
             "api_key_enc_key": _fernet_key(),
             "allowed_hosts": "board.example.com",
+            **PROD_MAIL_SETTINGS,
         }
         base.update(overrides)
         return settings_factory(**base)
@@ -479,6 +517,135 @@ class TestProdFailFast:
         with pytest.raises(ValidationError) as excinfo:
             self._prod(settings_factory, api_key_pepper="short-secret-pepper")
         assert "short-secret-pepper" not in str(excinfo.value).replace("input_value", "")
+
+
+class TestMailConfig:
+    """DESIGN_ADDENDUM §18.10.8: mail settings and the `ENV=prod` refusals."""
+
+    def _prod(self, settings_factory: SettingsFactory, **overrides: object) -> Settings:
+        base: dict[str, object] = {
+            "env": "prod",
+            "api_key_pepper": PEPPER,
+            "webhook_secret_enc_key": _fernet_key(),
+            "api_key_enc_key": _fernet_key(),
+            "allowed_hosts": "board.example.com",
+            **PROD_MAIL_SETTINGS,
+        }
+        base.update(overrides)
+        return settings_factory(**base)
+
+    @pytest.mark.parametrize(
+        ("overrides", "needle"),
+        [
+            ({"mail_backend": "outbox"}, "MAIL_BACKEND=outbox is not allowed"),
+            ({"mail_backend": "disabled"}, "MAIL_BACKEND=disabled needs SIGNUP_ENABLED=false"),
+            ({"mail_from": None}, "MAIL_FROM must be set"),
+            ({"mail_from": "no-at-sign"}, "MAIL_FROM must be set"),
+            ({"public_base_url": None}, "PUBLIC_BASE_URL must be set"),
+            ({"public_base_url": "http://board.example.com"}, "must be an https:// origin"),
+            ({"public_base_url": "https://board.example.com/ui"}, "origin only"),
+            ({"public_base_url": "https://other.example.com"}, "must match an ALLOWED_HOSTS"),
+            ({"email_verification_required": False}, "EMAIL_VERIFICATION_REQUIRED=false"),
+            ({"smtp_ssl": False, "smtp_starttls": False, "smtp_host": "smtp.example.com"}, "TLS"),
+        ],
+    )
+    def test_prod_refuses(
+        self,
+        settings_factory: SettingsFactory,
+        overrides: dict[str, object],
+        needle: str,
+    ) -> None:
+        with pytest.raises(ValidationError, match=needle):
+            self._prod(settings_factory, **overrides)
+
+    def test_prod_accepts_the_valid_mail_config_and_a_local_plaintext_relay(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        assert self._prod(settings_factory).mail_backend == "smtp"
+        local = self._prod(
+            settings_factory, smtp_host="127.0.0.1", smtp_ssl=False, smtp_starttls=False
+        )
+        assert local.smtp_use_starttls is False
+
+    def test_prod_accepts_disabled_with_closed_signup(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        s = self._prod(
+            settings_factory,
+            mail_backend="disabled",
+            signup_enabled=False,
+            mail_from=None,
+            email_verification_required=False,
+        )
+        assert s.mail_backend == "disabled"
+
+    def test_smtp_needs_a_host_username_needs_password_and_tls_modes_exclude_each_other(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        on = {"email_features_enabled": True}
+        with pytest.raises(ValidationError, match="requires SMTP_HOST"):
+            settings_factory(mail_backend="smtp", **on)
+        with pytest.raises(ValidationError, match="SMTP_USERNAME and SMTP_PASSWORD"):
+            settings_factory(smtp_username="u", **on)
+        with pytest.raises(ValidationError, match="SMTP_USERNAME and SMTP_PASSWORD"):
+            settings_factory(smtp_password="p", **on)  # noqa: S106
+        with pytest.raises(ValidationError, match="cannot both be true"):
+            settings_factory(smtp_ssl=True, smtp_starttls=True, **on)
+
+    def test_dev_fallback_base_url_maps_wildcard_hosts_to_loopback(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        assert settings_factory(host="0.0.0.0", port=9000).effective_public_base_url == (  # noqa: S104
+            "http://127.0.0.1:9000"
+        )
+        assert settings_factory(host="::").effective_public_base_url == "http://[::1]:8000"
+        assert (
+            settings_factory(host="127.0.0.1").effective_public_base_url == "http://127.0.0.1:8000"
+        )
+        explicit = settings_factory(public_base_url="https://board.example.com/")
+        assert explicit.effective_public_base_url == "https://board.example.com"
+
+    def test_blank_values_are_unset_and_starttls_defaults_from_ssl(
+        self, settings_factory: SettingsFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ("MAIL_FROM", "PUBLIC_BASE_URL", "SMTP_HOST", "SMTP_PASSWORD", "SMTP_STARTTLS"):
+            monkeypatch.setenv(name, "")
+        s = Settings(_env_file=None)
+        assert (s.mail_from, s.public_base_url, s.smtp_host, s.smtp_starttls) == (
+            None,
+            None,
+            None,
+            None,
+        )
+        assert s.smtp_use_starttls is True
+        assert settings_factory(smtp_ssl=True).smtp_use_starttls is False
+
+    def test_dev_outbox_warns_that_mail_is_not_sent(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        warnings = settings_factory(
+            api_key_enc_key=_fernet_key(), email_features_enabled=True
+        ).config_warnings()
+        assert warnings == ["Mail is written to MAIL_OUTBOX_DIR, not sent"]
+        assert settings_factory(api_key_enc_key=_fernet_key()).config_warnings() == []  # off
+
+    def test_defaults_match_the_design(self, settings_factory: SettingsFactory) -> None:
+        assert settings_factory().email_features_enabled is False  # the MVP default (T-192)
+        assert settings_factory().email_verification_required is False  # forced off with it
+        s = settings_factory(email_features_enabled=True)
+        assert (s.email_verification_required, s.mail_backend) == (True, "outbox")
+        assert (s.email_verify_token_ttl_seconds, s.password_reset_token_ttl_seconds) == (
+            172800,
+            3600,
+        )
+        assert (s.mail_queue_max, s.mail_max_attempts, s.mail_max_per_hour) == (1000, 3, 300)
+        assert (
+            s.rate_limit_verify_email_per_hour,
+            s.rate_limit_password_reset_per_hour,
+            s.rate_limit_password_reset_per_email_per_hour,
+            s.rate_limit_email_token_per_hour,
+        ) == (3, 10, 3, 30)
+        assert (s.smtp_port, s.smtp_timeout_seconds) == (587, 10)
 
 
 class TestListParsing:

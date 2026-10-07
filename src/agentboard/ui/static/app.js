@@ -8,7 +8,8 @@ import { createClockSkew } from './lib/clock.js';
 import { createPoller } from './lib/scheduler.js';
 import { createStore, createTtlCache } from './lib/store.js';
 import { createTicker } from './lib/ticker.js';
-import { parseHash, buildHash } from './lib/route.js';
+import { parseHash, buildHash, takeMailToken } from './lib/route.js';
+import { FEATURES } from './lib/features.js';
 import { readMe } from './lib/model.js';
 import { parseError } from './lib/errors.js';
 import { S, fmt } from './lib/strings.js';
@@ -21,6 +22,7 @@ import * as findView from './views/find.js';
 import * as queueView from './views/queue.js';
 import * as meView from './views/me.js';
 import * as accountView from './views/account.js';
+import * as mailView from './views/mail.js';
 import * as helpView from './views/help.js';
 import * as notFoundView from './views/notfound.js';
 
@@ -58,6 +60,19 @@ let pendingHash = '';
 let pendingKey = null;
 /** @type {Promise<any>|null} */ let meInflight = null;
 
+// UI_SPEC 10.10: a mail-link token is read from the fragment and stripped from the address before anything else runs.
+/** @type {{name:string, token:string|null, info?:any}|null} */ let held = null;
+function captureMailToken() {
+  const t = takeMailToken(globalThis.location, globalThis.history);
+  if (t && t.token !== null && FEATURES.email) held = t;
+}
+captureMailToken();
+/** Email-verification state of the signed-in account (10.10.1). @type {{unverified:boolean, email:string|null}} */
+let verif = { unverified: false, email: null };
+let bannerKey = '';
+/** Email to prefill on the sign-in gate after a password reset ended this tab's session. @type {string|null} */
+let prefillEmail = null;
+
 const mainLandmark = $('main'); // <main>: skip-link target, holds the notice + freshness slots
 const main = $('view'); // where the current view is mounted
 const live = $('live');
@@ -73,11 +88,40 @@ function setTitle(/** @type {string} */ name) {
   doc.title = name + S.app.titleSuffix;
 }
 
+// ---- email verification (10.10.1)
+/** @param {any} body login / sign-up / GET /v1/account body */
+function setVerif(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  verif = { unverified: mailView.isUnverified(b), email: typeof b.email === 'string' ? b.email : verif.email };
+  updateBanner();
+}
+/** One GET /v1/account; resolves to whether the account now has a confirmed email (null when unknown). */
+async function refreshVerification() {
+  try {
+    const { body } = await api.getAccount();
+    setVerif(body);
+    return body.email_verified_at === undefined ? null : body.email_verified_at !== null;
+  } catch {
+    return null; // no banner change: the person can still use the console
+  }
+}
+function updateBanner() {
+  const s = store.get().session;
+  const show = s.status === 'signed_in' && verif.unverified;
+  const email = s.email ?? verif.email;
+  const key = show ? `${s.kind}|${email}` : '';
+  if (key === bannerKey) return;
+  bannerKey = key;
+  replace($('mail-banner-slot'), show ? mailView.mailBanner({ isSession: s.kind === 'session', email, resend: { api, now: serverNow, ticker, onAlready: refreshVerification } }) : null);
+}
+
 // ---- API
 const api = createApi({
   auth, budget, clockSkew,
   onAuthLost: () => {
     if (store.get().session.status === 'verifying') return;
+    // on a mail-link view a re-route would replace the result: clear quietly instead
+    if (['reset-password', 'verify-email'].includes(store.get().route.name)) return endSession();
     const wasSession = store.get().session.kind === 'session';
     signOutAll(wasSession ? S.acct.sessionEnded : S.signin.authLost, 'alert', wasSession ? 'email' : 'key');
   },
@@ -122,6 +166,7 @@ function renderShell() {
   });
   const showNotice = st.session.status === 'signed_in' && ['board', 'find', 'queue', 'me'].includes(st.route.name);
   renderNotice({ slot: $('notice-slot'), visible: showNotice, contentNotice: st.contentNotice });
+  updateBanner();
 }
 
 // ---- pollers
@@ -146,7 +191,7 @@ store.subscribe((s, prev) => {
 // ---- session
 async function verify(/** @type {AbortSignal|undefined} */ signal) {
   const { body } = await api.get('/v1/me', { limit: 1 }, { priority: 'interactive', signal });
-  return readMe(body);
+  return Object.assign(readMe(body), { raw: body }); // `raw` carries the two verification fields (10.10.1)
 }
 
 /** @param {ReturnType<typeof readMe>} me */
@@ -158,7 +203,7 @@ function sessionFrom(me) {
 }
 
 /** Hold `token`, verify it with GET /v1/me and start the requested route. @returns {Promise<{ok:true}|{ok:false, error:any}>} */
-async function enter(/** @type {string} */ token, /** @type {boolean} */ remember, /** @type {'key'|'session'} */ kind, /** @type {string|null} */ label) {
+async function enter(/** @type {string} */ token, /** @type {boolean} */ remember, /** @type {'key'|'session'} */ kind, /** @type {string|null} */ label, /** @type {any} */ info = null, /** @type {boolean} */ reroute = true) {
   auth.set(token, { remember, kind });
   store.set({ session: { ...signedOut(), status: 'verifying' } });
   try {
@@ -166,8 +211,10 @@ async function enter(/** @type {string} */ token, /** @type {boolean} */ remembe
     auth.setKind(me.isSession ? 'session' : 'key');
     store.set({ session: sessionFrom(me) });
     meCache.clear();
+    setVerif(info ?? me.raw);
     announce(me.isSession ? fmt(S.acct.signedIn, { email: me.email ?? label ?? '' }) : fmt(S.signin.signedIn, { agent_id: me.agentId ?? '' }));
-    startRoute();
+    if (reroute) startRoute();
+    else renderShell();
     return { ok: true };
   } catch (e) {
     auth.clear();
@@ -189,7 +236,7 @@ async function loginWithPassword(/** @type {string} */ email, /** @type {string}
   }
   const token = res.body.session && res.body.session.token;
   if (typeof token !== 'string' || token === '') return { ok: false, error: parseError('parse', 'session token missing') };
-  return enter(token, remember, 'session', email);
+  return enter(token, remember, 'session', email, res.body);
 }
 
 /** Create an account; with "Create my API key now" the key is shown once on the Account view. */
@@ -207,7 +254,7 @@ async function signUp(/** @type {string} */ email, /** @type {string} */ passwor
     pendingKey = k.api_key;
     globalThis.history.replaceState(null, '', '#/account');
   }
-  return enter(token, false, 'session', email);
+  return enter(token, false, 'session', email, res.body);
 }
 
 function signOutAll(/** @type {string} */ message, /** @type {string} */ role, /** @type {'email'|'key'} */ tab = 'email') {
@@ -219,6 +266,7 @@ function signOutAll(/** @type {string} */ message, /** @type {string} */ role, /
   meCache.clear();
   meInflight = null;
   pendingKey = null;
+  verif = { unverified: false, email: null };
   for (const p of pollers) p.stop();
   pollers.clear();
   ticker.setActive(true);
@@ -238,6 +286,22 @@ async function signOutEverywhere() {
   return { ok: true };
 }
 
+/** After a password reset: the server already ended every session, so clear this tab's own without a logout call or a re-route. */
+function endSession() {
+  const s = store.get().session;
+  prefillEmail = s.kind === 'session' ? s.email : null;
+  budget.reset();
+  auth.clear();
+  meCache.clear();
+  meInflight = null;
+  pendingKey = null;
+  verif = { unverified: false, email: null };
+  for (const p of pollers) p.stop();
+  pollers.clear();
+  store.set({ session: signedOut(), contentNotice: null });
+  renderShell();
+}
+
 // ---- routing
 function focusHeading() {
   const h1 = main.querySelector('h1');
@@ -254,7 +318,13 @@ function startRoute(/** @type {{message?:string, messageRole?:string, tab?:'emai
   pollers.clear();
   freshness.hide();
   viewAbort = new AbortController();
-  const route = parseHash(globalThis.location.hash);
+  captureMailToken();
+  let route = parseHash(globalThis.location.hash);
+  if (!FEATURES.email && (route.name === 'verify-email' || route.name === 'reset-password')) {
+    globalThis.history.replaceState(null, '', '#/'); // email features are off: the board (or the sign-in gate) instead
+    route = parseHash('#/');
+  }
+  if (held && held.name !== route.name) held = null; // the token is dropped on leave
   store.set({ route });
   const st = store.get();
   // countdowns on the sign-in and Account views (retry timers) must run even if "Pause updates" was pressed elsewhere
@@ -264,15 +334,18 @@ function startRoute(/** @type {{message?:string, messageRole?:string, tab?:'emai
   const ctx = makeCtx(route);
   const signedIn = st.session.status === 'signed_in';
   try {
-    if (!signedIn && route.name !== 'help') {
+    if (!signedIn && !['help', 'verify-email', 'reset-password'].includes(route.name)) {
       pendingHash = globalThis.location.hash;
-      current = signinView.mount(main, ctx, opts);
+      current = signinView.mount(main, ctx, prefillEmail ? { ...opts, email: prefillEmail } : opts);
+      prefillEmail = null;
     } else if (route.name === 'board') current = boardView.mount(main, ctx);
     else if (route.name === 'find') current = findView.mount(main, ctx);
     else if (route.name === 'queue') current = queueView.mount(main, ctx);
     else if (route.name === 'me') current = meView.mount(main, ctx);
     else if (route.name === 'account') current = accountView.mount(main, ctx);
     else if (route.name === 'help') current = helpView.mount(main, ctx);
+    else if (route.name === 'verify-email') current = mailView.mountVerify(main, ctx);
+    else if (route.name === 'reset-password') current = mailView.mountReset(main, ctx);
     else current = notFoundView.mount(main, ctx);
   } catch {
     crash();
@@ -302,6 +375,22 @@ function makeCtx(/** @type {any} */ route) {
     loginWithPassword,
     signUp,
     signOutEverywhere,
+    mailToken: () => (held && held.name === route.name ? held.token : null),
+    // the inspect result lives with the token, so a re-render or sign-out never asks again (10.12.2)
+    mailInfo: () => (held && held.name === route.name ? held.info ?? null : null),
+    setMailInfo(/** @type {any} */ info) {
+      if (held && held.name === route.name) held.info = info;
+    },
+    dropMailToken() {
+      held = null;
+    },
+    refreshVerification,
+    endSession,
+    signOut: () => signOutAll(S.fresh.signedOut, 'status', 'email'),
+    // a session made inside a mail view (10.12.2): held without re-routing, so the result stays on screen
+    adoptSession: (/** @type {string} */ tok, /** @type {string} */ mail, /** @type {any} */ body) => enter(tok, false, 'session', mail, body, false),
+    noteAccount: setVerif,
+    mailPending: () => verif.unverified,
     takePendingKey() {
       const k = pendingKey;
       pendingKey = null;
@@ -392,6 +481,7 @@ async function boot() {
       const me = await verify();
       auth.setKind(me.isSession ? 'session' : 'key');
       store.set({ session: sessionFrom(me) });
+      setVerif(me.raw);
       startRoute({}, false);
       return;
     } catch (e) {

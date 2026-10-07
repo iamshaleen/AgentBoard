@@ -6,8 +6,11 @@ password or email; stdout carries only the result."""
 from __future__ import annotations
 
 import io
+import json
 import logging
+import smtplib
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -27,6 +30,8 @@ from tests.api_harness import (
     make_session_token,
     rest_create_queue,
 )
+
+pytestmark = pytest.mark.usefixtures("email_features")
 
 PW = "correct horse battery staple"
 
@@ -434,3 +439,111 @@ async def test_disabled_users_agents_are_all_disabled_invariant(
         ).scalar_one()
     assert flags == [True]
     assert memberships == 0
+
+
+class TestEmailCommands:
+    """DESIGN_ADDENDUM §18.10.9: `create-user` verified by default, `--unverified`, `verify-user`,
+    `mail-test`, and the CLI's own dispatcher draining before exit (B-3)."""
+
+    async def test_create_user_is_verified_by_default_and_unverified_on_request(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        code, _ = await _run(db_sessionmaker, "create-user", "v@example.test", "--no-password")
+        assert code == admin.EXIT_OK
+        code, _ = await _run(
+            db_sessionmaker, "create-user", "u@example.test", "--no-password", "--unverified"
+        )
+        assert code == admin.EXIT_OK
+        async with db_sessionmaker() as session:
+            rows = dict(
+                (await session.execute(sa.select(User.email, User.email_verified_at)))
+                .tuples()
+                .all()
+            )
+        assert rows["v@example.test"] is not None
+        assert rows["u@example.test"] is None
+        _, listing = await _run(db_sessionmaker, "list-users")
+        assert [line.split("\t")[3] for line in listing.splitlines() if "u@example" in line] == [
+            "u@example.test"
+        ]
+        assert any(line.endswith("\t-") for line in listing.splitlines())  # unverified marker
+        _, shown = await _run(db_sessionmaker, "show-user", "u@example.test")
+        assert "email_verified_at:" in shown
+
+    async def test_verify_user_marks_verified_idempotently_and_unknown_is_an_error(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        await _run(
+            db_sessionmaker, "create-user", "u@example.test", "--no-password", "--unverified"
+        )
+        code, first = await _run(db_sessionmaker, "verify-user", "u@example.test")
+        assert code == admin.EXIT_OK
+        assert first.strip()
+        code, second = await _run(db_sessionmaker, "verify-user", "U@Example.test")
+        assert (code, second) == (admin.EXIT_OK, first)
+        code, _ = await _run(db_sessionmaker, "verify-user", "nobody@example.test")
+        assert code == admin.EXIT_ERROR
+
+    async def test_mail_test_sends_one_message_through_the_configured_backend(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        settings = Settings(_env_file=None, mail_outbox_dir=str(tmp_path / "box"))
+        code, out = await _run(
+            db_sessionmaker, "mail-test", "--to", "ops@example.test", settings=settings
+        )
+        assert (code, out.strip()) == (admin.EXIT_OK, "sent")
+        (path,) = (tmp_path / "box" / "agentboard-outbox").glob("*-test-*.json")
+        data = json.loads(path.read_text())
+        assert (data["to"], data["subject"], data["kind"]) == (
+            "ops@example.test",
+            "AgentBoard mail test",
+            "test",
+        )
+        assert "token" not in data["text"]
+
+    async def test_mail_test_reports_the_error_class_of_a_failing_relay(
+        self,
+        db_sessionmaker: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        class Refuse:
+            def __init__(self, *_a: object, **_k: object) -> None:
+                raise ConnectionRefusedError("no relay")
+
+        monkeypatch.setattr(smtplib, "SMTP", Refuse)
+        settings = Settings(_env_file=None, mail_backend="smtp", smtp_host="127.0.0.1")
+        code, out = await _run(
+            db_sessionmaker, "mail-test", "--to", "ops@example.test", settings=settings
+        )
+        assert (code, out) == (admin.EXIT_ERROR, "")
+        assert "ConnectionRefusedError" in capsys.readouterr().err
+
+    async def test_mail_test_with_the_disabled_backend_is_an_error(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        settings = Settings(_env_file=None, mail_backend="disabled")
+        code, out = await _run(
+            db_sessionmaker, "mail-test", "--to", "ops@example.test", settings=settings
+        )
+        assert (code, out) == (admin.EXIT_ERROR, "")
+
+    async def test_cli_set_password_and_mail_test_drain_before_exit(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        """B-3: `set-password` builds its own dispatcher and has sent the notice when it returns."""
+        settings = Settings(_env_file=None, mail_outbox_dir=str(tmp_path / "box"))
+        _, user_id = await _run(
+            db_sessionmaker, "create-user", "p@example.test", "--password-stdin", stdin=PW + "\n"
+        )
+        code, _ = await _run(
+            db_sessionmaker,
+            "set-password",
+            user_id.strip(),
+            "--password-stdin",
+            stdin="another long passphrase 2026\n",
+            settings=settings,
+        )
+        assert code == admin.EXIT_OK
+        (path,) = (tmp_path / "box" / "agentboard-outbox").glob("*-password_changed-*.json")
+        assert json.loads(path.read_text())["to"] == "p@example.test"

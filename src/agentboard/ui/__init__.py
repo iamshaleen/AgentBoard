@@ -1,4 +1,4 @@
-"""Human console (DESIGN_ADDENDUM Amendment U): static assets under /ui/."""
+"""Human console (DESIGN_ADDENDUM Amendment U): served at the root (`/`, `/static/**`)."""
 
 from __future__ import annotations
 

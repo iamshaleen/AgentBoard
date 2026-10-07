@@ -12,6 +12,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -19,7 +20,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard import policy
 from agentboard.config import Settings
-from agentboard.models import Agent, GoalStatus, GoalType, Membership, Verification
+from agentboard.models import (
+    Agent,
+    ConsensusDecidedBy,
+    ConsensusState,
+    GoalStatus,
+    GoalType,
+    Membership,
+    User,
+    Verification,
+)
 from agentboard.policy import (
     GoalEvaluation,
     clamp_requested_interval,
@@ -81,6 +91,15 @@ class U:
     observed_at: datetime = NOW - timedelta(minutes=5)
     verification: Verification = Verification.UNVERIFIED
     disputed_at: datetime | None = None
+    consensus_validators: int = 0
+    consensus_required: int = 0
+    consensus_agree: int = 0
+    consensus_reject: int = 0
+    consensus_decided_by: ConsensusDecidedBy | None = None
+    consensus_root_status_id: str | None = None
+    consensus_decided_at: datetime | None = None
+    consensus_attempt: int = 1
+    consensus_closed_at: datetime | None = None
 
 
 # --- rotation_key -----------------------------------------------------------------------
@@ -138,7 +157,12 @@ class TestEligibility:
         ids=list(ELIGIBILITY_CASES.keys()),
     )
     def test_is_eligible(self, member: M, disabled: bool, expected: bool) -> None:
-        assert is_eligible(member, agent_disabled=disabled, now=NOW) is expected
+        assert (
+            is_eligible(
+                member, agent_disabled=disabled, now=NOW, verified_only=False, user_verified=False
+            )
+            is expected
+        )
 
     @pytest.mark.parametrize(
         ("member", "disabled", "expected"),
@@ -164,38 +188,67 @@ class TestEligibility:
         ],
     )
     def test_is_reliable(self, member: M, disabled: bool, expected: bool) -> None:
-        assert is_reliable(member, agent_disabled=disabled, now=NOW) is expected
+        assert (
+            is_reliable(
+                member, agent_disabled=disabled, now=NOW, verified_only=False, user_verified=False
+            )
+            is expected
+        )
 
-    async def test_sql_filters_mirror_python_predicates(self, db_session: AsyncSession) -> None:
+    @pytest.mark.parametrize("verified_only", [False, True])
+    async def test_sql_filters_mirror_python_predicates(
+        self, db_session: AsyncSession, verified_only: bool
+    ) -> None:
+        """Also SL-8: with `verified_only` an unverified holder is neither eligible nor reliable
+        (`test_eligible_filter_python_sql_parity_with_verification`)."""
         queue = await make_queue(db_session)
-        rows: list[tuple[Membership, bool]] = []
+        rows: list[tuple[Membership, bool, bool]] = []
         for active in (True, False):
             for disabled in (False, True):
                 for until in (None, NOW - timedelta(seconds=1), NOW, NOW + timedelta(seconds=1)):
                     for publish_count, misses in ((0, 0), (2, 0), (2, 1)):
-                        agent = await make_agent(db_session, disabled=disabled)
-                        member = await make_membership(
-                            db_session,
-                            queue=queue,
-                            agent=agent,
-                            active=active,
-                            quarantined_until=until,
-                            publish_count=publish_count,
-                            consecutive_misses=misses,
-                        )
-                        rows.append((member, disabled))
-        assert len(rows) == 48
+                        for verified in (True, False):
+                            agent = await make_agent(db_session, disabled=disabled)
+                            user = await db_session.get(User, agent.user_id)
+                            assert user is not None
+                            user.email_verified_at = NOW if verified else None
+                            member = await make_membership(
+                                db_session,
+                                queue=queue,
+                                agent=agent,
+                                active=active,
+                                quarantined_until=until,
+                                publish_count=publish_count,
+                                consecutive_misses=misses,
+                            )
+                            rows.append((member, disabled, verified))
+        await db_session.flush()
+        assert len(rows) == 96
 
         joined = select(Membership.id).join(Agent, Agent.id == Membership.agent_id)
-        eligible_ids = set((await db_session.execute(joined.where(eligible_filter(NOW)))).scalars())
-        reliable_ids = set((await db_session.execute(joined.where(reliable_filter(NOW)))).scalars())
-        for member, disabled in rows:
-            assert (member.id in eligible_ids) is is_eligible(
-                member, agent_disabled=disabled, now=NOW
-            )
-            assert (member.id in reliable_ids) is is_reliable(
-                member, agent_disabled=disabled, now=NOW
-            )
+        eligible_ids = set(
+            (
+                await db_session.execute(
+                    joined.where(eligible_filter(NOW, verified_only=verified_only))
+                )
+            ).scalars()
+        )
+        reliable_ids = set(
+            (
+                await db_session.execute(
+                    joined.where(reliable_filter(NOW, verified_only=verified_only))
+                )
+            ).scalars()
+        )
+        for member, disabled, verified in rows:
+            kwargs: dict[str, Any] = {
+                "agent_disabled": disabled,
+                "now": NOW,
+                "verified_only": verified_only,
+                "user_verified": verified,
+            }
+            assert (member.id in eligible_ids) is is_eligible(member, **kwargs)
+            assert (member.id in reliable_ids) is is_reliable(member, **kwargs)
         assert eligible_ids and reliable_ids and reliable_ids < eligible_ids
 
 
@@ -322,7 +375,9 @@ class TestPublishSuccess:
     def test_publish_makes_member_reliable(self) -> None:
         member = M(consecutive_misses=3, quarantine_level=1, quarantined_until=NOW + timedelta(1))
         after = replace(member, **publish_success_updates(member, now=NOW))
-        assert is_reliable(after, agent_disabled=False, now=NOW)
+        assert is_reliable(
+            after, agent_disabled=False, now=NOW, verified_only=True, user_verified=True
+        )
         assert after.quarantine_level == 0
 
 
@@ -536,12 +591,20 @@ class TestDisputeThreshold:
 
 PRICE_GOAL = G(GoalType.PRICE_AT_OR_BELOW, 5000, "USD")
 FRESHNESS = 2100
+POLICY_SETTINGS = Settings(_env_file=None, corroboration_tolerance_pct=2)
 
 
 def _eval(
     goal: G | None, updates: list[U], reader: str = "reader", freshness: int = FRESHNESS
 ) -> GoalEvaluation:
-    return evaluate_goal(goal, updates, reader_user_id=reader, now=NOW, freshness_seconds=freshness)
+    return evaluate_goal(
+        goal,
+        updates,
+        reader_user_id=reader,
+        now=NOW,
+        freshness_seconds=freshness,
+        settings=POLICY_SETTINGS,
+    )
 
 
 def _cheap(uid: str = "u1", **kw: object) -> U:
@@ -829,3 +892,892 @@ def test_policy_module_is_pure() -> None:
         "await ",
     ):
         assert forbidden not in source, forbidden
+
+
+# --- consensus (DESIGN_ADDENDUM §18.3.3-§18.3.7) ------------------------------------------
+
+
+def _pct(pct: int, min_agree: int = 2) -> Settings:
+    return Settings(_env_file=None, consensus_quorum_pct=pct, consensus_min_agree=min_agree)
+
+
+class TestConsensusRequired:
+    @pytest.mark.parametrize("min_agree", [1, 2])
+    @pytest.mark.parametrize("pct", [1, 50, 67, 100])
+    @pytest.mark.parametrize("validators", range(13))
+    def test_required_is_the_strict_majority_ceiling_and_floor(
+        self, validators: int, pct: int, min_agree: int
+    ) -> None:
+        expected = (
+            0
+            if validators == 0
+            else max(min_agree, validators // 2 + 1, -(-validators * pct // 100))
+        )
+        assert policy.consensus_required(validators, _pct(pct, min_agree)) == expected
+
+    @pytest.mark.parametrize(
+        ("validators", "pct", "required"),
+        [
+            *[(1, 50, 2), (2, 50, 2), (3, 50, 2), (4, 50, 3), (9, 50, 5), (10, 50, 6)],
+            *[(2, 67, 2), (4, 67, 3), (9, 67, 7), (10, 67, 7), (0, 50, 0)],
+        ],
+    )
+    def test_the_18_3_3_table(self, validators: int, pct: int, required: int) -> None:
+        assert policy.consensus_required(validators, _pct(pct)) == required
+
+    def test_a_tie_does_not_agree_any_more(self) -> None:
+        assert policy.consensus_required(4, _pct(50)) == 3  # was 2 under "a tie agrees"
+        assert policy.consensus_required(2, _pct(50)) == 2
+
+    def test_the_floor_only_changes_a_lone_validator(self) -> None:
+        assert policy.consensus_required(1, _pct(50, 2)) == 2  # unreachable: v = 1
+        assert policy.consensus_required(1, _pct(50, 1)) == 1
+        for validators in range(2, 13):
+            assert policy.consensus_required(validators, _pct(50, 2)) == (
+                policy.consensus_required(validators, _pct(50, 1))
+            )
+
+    def test_majority(self) -> None:
+        assert [policy.consensus_majority(v) for v in range(1, 7)] == [1, 2, 2, 3, 3, 4]
+
+
+class TestConsensusOutcome:
+    @pytest.mark.parametrize(
+        ("agree", "reject", "validators", "required", "outcome"),
+        [
+            (0, 0, 4, 3, None),
+            (1, 1, 4, 3, None),
+            (3, 0, 4, 3, Verification.CORROBORATED),
+            (2, 2, 4, 3, Verification.DEBATED),  # every seat voted, an even split
+            (1, 3, 4, 3, Verification.REJECTED),
+            (0, 3, 4, 3, Verification.REJECTED),
+            (1, 2, 4, 3, None),
+            (1, 1, 2, 2, Verification.DEBATED),
+            (2, 0, 2, 2, Verification.CORROBORATED),
+            (0, 2, 2, 2, Verification.REJECTED),
+            (1, 0, 2, 2, None),
+            (1, 0, 1, 2, None),  # a lone validator never corroborates (min agree 2)
+            (0, 1, 1, 2, Verification.REJECTED),  # ... but can reject
+            (1, 0, 1, 1, Verification.CORROBORATED),  # min agree 1
+            (4, 4, 9, 5, None),  # odd v is never debated
+            (3, 5, 9, 5, Verification.REJECTED),
+            (2, 2, 6, 4, None),  # not every seat voted yet
+            (3, 3, 6, 4, Verification.DEBATED),
+            (0, 0, 0, 0, None),
+        ],
+    )
+    def test_table(
+        self, agree: int, reject: int, validators: int, required: int, outcome: Verification | None
+    ) -> None:
+        assert policy.consensus_outcome(agree, reject, validators, required) == outcome
+
+    @pytest.mark.parametrize(
+        ("agree", "reject", "validators", "required", "outcome"),
+        [
+            (1, 1, 2, 2, Verification.DEBATED),
+            (1, 0, 2, 2, Verification.DEBATED),  # half agreed, the other seat stayed silent
+            (0, 0, 2, 2, None),
+            (0, 1, 2, 2, None),
+            (2, 1, 4, 3, Verification.DEBATED),  # 2 agree, 1 reject, 1 silent
+            (2, 0, 4, 3, Verification.DEBATED),
+            (1, 2, 4, 3, None),
+            (1, 3, 4, 3, Verification.REJECTED),
+            (3, 0, 4, 3, Verification.CORROBORATED),
+            (4, 0, 9, 5, None),  # odd v never debates at the default quorum
+            (2, 0, 3, 3, Verification.DEBATED),  # PCT 100: half or more agreed, no quorum
+            (1, 0, 1, 2, None),
+            (0, 0, 0, 0, None),
+        ],
+    )
+    def test_at_end_table(
+        self, agree: int, reject: int, validators: int, required: int, outcome: Verification | None
+    ) -> None:
+        assert policy.consensus_outcome_at_end(agree, reject, validators, required) == outcome
+
+    def test_odd_v_is_never_debated_at_the_default_quorum(self) -> None:
+        for validators in (1, 3, 5, 7, 9):
+            required = policy.consensus_required(validators, _pct(50))
+            for agree in range(validators + 1):
+                for reject in range(validators + 1 - agree):
+                    assert (
+                        policy.consensus_outcome(agree, reject, validators, required)
+                        != Verification.DEBATED
+                    )
+                    assert (
+                        policy.consensus_outcome_at_end(agree, reject, validators, required)
+                        != Verification.DEBATED
+                    )
+
+    def test_reject_needs_a_strict_majority(self) -> None:
+        for validators in range(1, 11):
+            required = policy.consensus_required(validators, _pct(50))
+            majority = validators // 2 + 1
+            assert policy.consensus_outcome(0, majority - 1, validators, required) is None
+            assert (
+                policy.consensus_outcome(0, majority, validators, required) == Verification.REJECTED
+            )
+
+
+class TestValidatorOffset:
+    def test_deterministic_sixteen_hex_characters(self) -> None:
+        offset = policy.validator_offset("claim-1")
+        assert offset == policy.validator_offset("claim-1")
+        assert len(offset) == 16
+        assert all(ch in "0123456789abcdef" for ch in offset)
+        assert offset != policy.validator_offset("claim-2")
+
+
+class TestConsensusState:
+    W = 7200
+
+    def _state(self, **fields: object) -> ConsensusState:
+        claim = U("c", consensus_validators=3, **fields)  # type: ignore[arg-type]
+        return policy.consensus_state(claim, now=NOW, window_seconds=self.W)
+
+    def test_table(self) -> None:
+        assert self._state() == ConsensusState.PENDING
+        assert self._state(verification=Verification.CORROBORATED) == ConsensusState.CORROBORATED
+        assert self._state(verification=Verification.REJECTED) == ConsensusState.REJECTED
+        assert self._state(verification=Verification.DEBATED) == ConsensusState.DEBATED
+        old = NOW - timedelta(seconds=self.W + 1)  # debated at any age, even disputed
+        assert self._state(verification=Verification.DEBATED, observed_at=old) == (
+            ConsensusState.DEBATED
+        )
+        assert self._state(verification=Verification.DEBATED, disputed_at=NOW) == (
+            ConsensusState.DEBATED
+        )
+        assert self._state(disputed_at=NOW) == ConsensusState.EXPIRED
+        assert self._state(observed_at=NOW - timedelta(seconds=self.W + 1)) == (
+            ConsensusState.EXPIRED
+        )
+        assert self._state(observed_at=NOW - timedelta(seconds=self.W)) == ConsensusState.PENDING
+
+    def test_no_validators_beats_expired(self) -> None:
+        claim = U("c", consensus_validators=0, disputed_at=NOW)
+        assert policy.consensus_state(claim, now=NOW, window_seconds=self.W) == (
+            ConsensusState.NO_VALIDATORS
+        )
+
+    def test_decided_states_do_not_expire(self) -> None:
+        old = NOW - timedelta(days=2)
+        claim = U("c", consensus_validators=2, verification=Verification.CORROBORATED)
+        claim.observed_at = old
+        assert policy.consensus_state(claim, now=NOW, window_seconds=self.W) == (
+            ConsensusState.CORROBORATED
+        )
+
+
+class TestConsensusRechecking:
+    W = 7200
+
+    def _go(self, **fields: object) -> bool:
+        claim = U("c", consensus_validators=2, verification=Verification.DEBATED, **fields)  # type: ignore[arg-type]
+        return policy.consensus_rechecking(claim, now=NOW, window_seconds=self.W)
+
+    def test_table(self) -> None:
+        assert self._go()
+        assert not self._go(consensus_closed_at=NOW)
+        assert not self._go(disputed_at=NOW)
+        assert not self._go(observed_at=NOW - timedelta(seconds=self.W + 1))
+        assert self._go(observed_at=NOW - timedelta(seconds=self.W))
+        unverified = U("c", consensus_validators=2)
+        assert not policy.consensus_rechecking(unverified, now=NOW, window_seconds=self.W)
+
+
+class TestRoundContinues:
+    def _go(self, claim: U, *, f: int = 2100, w: int = 7200) -> bool:
+        return policy.round_continues(claim, now=NOW, freshness_seconds=f, window_seconds=w)
+
+    def test_open_claim_continues(self) -> None:
+        assert self._go(U("c", consensus_validators=2))
+
+    def test_each_condition_stops_it(self) -> None:
+        assert not self._go(U("c", consensus_validators=0))
+        assert not self._go(U("c", consensus_validators=2, disputed_at=NOW))
+        assert not self._go(U("c", consensus_validators=2, verification=Verification.CORROBORATED))
+        assert not self._go(U("c", consensus_validators=2, verification=Verification.REJECTED))
+        assert not self._go(U("c", consensus_validators=2, consensus_closed_at=NOW))
+
+    def test_a_debated_claim_with_an_open_attempt_continues(self) -> None:
+        assert self._go(U("c", consensus_validators=2, verification=Verification.DEBATED))
+        assert not self._go(
+            U(
+                "c",
+                consensus_validators=2,
+                verification=Verification.DEBATED,
+                consensus_closed_at=NOW,
+            )
+        )
+
+    def test_stops_after_min_of_f_and_w(self) -> None:
+        at_edge = U("c", consensus_validators=2, observed_at=NOW - timedelta(seconds=2100))
+        assert self._go(at_edge)
+        assert not self._go(
+            U("c", consensus_validators=2, observed_at=NOW - timedelta(seconds=2101))
+        )
+        # W smaller than F: W wins
+        assert not self._go(
+            U("c", consensus_validators=2, observed_at=NOW - timedelta(seconds=101)),
+            f=2100,
+            w=100,
+        )
+
+
+class TestCanInherit:
+    S = Settings(_env_file=None)
+
+    def _case(self, **overrides: object) -> bool:
+        new = U("new", user_id="d", observed_at=NOW)
+        prev = U(
+            "prev",
+            user_id="b",
+            verification=Verification.CORROBORATED,
+            observed_at=NOW - timedelta(minutes=10),
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="root",
+        )
+        root = U("root", user_id="a", observed_at=NOW - timedelta(minutes=15))
+        for key, value in overrides.items():
+            owner, field = key.split("__")
+            setattr({"new": new, "prev": prev, "root": root}[owner], field, value)
+        return policy.can_inherit(
+            new,
+            prev,
+            None if overrides.get("root__gone") else root,
+            window_seconds=7200,
+            settings=self.S,
+        )
+
+    def test_allowed(self) -> None:
+        assert self._case()
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"prev__user_id": "d"},  # same user
+            {"prev__verification": Verification.UNVERIFIED},
+            {"prev__verification": Verification.REJECTED},
+            {"prev__disputed_at": NOW},  # prev disputed
+            {"root__disputed_at": NOW},  # root disputed (B5)
+            {"root__observed_at": NOW - timedelta(seconds=7201)},  # root beyond W
+            {"root__gone": True},  # root pruned
+            {"prev__price_minor": 99999},  # newer conflicting value
+            {"prev__in_stock": False},
+        ],
+    )
+    def test_blocked(self, overrides: dict[str, object]) -> None:
+        assert not self._case(**overrides)
+
+    def test_can_inherit_requires_agreement_with_root(self) -> None:
+        # prev 98 % of root, new 96 % of root and within 2 % of prev: drift beyond the tolerance
+        assert (
+            self._case(root__price_minor=10000, prev__price_minor=9800, new__price_minor=9604)
+            is False
+        )
+        # within prev and root
+        assert self._case(root__price_minor=10000, prev__price_minor=9900, new__price_minor=9850)
+
+    def test_a_debated_prev_is_never_inherited(self) -> None:
+        assert not self._case(prev__verification=Verification.DEBATED)
+
+    def test_root_exactly_w_old_is_allowed(self) -> None:
+        assert self._case(root__observed_at=NOW - timedelta(seconds=7200))
+
+
+class TestRestsOnDisputedRoot:
+    def test_only_attestation_and_inheritance_with_a_disputed_root(self) -> None:
+        def u(by: ConsensusDecidedBy | None, root: str | None = "r") -> U:
+            return U("x", consensus_decided_by=by, consensus_root_status_id=root)
+
+        assert policy.rests_on_disputed_root(u(ConsensusDecidedBy.ATTESTATION), {"r"})
+        assert policy.rests_on_disputed_root(u(ConsensusDecidedBy.INHERITANCE), {"r"})
+        assert not policy.rests_on_disputed_root(u(ConsensusDecidedBy.QUORUM), {"r"})
+        assert not policy.rests_on_disputed_root(u(None, None), {"r"})
+        assert not policy.rests_on_disputed_root(u(ConsensusDecidedBy.ATTESTATION), set())
+
+
+class TestGoalStatusRejected:
+    """S1: `rejected` is unreachable through the services; it is tested here only."""
+
+    GOAL = G(GoalType.PRICE_AT_OR_BELOW, 20000, "USD")
+
+    def _eval(self, update: U, goal: G | None = None) -> GoalEvaluation:
+        return evaluate_goal(
+            goal or self.GOAL,
+            [update],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
+        )
+
+    def test_a_rejected_candidate_met_update_is_rejected_and_null(self) -> None:
+        result = self._eval(U("r", price_minor=19000, verification=Verification.REJECTED))
+        assert (result.status, result.reached) == (GoalStatus.REJECTED, None)
+
+    def test_debated_claim_is_never_met_for_another_reader(self) -> None:
+        """§18.11.1: `debated` is `unverified` for goals; only the reader's own claim is `met`."""
+        other = self._eval(U("d", price_minor=19000, verification=Verification.DEBATED))
+        own = self._eval(
+            U("d", price_minor=19000, user_id="reader", verification=Verification.DEBATED)
+        )
+        assert (other.status, other.reached) == (GoalStatus.UNVERIFIED, None)
+        assert own.status == GoalStatus.MET
+
+    def test_the_readers_own_rejected_claim_is_also_rejected(self) -> None:
+        result = self._eval(
+            U("r", price_minor=19000, user_id="reader", verification=Verification.REJECTED)
+        )
+        assert result.status == GoalStatus.REJECTED
+
+    def test_out_of_stock_or_over_target_classifies_by_shortfall(self) -> None:
+        oos = self._eval(
+            U("r", price_minor=19000, in_stock=False, verification=Verification.REJECTED)
+        )
+        over = self._eval(U("r", price_minor=25000, verification=Verification.REJECTED))
+        assert (oos.status, over.status) == (GoalStatus.OUT_OF_STOCK, GoalStatus.NOT_MET)
+
+    def test_disputed_beats_rejected(self) -> None:
+        result = self._eval(
+            U("r", price_minor=19000, verification=Verification.REJECTED, disputed_at=NOW)
+        )
+        assert result.status == GoalStatus.DISPUTED
+
+    def test_precedence_places_rejected_between_out_of_stock_and_disputed(self) -> None:
+        rejected = U("r", platform="a", price_minor=19000, verification=Verification.REJECTED)
+        oos = U("o", platform="b", in_stock=False)
+        disputed = U("d", platform="c", disputed_at=NOW)
+        assert self._eval_many([rejected, disputed]).status == GoalStatus.REJECTED
+        assert self._eval_many([rejected, oos]).status == GoalStatus.OUT_OF_STOCK
+
+    def _eval_many(self, updates: list[U]) -> GoalEvaluation:
+        return evaluate_goal(
+            self.GOAL,
+            updates,
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
+        )
+
+    def test_attestation_on_a_disputed_root_is_unverified_for_goals(self) -> None:
+        update = U(
+            "att",
+            price_minor=19000,
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="root",
+        )
+        ok = evaluate_goal(
+            self.GOAL,
+            [update],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
+        )
+        stale_root = evaluate_goal(
+            self.GOAL,
+            [update],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
+            disputed_root_ids={"root"},
+        )
+        assert (ok.status, stale_root.status) == (GoalStatus.MET, GoalStatus.UNVERIFIED)
+        own = replace(update, user_id="reader")
+        assert (
+            evaluate_goal(
+                self.GOAL,
+                [own],
+                reader_user_id="reader",
+                now=NOW,
+                freshness_seconds=3600,
+                settings=POLICY_SETTINGS,
+                disputed_root_ids={"root"},
+            ).status
+            == GoalStatus.MET
+        )
+
+
+class TestAgreeingRun:
+    """§18.13 (T-219, INV-12): an agreeing newer update keeps the evidence a reader's `met` rests
+    on. Pure: rows are plain dataclasses; times are minutes before `NOW`."""
+
+    @staticmethod
+    def _row(uid: str, minutes: float, **kw: object) -> U:
+        defaults: dict[str, object] = {"price_minor": 4000, "user_id": "foreign"}
+        defaults.update(kw)
+        return U(id=uid, observed_at=NOW - timedelta(minutes=minutes), **defaults)  # type: ignore[arg-type]
+
+    def test_own_row_stands_under_a_newer_agreeing_foreign_claim(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("v1", 3)
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            True,
+            GoalStatus.MET,
+            "own",
+        )
+
+    def test_corroborated_row_stands_under_a_same_account_reconfirmation(self) -> None:
+        corroborated = self._row("c", 6, user_id="p", verification=Verification.CORROBORATED)
+        again = self._row("again", 3, user_id="p")
+        result = _eval(PRICE_GOAL, [corroborated, again])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.MET, "c")
+
+    def test_foreign_unconfirmed_rows_never_stand(self) -> None:
+        older = self._row("old", 6, verification=Verification.DEBATED)
+        mid = self._row("mid", 4)
+        newest = self._row("new", 2, user_id="other")
+        result = _eval(PRICE_GOAL, [older, mid, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "new",
+        )
+
+    def test_a_disagreeing_row_ends_the_run(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        other_price = self._row("wide", 4, price_minor=4500)  # outside 2 %
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, other_price, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_a_disputed_row_ends_the_run(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        disputed = self._row("dis", 4, disputed_at=NOW)
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, disputed, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_disputed_newest_row_stays_disputed(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("new", 2, disputed_at=NOW)
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            None,
+            GoalStatus.DISPUTED,
+            "new",
+        )
+
+    def test_newest_shortfall_wins(self) -> None:
+        own = self._row("own", 6, user_id="reader", price_minor=4950)
+        newest = self._row("new", 2, price_minor=5010)  # agrees within 2 %, over the target
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            False,
+            GoalStatus.NOT_MET,
+            "new",
+        )
+
+    def test_standing_row_must_itself_be_fresh(self) -> None:
+        own = U(
+            id="own",
+            user_id="reader",
+            price_minor=4000,
+            observed_at=NOW - timedelta(seconds=FRESHNESS + 1),
+        )
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_run_is_pairwise_no_drift(self) -> None:
+        own = self._row("own", 6, user_id="reader", price_minor=4000)
+        mid = self._row("mid", 4, price_minor=4080)
+        newest = self._row("new", 2, price_minor=4160)  # 4000 <-> 4160 is outside 2 %
+        assert corroborates(own, mid, POLICY_SETTINGS) and corroborates(
+            mid, newest, POLICY_SETTINGS
+        )
+        assert not corroborates(own, newest, POLICY_SETTINGS)
+        result = _eval(PRICE_GOAL, [own, mid, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_promo_change_ends_the_run(self) -> None:
+        goal = G(GoalType.ANY_PROMO)
+        own = self._row("own", 6, user_id="reader", promo_code="SAVE")
+        newest = self._row("new", 2, promo_code="SAVE10")
+        result = _eval(goal, [own, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+        same = self._row("same", 2, promo_code="save")  # case-insensitive agreement
+        assert _eval(goal, [own, same]).status == GoalStatus.MET
+
+    def test_standing_attestation_on_a_disputed_root(self) -> None:
+        attestation = self._row(
+            "att",
+            6,
+            user_id="p",
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        newest = self._row("new", 2)
+        rows = [attestation, newest]
+
+        def read(reader: str, roots: set[str]) -> GoalEvaluation:
+            return evaluate_goal(
+                PRICE_GOAL,
+                rows,
+                reader_user_id=reader,
+                now=NOW,
+                freshness_seconds=FRESHNESS,
+                settings=POLICY_SETTINGS,
+                disputed_root_ids=roots,
+            )
+
+        assert read("reader", set()).status == GoalStatus.MET
+        assert read("reader", {"R"}).status == GoalStatus.UNVERIFIED
+        own = read("p", {"R"})  # the attestation's publisher keeps its own-claim trust
+        assert (own.status, own.evidence_status_id) == (GoalStatus.MET, "att")
+
+    def test_evidence_rank_uses_the_standing_row(self) -> None:
+        own = self._row("own-a", 6, user_id="reader", price_minor=3000, platform="a")
+        newest = self._row("new-a", 2, price_minor=3000, platform="a")
+        other = self._row(
+            "c-b", 3, price_minor=4000, platform="b", verification=Verification.CORROBORATED
+        )
+        result = _eval(PRICE_GOAL, [own, newest, other])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.MET, "own-a")
+
+    def test_duplicate_rows_are_ignored(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("new", 2)
+        once = _eval(PRICE_GOAL, [own, newest])
+        twice = _eval(PRICE_GOAL, [own, newest, own, newest, newest])
+        assert once == twice == GoalEvaluation(True, GoalStatus.MET, "own")
+
+    def test_needs_agreeing_run_matches_unverified(self) -> None:
+        for name, (goal, updates, _reached, _status, _evidence) in GOAL_MATRIX.items():
+            if goal is None or not updates or name == "stale":
+                continue  # the service only asks about fresh rows of a member's goal
+            newest = latest_by_platform(updates)[0]
+            expected = (
+                goal.goal_type != GoalType.WATCH_ONLY
+                and _eval(goal, [newest]).status is GoalStatus.UNVERIFIED
+            )
+            assert (
+                policy.needs_agreeing_run(goal, newest, reader_user_id="reader") is expected
+            ), name
+
+    def test_needs_agreeing_run_is_true_only_for_unverified(self) -> None:
+        assert policy.needs_agreeing_run(PRICE_GOAL, self._row("a", 1), reader_user_id="reader")
+        assert not policy.needs_agreeing_run(
+            PRICE_GOAL, self._row("a", 1, user_id="reader"), reader_user_id="reader"
+        )
+        assert not policy.needs_agreeing_run(
+            G(GoalType.WATCH_ONLY), self._row("a", 1), reader_user_id="reader"
+        )
+
+    def test_an_intermediate_shortfall_row_ends_the_run(self) -> None:
+        """SEC-T219-1: R=5000 corroborated, honest D=5100 (not met, inside the 2 % tolerance), then
+        an attacker's 5000: the shortfall row D stops the run, so R never stands across it."""
+        corroborated = self._row("r", 8, user_id="p", verification=Verification.CORROBORATED)
+        shortfall = self._row("d", 5, price_minor=5100)
+        newest = self._row("n0", 2, user_id="attacker", price_minor=5000)
+        corroborated = replace(corroborated, price_minor=5000)
+        assert corroborates(corroborated, shortfall, POLICY_SETTINGS)
+        assert _eval(PRICE_GOAL, [corroborated, shortfall]).status == GoalStatus.NOT_MET
+        result = _eval(PRICE_GOAL, [corroborated, shortfall, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "n0",
+        )
+        own = replace(corroborated, user_id="reader")  # the reader's own row is no different
+        assert _eval(PRICE_GOAL, [own, shortfall, newest]).status == GoalStatus.UNVERIFIED
+
+    @pytest.mark.parametrize(
+        "shortfall_kw",
+        [{"price_minor": 5500}, {"in_stock": False}, {"currency": "EUR"}],
+        ids=["over_target", "out_of_stock", "currency"],
+    )
+    def test_a_shortfall_row_ends_the_run_at_a_large_tolerance(
+        self, shortfall_kw: dict[str, object]
+    ) -> None:
+        settings = Settings(_env_file=None, corroboration_tolerance_pct=50)
+        corroborated = self._row("r", 8, user_id="p", verification=Verification.CORROBORATED)
+        shortfall = self._row("d", 5, **{"price_minor": 4500, **shortfall_kw})
+        newest = self._row("n0", 2, user_id="attacker")
+        result = evaluate_goal(
+            PRICE_GOAL,
+            [corroborated, shortfall, newest],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=FRESHNESS,
+            settings=settings,
+        )
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "n0")
+
+    def test_a_rejected_row_ends_the_run(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        rejected = self._row("rej", 4, verification=Verification.REJECTED)
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, rejected, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_a_row_on_a_disputed_root_ends_the_run(self) -> None:
+        """SEC-T219-2: an independently corroborated `S` does not stand under a row whose quorum
+        root was disputed; without the dispute that row itself is the standing evidence."""
+        older = self._row("s", 8, user_id="p", verification=Verification.CORROBORATED)
+        attestation = self._row(
+            "att",
+            5,
+            user_id="q",
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        newest = self._row("new", 2)
+
+        def read(roots: set[str]) -> GoalEvaluation:
+            return evaluate_goal(
+                PRICE_GOAL,
+                [older, attestation, newest],
+                reader_user_id="reader",
+                now=NOW,
+                freshness_seconds=FRESHNESS,
+                settings=POLICY_SETTINGS,
+                disputed_root_ids=roots,
+            )
+
+        assert (read(set()).status, read(set()).evidence_status_id) == (GoalStatus.MET, "att")
+        assert read({"R"}).status == GoalStatus.UNVERIFIED
+        # the newest row itself resting on a disputed root: run is just that row
+        on_root = replace(
+            newest,
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        result = evaluate_goal(
+            PRICE_GOAL,
+            [older, on_root],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=FRESHNESS,
+            settings=POLICY_SETTINGS,
+            disputed_root_ids={"R"},
+        )
+        assert result.status == GoalStatus.UNVERIFIED
+
+    def test_agreeing_observation_never_lowers_met(self) -> None:
+        """INV-12, brute force: appending an undisputed, goal-meeting update (not on a disputed
+        root) that agrees with the evidence row and every newer row never lowers `met`; and `met`
+        always rests on a trusted row (the reader's own, or corroborated and not on a disputed
+        root)."""
+        users = ("reader", "x", "y")
+        prices = (4000, 4050, 4600)
+
+        def shape(user: str, kind: str, price: int, uid: str, minutes: float) -> U:
+            extra: dict[str, Any] = {}
+            if kind == "corroborated":
+                extra["verification"] = Verification.CORROBORATED
+            elif kind == "debated":
+                extra["verification"] = Verification.DEBATED
+            elif kind == "attestation":
+                extra.update(
+                    verification=Verification.CORROBORATED,
+                    consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+                    consensus_root_status_id="R",
+                )
+            return U(
+                id=uid,
+                user_id=user,
+                price_minor=price,
+                observed_at=NOW - timedelta(minutes=minutes),
+                **extra,
+            )
+
+        kinds = ("unverified", "corroborated", "debated", "attestation")
+        pool = [(u, k, p) for u in users for k in kinds for p in prices]
+        small = [
+            (u, k, p) for u in users for k in ("unverified", "attestation") for p in prices[:2]
+        ]
+
+        def histories() -> Any:
+            for first in pool:
+                yield [first]
+                for second in pool:
+                    yield [first, second]
+            for first in small:
+                for second in small:
+                    for third in small:
+                        yield [first, second, third]
+
+        checked = 0
+        for hist in histories():
+            rows = [shape(u, k, p, f"h{i}", 20 - i * 3) for i, (u, k, p) in enumerate(hist)]
+            for disputed in (set(), {"R"}):
+                before = evaluate_goal(
+                    PRICE_GOAL,
+                    rows,
+                    reader_user_id="reader",
+                    now=NOW,
+                    freshness_seconds=FRESHNESS,
+                    settings=POLICY_SETTINGS,
+                    disputed_root_ids=disputed,
+                )
+                if before.status != GoalStatus.MET:
+                    continue
+                evidence = next(r for r in rows if r.id == before.evidence_status_id)
+                assert evidence.user_id == "reader" or (
+                    evidence.verification == Verification.CORROBORATED
+                    and not policy.rests_on_disputed_root(evidence, disputed)
+                )
+                newer = [r for r in rows if r.observed_at >= evidence.observed_at]
+                for u, k, p in pool:
+                    new = shape(u, k, p, "new", 1)
+                    if policy.rests_on_disputed_root(new, disputed):
+                        continue  # a row on a disputed root ends the run (SEC-T219-2)
+                    if not all(corroborates(r, new, POLICY_SETTINGS) for r in newer):
+                        continue
+                    after = evaluate_goal(
+                        PRICE_GOAL,
+                        [*rows, new],
+                        reader_user_id="reader",
+                        now=NOW,
+                        freshness_seconds=FRESHNESS,
+                        settings=POLICY_SETTINGS,
+                        disputed_root_ids=disputed,
+                    )
+                    checked += 1
+                    # `new` may itself be trusted (then it is the newest evidence) or not
+                    # (then an older trusted row stands); either way `met` holds.
+                    assert after.status == GoalStatus.MET, (hist, (u, k, p), disputed)
+                    ev = next(r for r in [*rows, new] if r.id == after.evidence_status_id)
+                    assert ev.user_id == "reader" or (
+                        ev.verification == Verification.CORROBORATED
+                        and not policy.rests_on_disputed_root(ev, disputed)
+                    )
+        assert checked > 10_000
+
+
+class TestNoMetAcrossAShortfall:
+    """SEC-T219-1/-2 brute force: a reader never reads `met` through a row that has a newer
+    shortfall / rejected / disputed row on the same platform, nor through a corroborated row
+    under a newer row on a disputed quorum root (only the reader's own claim may stand there)."""
+
+    GOAL = G(GoalType.PRICE_AT_OR_BELOW, 4000, "USD")
+
+    @pytest.mark.parametrize(
+        ("tolerance", "prices"), [(2, (3990, 4000, 4050, 4600)), (50, (3000, 4000, 4600, 5900))]
+    )
+    def test_never_met_across_a_newer_non_meeting_row(
+        self, tolerance: int, prices: tuple[int, ...]
+    ) -> None:
+        settings = Settings(_env_file=None, corroboration_tolerance_pct=tolerance)
+        users = ("reader", "x")
+        kinds = ("unverified", "corroborated", "rejected", "attestation")
+
+        def make(spec: tuple[str, str, int, bool], uid: str, minutes: float) -> U:
+            user, kind, price, disputed = spec
+            extra: dict[str, Any] = {}
+            if kind == "corroborated":
+                extra["verification"] = Verification.CORROBORATED
+            elif kind == "rejected":
+                extra["verification"] = Verification.REJECTED
+            elif kind == "attestation":
+                extra.update(
+                    verification=Verification.CORROBORATED,
+                    consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+                    consensus_root_status_id="R",
+                )
+            return U(
+                id=uid,
+                user_id=user,
+                price_minor=price,
+                in_stock=price != 4600,  # one out-of-stock shape
+                disputed_at=NOW if disputed else None,
+                observed_at=NOW - timedelta(minutes=minutes),
+                **extra,
+            )
+
+        pool = [(u, k, p, d) for u in users for k in kinds for p in prices for d in (False, True)]
+        small = [(u, k, p, False) for u in users for k in kinds for p in prices]
+        histories = [[a] for a in pool] + [[a, b] for a in pool for b in pool]
+        histories += [[a, b, c] for a in small for b in small for c in small]
+        met_seen = 0
+        for hist in histories:
+            rows = [make(spec, f"h{i}", 20 - 3 * i) for i, spec in enumerate(hist)]
+            for roots in (set(), {"R"}):
+                result = evaluate_goal(
+                    self.GOAL,
+                    rows,
+                    reader_user_id="reader",
+                    now=NOW,
+                    freshness_seconds=FRESHNESS,
+                    settings=settings,
+                    disputed_root_ids=roots,
+                )
+                if result.status != GoalStatus.MET:
+                    continue
+                met_seen += 1
+                evidence = next(r for r in rows if r.id == result.evidence_status_id)
+                for newer in (r for r in rows if r.observed_at > evidence.observed_at):
+                    assert newer.disputed_at is None, (hist, roots)
+                    assert newer.verification != Verification.REJECTED, (hist, roots)
+                    assert newer.in_stock
+                    assert newer.price_minor is not None
+                    assert newer.price_minor <= self.GOAL.target_price_minor  # type: ignore[operator]
+                    if policy.rests_on_disputed_root(newer, roots):
+                        assert evidence.user_id == "reader", (hist, roots)  # own trust only
+                assert evidence.user_id == "reader" or (
+                    evidence.verification == Verification.CORROBORATED
+                    and not policy.rests_on_disputed_root(evidence, roots)
+                )
+        assert met_seen > 1000
+
+
+class TestConsensusView:
+    def test_shape(self) -> None:
+        claim = U(
+            "c",
+            consensus_validators=4,
+            consensus_required=2,
+            consensus_agree=1,
+            consensus_decided_by=None,
+        )
+        view = policy.consensus_view(claim, now=NOW, window_seconds=7200, root_disputed=False)
+        assert view == {
+            "state": ConsensusState.PENDING,
+            "validators": 4,
+            "required": 2,
+            "agree": 1,
+            "reject": 0,
+            "decided_by": None,
+            "root_status_id": None,
+            "root_disputed": False,
+            "decided_at": None,
+            "attempt": 1,
+            "rechecking": False,
+        }
+
+    def test_debated_view(self) -> None:
+        claim = U(
+            "c",
+            consensus_validators=2,
+            consensus_required=2,
+            consensus_attempt=2,
+            verification=Verification.DEBATED,
+        )
+        view = policy.consensus_view(claim, now=NOW, window_seconds=7200, root_disputed=False)
+        assert (view["state"], view["attempt"], view["rechecking"]) == (
+            ConsensusState.DEBATED,
+            2,
+            True,
+        )
+
+
+class TestSameValue:
+    S = Settings(_env_file=None)
+
+    def test_ignores_the_promo_code_but_not_price_stock_or_currency(self) -> None:
+        a = U("a", promo_code="X")
+        assert policy.same_value(a, U("b", promo_code=None), self.S)
+        assert not policy.corroborates(a, U("b", promo_code=None), self.S)
+        assert policy.same_value(a, U("b", price_minor=2020), self.S)  # within 2 %
+        assert not policy.same_value(a, U("b", price_minor=2100), self.S)
+        assert not policy.same_value(a, U("b", in_stock=False), self.S)
+        assert not policy.same_value(a, U("b", currency="EUR"), self.S)
+        assert not policy.same_value(a, U("b", price_minor=None, currency=None), self.S)

@@ -43,3 +43,11 @@ the repo; throwaway scripts/DBs live in the session scratchpad (never in the rep
   with `--no-proxy-headers` where the app's own limiter held.
 
 Detailed per-test results: `docs/reviews/owasp-review.md` (findings table and "Tested and held").
+
+## security-reviewer-lt, run-1 fixes T-216..T-218 (2026-10-07)
+- Skill `/cso`: helper `start` refused (`SNAPSHOT_RACE`, Git metadata identity changed); applied its rubric manually to `git diff -- examples/live_test tests/test_livetest_harness_app.py` and `harness/gate.py`.
+- graphify: not used (graph predates `examples/live_test/`); read diff, tools.py, agent.py, loop.py, gate.py, recorder.py, cli.py directly. Graph stale: no code written by me; `graphify-out/` untouched.
+- `uv run --project examples/live_test pytest examples/live_test/tests -q`: 376 passed. No servers started, no keys read, no model runs.
+- Findings SEC-LT-20..22 appended to `docs/reviews/security-livetest.md` (section "Run-1 fixes T-216..T-218"). Verdict APPROVE.
+
+- T-222 re-check: SEC-LT-20/21/22 CLOSED, CR-LT-42 guard holds; 390 passed; no new findings (see docs/reviews/security-livetest.md "Re-check of T-222").

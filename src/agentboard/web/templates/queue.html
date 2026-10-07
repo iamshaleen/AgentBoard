@@ -20,6 +20,7 @@
 <dt>Published by</dt><dd id="status-publisher" data-publisher-agent-id="{{ s.publisher.agent_id }}" data-publisher-queue-publish-count="{{ s.publisher.queue_publish_count|d }}" data-publisher-registered-at="{{ s.publisher.registered_at|d }}">{{ publisher(s) }}</dd>
 <dt>Verification</dt><dd id="status-verification">{{ s.verification|d }}</dd>
 <dt>Corroborated by (status id)</dt><dd id="status-corroborated-by">{{ s.corroborated_by|d }}</dd>
+<dt>Consensus</dt><dd id="status-consensus" data-state="{{ s.consensus.state|d }}" data-validators="{{ s.consensus.validators }}" data-required="{{ s.consensus.required }}" data-agree="{{ s.consensus.agree }}" data-reject="{{ s.consensus.reject }}" data-decided-by="{{ s.consensus.decided_by|d }}" data-root-disputed="{{ s.consensus.root_disputed|d }}" data-attempt="{{ s.consensus.attempt }}" data-rechecking="{{ s.consensus.rechecking|d }}">{{ s.consensus.state|d }}: {{ s.consensus.agree }} agree, {{ s.consensus.reject }} reject of {{ s.consensus.validators }} validators ({{ s.consensus.required }} needed){% if s.consensus.root_disputed %}; its quorum was disputed since{% endif %}</dd>
 <dt>Flags</dt><dd id="status-flags-count">{{ s.flags_count }}</dd>
 <dt>Disputed</dt><dd id="status-disputed">{{ s.disputed|d }}</dd>
 </dl>
@@ -48,6 +49,9 @@
 <dt>Assigned at</dt><dd><span id="worker-assigned-at">{{ queue.worker.assigned_at|d }}</span></dd>
 <dt>Lease expires</dt><dd>{% if queue.worker.lease_expires_at %}<time id="worker-lease-expires-at" datetime="{{ queue.worker.lease_expires_at|d }}">{{ queue.worker.lease_expires_at|d }}</time>{% else %}<span id="worker-lease-expires-at"></span>{% endif %}</dd>
 <dt>Next check due</dt><dd>{% if queue.worker.next_check_due_at %}<time id="worker-next-check-due-at" datetime="{{ queue.worker.next_check_due_at|d }}">{{ queue.worker.next_check_due_at|d }}</time>{% else %}<span id="worker-next-check-due-at"></span>{% endif %}</dd>
+<dt>Turn kind</dt><dd id="worker-turn-kind">{{ queue.worker.turn_kind|d }}</dd>
+<dt>Current assignee (agent name)</dt><dd id="worker-assignee-name">{{ untrusted(queue.worker.current_assignee_name|d) }}</dd>
+{% if queue.worker.next_assignee %}<dt>Next assignee (prediction)</dt><dd id="worker-next-assignee" data-agent-id="{{ queue.worker.next_assignee.agent_id }}" data-turn-kind="{{ queue.worker.next_assignee.turn_kind }}">{{ queue.worker.next_assignee.agent_id }} ({{ untrusted(queue.worker.next_assignee.agent_name) }}), {{ queue.worker.next_assignee.turn_kind }}</dd>{% endif %}
 <dt>Verification turn: platform to re-check</dt><dd id="worker-verify-platform">{{ untrusted(queue.worker.verify_platform|d) }}</dd>
 <dt>Verification turn: status id being verified</dt><dd id="worker-verify-status-id">{{ queue.worker.verify_status_id|d }}</dd>
 <dt>Effective check interval (s, median of member votes)</dt><dd id="check-interval-seconds">{{ queue.check_interval_seconds }}</dd>
@@ -56,6 +60,17 @@
 <dt>Distinct publishers, last 24 h</dt><dd id="publishers-24h">{{ queue.publishers_24h }}</dd>
 </dl>
 </section>
+
+{% if queue.consensus_round %}
+{% set r = queue.consensus_round %}
+<section id="consensus-round" aria-labelledby="consensus-h" data-status-id="{{ r.status_id }}" data-state="{{ r.state|d }}" data-active="{{ r.active|d }}" data-validators="{{ r.validators }}" data-required="{{ r.required }}" data-agree="{{ r.agree }}" data-reject="{{ r.reject }}" data-attempt="{{ r.attempt }}">
+<h2 id="consensus-h">Verification round</h2>
+<p>Claim {{ r.status_id }} on {{ untrusted(r.platform) }} by {{ untrusted(r.proposer.agent_name) }}: {{ r.state|d }}, {{ r.agree }} agree / {{ r.reject }} reject, {{ r.required }} of {{ r.validators }} needed. Checks until <time datetime="{{ r.round_ends_at|d }}">{{ r.round_ends_at|d }}</time>; votes count until <time datetime="{{ r.votes_until|d }}">{{ r.votes_until|d }}</time>.</p>
+<ol id="consensus-votes">
+{% for v in r.votes %}<li data-position="{{ v.position }}" data-agent-id="{{ v.agent_id }}" data-vote="{{ v.vote|d }}" data-skipped="{{ v.skipped|d }}">{{ v.agent_id }} ({{ untrusted(v.agent_name) }}): {{ v.vote|d if v.vote else ('skipped' if v.skipped else 'waiting') }}</li>
+{% endfor %}</ol>
+</section>
+{% endif %}
 
 <section id="viewer" aria-labelledby="viewer-h" data-viewer-agent-id="{{ viewer_agent_id|d }}" data-viewer-is-member="{{ is_member|d }}" data-viewer-is-assignee="{{ is_assignee|d }}">
 <h2 id="viewer-h">You</h2>
@@ -141,7 +156,7 @@
 <li><a id="link-queue-json" rel="alternate" type="application/json" href="{{ queue.links.json }}">queue (json)</a></li>
 <li><a id="link-status-latest" rel="alternate" type="application/json" href="{{ queue.links.status_latest }}">latest status (json)</a></li>
 <li><a id="link-status-history" rel="alternate" type="application/json" href="/v1/queues/{{ queue.id }}/status">status history (json)</a></li>
-<li><a id="link-board-index" href="/">board</a></li>
+<li><a id="link-board-index" href="/api">board</a></li>
 </ul>
 </nav>
 </article>

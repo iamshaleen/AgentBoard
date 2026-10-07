@@ -17,6 +17,7 @@ from agentboard import maintenance
 from agentboard.config import Settings
 from agentboard.db import utcnow
 from agentboard.models import (
+    EmailToken,
     StatusUpdate,
     TaskQueue,
     WebhookDelivery,
@@ -29,6 +30,7 @@ from tests.factories import (
     make_membership,
     make_queue,
     make_status_update,
+    make_user,
     make_webhook_delivery,
     make_webhook_subscription,
 )
@@ -390,3 +392,49 @@ class TestRobustnessAndLifecycle:
         finally:
             await asyncio.wait_for(task.stop(), timeout=5)
         assert calls >= 2  # noqa: PLR2004
+
+
+class TestPrunesEmailTokens:
+    async def test_prunes_spent_and_expired_email_tokens_after_7_days(
+        self,
+        db_sessionmaker: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """§18.10.9: a token spent or expired more than 7 days ago is deleted, in batches."""
+        monkeypatch.setattr(maintenance, "_DELETE_BATCH", 2)
+        now = utcnow()
+        async with db_sessionmaker() as session:
+            user = await make_user(session)
+            cases = [
+                # (spent days ago | None, expires in days (negative = past), expected gone)
+                (8, 1, True),  # spent long ago
+                (None, -8, True),  # expired long ago, never spent
+                (None, -9, True),
+                (6, 1, False),  # spent recently
+                (None, -6, False),  # expired recently
+                (None, 1, False),  # live
+            ]
+            expected_gone: set[str] = set()
+            kept: set[str] = set()
+            for index, (spent, expires, gone) in enumerate(cases):
+                row = EmailToken(
+                    user_id=user.id,
+                    purpose="verify",
+                    token_prefix=f"pfx{index:05d}",
+                    token_hash="0" * 64,
+                    created_at=_days_ago(30, now=now),
+                    expires_at=now + timedelta(days=expires),
+                    spent_at=None if spent is None else _days_ago(spent, now=now),
+                    spent_reason=None if spent is None else "used",
+                )
+                session.add(row)
+                await session.flush()
+                (expected_gone if gone else kept).add(row.id)
+            await session.commit()
+
+        result = await maintenance.run_once(db_sessionmaker, settings=settings, now=now)
+        assert result.email_tokens_pruned == len(expected_gone) == 3  # noqa: PLR2004
+        async with db_sessionmaker() as session:
+            left = set((await session.execute(sa.select(EmailToken.id))).scalars().all())
+        assert left == kept

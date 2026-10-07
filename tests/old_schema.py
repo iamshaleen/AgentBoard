@@ -159,9 +159,44 @@ CREATE TABLE queue_param_refresh (
 );
 """
 
+#: WP-CONSENSUS (T-146, DESIGN_ADDENDUM §18.3.9): what every pre-consensus database lacks, in addition
+#: to its own drift (14 differences).
+CONSENSUS_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        *(
+            ("status_updates", "missing_column", column)
+            for column in (
+                "consensus_agree",
+                "consensus_attempt",
+                "consensus_closed_at",
+                "consensus_debated_at",
+                "consensus_decided_at",
+                "consensus_decided_by",
+                "consensus_reject",
+                "consensus_required",
+                "consensus_root_status_id",
+                "consensus_validators",
+            )
+        ),
+        ("status_updates", "missing_check", "consensusdecidedby"),
+        ("status_validators", "missing_table", ""),
+        ("task_queues", "missing_column", "deferred_round_status_id"),
+        ("task_queues", "missing_column", "last_round_status_id"),
+    }
+)
+
+#: WP-EMAIL (T-155, DESIGN_ADDENDUM §18.10.1): what every pre-email database lacks. The old shapes have
+#: no `users` table at all, so only the new table counts for them; `users.email_verified_at` is
+#: covered by the pre-WP-EMAIL test in `test_schema_check.py`.
+EMAIL_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
+    {("email_tokens", "missing_table", "")}
+)
+
 #: Everything `find_drift` must report for the v1.0 schema: (table, kind, name). Nothing else.
 OLD_V1_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
+        *CONSENSUS_EXPECTED_DRIFT,
+        *EMAIL_EXPECTED_DRIFT,
         *(
             (table, "missing_column", column)
             for table, columns in {
@@ -440,6 +475,9 @@ CREATE INDEX ix_webhook_deliveries_state_next_retry_at ON webhook_deliveries (st
 #: `agents`, `memberships`, `status_updates` and `task_queues` have the per-agent-key shape.
 PRE_18_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
+        *CONSENSUS_EXPECTED_DRIFT,
+        *EMAIL_EXPECTED_DRIFT,
+        ("status_updates", "changed_check", "verification"),
         ("users", "missing_table", ""),
         ("console_sessions", "missing_table", ""),
         *(("agents", "missing_column", column) for column in ("name", "user_id")),

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readStatus, readQueue, readQueueList, readLatest, readHistory, readMe, readDeliveries, readSearch, goalView, rotationView, webhookHealth,
-  stalePlatforms, sparkSeries, trustBadge, findEvidence, sortQueues, partsToText, GOAL_STATUSES,
+  stalePlatforms, sparkSeries, trustBadge, findEvidence, evidenceCardId, sortQueues, partsToText, GOAL_STATUSES,
 } from '../../src/agentboard/ui/static/lib/model.js';
 import { S } from '../../src/agentboard/ui/static/lib/strings.js';
 import { NOW, status, queue, latest, me, delivery, legacyQueue } from './fixtures.mjs';
@@ -186,6 +186,16 @@ test('findEvidence lookup order', () => {
   const hist = [readStatus(status({ id: 's_h' }))];
   assert.equal(findEvidence(readLatest({ status_update: null, latest_by_platform: [], goal_status: 'met', goal_evidence_status_id: 's_h' }), hist).id, 's_h');
   assert.equal(findEvidence(readLatest({ status_update: null, goal_status: 'met' }), hist), null);
+});
+
+test('evidenceCardId: the evidence card, else its platform\'s fresh card, else null (18.13)', () => {
+  const fresh = [readStatus(status({ id: 's_amz', platform: 'amazon' })), readStatus(status({ id: 's_bb', platform: 'bestbuy' }))];
+  assert.equal(evidenceCardId(fresh, fresh[1]), 's_bb');
+  const older = readStatus(status({ id: 's_old', platform: 'bestbuy' }));
+  assert.equal(evidenceCardId(fresh, older), 's_bb');
+  assert.equal(evidenceCardId(fresh, readStatus(status({ id: 's_w', platform: 'walmart' }))), null);
+  assert.equal(evidenceCardId(fresh, null), null);
+  assert.equal(evidenceCardId([], older), null);
 });
 
 test('rotationView covers every rotation row', () => {

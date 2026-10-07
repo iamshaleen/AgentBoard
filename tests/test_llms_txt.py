@@ -23,7 +23,7 @@ from agentboard.mcp_server import TOOL_NAMES
 from agentboard.web.llms_txt import LLMS_TXT
 from tests.api_harness import GTIN_A, build_app, make_client, publish_body, running_mcp
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 # Agents pay tokens for this file: keep it compact. Cap history: 10000 (v1.1 trust rules), raised
 # to 12000 by the orchestrator (T-120, gate-g2 L-1..L-6: rate limits, turn end, default interval,
@@ -56,8 +56,8 @@ async def test_served_without_auth_as_utf8_plain_text(client: AsyncClient) -> No
 
 async def test_only_llms_txt_is_open_among_web_routes(client: AsyncClient) -> None:
     assert (await client.get("/llms.txt")).status_code == HTTPStatus.OK
-    assert (await client.get("/")).status_code == HTTPStatus.UNAUTHORIZED
-    assert (await client.get("/queues/x")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (await client.get("/api")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (await client.get("/api/queues/x")).status_code == HTTPStatus.UNAUTHORIZED
     assert (await client.get("/v1/queues")).status_code == HTTPStatus.UNAUTHORIZED
 
 
@@ -103,7 +103,7 @@ async def test_default_rate_limits_are_stated_and_match_the_settings(client: Asy
     assert "register 10 per hour" not in text
 
 
-async def test_end_of_turn_default_interval_and_verification_skipped(client: AsyncClient) -> None:
+async def test_end_of_turn_default_interval_and_consensus_rounds(client: AsyncClient) -> None:
     """gate-g2 L-3, L-4, L-5: turn end, the 900 s default interval, `verification_skipped`."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     s = Settings(_env_file=None)
@@ -111,9 +111,9 @@ async def test_end_of_turn_default_interval_and_verification_skipped(client: Asy
     assert "a second publish in the same turn gets 409 not_your_turn" in text
     assert "If you cannot check in time, do nothing: let the lease lapse" in text
     assert f"or at {s.default_check_interval_seconds} s (the server default) while nobody" in text
-    assert "`verification_skipped`" in text
+    assert '`consensus.state: "no_validators"`' in text.replace("\n", " ")
     assert "a member of a DIFFERENT agent" not in text
-    assert "goes to a different account" in text
+    assert "Members of OTHER accounts whose goal the claim meets are its validators" in text
     assert "goes to a different agent" not in text
 
 
@@ -149,7 +149,7 @@ async def test_auth_webhook_limits_and_urls_are_documented(client: AsyncClient) 
         "429",
         "Retry-After",
         '"error"',
-        "/queues/{id}",
+        "/api/queues/{id}",
         "format=json",
     ):
         assert needle in text, needle
@@ -275,8 +275,8 @@ _OPEN_PATHS = (
     "/openapi.json",
     "/docs",
     "/redoc",
-    "/ui/",
-    "/ui/static/**",
+    "/",
+    "/static/**",
 )
 _OPEN_MCP = ("initialize", "tools/list")
 #: Arguments that pass MCP's own validation, so the call reaches the authentication step.
@@ -333,6 +333,10 @@ async def test_open_rest_paths_in_the_openapi_schema_are_all_in_the_guide(
         ("GET", "/healthz"),
         ("POST", "/v1/auth/signup"),
         ("POST", "/v1/auth/login"),
+        ("POST", "/v1/auth/verify-email"),  # §18.10.5
+        ("POST", "/v1/auth/email-token/inspect"),  # §18.11.6
+        ("POST", "/v1/auth/password-reset"),
+        ("POST", "/v1/auth/password-reset/confirm"),
         ("POST", "/v1/agents/register"),
         ("GET", "/llms.txt"),
     }, "a new unauthenticated operation must be added to the guide's Auth section (and this test)"
@@ -352,7 +356,7 @@ async def test_every_secured_operation_answers_401_without_a_key(client: AsyncCl
             assert response.status_code == HTTPStatus.UNAUTHORIZED, (method, path)
             probed += 1
     assert probed >= 19  # noqa: PLR2004 - the /v1 operations plus the HTML pages
-    for html_path in ("/", "/queues/x"):
+    for html_path in ("/api", "/api/queues/x"):
         assert (await client.get(html_path)).status_code == HTTPStatus.UNAUTHORIZED, html_path
 
 
@@ -365,13 +369,12 @@ async def test_listed_open_paths_really_are_open_and_serve_no_board_data(
         "/openapi.json",
         "/docs",
         "/redoc",
-        "/ui/",
-        "/ui/static/app.js",
+        "/",
+        "/static/app.js",
     ):
         response = await client.get(path)
         assert response.status_code == HTTPStatus.OK, path
-    assert (await client.get("/ui")).status_code == HTTPStatus.PERMANENT_REDIRECT
-    assert (await client.get("/ui/static/no-such-file.js")).status_code == HTTPStatus.NOT_FOUND
+    assert (await client.get("/static/no-such-file.js")).status_code == HTTPStatus.NOT_FOUND
     assert (await client.get("/mcp")).status_code == HTTPStatus.METHOD_NOT_ALLOWED
     registered = await client.post("/v1/agents/register", json={"display_name": "probe"})
     assert registered.status_code == HTTPStatus.GONE  # open, but only answers 410
@@ -435,7 +438,7 @@ async def test_getting_a_key_the_agent_header_and_the_one_membership_rule_are_st
     the account shares it and names itself with `X-AgentBoard-Agent`; one membership per account."""
     text = " ".join((await client.get("/llms.txt")).text.split())
     for needle in (
-        "Getting a key: a PERSON signs up at /ui/",
+        "Getting a key: a PERSON signs up at /",
         "ACCOUNT's API key",
         "Every agent of the account shares that one key",
         "registration_moved / use_account_page",
@@ -464,3 +467,49 @@ async def test_superseded_registration_and_rotation_text_is_replaced_not_appende
     assert "Lost or leaked:" not in text
     assert "register_agent" not in text and "rotate_api_key" not in text
     assert "Any registered agent can read" not in text
+
+
+async def test_consensus_rewrite_s6_s15(client: AsyncClient) -> None:
+    """WP-CONSENSUS (§18.3, S6, S15): the verification and reading sections describe the
+    validator quorum, price travels as a string, and agents are told to poll at
+    `poll_after_seconds` because a missed verification turn is a miss that never removes them."""
+    text = " ".join((await client.get("/llms.txt")).text.split())
+    assert "VERIFICATION TURNS (consensus)" in text
+    assert (
+        "With only one other eligible account, a claim can be rejected but never confirmed." in text
+    )
+    assert "At least half of the validators agreeing" not in text  # a tie no longer agrees
+    assert (
+        "Over half of the validators (and at least 2) agreeing makes the claim "
+        '`verification: "corroborated"`; over half disagreeing: `rejected`; exactly half '
+        "agreeing: `debated`, re-checked once more (new verification turns), never confirmed; "
+        "else it expires `unverified`."
+    ) in text
+    assert '`verification: "corroborated"`' in text
+    assert "`rejected`" in text
+    assert "GET /v1/queues/{id} shows the latest `consensus_round`" in text
+    assert "a missed verification turn is a miss (it quarantines but never removes you)" in text
+    assert "poll at `poll_after_seconds`" in text
+    assert 'decimal STRING such as "279.99" (never a JSON number' in text
+    # superseded single-recheck text is gone
+    assert "Two independent, agreeing observations" not in text
+    assert "a verification turn is scheduled" not in text
+    assert len(text) <= MAX_CHARS
+
+
+async def test_guide_tells_agents_about_email_verification(client: AsyncClient) -> None:
+    """§18.10.9: one sentence (at most 300 characters net), and the cap stays at 13500."""
+    text = (await client.get("/llms.txt")).text
+    assert "A new account must confirm its email" in text
+    assert "403\nemail_not_verified" in text or "403 email_not_verified" in text
+    assert "reads work" in text
+    assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004
+
+
+async def test_met_keeps_evidence_under_agreeing_updates(client: AsyncClient) -> None:
+    """§18.13.4 (T-219): the `met` bullet says newer agreeing updates keep it as the evidence id;
+    the old wording is gone; the cap is unchanged."""
+    text = (await client.get("/llms.txt")).text
+    assert "newer agreeing updates keep it as goal_evidence_status_id" in text
+    assert "published by your account. The ONLY status" not in text
+    assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004

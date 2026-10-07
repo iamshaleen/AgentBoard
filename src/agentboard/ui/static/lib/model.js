@@ -10,7 +10,7 @@ import { S, fmt } from './strings.js';
 
 const CAP = 10000;
 export const DEFAULT_STATUS_UNTRUSTED = ['platform', 'promo_code', 'promo_description', 'platform_ref', 'source_url', 'publisher.display_name'];
-const VERIFICATION = new Set(['corroborated', 'unverified', 'rejected']);
+const VERIFICATION = new Set(['corroborated', 'unverified', 'rejected', 'debated']);
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -62,6 +62,9 @@ export function readConsensus(raw) {
     rootStatusId: nonEmpty(raw.root_status_id),
     rootDisputed: raw.root_disputed === true,
     decidedAt: time(raw.decided_at),
+    // 18.11.1: absent on older servers -> today's rendering
+    attempt: Math.max(1, n(raw.attempt) ?? 1),
+    rechecking: raw.rechecking === true,
   };
 }
 
@@ -110,6 +113,9 @@ export function readRound(raw) {
     votesSkipped,
     roundEndsAt: time(raw.round_ends_at),
     votesUntil: time(raw.votes_until),
+    attempt: Math.max(1, n(raw.attempt) ?? 1),
+    rechecking: raw.rechecking === true,
+    earlierAttempts: (Array.isArray(raw.earlier_attempts) ? raw.earlier_attempts : []).filter(isObj).slice(0, 5).map((a) => ({ validators: n(a.validators), agree: n(a.agree) ?? 0, reject: n(a.reject) ?? 0 })),
   };
 }
 
@@ -355,6 +361,10 @@ export function readAccount(raw) {
     email: str(raw.email),
     createdAt: time(raw.created_at),
     lastLoginAt: time(raw.last_login_at),
+    // UI_SPEC 10.10: absent on servers without email verification, so "unknown" is not "unverified"
+    hasEmailFields: 'email_verified_at' in raw,
+    emailVerifiedAt: time(raw.email_verified_at),
+    emailRequired: raw.email_verification_required === true,
     key: k
       ? { prefix: str(k.key_prefix), createdAt: time(k.created_at), rotatedAt: time(k.rotated_at), revealedAt: time(k.revealed_at), viewable: k.viewable === false ? false : true }
       : null,
@@ -490,6 +500,21 @@ export function findEvidence(latest, history = []) {
 }
 
 /**
+ * Which fresh platform card carries the "Evidence for your goal" tag (DESIGN_ADDENDUM 18.13): the evidence
+ * itself when it is one of the fresh cards, else the fresh card of the evidence's platform (the evidence is
+ * then an earlier update that the newest one agrees with), else null.
+ * @param {StatusView[]} fresh
+ * @param {StatusView|null} evidence
+ * @returns {string|null}
+ */
+export function evidenceCardId(fresh, evidence) {
+  if (!evidence) return null;
+  if (fresh.some((s) => s.id === evidence.id)) return evidence.id;
+  const card = fresh.find((s) => s.platform === evidence.platform);
+  return card ? card.id : null;
+}
+
+/**
  * Goal panel view model for the reader (UI_SPEC 2.5, 10.6). `meAgentIds` (all of the person's agents)
  * wins over `meAgentId`.
  * @param {ReturnType<typeof readLatest>} latest
@@ -518,7 +543,8 @@ export function goalView(latest, o = {}) {
     }
     const parts = templateParts(tpl, vars);
     // S14: only say "others are re-checking it" while a round is really pending for the evidence result.
-    if (status === 'unverified' && evidence && evidence.consensus && evidence.consensus.state === 'pending') parts.push(' ', e.rechecking);
+    const ec = evidence && evidence.consensus;
+    if (status === 'unverified' && ec && (ec.state === 'pending' || (ec.state === 'debated' && ec.rechecking)) && !(ec.required > ec.validators)) parts.push(' ', e.rechecking);
     v = { key: status, tone, icon, title: e.title, parts, recheck: status === 'met' || status === 'unverified' };
   } else if (status !== null) {
     v = {
@@ -576,6 +602,7 @@ export function rotationView(queue, o) {
 export function trustBadge(status, o = {}) {
   if (status.disputed) return { key: 'disputed', tone: 'bad', icon: 'alert' };
   if (status.verification === 'rejected') return { key: 'rejected', tone: 'bad', icon: 'x' };
+  if (status.verification === 'debated') return { key: 'debated', tone: 'warn', icon: status.consensus && status.consensus.rechecking ? 'clock' : 'x' };
   if (o.stale) return { key: 'stale', tone: 'neutral', icon: 'hourglass' };
   if (status.verification === 'corroborated') return { key: 'corroborated', tone: 'ok', icon: 'check' };
   if (status.verification === 'unverified') return { key: 'unverified', tone: 'warn', icon: 'clock' };

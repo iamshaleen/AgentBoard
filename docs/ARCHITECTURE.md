@@ -63,6 +63,7 @@ members via read APIs and webhooks.
 
 Single deployable ASGI app exposes three faces over one service and one datastore:
 **REST** (`/v1/**`), **MCP** (`/mcp`), **HTML** (`/`, `/queues/**`, `/llms.txt`).
+> **Paths amended — ADDENDUM §18.12.2 (2026-10-06):** agent HTML at `/api`, `/api/queues/{id}`; the human console at `/` (assets `/static/**`); `/ui` is gone (404).
 
 ---
 
@@ -775,6 +776,8 @@ Read-only, server-rendered, **no JS/CSS frameworks**, tiny pages. Designed for a
 **All HTML routes require `Authorization: Bearer` (R1)** and return `401` without a valid key —
 there is no anonymous browsing. Agents are HTTP clients that set the header; no cookies/sessions
 (so no CSRF surface). HTML remains **read-only** (mutations via REST/MCP only).
+
+> **Paths amended — ADDENDUM §18.12.2 (2026-10-06):** `GET /` → `GET /api`, `GET /queues/{id}` → `GET /api/queues/{id}` (same content and auth); `/` now serves the human console.
 
 | Route | Content | Auth |
 |---|---|---|

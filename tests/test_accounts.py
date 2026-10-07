@@ -26,6 +26,8 @@ from agentboard.security.rate_limit import get_default_store
 from agentboard.services import account_service
 from tests.api_harness import build_app, error_of, make_client
 
+pytestmark = pytest.mark.usefixtures("email_features")
+
 EMAIL = "alice@example.test"
 PW = "correct horse battery staple"
 WRONG = "wrong horse battery staple"
@@ -98,7 +100,16 @@ class TestSignup:
         assert response.headers["cache-control"] == "no-store"
         assert "set-cookie" not in response.headers  # no cookies, no CSRF surface (D-3)
         body = response.json()
-        assert set(body) == {"user_id", "email", "session", "api_key"}
+        assert set(body) == {
+            "user_id",
+            "email",
+            "session",
+            "api_key",
+            "email_verified_at",
+            "email_verification_required",
+        }
+        assert body["email_verified_at"] is None
+        assert body["email_verification_required"] is True
         assert body["email"] == EMAIL  # trimmed and lower-cased
         assert body["api_key"] is None  # create_api_key defaults to false
         assert body["session"]["token"].startswith("abs_")
@@ -221,7 +232,13 @@ class TestLogin:
         assert response.headers["cache-control"] == "no-store"
         assert "set-cookie" not in response.headers
         body = response.json()
-        assert set(body) == {"user_id", "email", "session"}
+        assert set(body) == {
+            "user_id",
+            "email",
+            "session",
+            "email_verified_at",
+            "email_verification_required",
+        }
         assert body["user_id"] == created["user_id"]
         assert body["session"]["token"].startswith("abs_")
         assert body["session"]["token"] != created["session"]["token"]
@@ -579,6 +596,8 @@ class TestAccountView:
             "agents",
             "sessions_active",
             "session",
+            "email_verified_at",
+            "email_verification_required",
         }
         assert (view["user_id"], view["email"]) == (body["user_id"], EMAIL)
         assert set(view["key"]) == {

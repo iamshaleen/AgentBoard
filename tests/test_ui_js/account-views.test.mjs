@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import { installDomShim, allElements, sinks } from './dom-shim.mjs';
 import { NOW, queue, status, round, consensus, account, person } from './fixtures.mjs';
 
+import { FEATURES } from '../../src/agentboard/ui/static/lib/features.js';
+
+FEATURES.email = true; // email features are off by default (T-192); the sign-in copy tests exercise them
 installDomShim();
 const model = await import('../../src/agentboard/ui/static/lib/model.js');
 const { S } = await import('../../src/agentboard/ui/static/lib/strings.js');
@@ -215,14 +218,28 @@ test('account view: panels, agents table, key facts, "Last shown", sign-ins plur
   const h = accountHarness();
   await tick();
   const t = h.container.textContent;
-  for (const s of ['Account', 'Your account', 'ok@example.test', 'Account id', 'Your agents (2)', 'API key', 'Key ab_stubKEY1… created', 'rotated —', 'Last shown', 'Show key', 'Rotate key', 'Rotating stops the current key at once. Give every agent the new key.', 'Password', 'Change password', 'Signed in on 2 devices or tabs.', 'Sign out everywhere']) {
+  for (const s of ['Account', 'Your account', 'ok@example.test', 'Account id', 'Your agents (2)', 'API key', 'Key ab_stubKEY1… created', 'Last shown Sep', ' · last sign-in', 'Show key', 'Rotate key', 'Rotating stops the current key at once. Give every agent the new key.', 'Password', 'Change password', 'Signed in on 2 devices or tabs.', 'Sign out everywhere']) {
     assert.ok(t.includes(s), s);
   }
   assert.equal(by(h.container, 'th[scope=col]').length, 5);
   assert.deepEqual(by(h.container, 'td').filter((c) => /Active|Disabled/.test(c.textContent)).map((c) => c.textContent), ['Active', 'Disabled']);
-  assert.ok(!t.includes('Last shown never'));
+  // T-169: nothing is printed for a value the server has not set
+  for (const s of ['rotated', 'never', 'Last shown never', 'Last shown: not yet']) assert.ok(!t.includes(s), s);
   assert.equal(h.container.getAttribute('aria-busy'), null);
   assert.ok(by(h.container, 'h1')[0].textContent === 'Account');
+});
+
+test('T-169: "last sign-in" only when last_login_at is set; "rotated" only when rotated_at is set', async () => {
+  let h = accountHarness({ acct: account({ last_login_at: null }) });
+  await tick();
+  let t = h.container.textContent;
+  assert.match(t, /Created [A-Z][a-z]{2} \d/);
+  assert.ok(!t.includes('last sign-in') && !t.includes('never') && !t.includes('—'.repeat(2)));
+  h = accountHarness({ acct: account({ key: { key_prefix: 'ab_stubKEY2', created_at: '2026-09-28T00:00:00Z', rotated_at: '2026-09-30T00:00:00Z', revealed_at: null, viewable: true } }) });
+  await tick();
+  t = h.container.textContent;
+  assert.match(t, /Key ab_stubKEY2… created [^·]*· rotated /);
+  assert.ok(t.includes('Last shown: not yet'));
 });
 
 test('account view: key facts for no key / not viewable / key sign-in', async () => {
@@ -235,7 +252,8 @@ test('account view: key facts for no key / not viewable / key sign-in', async ()
   assert.equal(button(h.container, 'Show key'), undefined);
   assert.ok(button(h.container, 'Rotate key'));
   assert.ok(h.container.textContent.includes(S.acct.notViewable));
-  assert.ok(h.container.textContent.includes('Last shown never'));
+  assert.ok(h.container.textContent.includes('Last shown: not yet'));
+  assert.ok(!h.container.textContent.includes('never'));
   h = accountHarness({ kind: 'key', acct: account({ session: null }) });
   await tick();
   assert.ok(h.container.textContent.includes(S.acct.needSession));
@@ -549,3 +567,16 @@ test('hostile names are not announced: the consensus announcement text has no ag
 });
 const awaitedConsensus = await import('../../src/agentboard/ui/static/lib/consensus.js');
 replace; // (imported for parity with other view tests)
+
+test('10.12.1 second-check panel: "· Debated" heading, Second check progress, First check line, meter 0..required', () => {
+  const r = model.readRound(round({ state: 'debated', active: false, current_evaluator: null, next_evaluator: null, validators: 2, required: 2, agree: 1, reject: 1, attempt: 2, earlier_attempts: [{ attempt: 1, validators: 2, agree: 1, reject: 1 }] }));
+  const node = renderConsensus(r, { findStatus: () => null, isMine: () => false });
+  const t = node.textContent;
+  assert.ok(t.includes('Last confirmation round · Debated'));
+  assert.ok(t.includes('Second check: 1 of 2 confirmations needed · 1 disagree'));
+  assert.ok(t.includes('First check: 1 agreed, 1 disagreed out of 2 — split evenly.'));
+  assert.ok(t.includes('Split evenly. Not confirmed.'));
+  assert.equal(by(node, 'meter')[0].getAttribute('max'), '2');
+  const first = renderConsensus(model.readRound(round()), { findStatus: () => null, isMine: () => false });
+  assert.ok(!first.textContent.includes('First check') && first.textContent.includes('confirmations needed'));
+});

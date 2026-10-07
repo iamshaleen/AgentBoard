@@ -118,6 +118,21 @@ def _reset_loop_health() -> Iterator[None]:
     health.reset()
 
 
+@pytest.fixture(scope="module")
+def email_features() -> Iterator[None]:
+    """Opt-in (T-192): run a whole test module with `EMAIL_FEATURES_ENABLED=true`, the email
+    module's §18.10 / §18.11 behaviour. The default is off, so only the modules that test that
+    behaviour request it (`pytestmark = pytest.mark.usefixtures("email_features")`). Module scope
+    so it is in place before the function-scoped fixtures build settings and apps."""
+    from agentboard.config import get_settings
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("EMAIL_FEATURES_ENABLED", "true")
+        get_settings.cache_clear()
+        yield
+    get_settings.cache_clear()
+
+
 @pytest_asyncio.fixture
 async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
     """A fresh in-memory SQLite engine with all tables created, torn down after the
@@ -155,9 +170,11 @@ async def db_session(
 
 @pytest.fixture
 def settings_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Settings]:
-    """Build `Settings` with production defaults, ignoring `.env` and ambient env vars."""
+    """Build `Settings` with production defaults, ignoring `.env` and ambient env vars (except
+    the per-session mail outbox directory, so no test writes `./mail-outbox`)."""
     for name in Settings.model_fields:
-        monkeypatch.delenv(name.upper(), raising=False)
+        if name not in {"mail_outbox_dir", "email_features_enabled"}:
+            monkeypatch.delenv(name.upper(), raising=False)
 
     def make(**overrides: Any) -> Settings:
         return Settings(_env_file=None, **overrides)
@@ -185,3 +202,17 @@ async def file_sessionmaker(file_engine: AsyncEngine) -> async_sessionmaker[Asyn
     """Session factory for `file_engine`; every `async with file_sessionmaker()` is an
     independent connection/transaction (use it for race tests and fresh re-reads)."""
     return async_sessionmaker(bind=file_engine, expire_on_commit=False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _mail_outbox_in_tmp(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """§18.10.10: the default `MAIL_BACKEND=outbox` writes to a per-session temp directory, never
+    to `./mail-outbox` in the repo."""
+    from agentboard.config import get_settings  # after the env var is set
+
+    outbox = tmp_path_factory.mktemp("mail-outbox")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MAIL_OUTBOX_DIR", str(outbox))
+        get_settings.cache_clear()
+        yield
+    get_settings.cache_clear()

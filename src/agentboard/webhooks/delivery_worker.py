@@ -220,6 +220,7 @@ class _Snapshot:
     status_update: StatusUpdate | None
     recipient: Recipient | None
     observed_age_seconds: int
+    root_disputed: bool = False
 
 
 async def _load(
@@ -245,6 +246,7 @@ async def _load(
         agent_disabled = bool(agent and agent.disabled)
         recipient: Recipient | None = None
         age = 0
+        root_disputed = False
         if (
             subscription is not None
             and subscription.active
@@ -265,6 +267,9 @@ async def _load(
                 )
                 recipient = Recipient(goal.reached, goal.status.value, goal.evidence_status_id)
                 age = status_service.observed_age_seconds(status_update, now)
+                root_disputed = bool(
+                    await status_service.disputed_root_ids(session, [status_update])
+                )
         return _Snapshot(
             delivery=delivery,
             subscription=subscription,
@@ -273,6 +278,7 @@ async def _load(
             status_update=status_update,
             recipient=recipient,
             observed_age_seconds=age,
+            root_disputed=root_disputed,
         )
 
 
@@ -397,6 +403,8 @@ async def _attempt(
         timestamp=timestamp,
         recipient=recipient,
         observed_age_seconds=snap.observed_age_seconds,
+        root_disputed=snap.root_disputed,
+        settings=settings,
     )
     return await post_signed(
         url=subscription.url,

@@ -1,0 +1,70 @@
+# The live-test tooling (store, seed, harness, analyze) as its OWN uv project (T-211).
+#
+# It is deliberately not part of the AgentBoard product: the product lock (`/uv.lock`) must not
+# move because the test harness talks to Google Gemini. No file under `examples/live_test/**`
+# imports `agentboard`; the harness reaches AgentBoard only over HTTP (REST + MCP).
+#
+# Run from the REPOSITORY ROOT (the packages are imported as `examples.live_test.*`):
+#   uv run --project examples/live_test python -m examples.live_test.harness --help
+#   uv run --project examples/live_test pytest -q examples/live_test/tests
+# Re-lock: `uv lock --project examples/live_test` (google-genai is held back to releases that are at
+# least 7 days old by `exclude-newer-package` below; raise the date deliberately).
+[project]
+name = "agentboard-livetest"
+version = "0.0.0"
+description = "AgentBoard live-test tooling: test store, seed, agent harness (Gemini), analysis."
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "google-genai>=2.25,<3",
+    # google-genai needs httpx>=0.28.1 (the product itself stays on 0.27)
+    "httpx>=0.28.1,<0.29",
+    "mcp>=1.30,<2",
+    "pydantic>=2.9,<3",
+    "starlette>=1.3.1,<2",
+    "uvicorn>=0.32,<0.33",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.0,<2",
+    "ruff>=0.7,<0.8",
+    "mypy>=1.13,<2",
+]
+
+[tool.uv]
+package = false
+exclude-newer-package = { google-genai = "2026-09-30T23:59:59Z" }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "ASYNC", "SIM", "PL", "RUF"]
+ignore = ["PLR0913"]
+
+[tool.ruff.lint.isort]
+required-imports = ["from __future__ import annotations"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["mcp.*"]
+ignore_missing_imports = true

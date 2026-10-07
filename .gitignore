@@ -18,6 +18,16 @@ htmlcov/
 build/
 dist/
 
+# Live test (examples/live_test): secrets, operator tokens, run folders. Mirrors
+# examples/live_test/.gitignore so they stay ignored wherever --out / --allow-any-out put them.
+.secrets/
+examples/live_test/runs/
+examples/live_test/**/agents.json
+examples/live_test/**/*.token
+
+# Dev mail outbox (verification / reset links, §18.10)
+mail-outbox/
+
 # Local databases (SQLite + WAL/SHM sidecars and backups)
 *.db
 *.db*

@@ -25,7 +25,7 @@ from agentboard.security.rate_limit import get_default_store
 from tests.api_harness import build_app, make_client
 from tests.test_accounts import EMAIL, PW, WRONG, bearer, login, signup
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 NEW_PW = "another long passphrase 2026"
 UNKNOWN_EMAIL = "nobody-here@example.test"
@@ -134,3 +134,69 @@ async def test_redaction_covers_session_tokens_and_fernet_tokens() -> None:
     assert redact(f"token {token} sent") == f"token {REDACTED} sent"
     assert redact(f"stored {ciphertext} end") == f"stored {REDACTED} end"
     assert "abs_" not in redact(f"x={token}")
+
+
+async def test_verify_and_reset_flow_logs_no_token_link_address_or_mail_text(
+    app: FastAPI,
+    client: AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§18.10.6 logging: a full sign-up -> verify -> reset -> confirm run at DEBUG has no match
+    for `abv_`, `abr_`, `token=`, the address, the SMTP password or the mail text."""
+    from pydantic import SecretStr
+
+    from tests.mail_helpers import drain_mail, latest_message, token_of
+
+    monkeypatch.setattr(get_settings(), "smtp_password", SecretStr("smtp-pass-xyz"))
+    monkeypatch.setattr(get_settings(), "smtp_username", "mailer")
+    logging.getLogger().addHandler(caplog.handler)
+    with caplog.at_level(logging.DEBUG):
+        created = await signup(client, key=True)
+        await drain_mail(app)
+        verify_token = token_of(latest_message(app, to=EMAIL, kind="verify"))
+        assert (
+            await client.post(
+                "/v1/auth/verify-email",
+                json={"token": verify_token},
+                headers={"Authorization": f"Bearer {created['session']['token']}"},
+            )
+        ).status_code == 200  # noqa: PLR2004
+        assert (
+            await client.post("/v1/auth/verify-email", json={"token": "abv_AAAAAAAA_nope"})
+        ).status_code == 400  # noqa: PLR2004
+        await client.post("/v1/auth/password-reset", json={"email": EMAIL})
+        await client.post("/v1/auth/password-reset", json={"email": UNKNOWN_EMAIL})
+        await drain_mail(app)
+        reset_token = token_of(latest_message(app, to=EMAIL, kind="reset"))
+        done = await client.post(
+            "/v1/auth/password-reset/confirm", json={"token": reset_token, "new_password": NEW_PW}
+        )
+        assert done.status_code == 200  # noqa: PLR2004
+        await drain_mail(app)
+        texts = [m.text for m in app.state.mail.mailer.messages]
+    assert texts, "the run must have produced mail"
+    dump = "\n".join(_everything(r) for r in caplog.records)
+    for forbidden in (
+        "abv_",
+        "abr_",
+        "token=",
+        EMAIL,
+        UNKNOWN_EMAIL,
+        "smtp-pass-xyz",
+        verify_token,
+        reset_token,
+        NEW_PW,
+        *(line for text in texts for line in text.splitlines() if len(line) > 30),  # noqa: PLR2004
+    ):
+        assert forbidden not in dump, forbidden
+    events = {r.getMessage() for r in caplog.records}
+    assert {"mail.sent", "user.email_verified", "user.password_reset"} <= events
+
+
+async def test_redaction_covers_email_tokens_and_token_links() -> None:
+    assert redact("see abv_AAAAAAAA_secretsecret-1") == f"see {REDACTED}"
+    assert redact("abr_BBBBBBBB_x_y") == REDACTED
+    assert redact("https://x.test/ui/#/reset-password?token=abr_zzz") == (
+        f"https://x.test/ui/#/reset-password?token={REDACTED}"
+    )

@@ -43,7 +43,7 @@ function filterQuery(name, pairs) {
 
 /**
  * @param {string} hash
- * @returns {{name:'board'|'find'|'queue'|'me'|'account'|'help'|'notfound', params:{id?:string}, query:Record<string,string>}}
+ * @returns {{name:'board'|'find'|'queue'|'me'|'account'|'help'|'verify-email'|'reset-password'|'notfound', params:{id?:string}, query:Record<string,string>}}
  */
 export function parseHash(hash) {
   let h = String(hash ?? '');
@@ -62,6 +62,7 @@ export function parseHash(hash) {
   if (parts.length === 1 && parts[0] === 'me') return { name: 'me', params: {}, query: {} };
   if (parts.length === 1 && parts[0] === 'account') return { name: 'account', params: {}, query: {} };
   if (parts.length === 1 && parts[0] === 'help') return { name: 'help', params: {}, query: {} };
+  if (parts.length === 1 && (parts[0] === 'verify-email' || parts[0] === 'reset-password')) return { name: parts[0], params: {}, query: {} };
   if (parts.length === 2 && parts[0] === 'queue') {
     const id = safeDecode(parts[1]);
     if (id !== null && QUEUE_ID.test(id)) return { name: 'queue', params: { id }, query: {} };
@@ -87,10 +88,28 @@ export function buildHash(name, params = {}, query = {}) {
   if (name === 'me') return '#/me';
   if (name === 'account') return '#/account';
   if (name === 'help') return '#/help';
+  if (name === 'verify-email' || name === 'reset-password') return '#/' + name;
   const q = filterQuery(name, Object.entries(query));
   const qs = Object.entries(q)
     .map(([k, v]) => enc(k) + '=' + enc(v))
     .join('&');
   if (name === 'find') return '#/find' + (qs ? '?' + qs : '');
   return '#/' + (qs ? '?' + qs : '');
+}
+
+/**
+ * UI_SPEC 10.10: the one place a secret may sit in the address. On the two mail-link routes, read `token` from the
+ * fragment and at once replace the entry with the bare route, so the address (and history) never keeps it.
+ * @param {{hash:string}} loc @param {{replaceState:(a:null, b:string, c:string)=>void}} hist
+ * @returns {{name:string, token:string|null}|null}
+ */
+export function takeMailToken(loc, hist) {
+  const raw = String(loc.hash ?? '');
+  const qi = raw.indexOf('?');
+  const route = parseHash(qi >= 0 ? raw.slice(0, qi) : raw).name;
+  if (route !== 'verify-email' && route !== 'reset-password') return null;
+  if (qi < 0) return { name: route, token: null };
+  const token = new URLSearchParams(raw.slice(qi + 1)).get('token');
+  hist.replaceState(null, '', '#/' + route);
+  return { name: route, token: token === null || token === '' ? null : token.slice(0, 200) };
 }

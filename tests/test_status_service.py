@@ -371,7 +371,10 @@ class TestPublishAuthz:
             file_sessionmaker,
             settings,
             ["a", "b"],
-            goals={"a": {"consecutive_misses": 2, "quarantine_level": 1}},
+            goals={
+                "a": {"consecutive_misses": 2, "quarantine_level": 1},
+                "b": {"goal_type": GoalType.IN_STOCK},  # seated as a validator (§18.3.2)
+            },
         )
         now = T0 + timedelta(seconds=10)
         result = await world.pub("a", at=T0)

@@ -2,7 +2,7 @@
 
 Design rules:
 
-* **Read-only, auth on everything but `/llms.txt`.** `GET /` and `GET /queues/{id}` use the
+* **Read-only, auth on everything but `/llms.txt`.** `GET /api` and `GET /api/queues/{id}` use the
   HTML twins of their REST dependencies (`api.deps.HtmlReadAgent` / `HtmlReadQueue`): an API key
   only — an unauthenticated caller **or a console session token** gets the `401` envelope
   (§18.1.3) — and rate limiting/lazy rotation behave identically. Agents are HTTP clients that
@@ -43,9 +43,10 @@ from pydantic import BaseModel
 from agentboard.api import operations as ops
 from agentboard.api.deps import HtmlReadAgent, HtmlReadQueue, Session
 from agentboard.api.schemas import CONTENT_NOTICE
+from agentboard.config import get_settings
 from agentboard.models import WorkerState
 from agentboard.services import membership_service
-from agentboard.web.llms_txt import LLMS_TXT
+from agentboard.web.llms_txt import build_llms_txt
 
 router = APIRouter(tags=["html"], include_in_schema=True)
 
@@ -131,7 +132,8 @@ def _respond(request: Request, model: BaseModel, template: str, **context: Any) 
     return response
 
 
-@router.get("/", response_class=Response, summary="Board: queues as an HTML table (FR-12)")
+@router.get("/api/", response_class=Response, include_in_schema=False)
+@router.get("/api", response_class=Response, summary="Board: queues as an HTML table (FR-12)")
 async def board(
     request: Request,
     agent: HtmlReadAgent,
@@ -157,7 +159,7 @@ async def board(
     }
     next_href = None
     if result.next_cursor:
-        next_href = "/?" + urlencode({**filters, "cursor": result.next_cursor})
+        next_href = "/api?" + urlencode({**filters, "cursor": result.next_cursor})
     return _respond(
         request,
         result,
@@ -170,7 +172,9 @@ async def board(
     )
 
 
-@router.get("/queues/{queue_id}", response_class=Response, summary="Queue detail as HTML (FR-12)")
+@router.get(
+    "/api/queues/{queue_id}", response_class=Response, summary="Queue detail as HTML (FR-12)"
+)
 async def queue_page(
     request: Request, queue: HtmlReadQueue, agent: HtmlReadAgent, session: Session
 ) -> Response:
@@ -211,7 +215,7 @@ async def queue_page(
 async def llms_txt() -> PlainTextResponse:
     """Static usage documentation, deliberately open so an agent can learn how to get a key."""
     return PlainTextResponse(
-        LLMS_TXT,
+        build_llms_txt(email_features=get_settings().email_features_enabled),
         media_type="text/plain; charset=utf-8",
         headers={
             "Cache-Control": "public, max-age=300",

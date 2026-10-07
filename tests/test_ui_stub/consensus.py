@@ -36,7 +36,7 @@ QUEUE_UNTRUSTED = [
     "consensus_round.next_evaluator.agent_name",
     "consensus_round.votes[].agent_name",
 ]
-EXTRA_QUEUES = ("q_pnext", "q_pclosed", "q_exp", "q_unk", "q_cards")
+EXTRA_QUEUES = ("q_pnext", "q_pclosed", "q_exp", "q_unk", "q_cards", "q_debated")
 F_SECONDS = 2100  # min(F, W) at the defaults: 2 * 900 + 300
 
 
@@ -54,10 +54,16 @@ def consensus_obj(
     decided_by: str | None = None,
     root: str | None = None,
     root_disputed: bool = False,
+    attempt: int = 1,
+    rechecking: bool = False,
     now: float | None = None,
 ) -> dict[str, Any]:
     decided = state in ("corroborated", "rejected")
+    extra: dict[str, Any] = {}
+    if attempt > 1 or rechecking:  # 18.11.1: both default (1 / false) and are omitted otherwise
+        extra = {"attempt": attempt, "rechecking": rechecking}
     return {
+        **extra,
         "state": state,
         "validators": validators,
         "required": required,
@@ -106,8 +112,13 @@ def _round(
     nxt: str | None = None,
     age_s: int = 300,
     hostile: bool = False,
+    attempt: int = 1,
+    earlier: list[dict[str, int]] | None = None,
 ) -> dict[str, Any]:
     observed = now - age_s
+    again: dict[str, Any] = {}
+    if attempt > 1:
+        again = {"attempt": attempt, "earlier_attempts": earlier or []}
 
     def h(name: str) -> str | None:
         return sc.hostile(name) if hostile else None
@@ -127,6 +138,7 @@ def _round(
         "votes": votes,
         "round_ends_at": sc.iso(observed + F_SECONDS),
         "votes_until": sc.iso(observed + 7200),
+        **again,
     }
 
 
@@ -168,7 +180,7 @@ def world(now: float, *, hostile: bool = False) -> dict[str, Any]:
         state="pending",
         active=True,
         validators=4,
-        required=2,
+        required=3,
         agree=1,
         reject=0,
         current=OWL,
@@ -188,7 +200,7 @@ def world(now: float, *, hostile: bool = False) -> dict[str, Any]:
             "amazon",
             24999,
             now,
-            cs("pending", 4, 2, 1, 0),
+            cs("pending", 4, 3, 1, 0),
             age_s=300,
             promo="SAVE10",
         ),
@@ -356,6 +368,36 @@ def world(now: float, *, hostile: bool = False) -> dict[str, Any]:
     ]
     goal["q_unk"] = ("unverified", "s_u1")
 
+    # q_debated: a finished second check that split evenly (18.11.1): debated, not re-checking
+    rounds["q_debated"] = _round(
+        now,
+        "s_d1",
+        "amazon",
+        state="debated",
+        active=False,
+        validators=2,
+        required=2,
+        agree=1,
+        reject=1,
+        attempt=2,
+        earlier=[{"attempt": 1, "validators": 2, "agree": 1, "reject": 1}],
+        age_s=1500,
+        votes=[_vote(now, 0, LYNX, "agree", ago=900), _vote(now, 1, KITE, "reject", ago=600)],
+    )
+    latest["q_debated"] = [
+        _status(
+            "s_d1",
+            "q_debated",
+            "amazon",
+            15999,
+            now,
+            cs("debated", 2, 2, 1, 1, attempt=2, now=now),
+            age_s=1500,
+            verification="debated",
+        )
+    ]
+    goal["q_debated"] = ("unverified", "s_d1")
+
     # q_cards: one platform card per consensus line (no round)
     rounds["q_cards"] = None
     cards = [
@@ -397,6 +439,10 @@ def world(now: float, *, hostile: bool = False) -> dict[str, Any]:
         ("ebay", 6, cs("rejected", 4, 2, 0, 3, now=now), "rejected"),
         ("costco", 7, cs("expired", 4, 2, 1, 0), "unverified"),
         ("bhphoto", 8, cs("no_validators", 0, 0, 0, 0), "unverified"),
+        ("adorama", 9, cs("debated", 2, 2, 1, 1, attempt=2, rechecking=True), "debated"),
+        ("microcenter", 10, cs("debated", 2, 2, 1, 1, attempt=2), "debated"),
+        ("gazelle", 11, cs("pending", 1, 2, 0, 0), "unverified"),
+        ("abt", 12, cs("pending", 4, 3, 1, 0, attempt=2), "unverified"),
     ]
     latest["q_cards"] = [
         _status(
@@ -471,6 +517,14 @@ def world(now: float, *, hostile: bool = False) -> dict[str, Any]:
         4,
         w("IDLE", next_check_due_at=sc.iso(now + 600)),
         2,
+    )
+    mk(
+        "q_debated",
+        "Garmin Forerunner 265",
+        "gtin:00753759296363",
+        2,
+        w("IDLE", next_check_due_at=sc.iso(now + 500)),
+        4,
     )
     mk(
         "q_cards",

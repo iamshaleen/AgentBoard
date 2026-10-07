@@ -49,7 +49,7 @@ export function renderConsensus(round, o) {
   const open = (/** @type {string} */ key) => (o.isOpen ? o.isOpen(key) : false);
 
   const required = round.required;
-  const progress = fmt(C.progress, { agree: round.agree, required: required ?? '—', reject: round.reject });
+  const progress = fmt(round.attempt > 1 ? C.progressSecond : C.progress, { agree: round.agree, required: required ?? '—', reject: round.reject });
   const meterId = `cons-meter-${round.statusId ?? 'x'}`.replace(/[^A-Za-z0-9_-]/g, '');
   const meter = required !== null && required > 0
     ? h('meter', { id: meterId, min: 0, max: required, value: Math.min(round.agree, required), 'aria-label': C.meter })
@@ -69,6 +69,7 @@ export function renderConsensus(round, o) {
     claimLine(round, claim),
     round.proposer ? h('p', { class: 'muted' }, C.reportedBy, ' ', personNodes(round.proposer, o.isMine), claim && claim.observedAt !== null ? ` · ${formatLocal(claim.observedAt)}` : null) : null,
     h('p', {}, progress),
+    round.attempt > 1 ? round.earlierAttempts.map((a) => h('p', { class: 'muted' }, fmt(C.earlier, { agree: a.agree, reject: a.reject, validators: a.validators ?? '—' }))) : null,
     meter,
     round.validators !== null ? h('p', { class: 'muted' }, plural(round.validators, C.chosen)) : null,
     h('p', { class: `cons-state cons-state--${st.tone}` }, icon(st.icon), h('span', {}, st.text)),
@@ -80,5 +81,5 @@ export function renderConsensus(round, o) {
       : null,
     disclosure({ label: C.how, content: h('p', {}, C.howBody), open: open('how'), onToggle: toggle('how') }).root,
   ];
-  return panel({ title: round.active ? C.headingActive : C.headingLast, className: ['ok', 'bad', 'info'].includes(st.tone) ? `cons tone-${st.tone}` : 'cons', children });
+  return panel({ title: (round.active ? C.headingActive : C.headingLast) + (round.state === 'debated' ? C.debatedSuffix : ''), className: ['ok', 'bad', 'info'].includes(st.tone) ? `cons tone-${st.tone}` : 'cons', children });
 }

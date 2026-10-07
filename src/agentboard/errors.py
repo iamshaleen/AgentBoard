@@ -29,7 +29,10 @@ __all__ = [
     "CannotFlagOwnUpdate",
     "CurrencyMismatch",
     "DomainError",
+    "EmailAlreadyVerified",
+    "EmailNotVerified",
     "EmailTaken",
+    "EmailVerifySignInRequired",
     "FlagNotAllowed",
     "FlagWindowClosed",
     "IdempotencyKeyReused",
@@ -38,6 +41,7 @@ __all__ = [
     "InvalidAmount",
     "InvalidCredentials",
     "InvalidCurrency",
+    "InvalidEmailToken",
     "InvalidCursor",
     "InvalidEmail",
     "InvalidGoal",
@@ -54,6 +58,7 @@ __all__ = [
     "LeaseExpired",
     "MembershipHeldByOtherAgent",
     "MembershipLimitReached",
+    "MailUnavailable",
     "MethodNotAllowed",
     "NotAMember",
     "NotYourTurn",
@@ -156,6 +161,18 @@ class AgentHeaderRequired(DomainError):
     )
 
 
+class InvalidEmailToken(DomainError):
+    """A verify / reset token that cannot be used. `details = {reason: invalid|expired|used}`
+    (§18.10.4)."""
+
+    code = "invalid_email_token"
+    status_code = 400
+    default_message = "This link is not valid."
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"reason": reason})
+
+
 # --- 401 ----------------------------------------------------------------------------
 
 
@@ -177,6 +194,17 @@ class SessionNotAllowed(DomainError):
     code = "session_not_allowed"
     status_code = 403
     default_message = "A console session token cannot do this; use an API key."
+
+
+class EmailNotVerified(DomainError):
+    """A key of an unverified account tried a gated board write (§18.10.4)."""
+
+    code = "email_not_verified"
+    status_code = 403
+    default_message = (
+        "Confirm your account's email address first: open the link we sent, or send a new one "
+        "from the console's Account page."
+    )
 
 
 class SessionRequired(DomainError):
@@ -304,6 +332,27 @@ class EmailTaken(DomainError):
     default_message = "An account with this email already exists."
 
 
+class EmailAlreadyVerified(DomainError):
+    code = "email_already_verified"
+    status_code = 409
+    default_message = "This email address is already confirmed."
+
+
+class EmailVerifySignInRequired(DomainError):
+    """Confirming an email needs a session or API key of the token's own account (§18.11.5).
+    `details = {reason: "no_credential" | "other_account"}`; the token is not spent."""
+
+    code = "email_verify_sign_in_required"
+    status_code = 403
+    default_message = (
+        "Sign in to the account this link belongs to, then confirm. If you did not create it, "
+        'ignore this email, or use "Forgot password?" to take the account over.'
+    )
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"reason": reason})
+
+
 class KeyNotViewable(DomainError):
     """`details = {reason: "no_key" | "not_stored" | "undecryptable"}` (§18.1.11)."""
 
@@ -400,7 +449,7 @@ class RegistrationMoved(DomainError):
     code = "registration_moved"
     status_code = 410
     default_message = (
-        "Agent self-registration was removed. A person signs up at /ui/ and creates the API key "
+        "Agent self-registration was removed. A person signs up at / and creates the API key "
         "on the Account page; see /llms.txt."
     )
 
@@ -412,7 +461,7 @@ class UseAccountPage(DomainError):
     status_code = 410
     default_message = (
         "Agents cannot rotate the account's shared API key. Rotate it on the Account page at "
-        "/ui/ (password required)."
+        "/ (password required)."
     )
 
 
@@ -578,6 +627,20 @@ class WebhookUrlNotAllowed(InputError):
 
     code = "webhook_url_not_allowed"
     default_message = "The webhook URL is not allowed."
+
+
+# --- 503 ----------------------------------------------------------------------------
+
+
+class MailUnavailable(DomainError):
+    """`MAIL_BACKEND=disabled`: reset by email and verification resends are off (N-4)."""
+
+    code = "mail_unavailable"
+    status_code = 503
+    default_message = (
+        "This server does not send email, so passwords cannot be reset by email here. "
+        "Ask the server's operator."
+    )
 
 
 # --- 429 ----------------------------------------------------------------------------

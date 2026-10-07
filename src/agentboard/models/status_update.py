@@ -3,7 +3,8 @@ immutable published check result.
 
 Append-only in normal operation. Mutable, server-managed fields only: `flags_count`
 and sticky `disputed_at` (flag_service), `verification`/`corroborated_by_status_id`
-(corroboration, §3.3, monotonic `unverified -> corroborated`), and the fan-out
+(consensus, §18.3, monotonic `unverified -> debated -> corroborated | rejected`) with its vote
+counters and decision metadata, and the fan-out
 markers (`fanned_out_at`, `dispute_fanned_out_at`, §6.3). `is_scheduled` is always
 server-set `true` on insert (R12).
 """
@@ -17,7 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agentboard.db import Base, UTCDateTime, utcnow
-from agentboard.models.enums import Verification, enum_type
+from agentboard.models.enums import ConsensusDecidedBy, Verification, enum_type
 
 
 class StatusUpdate(Base):
@@ -101,8 +102,36 @@ class StatusUpdate(Base):
         default=Verification.UNVERIFIED,
         server_default=Verification.UNVERIFIED.value,
     )
-    #: Soft reference (no FK) to the update that corroborated this one (§3.3).
+    #: Soft reference (no FK) to the update that corroborated this one (§3.3, §18.3.4).
     corroborated_by_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    #: Consensus snapshot (§18.3.2 step 3): how many validators were seated and how many agreeing
+    #: votes decide. Fixed at publish; `v = 0` means `no_validators`.
+    consensus_validators: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    consensus_required: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    consensus_agree: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    consensus_reject: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    consensus_decided_by: Mapped[ConsensusDecidedBy | None] = mapped_column(
+        enum_type(ConsensusDecidedBy, length=16), nullable=True
+    )
+    #: Soft reference (no FK) to the quorum-decided claim this update's corroboration rests on.
+    consensus_root_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    consensus_decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    #: Re-verification (§18.11.1): the current attempt (1, or 2 after a debate), the last time the
+    #: claim was debated, and when a debated claim stopped taking votes (no attempt left / could
+    #: not start). The `consensus_*` counters describe the current attempt.
+    consensus_attempt: Mapped[int] = mapped_column(
+        sa.SmallInteger, nullable=False, default=1, server_default="1"
+    )
+    consensus_debated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    consensus_closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     #: Sticky: set once when the flag quorum is reached; `disputed = disputed_at IS NOT NULL`.
     disputed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     fanned_out_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

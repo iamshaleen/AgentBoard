@@ -17,7 +17,7 @@ import asyncio
 import json
 import socket
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +39,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import build_engine
-from agentboard.models import Base, StatusUpdate, Verification
+from agentboard.models import Base, StatusUpdate, User, Verification
 from agentboard.webhooks import signer
 from tests.api_harness import build_app, force_due
+from tests.mail_helpers import drain_mail
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
 TARGET_MINOR = 24900
 TARGET = "249.00"  # the same goal as an exact decimal amount (the demo sends `amount`)
@@ -70,6 +71,21 @@ def _no_real_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"real network access attempted: {address!r}")
 
     monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+def _set_verification_required(monkeypatch: pytest.MonkeyPatch, required: bool) -> None:
+    monkeypatch.setenv("EMAIL_VERIFICATION_REQUIRED", "true" if required else "false")
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _verification_off(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Per test (never in conftest, §18.10.10): the scratch-server setting
+    `EMAIL_VERIFICATION_REQUIRED=false` the demo README documents. The two email tests below turn
+    it back on."""
+    _set_verification_required(monkeypatch, False)
+    yield
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture
@@ -204,13 +220,14 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
 
     prices: list[int] = []
     checkers: list[tuple[str, bool]] = []  # (agent name, was a verification turn)
-    # Three shop prices: two above the goal, then one below it. Each price is checked twice
-    # (a regular turn and the verification turn a different agent takes ~2 minutes later).
+    # Three shop prices: two above the goal, then one below it. A claim that meets nobody's goal
+    # gets no verification turn (§18.3.2); the price below the goal is checked twice (a regular
+    # turn and the verification turn the other agent takes ~2 minutes later).
     for price_round in range(3):
         if price_round:
             retailer.advance()
         prices.append(retailer.current_price_minor)
-        for phase_name in ("regular", "verification"):
+        for phase_name in ("regular", "verification") if price_round == 2 else ("regular",):  # noqa: PLR2004
             first, second = await run_phase(agents, db_sessionmaker, queue_id)
             agent, step = next(
                 (a, r) for a, r in zip(agents, first, strict=True) if r.role == "checker"
@@ -225,15 +242,14 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
             else:
                 check_goal_price_phase(agents, agent, step, second, phase_name)
 
-    # verification turns alternate with regular turns and go to a *different* agent
-    for regular, verification in zip(checkers[0::2], checkers[1::2], strict=True):
-        assert regular[1] is False and verification[1] is True
-        assert regular[0] != verification[0]
-    # exactly two publishes (two retailer visits) per price, never more, never fewer
-    assert retailer.checks_made == len(checkers) == 6  # noqa: PLR2004
-    assert await status_count(db_sessionmaker, queue_id) == 6  # noqa: PLR2004
+    # the verification turn goes to a *different* agent than the regular turn it checks
+    assert [kind for _, kind in checkers] == [False, False, False, True]
+    assert checkers[2][0] != checkers[3][0]
+    # three regular visits plus one verification visit, never more, never fewer
+    assert retailer.checks_made == len(checkers) == 4  # noqa: PLR2004
+    assert await status_count(db_sessionmaker, queue_id) == 4  # noqa: PLR2004
     # the checks were shared out between the members (rotation), not all done by one agent
-    assert all(len(agent.published) == 3 for agent in agents)  # noqa: PLR2004
+    assert all(len(agent.published) == 2 for agent in agents)  # noqa: PLR2004
     # every agent observed every published result
     all_published = [sid for agent in agents for sid in agent.published]
     for agent in agents:
@@ -244,7 +260,8 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
         assert "MOCK PURCHASE" in agent.purchases[0]
     assert sum("MOCK PURCHASE" in line for line in logs) == len(agents)
     assert prices[-1] <= TARGET_MINOR < prices[-2]  # the goal price really needed the drops
-    # the last two updates corroborate each other (independent agents, same price)
+    # two accounts only: a lone validator never corroborates (CONSENSUS_MIN_AGREE = 2, §18.11.1),
+    # so the last two updates agree but stay unverified; each agent still acts on its own check
     async with db_sessionmaker() as session:
         rows = (
             (
@@ -257,13 +274,14 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
             .scalars()
             .all()
         )
-    assert [r.verification for r in rows[-2:]] == [Verification.CORROBORATED] * 2
+    assert [r.verification for r in rows[-2:]] == [Verification.UNVERIFIED] * 2
+    assert (rows[-2].consensus_validators, rows[-2].consensus_agree) == (1, 1)
     assert rows[-2].agent_id != rows[-1].agent_id
     # every publish carried an Idempotency-Key and never a lease
     publishes = [
         r for r in transport.requests if r.method == "POST" and r.url.path.endswith("/status")
     ]
-    assert len(publishes) == 6  # noqa: PLR2004
+    assert len(publishes) == 4  # noqa: PLR2004
     assert all(1 <= len(r.headers["Idempotency-Key"]) <= 64 for r in publishes)  # noqa: PLR2004
     creates = [r for r in transport.requests if r.method == "POST" and r.url.path == "/v1/queues"]
     assert creates
@@ -400,7 +418,9 @@ async def test_verification_turn_checks_the_platform_the_queue_names(
     transport: RecordingTransport,
     db_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    first, second = make_agents(http, MockRetailerAdapter(seed=2, manual=True), [])
+    first, second = make_agents(
+        http, MockRetailerAdapter(seed=2, manual=True, start_price_minor=20000), []
+    )
     await first.setup()
     await second.setup()
     assert first.queue_id is not None
@@ -423,7 +443,9 @@ async def test_publish_carries_a_fresh_idempotency_key_each_time(
     transport: RecordingTransport,
     db_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    first, second = make_agents(http, MockRetailerAdapter(seed=2, manual=True), [])
+    first, second = make_agents(
+        http, MockRetailerAdapter(seed=2, manual=True, start_price_minor=20000), []
+    )
     await first.setup()
     await second.setup()
     assert first.queue_id is not None
@@ -573,3 +595,67 @@ async def test_webhook_receiver_acts_only_on_the_recipient_block() -> None:
     assert WebhookReceiver.should_buy(body("status.published", None)) is False  # unverified
     assert WebhookReceiver.should_buy(body("status.published", False)) is False
     assert WebhookReceiver.should_buy(body("status.disputed", True)) is False  # retract
+
+
+# ------------------------------------------------------------------------------ email verification
+async def test_demo_verifies_through_the_outbox(
+    app: FastAPI,
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§18.10.9: with `mail_outbox` the bot reads its verification mail from the server's outbox
+    directory and confirms it, so its first join is not refused."""
+    _set_verification_required(monkeypatch, True)
+    outbox = Path(app.state.mail.mailer.directory)
+    logs: list[str] = []
+    (agent,) = make_agents(http, MockRetailerAdapter(seed=5, manual=True), logs, count=1)
+    agent.mail_outbox = outbox
+
+    async def drainer() -> None:
+        for _ in range(100):
+            await drain_mail(app)
+            await asyncio.sleep(0.05)
+
+    task = asyncio.create_task(drainer())
+    try:
+        await agent.setup()
+    finally:
+        task.cancel()
+    assert agent.queue_id is not None
+    assert any("confirmed through the mail outbox" in line for line in logs)
+    async with db_sessionmaker() as session:
+        verified = (
+            await session.execute(select(User.email_verified_at).where(User.email == agent.email))
+        ).scalar_one()
+    assert verified is not None
+    assert "abv_" not in " ".join(logs)  # the token is never logged
+
+
+async def test_demo_explains_email_not_verified(
+    http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_verification_required(monkeypatch, True)
+    (agent,) = make_agents(http, MockRetailerAdapter(seed=6, manual=True), [], count=1)
+    with pytest.raises(AgentBoardError) as caught:
+        await agent.setup()
+    assert caught.value.code == "email_not_verified"
+    assert "--mail-outbox <MAIL_OUTBOX_DIR>" in str(caught.value)
+    assert "EMAIL_VERIFICATION_REQUIRED=false" in str(caught.value)
+
+
+async def test_demo_skips_the_verify_step_when_the_server_does_not_require_it(
+    app: FastAPI,
+    http: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """T-192: with the email module off the sign-up answer says `email_verification_required:
+    false`; the bot must not wait for a mail (an empty outbox would otherwise raise)."""
+    _set_verification_required(monkeypatch, False)
+    logs: list[str] = []
+    (agent,) = make_agents(http, MockRetailerAdapter(seed=6, manual=True), logs, count=1)
+    agent.mail_outbox = tmp_path  # nothing will ever arrive here
+    await agent.setup()
+    assert agent.queue_id is not None
+    assert not any("mail outbox" in line for line in logs)

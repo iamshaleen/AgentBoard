@@ -9,7 +9,7 @@ real agent would be built; that work stays in the member agent, never in AgentBo
 
 With the server's real defaults the smallest check interval is **300 s** (`QUEUE_MIN_INTERVAL_SECONDS`)
 and a verification recheck follows an unconfirmed publish after `VERIFICATION_RECHECK_SECONDS`
-(120 s). How long a run takes depends on the interval the queue gets (measured against a real server
+(120 s) for each validator of the claim. How long a run takes depends on the interval the queue gets (measured against a real server
 with default settings):
 
 | How you start the demo | Queue interval / lease | Whole run |
@@ -39,10 +39,17 @@ otherwise); the demo agents share one clock. No lease variables are needed.
 Options: `--agents N`, `--seed`, `--gtin`, `--target` (goal: price <= this exact decimal amount,
 default `275.00`, e.g. `--target 275.00`), `--check-interval` (your interval *vote*; the server clamps it to its bounds, and with no vote the
 queue uses `DEFAULT_CHECK_INTERVAL_SECONDS`), `--price-hold` (seconds between mock price drops;
-default twice the queue's effective interval), `--poll-interval` (default 5 s), `--max-steps`.
+default twice the queue's effective interval), `--dissent N` (bot N, 1-based, reports the mock price x 1.10 rounded to the minor unit on every check, so the others reject its claims and a `rejected` claim shows), `--poll-interval` (default 5 s), `--max-steps`.
 Against a server with the real defaults omit the overrides above and pass `--check-interval 300` for the shortest run (about 15 minutes); without a vote the queue runs at 900 s and the demo takes about 35 minutes.
 
 The demo exits `0` when every agent made its one mock purchase, `1` otherwise.
+
+**Email verification.** A new account must confirm its email before its key may join or create
+(`403 email_not_verified`). Start the demo with `--mail-outbox ./mail-outbox` (the server's
+`MAIL_OUTBOX_DIR`, outbox backend, same machine): after each sign-up the bot polls that directory
+(at most 10 s) for its verification mail and posts the token, with its own API key as the credential, to `POST /v1/auth/verify-email`. Bots
+cached by `--credentials-file` are already verified. Without the option the bot stops with an
+explanation; alternatively start the scratch server with `EMAIL_VERIFICATION_REQUIRED=false`.
 
 Each simulated bot is its own account (an account has at most one membership per queue), so every agent
 signs up (`POST /v1/auth/signup`, random `demo-<seed>-<i>-<random>@example.invalid` address and password,
@@ -74,8 +81,8 @@ larger `RATE_LIMIT_SIGNUP_PER_HOUR` (e.g. `1000`).
    Then `GET .../status/latest` and look at `goal_status`:
    - **`met`** (`goal_reached: true`): do a **mock purchase** (a log line only) and stop. This is
      the only status the agent acts on.
-   - **`unverified`**: the evidence meets my goal but nobody independent confirmed it. **No
-     purchase**; keep polling until a verification turn corroborates it.
+   - **`unverified`**: the evidence meets my goal but no validator quorum confirmed it (yet). **No
+     purchase**; keep polling until the validators corroborate it.
    - anything else (`not_met`, `out_of_stock`, `disputed`, `stale`, ...): keep polling.
 6. `POST .../leave` when done (so a finished agent is not assigned checks it will never do).
 
@@ -84,7 +91,9 @@ result, the *other* agent verifies it on the next turn, and each agent buys once
 (The publisher trusts its own observation, so it can be `met` a turn earlier than the other agent.)
 
 The shared mock shop keeps a price for a whole *plateau* (default: twice the check interval) so the
-regular check and its verification check see the same price and corroborate; then it drops.
+regular check and its verification check see the same price and agree; then it drops. (With only
+two accounts a lone validator never corroborates, `CONSENSUS_MIN_AGREE`: each agent acts on its own check;
+three or more accounts reach a quorum.)
 
 ## Webhooks
 

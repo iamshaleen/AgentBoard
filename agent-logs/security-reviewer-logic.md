@@ -66,3 +66,11 @@ loopback in every mode, and I did not want the delivery worker to reach any real
 
 ## Result
 See `docs/reviews/logic-review.md` (verdict REJECT pending BL-1..BL-4, counts in the report).
+
+## Session T-219 (2026-10-07) - agreeing-run trust review
+Skills: gstack `/cso` (helper `start` refused: source > 64 MiB snapshot limit, so helper run not assessed; manual static pass with the /cso rubric). Graphify: `explain evaluate_goal` (ambiguous, 2 nodes), `affected policy.py` (consumer list helped); then Read of source. Graph stale note: changed no code.
+Ran: `.venv/bin/python -m pytest tests/test_policy.py tests/test_consensus.py tests/test_consensus_api.py tests/test_webhook_delivery.py` = 486 passed. Probe: /tmp/claude-sec-t219/probe.py (pure policy, outside repo).
+Findings in `docs/reviews/security-t219.md`: SEC-T219-1 Medium (intermediate not-met row skipped in the run: an uncorroborated newest row + older corroborated row flips an honest `not_met` to `met`, bounded by tolerance), SEC-T219-2 Low (rejected / disputed-root rows do not end the run), SEC-T219-3 Info (read cost). Verdict CHANGES REQUIRED. No source/tests modified; no server started.
+
+## Re-check T-221 (2026-10-07)
+Read `_ends_run`/`_agreeing_run`/`_platform_outcome`; pytest (4 files) 497 passed; probe.py and probe2.py (/tmp/claude-sec-t219) re-run: SEC-T219-1/-2 closed, own-claim disputed-root deviation judged safe. Appended "Re-check" to docs/reviews/security-t219.md. Verdict CLOSED. No source edits; graph stale note: none changed.

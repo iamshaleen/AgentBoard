@@ -193,9 +193,12 @@ def test_stub_consensus_statuses_match_dto_when_consensus_lands() -> None:
         "expired",
         "no_validators",
     }
+    debated_landed = "debated" in str(schemas.ConsensusOut.model_fields["state"].annotation)
     for s in statuses:
         if s["consensus"]["state"] == "weird_state":  # the deliberately unknown value of q_unk
             continue
+        if s["consensus"]["state"] == "debated" and not debated_landed:
+            continue  # addendum 18.11.1 (FC3) not landed yet: the stub's debated cards are skipped
         schemas.StatusOut.model_validate(s)
 
 
@@ -210,7 +213,10 @@ def test_stub_consensus_round_matches_dto_when_consensus_lands() -> None:
     from tests.test_ui_stub import server
 
     now = time.time()
-    for qid in ("q_sony", "q_pnext", "q_pclosed", "q_new", "q_lego", "q_exp"):
+    debated_landed = hasattr(schemas, "ConsensusAttemptOut")  # 18.11.1 (FC3)
+    qids = ["q_sony", "q_pnext", "q_pclosed", "q_new", "q_lego", "q_exp"]
+    qids += ["q_debated"] if debated_landed else []
+    for qid in qids:
         detail = server.queue_detail(qid, "stub-consensus", now)
         schemas.QueueDetailOut.model_validate(detail)
         assert detail["consensus_round"] is not None

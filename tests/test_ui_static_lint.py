@@ -55,7 +55,7 @@ BANNED = [
     "'DELETE'",
     '"DELETE"',
 ]
-# POST is allowed in api.js only (UI_SPEC 10.1, the six account routes): test_only_account_mutations
+# POST only in api.js, the eleven account routes (UI_SPEC 10.1, 10.10, 10.12)
 POST_TOKENS = ["'POST'", '"POST"']
 ACCOUNT_POSTS = {
     "/v1/auth/signup",
@@ -64,6 +64,11 @@ ACCOUNT_POSTS = {
     "/v1/account/key",
     "/v1/account/key/reveal",
     "/v1/account/password",
+    "/v1/auth/verify-email",
+    "/v1/auth/password-reset",
+    "/v1/auth/password-reset/confirm",
+    "/v1/account/email/resend-verification",
+    "/v1/auth/email-token/inspect",
 }
 SVG_NS = "http://www.w3.org/2000/svg"
 STRING_TIMER = re.compile(r"set(?:Timeout|Interval)\(\s*['\"`]")
@@ -103,7 +108,7 @@ LITERAL_PATH_RE = re.compile(r"""['"`](/v1/(?:auth|account)[^'"`]*)['"`]""")
 
 
 def test_only_account_mutations() -> None:
-    """UI_SPEC 10.1: a non-GET request exists only in api.js and only for the six account paths."""
+    """UI_SPEC 10.1, 10.10: non-GET requests exist only in api.js, for the eleven account paths."""
     for path in JS_FILES:
         if path.name == "api.js":
             continue
@@ -112,10 +117,16 @@ def test_only_account_mutations() -> None:
         assert "fetch(" not in body, f"{path.relative_to(STATIC)} calls fetch"
     api = _text(STATIC / "api.js")
     declared = re.search(r"const POST_PATHS = new Set\(\[(.*?)\]\)", api, re.DOTALL)
+    emails = re.search(r"const EMAIL_POSTS = new Set\(\[(.*?)\]\)", api, re.DOTALL)
     assert declared is not None
-    assert set(re.findall(r"'([^']+)'", declared.group(1))) == ACCOUNT_POSTS
+    assert (
+        emails is not None
+    )  # the five email paths: allowed only while FEATURES.email is on (T-192)
+    base = set(re.findall(r"'([^']+)'", declared.group(1)))
+    assert base | set(re.findall(r"'([^']+)'", emails.group(1))) == ACCOUNT_POSTS
+    assert len(base) == 6
     assert set(POST_CALL_RE.findall(api)) <= ACCOUNT_POSTS
-    # every account path literal anywhere in the console is one of the six or the GET /v1/account
+    # every account path literal anywhere in the console is one of the ten or the GET /v1/account
     for path in JS_FILES:
         for literal in LITERAL_PATH_RE.findall(_text(path)):
             assert literal in ACCOUNT_POSTS | {"/v1/account"}, f"{path.name}: {literal}"
@@ -146,7 +157,7 @@ class _HtmlAudit(HTMLParser):
             if (
                 k in ("href", "src")
                 and v is not None
-                and not (v.startswith("/ui/static/") or v == "#main")
+                and not (v.startswith("/static/") or v == "#main")
             ):
                 self.problems.append(f"{tag} {k}={v}")
         if tag == "script":
@@ -226,7 +237,7 @@ def test_only_allowed_suffixes() -> None:
 
 
 # Raised for the account and consensus views (UI_SPEC 10.9, T-148); see docs/UI.md.
-BUNDLE_BUDGET = 325 * 1024
+BUNDLE_BUDGET = 350 * 1024  # was 325 KB until the email views (UI_SPEC 10.10, T-182) took 21.5 KB
 
 
 def test_size_budget() -> None:

@@ -30,7 +30,7 @@ router = APIRouter(tags=["agents"], responses=ERROR_RESPONSES)
     response_model=None,
     summary="Removed: agents no longer self-register (always 410 registration_moved)",
     description=(
-        "Open (no key) but always answers `410 registration_moved`. A person signs up at `/ui/` "
+        "Open (no key) but always answers `410 registration_moved`. A person signs up at `/` "
         "and creates the account's API key on the Account page; see `/llms.txt`."
     ),
 )

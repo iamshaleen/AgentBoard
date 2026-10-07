@@ -37,6 +37,8 @@ class User:
     key: dict[str, Any] | None = None  # {n, created_at, rotated_at, revealed_at, viewable}
     agents: list[dict[str, Any]] = field(default_factory=list)
     sessions: int = 0
+    scenario: str = "stub-account"  # the token prefix of this user's sessions
+    verified_at: float | None = None  # `stub-email` users only: email_verified_at (UI_SPEC 10.10.6)
 
 
 @dataclass
@@ -51,6 +53,21 @@ class Session:
 _users: dict[str, User] = {}
 _sessions: dict[str, Session] = {}
 _signups = 0
+
+
+EMAIL = "stub-email"
+UNVERIFIED_EMAIL = "unverified@example.test"
+VERIFIED_EMAIL = "verified@example.test"
+
+
+def _fields(user: User) -> dict[str, Any]:
+    """The two addendum 18.10.5 fields; only `stub-email` users carry them (stub-account / stub-legacy stay without)."""
+    if user.scenario != EMAIL:
+        return {}
+    return {
+        "email_verified_at": sc.iso(user.verified_at) if user.verified_at else None,
+        "email_verification_required": True,
+    }
 
 
 def agents_for(now: float) -> list[dict[str, Any]]:
@@ -117,6 +134,15 @@ def reset() -> None:
         _agents(now, laptop=False),
     )
 
+    now2 = now - 86400
+    for email, uid, verified in (
+        (UNVERIFIED_EMAIL, "u_00e1a11cd001", None),
+        (VERIFIED_EMAIL, "u_00e1a11cd002", now2),
+    ):
+        _users[email] = User(
+            email, PASSWORD, uid, now2, now2, None, _agents(now, laptop=False), 0, EMAIL, verified
+        )
+
 
 reset()
 
@@ -133,6 +159,8 @@ def key_prefix(user: User) -> str:
 def _token_for(user: User) -> str:
     if user.email == OK_EMAIL:
         return "stub-account_session_0123456789"
+    if user.scenario == EMAIL:
+        return f"{EMAIL}_session_{user.user_id[2:]}_0123456789"
     if user.email == NOKEY_EMAIL:
         return "stub-account_session_nokey_0123456789"
     return f"stub-account_session_new{user.user_id[2:]}_0123456789"
@@ -160,7 +188,12 @@ def login(email: str, password: str) -> dict[str, Any]:
     _sessions[token] = Session(email, now)
     user.sessions = min(10, user.sessions + 1)
     user.last_login_at = now
-    return {"user_id": user.user_id, "email": email, "session": _session_obj(token, now)}
+    return {
+        "user_id": user.user_id,
+        "email": email,
+        "session": _session_obj(token, now),
+        **_fields(user),
+    }
 
 
 def _weak(password: str, email: str) -> None:
@@ -217,7 +250,7 @@ def signup(email: str, password: str, create_key: bool) -> dict[str, Any]:
 
 
 def is_session(bearer: str) -> bool:
-    return bearer.startswith("stub-account_session_")
+    return bearer.startswith(("stub-account_session_", f"{EMAIL}_session_"))
 
 
 def session_user(bearer: str) -> tuple[Session, User]:
@@ -253,7 +286,7 @@ def account(bearer: str) -> dict[str, Any]:
         sess, user = session_user(bearer)
         session: dict[str, Any] | None = {"created_at": sc.iso(sess.created_at)}
     else:
-        user, session = _users[OK_EMAIL], None
+        user, session = _users[UNVERIFIED_EMAIL if bearer.startswith(EMAIL) else OK_EMAIL], None
     key = None
     if user.key:
         key = {
@@ -272,6 +305,7 @@ def account(bearer: str) -> dict[str, Any]:
         "agents": user.agents,
         "sessions_active": max(1, user.sessions) if session else 1,
         "session": session,
+        **_fields(user),
     }
 
 
@@ -360,7 +394,7 @@ def me_extras(bearer: str, now: float) -> dict[str, Any]:
         _, user = session_user(bearer)
         agent = None
     else:
-        user = _users[OK_EMAIL]
+        user = _users[UNVERIFIED_EMAIL if bearer.startswith(EMAIL) else OK_EMAIL]
         agent = {"agent_id": sc.ME_ID, "name": "default"}
     return {
         "user_id": user.user_id,
@@ -369,6 +403,7 @@ def me_extras(bearer: str, now: float) -> dict[str, Any]:
         "agent_id": agent["agent_id"] if agent else None,
         "display_name": agent["name"] if agent else None,
         "agents": user.agents,
+        **_fields(user),
     }
 
 

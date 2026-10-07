@@ -54,6 +54,13 @@ REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"gAAAAA[A-Za-z0-9_=-]{20,}"), REDACTED),
     # Email addresses are PII (§18.1.4): logs carry `email_hash`, never the address.
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), REDACTED),
+    # Password hashes (`scrypt$15$8$1$salt$hash`) and 64-hex SHA-256 digests (`key_hash`,
+    # `token_hash`): credential-derived, so never logged (T-168, gate-q D3).
+    (re.compile(r"scrypt\$[0-9]+\$[0-9]+\$[0-9]+\$[A-Za-z0-9_+/=-]+\$[A-Za-z0-9_+/=-]+"), REDACTED),
+    (re.compile(r"(?i)(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])"), REDACTED),
+    # Email verification / reset tokens (§18.10.6) and any `token=` in a link or query.
+    (re.compile(r"ab[vr]_[A-Za-z0-9_-]+"), REDACTED),
+    (re.compile(r"(?i)token=[^\s&\"']+"), "token=" + REDACTED),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"), "Bearer " + REDACTED),  # auth tokens
     (
         re.compile(
@@ -69,6 +76,15 @@ _SENSITIVE_KEY = re.compile(
     r"(?i)(secret|token|password|passwd|authorization|api_?key|key_hash|key_enc|signature|pepper"
     r"|ciphertext|email$)"
 )
+
+
+def _is_secret_field(key: str, value: object) -> bool:
+    """A sensitive-looking field name hides its value, except a plain number: a counter such as
+    `email_tokens_pruned` carries no credential (real tokens are strings and hit the patterns)."""
+    return _SENSITIVE_KEY.search(key) is not None and (
+        isinstance(value, bool) or not isinstance(value, int | float)
+    )
+
 
 _RESERVED_PAYLOAD_KEYS: Final = frozenset(
     {"timestamp", "level", "logger", "message", "request_id", "exc_info", "stack_info"}
@@ -106,7 +122,7 @@ def _redact_value(value: object, *, depth: int = 0) -> object:
         return REDACTED
     if isinstance(value, dict):
         return {
-            str(k): REDACTED if _SENSITIVE_KEY.search(str(k)) else _redact_value(v, depth=depth + 1)
+            str(k): REDACTED if _is_secret_field(str(k), v) else _redact_value(v, depth=depth + 1)
             for k, v in value.items()
         }
     if isinstance(value, list | tuple | set | frozenset):
@@ -146,7 +162,7 @@ class JsonFormatter(logging.Formatter):
             if key in _STANDARD_RECORD_ATTRS:
                 continue
             name = f"extra_{key}" if key in _RESERVED_PAYLOAD_KEYS else key
-            payload[name] = REDACTED if _SENSITIVE_KEY.search(key) else _redact_value(value)
+            payload[name] = REDACTED if _is_secret_field(key, value) else _redact_value(value)
         if record.exc_info:
             payload["exc_info"] = redact(self.formatException(record.exc_info))
         if record.stack_info:
@@ -154,10 +170,18 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+#: Third-party loggers that print SQL **parameters** at DEBUG (password hashes, key/token hashes).
+#: They are pinned to WARNING whatever `LOG_LEVEL` is (T-168, gate-q D3): at INFO SQLAlchemy
+#: logs every statement, at DEBUG its parameters.
+_SQL_PARAM_LOGGERS: Final = ("aiosqlite", "sqlalchemy", "sqlalchemy.engine", "sqlalchemy.pool")
+
+
 def configure_logging(level: str = "INFO") -> None:
     """Configure the root logger for structured JSON output. Idempotent."""
     root = logging.getLogger()
     root.setLevel(level.upper())
+    for name in _SQL_PARAM_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     # Avoid duplicate handlers if called more than once (e.g. across tests).
     for existing in list(root.handlers):

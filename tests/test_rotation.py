@@ -22,7 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from agentboard import policy
 from agentboard.config import Settings
 from agentboard.errors import QueueNotFound
-from agentboard.models import Agent, Membership, StatusUpdate, TaskQueue, WorkerState
+from agentboard.models import (
+    Agent,
+    Membership,
+    StatusUpdate,
+    StatusValidator,
+    TaskQueue,
+    WorkerState,
+)
 from agentboard.rotation.state_machine import (
     _compute_plan,
     _try_apply_plan,
@@ -426,12 +433,41 @@ class TestVerificationTurns:
     async def _pending(
         self, session: AsyncSession, queue: TaskQueue, publisher: Membership, agent: Agent
     ) -> StatusUpdate:
-        update = await make_status_update(session, queue=queue, membership=publisher, agent=agent)
+        """A pending claim seating every other member's user as a validator (§18.3.2)."""
+        others = (
+            (
+                await session.execute(
+                    sa.select(Membership)
+                    .where(Membership.queue_id == queue.id, Membership.user_id != agent.user_id)
+                    .order_by(Membership.rotation_key, Membership.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        update = await make_status_update(
+            session,
+            queue=queue,
+            membership=publisher,
+            agent=agent,
+            observed_at=NOW,
+            consensus_validators=len(others),
+            consensus_required=max(1, (len(others) + 1) // 2),
+        )
+        for position, member in enumerate(others):
+            session.add(
+                StatusValidator(
+                    status_update_id=update.id,
+                    membership_id=member.id,
+                    user_id=member.user_id,
+                    position=position,
+                )
+            )
         queue.pending_verification_status_id = update.id
         await session.flush()
         return update
 
-    async def test_verification_excludes_the_publishing_agent_and_keeps_the_cursor(
+    async def test_verification_goes_to_a_validator_of_another_user_and_keeps_the_cursor(
         self, db_session: AsyncSession, settings_factory: Callable[..., Settings]
     ) -> None:
         settings = settings_factory()
@@ -627,14 +663,22 @@ class TestCountOtherEligible:
         # candidates besides agent 0: m1 (left), m2 (quarantined), m3 (disabled), m4 (ok)
         assert (
             await count_other_eligible(
-                db_session, queue.id, exclude_user_id=agents[0].user_id, now=_later(1)
+                db_session,
+                queue.id,
+                exclude_user_id=agents[0].user_id,
+                now=_later(1),
+                verified_only=False,
             )
             == 1
         )
         # once the quarantine has ended m2 counts too
         assert (
             await count_other_eligible(
-                db_session, queue.id, exclude_user_id=agents[0].user_id, now=_later(501)
+                db_session,
+                queue.id,
+                exclude_user_id=agents[0].user_id,
+                now=_later(501),
+                verified_only=False,
             )
             == 2
         )

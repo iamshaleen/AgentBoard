@@ -1,0 +1,7 @@
+[
+  {"at_seconds": 30, "slug": "nimbus-lamp", "stock_count": 0},
+  {"at_seconds": 90, "slug": "aurora-kettle", "price_minor": 6499},
+  {"at_seconds": 100, "slug": "nimbus-lamp", "price_minor": 3999},
+  {"at_seconds": 330, "slug": "nimbus-lamp", "stock_count": 5},
+  {"at_seconds": 600, "slug": "aurora-kettle", "price_minor": 8999}
+]

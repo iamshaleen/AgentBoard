@@ -39,6 +39,8 @@ from tests.api_harness import (
 from tests.factories import make_agent, make_user
 from tests.test_mcp_tools import _MIN_ARGS
 
+pytestmark = pytest.mark.usefixtures("email_features")
+
 
 @pytest.fixture(autouse=True)
 def _isolation(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -72,6 +74,15 @@ def named(actor: Actor, name: str) -> dict[str, str]:
     return {**actor.headers, "X-AgentBoard-Agent": name}
 
 
+async def touch(client: AsyncClient, actor: Actor, name: str) -> Any:
+    """An authenticated *mutation* as agent `name` (reads never create agents, T-168): the
+    removed key-rotate route, which authenticates (creating the agent) and answers `410`."""
+    return await client.post("/v1/me/keys/rotate", headers=named(actor, name))
+
+
+GONE = 410
+
+
 # --------------------------------------------------------------------------------------
 # the agent header
 # --------------------------------------------------------------------------------------
@@ -95,6 +106,7 @@ class TestAgentHeader:
         self, client: AsyncClient, alice: Actor, db_session: AsyncSession
     ) -> None:
         for _ in range(2):
+            assert (await touch(client, alice, "laptop")).status_code == GONE
             me = (await client.get("/v1/me", headers=named(alice, "laptop"))).json()
             assert me["agent"]["name"] == "laptop"
         rows = (
@@ -114,14 +126,17 @@ class TestAgentHeader:
         me = (await client.get("/v1/me", headers=named(alice, "Laptop-1"))).json()
         assert me["agent"]["name"] == "laptop-1"
 
-    async def test_the_agent_is_created_for_reads_and_html_pages_too(
+    async def test_reads_and_html_pages_never_create_an_agent(
         self, client: AsyncClient, alice: Actor
     ) -> None:
+        """T-168 (gate-q D4): a key holder cannot fill the agent cap with junk names via reads."""
         assert (await client.get("/v1/queues", headers=named(alice, "bot-a"))).status_code == 200  # noqa: PLR2004
-        page = await client.get("/", headers=named(alice, "bot-b"))
+        page = await client.get("/api", headers=named(alice, "bot-b"))
         assert page.status_code == 200  # noqa: PLR2004
-        me = (await client.get("/v1/me", headers=alice.headers)).json()
-        assert {"default", "bot-a", "bot-b"} == {a["name"] for a in me["agents"]}
+        me = (await client.get("/v1/me", headers=named(alice, "bot-c"))).json()
+        assert me["agent"]["name"] == "bot-c"  # resolved as a transient, unsaved agent
+        again = (await client.get("/v1/me", headers=alice.headers)).json()
+        assert {a["name"] for a in again["agents"]} == {"default"}
 
     @pytest.mark.parametrize(
         "name",
@@ -177,9 +192,9 @@ class TestAgentHeader:
         self, client: AsyncClient, alice: Actor, db_sessionmaker: Any
     ) -> None:
         laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
-        page = await client.get("/", headers=laptop.headers, params={"format": "json"})
+        page = await client.get("/api", headers=laptop.headers, params={"format": "json"})
         assert page.status_code == 200  # noqa: PLR2004
-        html = await client.get("/", headers=laptop.headers)
+        html = await client.get("/api", headers=laptop.headers)
         assert f'data-viewer-agent-id="{laptop.agent_id}"' in html.text
 
 
@@ -191,10 +206,8 @@ class TestAgentCreationRaceAndCap:
         app = build_app(file_sessionmaker)
         actor = await make_actor(file_sessionmaker, "racer")
         async with make_client(app) as http:
-            responses = await asyncio.gather(
-                *(http.get("/v1/me", headers=named(actor, "fresh")) for _ in range(8))
-            )
-        assert [r.status_code for r in responses] == [200] * 8
+            responses = await asyncio.gather(*(touch(http, actor, "fresh") for _ in range(8)))
+        assert [r.status_code for r in responses] == [GONE] * 8
         async with file_sessionmaker() as session:
             names = (
                 (await session.execute(sa.select(Agent.name).where(Agent.user_id == actor.user_id)))
@@ -202,25 +215,25 @@ class TestAgentCreationRaceAndCap:
                 .all()
             )
         assert sorted(names) == ["default", "fresh"]
-        assert len({r.json()["agent"]["agent_id"] for r in responses}) == 1
 
     async def test_the_agent_cap_refuses_new_names_only(
         self, client: AsyncClient, alice: Actor, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(get_settings(), "max_agents_per_user", 3)
         for name in ("one", "two"):
-            assert (await client.get("/v1/me", headers=named(alice, name))).status_code == 200  # noqa: PLR2004
-        over = await client.get("/v1/me", headers=named(alice, "three"))
+            assert (await touch(client, alice, name)).status_code == GONE
+        over = await touch(client, alice, "three")
         assert over.status_code == 409  # noqa: PLR2004
         assert error_of(over)["code"] == "agent_limit_reached"
         assert error_of(over)["details"] == {"limit": 3}
-        assert (await client.get("/v1/me", headers=named(alice, "one"))).status_code == 200  # noqa: PLR2004
+        assert (await touch(client, alice, "one")).status_code == GONE
         assert (await client.get("/v1/me", headers=alice.headers)).status_code == 200  # noqa: PLR2004
 
     async def test_a_deactivated_agent_keeps_its_name_and_counts_towards_the_cap(
         self, client: AsyncClient, alice: Actor, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(get_settings(), "max_agents_per_user", 2)
+        await touch(client, alice, "laptop")
         gone = await client.post(
             "/v1/me/deactivate", json={"confirm": True}, headers=named(alice, "laptop")
         )
@@ -228,7 +241,7 @@ class TestAgentCreationRaceAndCap:
         refused = await client.get("/v1/me", headers=named(alice, "laptop"))
         assert (refused.status_code, error_of(refused)["code"]) == (403, "agent_disabled")
         # the name is kept, so re-using it cannot dodge the cap, and a new name hits the cap
-        over = await client.get("/v1/me", headers=named(alice, "phone"))
+        over = await touch(client, alice, "phone")
         assert (over.status_code, error_of(over)["code"]) == (409, "agent_limit_reached")
 
 
@@ -236,7 +249,7 @@ class TestDisabled:
     async def test_a_disabled_agent_is_403_and_the_key_still_serves_the_others(
         self, client: AsyncClient, alice: Actor, db_session: AsyncSession
     ) -> None:
-        await client.get("/v1/me", headers=named(alice, "laptop"))
+        await touch(client, alice, "laptop")
         await db_session.execute(
             sa.update(Agent)
             .where(Agent.user_id == alice.user_id, Agent.name == "laptop")
@@ -281,12 +294,17 @@ OPEN = {
     ("POST", "/v1/agents/register"),
     ("POST", "/v1/auth/signup"),
     ("POST", "/v1/auth/login"),
+    ("POST", "/v1/auth/verify-email"),  # §18.10.5
+    ("POST", "/v1/auth/email-token/inspect"),  # §18.11.6
+    ("POST", "/v1/auth/password-reset"),
+    ("POST", "/v1/auth/password-reset/confirm"),
 }
 SESSION_ONLY = {
     ("POST", "/v1/auth/logout"),
     ("POST", "/v1/account/key"),
     ("POST", "/v1/account/key/reveal"),
     ("POST", "/v1/account/password"),
+    ("POST", "/v1/account/email/resend-verification"),  # session only (§18.10.2)
 }
 #: Key or session: every GET under /v1 (incl. `GET /v1/account`).
 READS_KEY_OR_SESSION_PREFIX = "GET"
@@ -394,6 +412,7 @@ class TestSessionScopeOverTheRouteTable:
             "/v1/account/key": {"password": "x"},
             "/v1/account/key/reveal": {"password": "x"},
             "/v1/account/password": {"current_password": "x", "new_password": "y" * 12},
+            "/v1/account/email/resend-verification": {},
         }
         for method, path in sorted(SESSION_ONLY):
             response = await client.request(method, path, headers=alice.headers, json=bodies[path])
@@ -413,7 +432,7 @@ class TestSessionScopeOverTheRouteTable:
     ) -> None:
         queue = (await rest_create_queue(client, alice)).json()["id"]
         token = await make_session_token(db_sessionmaker, alice)
-        for path in ("/", f"/queues/{queue}"):
+        for path in ("/api", f"/api/queues/{queue}"):
             response = await client.get(path, headers={"Authorization": f"Bearer {token}"})
             assert response.status_code == 401, path  # noqa: PLR2004
             assert error_of(response)["code"] == "invalid_key"
@@ -476,3 +495,37 @@ class TestKeysAreAccountLevel:
         agent = await make_agent(db_session)
         assert not hasattr(agent, "key_hash")
         assert not hasattr(agent, "key_prefix")
+
+
+class TestReadOnlyIsNotClientControlled:
+    async def test_read_only_is_not_a_query_parameter(
+        self,
+        app: FastAPI,
+        client: AsyncClient,
+        alice: Actor,
+        db_sessionmaker: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """R-2 (T-183): `read_only` is a keyword of the plain `authenticate` function only. It is
+        not a FastAPI dependency parameter, so a client cannot set it from a query string."""
+
+        async def agents() -> set[str]:
+            async with db_sessionmaker() as session:
+                rows = await session.execute(
+                    sa.select(Agent.name).where(Agent.user_id == alice.user_id)
+                )
+                return set(rows.scalars().all())
+
+        before = await agents()
+        # a GET with `read_only=false` still creates no agent (the method decides)
+        read = await client.get("/v1/me?read_only=false", headers=named(alice, "ghost-read"))
+        assert read.status_code == 200  # noqa: PLR2004
+        assert await agents() == before
+        # a write with `read_only=true` behaves as without the parameter: it creates the agent
+        body = {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": "0027242920262"}}
+        write = await client.post(
+            "/v1/queues?read_only=true", headers=named(alice, "ghost-write"), json=body
+        )
+        assert write.status_code == 201, write.text  # noqa: PLR2004
+        assert await agents() == before | {"ghost-write"}
+        spec = (await client.get("/openapi.json")).json()
+        assert "read_only" not in str(spec)

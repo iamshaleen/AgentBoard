@@ -20,11 +20,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from agentboard.ui import router as ui_router
-from tests.test_ui_stub import accounts
+from tests.test_ui_stub import accounts, mail
 from tests.test_ui_stub import consensus as cons
 from tests.test_ui_stub import scenarios as sc
 from tests.test_ui_stub.errors import StubError
 
+ACCOUNT_SCENARIOS = ("stub-account", "stub-email")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(ui_router)
 
@@ -77,7 +78,7 @@ async def gate(request: Request, route: str) -> str:
     now = time.time()
     if token not in sc.KNOWN_TOKENS:
         raise StubError(401, "invalid_key", "Invalid API key.")
-    if token == "stub-account" and accounts.is_session(request.state.bearer):
+    if token in ACCOUNT_SCENARIOS and accounts.is_session(request.state.bearer):
         accounts.session_user(request.state.bearer)  # 401 once the sign-in has ended
     _stats[token].append((now, route, 0))
     _token_calls[token] += 1
@@ -211,6 +212,7 @@ def legacy(obj: dict[str, Any], kind: str) -> dict[str, Any]:
     elif kind == "status":
         for k in (
             "verification",
+            "consensus",
             "corroborated_by",
             "disputed_at",
             "observed_age_seconds",
@@ -383,7 +385,7 @@ def me_payload(token: str, now: float, bearer: str = "") -> dict[str, Any]:
     contact: str | None = "ops@example.com"
     if token == "stub-hostile":
         name, contact = sc.hostile("rlo"), sc.hostile("script_tag")
-    if token == "stub-account":
+    if token in ACCOUNT_SCENARIOS:
         return account_me(bearer, now, mem)
     return {
         "agent_id": sc.ME_ID,
@@ -647,13 +649,13 @@ async def json_body(request: Request, *fields: str) -> dict[str, Any]:
     return body
 
 
-def note_post(route: str) -> None:
-    _stats["stub-account"].append((time.time(), "POST " + route, 0))
+def note_post(route: str, scenario: str = "stub-account") -> None:
+    _stats[scenario].append((time.time(), "POST " + route, 0))
 
 
 async def account_gate(request: Request, route: str) -> str:
     token = await gate(request, route)
-    if token != "stub-account":
+    if token not in ACCOUNT_SCENARIOS:
         raise StubError(404, "not_found", "Not found.")
     return str(request.state.bearer)
 
@@ -717,6 +719,49 @@ async def v1_account_password(request: Request) -> Any:
     return accounts.change_password(bearer, body["current_password"], body["new_password"])
 
 
+# ------------------------------------------------------------------ email verification / reset (stub-email, addendum 18.10)
+@app.post("/v1/auth/email-token/inspect")
+async def v1_email_token_inspect(request: Request) -> Any:
+    note_post("/v1/auth/email-token/inspect", "stub-email")
+    body = await json_body(request, "token")
+    return JSONResponse(mail.inspect(body["token"]), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/v1/auth/verify-email")
+async def v1_verify_email(request: Request) -> Any:
+    note_post("/v1/auth/verify-email", "stub-email")
+    body = await json_body(request, "token")
+    header = request.headers.get("authorization", "")
+    bearer = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    return JSONResponse(
+        mail.verify_email(body["token"], bearer), headers={"Cache-Control": "no-store"}
+    )
+
+
+@app.post("/v1/auth/password-reset")
+async def v1_password_reset(request: Request) -> Any:
+    note_post("/v1/auth/password-reset", "stub-email")
+    body = await json_body(request, "email")
+    return JSONResponse(mail.request_reset(body["email"]), status_code=202)
+
+
+@app.post("/v1/auth/password-reset/confirm")
+async def v1_password_reset_confirm(request: Request) -> Any:
+    note_post("/v1/auth/password-reset/confirm", "stub-email")
+    body = await json_body(request, "token", "new_password")
+    return JSONResponse(
+        mail.confirm_reset(body["token"], body["new_password"], body.get("revoke_api_key") is True),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/v1/account/email/resend-verification")
+async def v1_resend_verification(request: Request) -> Any:
+    note_post("/v1/account/email/resend-verification", "stub-email")
+    bearer = await account_gate(request, "/v1/account/email/resend-verification")
+    return JSONResponse(mail.resend(bearer), status_code=202)
+
+
 # ------------------------------------------------------------------ instrumentation
 @app.get("/stub/stats")
 async def stub_stats() -> Any:
@@ -749,13 +794,14 @@ async def stub_reset() -> Any:
     _route_calls.clear()
     _token_calls.clear()
     accounts.reset()
+    mail.reset()
     return {"ok": True}
 
 
 @app.get("/stub/frame")
 async def stub_frame() -> HTMLResponse:
     return HTMLResponse(
-        '<!doctype html><title>frame test</title><iframe src="/ui/" width="600" height="300"></iframe>'
+        '<!doctype html><title>frame test</title><iframe src="/" width="600" height="300"></iframe>'
     )
 
 

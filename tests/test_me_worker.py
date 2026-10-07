@@ -115,7 +115,11 @@ class TestWorkerBlock:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue_id}/join",
+            json={"goal": {"goal_type": "in_stock"}},  # a validator: the claim meets its goal
+            headers=bob.headers,
+        )
         published = await client.post(
             f"/v1/queues/{queue_id}/status",
             json=publish_body(platform="bestbuy"),

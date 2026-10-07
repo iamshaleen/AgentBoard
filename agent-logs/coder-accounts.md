@@ -74,3 +74,60 @@ meaning: one agent == one user unless a test says otherwise) -> 9. README, .env.
 
 ### Graph note
 graphify-out/ is STALE after this package (many modules/models/tests/docs changed); not touched, no `graphify update` run. A graphify-runner must refresh it.
+
+---
+
+## 2026-10-05 - coder-accounts-4 (WP-EMAIL T-155 + T-183 + T-168 logging regression)
+Model (actually ran): claude-sonnet-5-5
+- Spec: DESIGN_ADDENDUM §18.10 (approved after plan review, incl. §18.10.15 R-1/R-2). Started from the checkpoint `c8529bd`;
+  no git state change (no commit/stash/checkout/reset). No servers, no full suite, no live smoke (left for the final gate).
+- Graphify: ran `graphify affected "Principal"` once (it listed `_principal_for_token`, `authenticate`, `require_*`,
+  `deps.py`, `operations.py`, `mcp_server/server.py`, `rate_limit.py`: matched what the source showed). The query CLI did not
+  rewrite the stamp file (checked `git status`; the `git checkout -- graphify-out/cache/last_query_stamp` was a no-op).
+  Everything else was read from source (the graph pre-dates consensus/hardening). **Graph stale** (many new modules/tests).
+
+### Step 0 - logging regression (T-168 follow-up)
+`logging.configure_logging` pinned `aiosqlite`/`sqlalchemy*` to `max(INFO, root)`, so SQLAlchemy logged every statement at INFO.
+Now `logging.WARNING` whatever `LOG_LEVEL` is (D3 kept: no hashes/params at DEBUG). `tests/test_admin_cli.py`,
+`tests/test_webhook_delivery.py`, `tests/test_main.py` (+ `tests/test_logging*.py`): 130 passed.
+
+### What was built (§18.10.14 owned set)
+- New: `mail/{__init__,message,backends,templates,dispatch}.py`, `models/email_token.py`, `services/email_service.py`.
+- `models/{user,__init__}`; `errors.py` (+4 classes); `config.py` (all §18.10.8 knobs, `SecretStr` SMTP password, prod
+  refusals incl. wildcard `*.example.com` ALLOWED_HOSTS match for PUBLIC_BASE_URL, dev outbox warning, `effective_*`);
+  `security/{api_keys (abv/abr), buckets (5 actions, protected prefixes), auth (Principal.email_verified required,
+  read_only on authenticate/_principal_for_token/_resolve_agent only), rate_limit (E-3 gate in the body of _write_dependency,
+  unverified_ok, refusal spends read tokens best-effort, new enforce/consume helpers)}`.
+- `services/account_service.py`: B-1 guard (`_guard_unchanged`, `PasswordChanged`) as the first statement of the write
+  transaction of login / key create / reveal; change_password folds it into its conditional UPDATE; B-2 revocations
+  (change_password / set_password revoke reset tokens); `create_user(verified=True)`. `services/agent_service.set_user_disabled`
+  revokes tokens. `api/{account,schemas,deps,operations,queues,webhooks}`: 4 new routes, ten DTOs, `Mail` dependency,
+  `BackoutAgent`/`BackoutQueue`, /v1/me fields. `mcp_server/server.py`: `run()` calls `authenticate(..., read_only=(action ==
+  "general_read"))`, `unverified_ok` for leave_queue/remove_webhook. `wiring` (dispatcher in configure_app, worker in lifespan),
+  `maintenance` (prune email tokens), `admin` (verify-user, mail-test, create-user --unverified, set-password notice drained),
+  `logging` (ab[vr]_ and token= redaction), `web/llms_txt.py` (sentence added; 13487 chars <= 13500, trimmed elsewhere),
+  README, `.env.example`, `.gitignore`, demo `--mail-outbox`.
+- Tests: new `test_email_verification.py`, `test_password_reset.py`, `test_mail.py`, `mail_helpers.py`; updated factories,
+  api_harness (`make_actor(verified=)`, principal), conftest (per-session outbox dir), test_config (+TestMailConfig), test_errors,
+  test_schema_check + old_schema (+EMAIL_EXPECTED_DRIFT: 72/33), test_llms_txt, test_admin_users, test_account_logging,
+  test_accounts(+auth), test_mcp_tools (gate, T-183, D6 pin), test_demo_agent (2 new + per-test gate off), test_maintenance,
+  test_rest_api/test_platform/test_webhook_delivery/test_admin_db/test_admin_invalid_config (prod mail env),
+  test_background_failure_backoff (5 maintenance steps), plus the coordinator's extra
+  `test_consensus.py::TestOnePublishSeveralClaims::test_one_publish_deciding_two_claims_roots_on_the_newest` (passes, no
+  consensus code touched).
+
+### Decisions / deviations
+- `test_lifespan_starts_and_stops_mail_worker` lives in `tests/test_mail.py` (not test_main.py): the existing lifespan wiring test is in test_rest_api and test_main has none.
+- `api/deps._get_mail` creates a dispatcher lazily if `app.state.mail` is missing (bare apps built without `wiring.configure_app`, e.g. test_rate_limit).
+- `list-users` appends the verified timestamp (or `-`) as a 5th tab column; `show-user` prints `email_verified_at`.
+- `mail-test` with `MAIL_BACKEND=disabled` exits 1 (`mail_unavailable`); the SMTP error is printed as class name only.
+- Mail event logs carry `user_id`/`email_hash`, never address, token, link or text.
+
+### Handoffs
+- `ruff format tests` once reformatted `tests/test_ui_stub_email.py` (coder-ui-3's file; formatting only). Please re-run their formatter / re-check that file.
+- DESIGN_ADDENDUM §18.10.14 says `test_main.py` for the lifespan test; it is in `tests/test_mail.py` (docs not mine).
+- coder-ui: the DTO delta is in the final report.
+
+### Final targeted results (coder-accounts-4)
+- All non-UI test files (`tests/test_*.py` minus `test_ui*`): 0 failures/errors (the full suite incl. `tests/test_ui*`, the contract guard and the live smoke are left for the final gate). ruff check/format and `mypy src`: clean.
+- Test hygiene fixes found on the way: `settings_factory` (conftest) now keeps `MAIL_OUTBOX_DIR`; `test_main._clean_env` keeps it, so no test writes `./mail-outbox`; prod-config fixtures in test_config / test_platform / test_admin_db / test_admin_invalid_config / test_webhook_delivery / test_ssrf_guard gained the mail prod settings (`tests/mail_helpers.PROD_MAIL_SETTINGS`).

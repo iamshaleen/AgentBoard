@@ -24,7 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard.health import get_loop_status
+from agentboard.mail.dispatch import mail_budgets_low
 from agentboard.schema_check import SchemaStatus
+from agentboard.security.rate_limit import flood_actions
 
 __all__ = ["DB_PROBE_TIMEOUT_SECONDS", "LOOP_FAILING_THRESHOLD", "HealthResponse", "build_health"]
 
@@ -48,6 +50,10 @@ class HealthResponse(BaseModel):
     schema_state: Literal["ok", "drift", "unchecked"] = Field(alias="schema")
     #: per background loop: state, consecutive failures, last error CLASS and timestamps
     loops: dict[str, dict[str, Any]]
+    #: open-route actions whose global cap is empty (flood mode, §18.11.12); normally empty
+    rate_limit_flood: list[str] = Field(default_factory=list)
+    #: hourly mail budgets with at most 20 % left; normally empty
+    mail_budget_low: list[str] = Field(default_factory=list)
 
 
 async def _database_reachable(session: AsyncSession) -> bool:
@@ -85,4 +91,6 @@ async def build_health(session: AsyncSession, schema: SchemaStatus | None) -> He
         db="ok" if reachable else "unavailable",
         schema=schema_state,  # type: ignore[call-arg]
         loops=loops,
+        rate_limit_flood=flood_actions(),
+        mail_budget_low=mail_budgets_low(),
     )

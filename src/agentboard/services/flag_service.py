@@ -73,9 +73,11 @@ async def _eligible_flaggers(
     *,
     flagger_membership_id: str,
     now: datetime,
+    verified_only: bool,
 ) -> int:
     """`E` of §3.5 (DR-8): the LIVE members that could flag `update` at `now`: active, agent
-    not disabled, not quarantined (`policy.eligible_filter`), joined at or before the update was
+    not disabled, not quarantined, and - while the email gate is on - held by a verified user (SL-8,
+    `policy.eligible_filter`), joined at or before the update was
     published, excluding the publisher's own membership. The flagging member always counts
     (it is a real flagger even when it is itself quarantined)."""
     stmt = (
@@ -87,7 +89,7 @@ async def _eligible_flaggers(
             Membership.id != update.membership_id,
             sa.or_(
                 sa.and_(
-                    policy.eligible_filter(now),
+                    policy.eligible_filter(now, verified_only=verified_only),
                     Membership.joined_at <= to_aware_utc(update.created_at),
                 ),
                 sa.and_(
@@ -209,7 +211,11 @@ async def _flag(
             ).scalar_one()
             threshold = policy.dispute_threshold(
                 await _eligible_flaggers(
-                    session, update, flagger_membership_id=membership_id, now=moment
+                    session,
+                    update,
+                    flagger_membership_id=membership_id,
+                    now=moment,
+                    verified_only=settings.email_verification_required,
                 ),
                 settings,
             )

@@ -12,7 +12,7 @@ ones, so every response carries the security headers and an `X-Request-Id`):
 1. **Security headers** (`SecurityHeadersMiddleware`, SEC-10) — set on *every* response,
    including errors, 404/405, 413 and `/mcp`, but **set-if-absent** for every header
    (CSP, nosniff, Referrer-Policy, X-Frame-Options, COOP, CORP, Permissions-Policy,
-   Cache-Control): a route that sets its own header (the `/ui/**` CSP, the hashed-style
+   Cache-Control): a route that sets its own header (the console's CSP, the hashed-style
    CSP of the HTML pages, the public `Cache-Control` of `/llms.txt`) keeps it
    (Amendment U, AM-2).
 2. **Request id** (`RequestIdMiddleware`, SEC-16) — accepts an incoming `X-Request-Id`
@@ -139,7 +139,7 @@ def _envelope_json(
 def apply_security_headers(headers: MutableHeaders, *, hsts: bool) -> None:
     """Add the security headers to `headers` **only where absent** (Amendment U-5, AM-2).
 
-    Every header below is set-if-absent, so a route that sets its own (the `/ui/**`
+    Every header below is set-if-absent, so a route that sets its own (the console
     console's strict CSP with Trusted Types and `Cache-Control: no-cache`, the HTML
     pages' hashed-style CSP, `/llms.txt`'s public cache header) is never overwritten.
 

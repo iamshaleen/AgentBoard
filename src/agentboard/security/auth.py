@@ -57,6 +57,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
+from uuid import UUID, uuid5
 
 import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Request, status
@@ -94,11 +95,22 @@ from agentboard.security.events import log_event
 from agentboard.security.identity import (
     AGENT_HEADER,
     DEFAULT_AGENT_NAME,
+    agent_by_name,
     get_or_create_agent,
     parse_agent_name,
 )
 
 _AUTH_SCHEME = "bearer"
+_READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: Namespace of the deterministic ids of transient (unsaved) read-only agents.
+_TRANSIENT_AGENT_NS = UUID("6f0f3a52-5b1e-4f3c-9d63-2f5e8c0a7b11")
+
+
+def _is_transient(agent: Agent) -> bool:
+    """`True` for an `Agent` that was built in memory and never added to a session."""
+    return bool(sa.inspect(agent).transient)
+
+
 #: Only prefixes of exactly this shape are ever logged (the prefix is attacker-supplied
 #: text until it matches a stored credential).
 _LOGGABLE_PREFIX_RE = re.compile(r"[A-Za-z0-9_-]{8}")
@@ -205,8 +217,14 @@ class Principal:
     user_id: str
     agent_id: str | None
     agent_name: str | None
+    #: `users.email_verified_at IS NOT NULL` (§18.10). Required: no code path can build a
+    #: principal that may write by accident.
+    email_verified: bool
     #: `True` when the request named the agent with `X-AgentBoard-Agent` (S8: deactivate needs it).
     agent_explicit: bool = False
+    #: A read by a name that is not a saved agent (T-168): the agent row is not persisted, so its
+    #: rate-limit identity must not allocate a bucket of its own (CR-1).
+    agent_transient: bool = False
     #: The console session of a session principal.
     session_id: str | None = None
     session_created_at: datetime | None = None
@@ -312,15 +330,37 @@ async def resolve_session(
 
 
 async def _resolve_agent(
-    session: AsyncSession, request: Request, user: User, settings: Settings
+    session: AsyncSession,
+    request: Request,
+    user: User,
+    settings: Settings,
+    *,
+    read_only: bool | None = None,
 ) -> tuple[Agent, bool]:
-    """The agent a key-authenticated request acts as, and whether the header named it."""
+    """The agent a key-authenticated request acts as, and whether the header named it.
+
+    `read_only=None` derives it from the HTTP method (GET/HEAD/OPTIONS never create an agent);
+    MCP passes it explicitly because every MCP request is a POST (T-183). Never a dependency
+    parameter (R-2: it would become a client-settable query parameter)."""
     header = request.headers.get(AGENT_HEADER.lower())
     explicit = header is not None and header.strip() != ""
     if explicit and header is not None:
         name = parse_agent_name(header, reserved_prefixes=settings.reserved_name_prefixes)
     else:
         name = DEFAULT_AGENT_NAME
+    if read_only if read_only is not None else request.method in _READ_ONLY_METHODS:
+        # T-168 (gate-q D4): a read never creates an agent, so a key holder cannot fill the
+        # agent cap with junk names via GET. An unknown name acts as a transient, unsaved agent.
+        agent = await agent_by_name(session, user_id=user.id, name=name)
+        if agent is None:
+            # Deterministic, so the same (user, name) is the same transient caller every time
+            # (CR-1); `_check_read` additionally folds all transient callers into one bucket.
+            agent = Agent(
+                id=str(uuid5(_TRANSIENT_AGENT_NS, f"{user.id}:{name}")), user_id=user.id, name=name
+            )
+        if agent.disabled:
+            raise AgentDisabled(agent.name)
+        return agent, explicit
     agent, created = await get_or_create_agent(
         session, user_id=user.id, name=name, max_agents=settings.max_agents_per_user
     )
@@ -393,7 +433,12 @@ def _record_failure(request: Request, client_ip: str, error: AuthError, token: s
 
 
 async def _principal_for_token(
-    request: Request, session: AsyncSession, token: str, mode: AuthMode
+    request: Request,
+    session: AsyncSession,
+    token: str,
+    mode: AuthMode,
+    *,
+    read_only: bool | None = None,
 ) -> Principal:
     settings = get_settings()
     if token.startswith(f"{SESSION_SCHEME}_"):
@@ -411,13 +456,14 @@ async def _principal_for_token(
             user_id=user.id,
             agent_id=None,
             agent_name=None,
+            email_verified=user.email_verified_at is not None,
             session_id=console.id,
             session_created_at=to_aware_utc(console.created_at),
         )
     user = await resolve_user(session, token)
     if mode is AuthMode.SESSION:
         raise SessionRequired
-    agent, explicit = await _resolve_agent(session, request, user, settings)
+    agent, explicit = await _resolve_agent(session, request, user, settings, read_only=read_only)
     return Principal(
         user=user,
         agent=agent,
@@ -425,23 +471,56 @@ async def _principal_for_token(
         user_id=user.id,
         agent_id=agent.id,
         agent_name=agent.name,
+        email_verified=user.email_verified_at is not None,
         agent_explicit=explicit,
+        agent_transient=_is_transient(agent),
     )
 
 
-async def authenticate(request: Request, session: AsyncSession, mode: AuthMode) -> Principal:
+async def authenticate(
+    request: Request,
+    session: AsyncSession,
+    mode: AuthMode,
+    *,
+    read_only: bool | None = None,
+) -> Principal:
     """Resolve the caller for `mode` or raise the `HTTPException` the dependencies raise. Failed
-    attempts are rate-limited per client IP and logged (see the module docstring)."""
+    attempts are rate-limited per client IP and logged (see the module docstring).
+
+    `read_only` (T-183, R-2): `True` resolves the agent without creating it, `None` derives it
+    from the HTTP method. Only this plain function takes it (MCP calls it directly); the FastAPI
+    dependencies below must never grow such a parameter."""
     client_ip = _client_ip(request)
     _peek_failure_bucket(request, client_ip)
     token: str | None = None
     try:
         token = _extract_bearer_token(request)
-        return await _principal_for_token(request, session, token, mode)
+        return await _principal_for_token(request, session, token, mode, read_only=read_only)
     except AuthError as exc:
         _record_failure(request, client_ip, exc, token)
         raise to_http_exception(exc) from exc
     except DomainError as exc:  # the caller IS authenticated (agent name / limit / scope errors)
+        raise to_http_exception(exc) from exc
+
+
+async def optional_credential_user_id(request: Request, session: AsyncSession) -> str | None:
+    """The user id behind an `Authorization: Bearer` header (console session **or** API key), or
+    `None` when the request carries no header (§18.11.5: verify-email on an open route). A bad
+    credential is the normal `401` and a failed-auth meter hit, like everywhere else."""
+    if not request.headers.get("authorization"):
+        return None
+    client_ip = _client_ip(request)
+    _peek_failure_bucket(request, client_ip)
+    token: str | None = None
+    try:
+        token = _extract_bearer_token(request)
+        if token.startswith(f"{SESSION_SCHEME}_"):
+            _, user = await resolve_session(session, token, settings=get_settings(), now=utcnow())
+        else:
+            user = await resolve_user(session, token)
+        return user.id
+    except AuthError as exc:
+        _record_failure(request, client_ip, exc, token)
         raise to_http_exception(exc) from exc
 
 

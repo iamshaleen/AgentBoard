@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query, Response, status
 from agentboard.api import operations as ops
 from agentboard.api.deps import (
     ERROR_RESPONSES,
+    BackoutQueue,
     Member,
     MemberRead,
     MembershipQueue,
@@ -49,7 +50,7 @@ async def put_webhook(
     response_class=Response,
     summary="Remove your webhook (and its delivery log); 404 if none is registered",
 )
-async def delete_webhook(queue: MembershipQueue, member: Member, session: Session) -> Response:
+async def delete_webhook(queue: BackoutQueue, member: Member, session: Session) -> Response:
     del queue
     await ops.remove_webhook(session, member)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
