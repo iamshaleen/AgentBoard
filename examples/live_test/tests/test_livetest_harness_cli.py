@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from examples.live_test import profile
 from examples.live_test.harness import cli, config
 from examples.live_test.harness.loop import RunResult
-
-from tests.livetest_harness_support import OPERATOR_TOKEN
+from examples.live_test.tests.support import OPERATOR_TOKEN
 
 SECRET_KEY = "ab_ABCDEFGH_" + "s" * 40
 
@@ -316,7 +316,7 @@ def test_a_missing_sdk_gets_the_uv_group_hint(
     clean_env.setenv("GEMINI_API_KEY", GEMINI_KEY)
     clean_env.setitem(sys.modules, "google.genai", None)  # `import google.genai` -> ImportError
     assert run_main(tmp_path, "--confirm-spend") == 2
-    assert "uv run --group livetest" in capsys.readouterr().err
+    assert "uv run --project examples/live_test" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

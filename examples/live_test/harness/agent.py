@@ -54,6 +54,9 @@ from .llm import (
 from .recorder import CostTracker, Recorder, cost_usd, estimate_call_cost, safe_exc
 from .tools import Toolbox, TurnState
 
+#: Outcomes of a turn that produced nothing (CR-LT-39).
+EMPTY_OUTCOMES = frozenset({"malformed_function_call", "max_tokens", "refusal"})
+
 #: A retry needs this much of the turn timeout left beyond its backoff.
 RETRY_MIN_ROOM_SECONDS = 10.0
 
@@ -258,6 +261,7 @@ class AgentRunner:
             wall_ms = int((self._clock.monotonic() - started) * 1000)
             kind_stats.wall_ms += wall_ms
             missing = [s for s in turn.scope if s not in turn.beliefs]
+            turn.empty = outcome in EMPTY_OUTCOMES or (outcome == "ok" and not turn.beliefs)
             if missing and outcome == "ok":
                 self._log("WARN", f"turn {turn.number}: no belief reported for {missing}")
             self._rec.wake(

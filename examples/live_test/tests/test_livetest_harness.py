@@ -20,13 +20,13 @@ from typing import Any
 
 import httpx
 import pytest
+
 from examples.live_test.harness import config
 from examples.live_test.harness.agent import system_prompt
 from examples.live_test.harness.llm import FakeLLM, ToolCall, Usage
 from examples.live_test.harness.loop import RunResult, run_harness
 from examples.live_test.harness.recorder import Redactor, one_line
-
-from tests.livetest_harness_support import (
+from examples.live_test.tests.support import (
     OPERATOR_TOKEN,
     PRODUCTS,
     SERVER_INSTRUCTIONS,

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from examples.live_test import analyze
 
 T0 = datetime(2026, 10, 7, 12, 0, 0, tzinfo=UTC)

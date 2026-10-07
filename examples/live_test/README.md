@@ -34,8 +34,13 @@ one missed turn per agent, a non-pristine queue or a status already published.
 
 ## 0. Prerequisites (once per run)
 
+The test tooling (store, seed, harness, analyze) is its **own uv project**, `examples/live_test/pyproject.toml`
++ `uv.lock`, so the Google SDK never touches the AgentBoard product lock. Run its commands from the
+**repository root** as `uv run --project examples/live_test ...`; the AgentBoard server itself keeps
+`uv run python -m agentboard.main`.
+
 ```bash
-uv sync --frozen --group livetest           # adds the Google GenAI SDK (`google-genai`; only a REAL run needs it)
+uv sync --frozen --project examples/live_test   # the live-test project's own environment (google-genai, mcp, httpx 0.28); the product lock is untouched
 mkdir -m 700 -p examples/live_test/.secrets examples/live_test/runs
 R=examples/live_test/runs/$(date -u +%Y%m%dT%H%M%SZ)    # one fresh folder per run (smoke, rehearsal, real)
 mkdir -m 700 "$R"
@@ -66,7 +71,7 @@ by other users. Use a new `$R` for every start below; never reuse one.
    fits the run (smoke: `schedule-smoke.json`; real run: `schedule-15min.json`):
 
    ```bash
-   uv run python -m examples.live_test.store --host 127.0.0.1 --port 8100 \
+   uv run --project examples/live_test python -m examples.live_test.store --host 127.0.0.1 --port 8100 \
      --operator-token-file examples/live_test/.secrets/operator.token \
      --change-log "$R/store-changes.jsonl" \
      --schedule examples/live_test/schedules/schedule-15min.json
@@ -100,9 +105,9 @@ Free rehearsal with the fake model (no key, no spend, same stack, real store and
 its `$` and tokens are synthetic and every output says FAKE):
 
 ```bash
-uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+uv run --project examples/live_test python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
   --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
-&& uv run python -m examples.live_test.harness \
+&& uv run --project examples/live_test python -m examples.live_test.harness \
   --secrets examples/live_test/.secrets/agents.json \
   --store-operator-token-file examples/live_test/.secrets/operator.token \
   --out "$R" --fake-model --minutes 3
@@ -129,13 +134,13 @@ per turn. Procedure, checks and how the spend caps are derived from it:
 ```bash
 export GEMINI_API_KEY=...        # environment only; never a flag, never logged
 # step 1 with  --schedule .../schedule-smoke.json, then, within 30 s of each other:
-uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+uv run --project examples/live_test python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
   --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
-&& uv run --group livetest python -m examples.live_test.harness \
+&& uv run --project examples/live_test python -m examples.live_test.harness \
   --secrets examples/live_test/.secrets/agents.json \
   --store-operator-token-file examples/live_test/.secrets/operator.token \
   --out "$R" --minutes 5 --cost-cap-usd 0.50 --agent-cap-usd 0.25 --confirm-spend
-uv run python -m examples.live_test.analyze "$R"
+uv run --project examples/live_test python -m examples.live_test.analyze "$R"
 ```
 
 ## 4. The real run (spends money: needs the owner's go-ahead)
@@ -145,9 +150,9 @@ After the smoke gate is met (SMOKE.md) and the caps are set from it: **repeat st
 
 ```bash
 export GEMINI_API_KEY=...
-uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+uv run --project examples/live_test python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
   --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
-&& uv run --group livetest python -m examples.live_test.harness \
+&& uv run --project examples/live_test python -m examples.live_test.harness \
   --secrets examples/live_test/.secrets/agents.json \
   --store-operator-token-file examples/live_test/.secrets/operator.token \
   --out "$R" --minutes 15 --cost-cap-usd 2.00 --agent-cap-usd 0.50 --confirm-spend
@@ -171,7 +176,8 @@ Environment guard: the harness reads only `GEMINI_API_KEY` and refuses to start 
 any of `cli.FORBIDDEN_ENV` is set (`GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`,
 `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GENAI_USE_ENTERPRISE`, `GOOGLE_CLOUD_PROJECT`,
 `GOOGLE_CLOUD_LOCATION`, and the SDK replay modes `GOOGLE_GENAI_CLIENT_MODE`,
-`GOOGLE_GENAI_REPLAYS_DIRECTORY`, `GOOGLE_GENAI_REPLAY_ID`) or a proxy variable (`cli.PROXY_ENV`:
+`GOOGLE_GENAI_REPLAYS_DIRECTORY`, `GOOGLE_GENAI_REPLAY_ID`, and the other SDK clients' `GOOGLE_GENAI_DEBUG`,
+`GOOGLE_GENAI_API_KEY`, `GOOGLE_GENAI_ACCESS_TOKEN`, `GOOGLE_GENAI_DEFAULT_HEADERS`) or a proxy variable (`cli.PROXY_ENV`:
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms) unless `--allow-proxy`. Defaults come
 from [`profile.py`](profile.py): AgentBoard probe every `AB_PROBE_SECONDS` (15 s),
 independent wake every `IND_WAKE_SECONDS` (180 s), turn timeout `TURN_TIMEOUT_SECONDS` (100 s), run
@@ -192,7 +198,7 @@ and flag `agent_cap`. The cap is a *running estimate* from the API `usage` field
 ## 5. After the run: analyse and archive
 
 ```bash
-uv run python -m examples.live_test.analyze "$R"        # writes $R/analysis.md and $R/analysis.json
+uv run --project examples/live_test python -m examples.live_test.analyze "$R"        # writes $R/analysis.md and $R/analysis.json
 ```
 
 `analyze` is deterministic and offline (no LLM, no network). It refuses a fake run unless
@@ -256,7 +262,7 @@ server, and delete `.secrets/agents.json` if you will not seed again.
 
 ## Analysis (`analyze`)
 
-`uv run python -m examples.live_test.analyze <run folder>`: tokens by agent, arm and turn kind (raw,
+`uv run --project examples/live_test python -m examples.live_test.analyze <run folder>`: tokens by agent, arm and turn kind (raw,
 fresh, `$`), per user-hour (extrapolated from the run length and labelled so), per product check,
 per detected change and per correct detection; detection latency, false and missed detections per
 agent and store change (t0 = the change log `run_start`), with model (`llm`) and code-read beliefs in separate latency columns and compared like with like per arm; the change -> claim -> corroboration chain
@@ -268,7 +274,8 @@ tokens per page). Prices: `gemini-3.5-flash-lite` list prices with source and da
 ## Tests
 
 ```bash
-uv run pytest tests/test_livetest_*.py -q        # store, seed, profile, harness, analyze
+uv run --project examples/live_test pytest -q examples/live_test/tests   # store, harness, analyze (own project)
+uv run pytest -q tests/test_livetest_*.py                                # seed, profile, real-app harness test (product project)
 ```
 
 Fake model only, virtual clock, fake AgentBoard/store plus in-process runs against the real app.

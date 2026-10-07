@@ -11,14 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from examples.live_test.harness import config
 from examples.live_test.harness.llm import FakeLLM, LLMResponse, ToolCall, Usage
 from examples.live_test.harness.loop import RunResult, run_harness
 from examples.live_test.harness.mcp_client import McpConnection
 from examples.live_test.harness.recorder import CostTracker, Recorder, Redactor
 from examples.live_test.harness.tools import Toolbox, _minor
-
-from tests.livetest_harness_support import (
+from examples.live_test.tests.support import (
     FAKE_MCP_TOOLS,
     PRODUCTS,
     FakeAgentBoard,
@@ -571,3 +571,87 @@ async def test_the_record_names_the_analysis_reads_exist(tmp_path: Path) -> None
 
 def test_run_result_has_the_new_reasons() -> None:
     assert RunResult.__annotations__["reason"] == "str"  # documented values in loop.py
+
+
+# ------------------------------------------------------------------ T-210: CR-LT-38 and CR-LT-39
+async def test_a_failing_local_tool_is_not_reported_as_a_blocked_tool(tmp_path: Path) -> None:
+    """CR-LT-38: `blocked` only where the allowlist actually refused an MCP tool."""
+    cfg, store, ab, clock = world(tmp_path, n_ab=1, n_ind=1, run_seconds=20.0)
+    store.state.pop(KETTLE)  # the store answers 404 for this product
+
+    def script(
+        label: str, round_no: int, messages: list[dict[str, Any]], _t: Any
+    ) -> list[ToolCall]:
+        if round_no == 1:
+            return [
+                ToolCall("f", "fetch_store_page", {"slug": KETTLE}),  # fails: store 404
+                ToolCall("r", "report_belief", {"slug": "nope"}),  # fails: bad arguments
+                ToolCall("u", "no_such_tool", {}),  # fails: unknown
+                ToolCall("d", "deactivate_agent", {"confirm": True}),  # really refused
+            ]
+        return []
+
+    llms = {a.label: Scripted(a.label, script) for a in cfg.agents}
+    await run_harness(cfg, lambda s: llms[s.label], clock=clock)
+    rows = read_jsonl(cfg.out_dir / "tool-calls.jsonl")
+    errors = [r for r in rows if r["is_error"]]
+    assert {(r["agent"], r["tool"], r["blocked"]) for r in errors if r["agent"] == "ind-1"} == {
+        ("ind-1", "fetch_store_page", False),
+        ("ind-1", "report_belief", False),
+        ("ind-1", "no_such_tool", False),
+        ("ind-1", "deactivate_agent", False),  # the independent agent has no AgentBoard tools
+    }
+    ab_rows = {r["tool"]: r["blocked"] for r in errors if r["agent"] == "ab-1"}
+    assert ab_rows == {
+        "fetch_store_page": False,
+        "report_belief": False,
+        "no_such_tool": False,
+        "deactivate_agent": True,
+    }
+    assert ab.mcp_calls == [c for c in ab.mcp_calls if c[1] != "deactivate_agent"]
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal"])
+async def test_consecutive_empty_turns_stop_the_run(tmp_path: Path, stop: str) -> None:
+    """CR-LT-39: turns that produce nothing feed the breaker (a systematic condition)."""
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=3600.0, ind_wake=10.0)
+    llm = Scripted("ind-1", fetch_everything_script, stop_reason=stop)
+    result = await run_harness(cfg, lambda _s: llm, clock=clock)
+    assert result.reason == "no_progress"
+    assert len(wakes(cfg)) == config.EMPTY_TURN_LIMIT
+    assert "produced nothing" in (cfg.out_dir / "harness.log").read_text()
+    assert "no_progress" in summary(cfg)
+
+
+async def test_an_ok_turn_without_any_belief_is_empty_and_a_productive_turn_resets(
+    tmp_path: Path,
+) -> None:
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=3600.0, ind_wake=10.0)
+    empty = Scripted("ind-1", lambda *_: [])  # ends at once: outcome ok, no belief
+    result = await run_harness(cfg, lambda _s: empty, clock=clock)
+    assert result.reason == "no_progress" and all(w["outcome"] == "ok" for w in wakes(cfg))
+
+    calls = {"n": 0}
+
+    def sometimes(_l: str, round_no: int, *_: Any) -> list[ToolCall]:
+        if round_no == 1:
+            calls["n"] += 1
+            if calls["n"] % 5 == 0:  # one productive turn in five resets the streak
+                return [
+                    ToolCall(
+                        "b",
+                        "report_belief",
+                        {"slug": KETTLE, "price_minor": None, "in_stock": True, "goal_met": False},
+                    )
+                ]
+        return []
+
+    cfg2, _s2, _a2, clock2 = world(
+        tmp_path / "b", n_ab=0, n_ind=1, run_seconds=300.0, ind_wake=10.0
+    )
+    ok = await run_harness(cfg2, lambda _s: Scripted("ind-1", sometimes), clock=clock2)
+    assert ok.reason == "completed"  # never 8 empty turns in a row
+
+
+def fetch_everything_script(_label: str, round_no: int, *_: Any) -> list[ToolCall]:
+    return [ToolCall("c", "fetch_store_page", {"slug": KETTLE})] if round_no == 1 else []

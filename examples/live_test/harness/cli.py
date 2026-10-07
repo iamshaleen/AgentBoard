@@ -363,8 +363,9 @@ def _make_llm(cfg: HarnessConfig, args: argparse.Namespace) -> LLMClient:
         )
     except ImportError:
         raise UsageError(
-            "the google-genai SDK is not installed: run with `uv run --group livetest ...` "
-            "(`uv sync --frozen --group livetest`)"
+            "the google-genai SDK is not installed: run from the repository root with "
+            "`uv run --project examples/live_test ...` "
+            "(`uv sync --frozen --project examples/live_test`)"
         ) from None
 
 
@@ -381,6 +382,12 @@ FORBIDDEN_ENV: tuple[str, ...] = (
     "GOOGLE_GENAI_CLIENT_MODE",
     "GOOGLE_GENAI_REPLAYS_DIRECTORY",
     "GOOGLE_GENAI_REPLAY_ID",
+    # read by the SDK's other clients (`google/genai/_gaos`): debug logging would bypass the
+    # redactor, the others would swap credentials or headers (SEC-LT-18)
+    "GOOGLE_GENAI_DEBUG",
+    "GOOGLE_GENAI_API_KEY",
+    "GOOGLE_GENAI_ACCESS_TOKEN",
+    "GOOGLE_GENAI_DEFAULT_HEADERS",
 )
 PROXY_ENV: tuple[str, ...] = (
     "HTTP_PROXY",

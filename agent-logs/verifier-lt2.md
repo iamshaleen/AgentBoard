@@ -9,3 +9,10 @@ Model (actually ran): claude-sonnet-5-5
 - Result: PASS all items; findings L1-L7 in `docs/reviews/gate-livetest.md`.
 - graphify: not used (docs/run verification task, no code orientation needed). Graph unchanged (no code edited).
 - Processes started and killed by PID: 4526/4533 (server pass 1), 4528/4532 (store pass 1), 4926/4933 (server pass 2), 4928/4932 (store pass 2). Ports 8794/8100 free at the end.
+
+## Re-run (Gemini), commit d00acf6
+- Suite: livetest group 3428 passed / 17 skipped; default env (exact `uv sync --frozen`) FAILS collection at tests/test_livetest_harness_llm.py:51 (`find_spec("google.genai")` -> ModuleNotFoundError: google); 3407 passed with that file ignored (finding G-1).
+- ruff/format/mypy clean; lock OK, google-genai>=2.25,<3, 0 "anthropic" in pyproject/uv.lock, httpx <0.29.
+- Dry run `20261007T072621Z` (15 min fake) PASS (a)-(h) + Gemini token fields + run.json fields + 5-tool allowlist (12 refused). Guards PASS (16 env refusals, 0 outbound connects, 0 clients). No secrets (incl. AIza) in outputs.
+- PIDs started and killed: 18053/18059/18060/18055 (pass 1 server/store), 18153/18159/18155/18160 (dry run). Ports free.
+- graphify not used (verification task); no code edited.

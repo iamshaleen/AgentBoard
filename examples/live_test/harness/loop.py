@@ -10,13 +10,13 @@ One scheduler wakes jobs on fixed cadences from t0 (the moment the store schedul
   previous turn is still running.
 * the control agent (`ab-4`): additionally a `status_read` model turn every `ind_wake_seconds`
   (the always-LLM policy, an upper bound outside the headline mean).
-* the sampler: queue state every `sample_seconds` (30 s) into `queue-samples.jsonl`.
+* the sampler: queue state every `sample_seconds` (10 s) into `queue-samples.jsonl`.
 
-Stop conditions: run time up; the global cost cap; the circuit breaker (a fatal API status, or 5
-consecutive failed turns); the kill switch (SIGINT/SIGTERM or the `halt` event - in-flight turns
-are cancelled; a second signal exits at once). In every case the files are flushed, the server
-snapshots are taken (best effort) and `summary.md` is written. A run with zero model calls never
-reports `completed`.
+Stop conditions: run time up; the global cost cap; the circuit breaker (a fatal API status, 5
+consecutive failed turns, or 8 consecutive empty ones); the kill switch (SIGINT/SIGTERM or the
+`halt` event - in-flight turns are cancelled; a second signal exits at once). In every case the
+files are flushed, the server snapshots are taken (best effort) and `summary.md` is written. A run
+with zero model calls never reports `completed`.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from .clock import Clock, SystemClock
 from .config import (
     CONSECUTIVE_FAILURE_LIMIT,
     DEAF_AGENTS_STOP,
+    EMPTY_TURN_LIMIT,
     MODEL_ID,
     TRANSIENT_STREAK_FAILURES,
     TRANSIENT_STREAK_SECONDS,
@@ -59,7 +60,8 @@ FINALIZE_TIMEOUT_SECONDS = 30.0
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    #: completed | cost_cap | killed | llm_error | errors | preflight_failed | no_model_calls
+    #: completed | cost_cap | killed | llm_error | errors | no_progress | preflight_failed |
+    #: no_model_calls | agents_deaf
     reason: str
     turns: int
     cost_usd: float
@@ -152,6 +154,8 @@ class _Run:
         self.slots: dict[tuple[str, str], asyncio.Task[object]] = {}
         self.aux: dict[str, asyncio.Task[object]] = {}
         self.consecutive_failures = 0
+        #: Consecutive turns that produced nothing (CR-LT-39).
+        self.empty_turns = 0
         #: Sustained transient API failures: failed turns since the last success, and since when.
         self.transient_failures = 0
         self.transient_since: float | None = None
@@ -187,12 +191,21 @@ class _Run:
         self.log("ERROR", f"[{label}] API HTTP {status}: systematic failure, stopping the run")
         self.stop("llm_error")
 
-    def _note_outcome(self, outcome: str) -> None:
+    def _note_outcome(self, outcome: str, *, empty: bool = False) -> None:
         """Circuit breaker. Hard failures (`error`, `timeout`): 5 in a row across agents stop the
         run. Transient API failures (429/529/5xx/connection, already retried): only a SUSTAINED
         streak - at least 5 failed turns with no success in between over at least 120 s - stops
         it, so five agents failing at the same instant do not (CR-LT-26)."""
         now = self.clock.monotonic()
+        if empty:
+            self.empty_turns += 1
+            if self.empty_turns >= EMPTY_TURN_LIMIT:
+                self.log(
+                    "ERROR", f"{self.empty_turns} consecutive turns produced nothing: stopping"
+                )
+                self.stop("no_progress")
+        elif outcome == "ok":
+            self.empty_turns = 0
         if outcome == "transient":
             if self.transient_since is None:
                 self.transient_since = now
@@ -285,7 +298,7 @@ class _Run:
         change: tuple[str, str] | None,
     ) -> None:
         outcome = await runner.run(turn, change=change)
-        self._note_outcome(outcome)
+        self._note_outcome(outcome, empty=turn.empty)
         if await self._maybe_rerun(runner, turn, outcome):
             return
         probe = self.probes.get(label)
@@ -326,7 +339,7 @@ class _Run:
         )
         again.retry = True
         second = await runner.run(again)
-        self._note_outcome(second)
+        self._note_outcome(second, empty=again.empty)
         probe = self.probes.get(runner.spec.label)
         if probe is not None and not self.stopping.is_set():
             with contextlib.suppress(Exception):

@@ -83,3 +83,68 @@ Every flag in README sections 0-5 and SMOKE.md exists in the `--help` of store (
 | L7 | Info | schedule x lease arithmetic | A claim published at 540 s on the pre-600 s state was verified after the change and rejected (validators saw 8999): expected consequence of the claim/verify delay (75-150 s) around a scheduled change; it makes AgentBoard report a loss ~15-45 s after the store changes in this run. Not a defect | Note in the token report caveats |
 
 Other observations for the T-202 report: 27 of 49 AgentBoard turns were `state_change` turns (every agent re-reads when a queue's status changes, including claim-rejected flips), 14 were lease turns, 4 `first`, 4 `status_read`; fake cost split AgentBoard fleet $1.30 vs independent $0.30 (synthetic).
+
+---
+
+# Re-run (Gemini): commit d00acf6 (T-209 Gemini switch, app httpx bound `<0.29`)
+
+Date 2026-10-07, verifier-lt2 (claude-sonnet-5-5). `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `ANTHROPIC_API_KEY` unset for every command; fake model only; no Gemini or Anthropic request was made (a dummy `AIza...` key was used only for the in-process guard test, with sockets blocked). pytest ran in the foreground.
+
+## Verdict: FAIL on item 1 (one default-env collection error, trivial fix); PASS on items 2-7
+
+| # | Item | Result | Evidence |
+|---|---|---|---|
+| 1a | Whole suite, livetest group (`uv sync --frozen --group livetest`, `uv run --group livetest pytest -q -rs`) | PASS | 3428 passed, 17 skipped (same 17: `test_rotation_simulation.py`, "DEFERRED security phase: BL-1"), 0 failed, 186 s |
+| 1b | Whole suite, default env (`uv sync --frozen`, google-genai absent, `uv run pytest -q`) | **FAIL** | Collection error, run interrupted: `tests/test_livetest_harness_llm.py:51` `HAS_SDK = importlib.util.find_spec("google.genai") is not None` raises `ModuleNotFoundError: No module named 'google'` (find_spec on a dotted name imports the parent package, and `google` is not installed without the group). With that one file ignored: 3407 passed, 17 skipped, 0 failed. Root cause: the previous gate's "plain env" still had the SDK because `uv run` does not remove it; an exact default sync exposes it. Also hits README line 271 (`uv run pytest tests/test_livetest_*.py -q`). Fix: wrap the call (`try: ... except ModuleNotFoundError: HAS_SDK = False`) or test `importlib.util.find_spec("google")` first |
+| 2 | ruff / format / mypy | PASS | `All checks passed!`; `212 files already formatted`; `uv run --group livetest mypy src tests examples`: `Success: no issues found in 212 source files` |
+| 3 | Lock and deps | PASS | `uv lock --check --offline`: Resolved 68 packages, exit 0; livetest group = `google-genai>=2.25,<3` (installed 2.26.0); `grep -ci anthropic pyproject.toml uv.lock` = 0 and 0; app httpx `"httpx>=0.27,<0.29"` (pyproject:16; resolved 0.28.1) |
+| 4 | README-exact 15-min fake dry run | PASS | below |
+| 5 | Guards | PASS | below |
+| 6 | Secrets / hygiene | PASS | below |
+| 7 | Docs vs help | PASS | below |
+
+## 4. Dry run (fresh DB, server 8794 with `livetest.env`, store 8100 with `schedule-15min.json`, seed, then harness `--fake-model --minutes 15` one shell line)
+
+Run `20261007T072621Z`: stop reason `completed`, 900 s, 49 model turns, all outcomes ok, 0 violations/timeouts/errors, est. cost $0.2132 (synthetic, projected $0.3226). Pre-flight ok, run/start anchored (5 scheduled changes at t0 +30, 90, 100, 330, 600 s).
+
+| Sub-check | Result | Evidence |
+|---|---|---|
+| (a) MCP for AgentBoard agents | PASS | Server log: 816 `POST /mcp` 200; REST only the non-LLM probes (`GET /v1/queues?limit=100` 91, now sampled every 10 s, `GET /v1/me` 28, 2 history reads, seed calls). Model tool calls in `tool-calls.jsonl`: only get_latest_status, publish_status, fetch_store_page and report_belief, 0 errors. Live `Toolbox` probe: model-facing list 19 = 17 server tools + 2 harness tools; **only the 5 allowlisted (`whoami, get_queue, get_latest_status, get_status_history, publish_status`) reach the server; the other 12 (`browse_queues, create_queue, deactivate_agent, flag_status, get_webhook_deliveries, join_queue, leave_queue, remove_webhook, search_queue, set_goal, set_preferences, set_webhook`) return "disabled in the live test"** |
+| (b) 4 agents, both queues, verification | PASS | 12 lease turns (8 regular, 4 verification): ab-1 both queues at t=0; ab-4 both at 195 s; ab-1 kettle verif 270; ab-3 kettle verif 345; ab-2 lamp 390 and kettle 540; ab-4 lamp verif 465; ab-1 lamp verif 540; ab-3 both 735. All four agents on both queues |
+| (c) no lease missed | PASS | All 12 lease turns ok, lease left 135-149 s at turn start, each published; `/v1/me` at end 0 consecutive misses, none quarantined (8 memberships) |
+| (d) independent agent | PASS | wakes at 0.0, 180.0, 360.0, 540.0, 720.0 s, both pages each (10 fetches), tools only fetch_store_page + report_belief; no AgentBoard call. ab-4 status reads at 180.1, 360.2, 540.1, 720.1 s |
+| (e) token JSONL | PASS | All 5 files; every row has `wake, wake_kind, queue, mode=fake` and the Gemini fields `provider=google, thinking_tokens, prompt_tokens_total, usage_mismatch (false everywhere), finish_reason (STOP), attempt (1)` (also `tool_use_prompt_tokens, total_tokens, tool_schema_chars, thinking_level`) |
+| (f) mutating tools refused | PASS | The fake model never calls them; the probe above shows refusal of all 12 non-allowlisted tools |
+| (g) FAKE watermark | PASS | `summary.md`: "Mode: **FAKE MODEL (synthetic usage...)**; Model: `gemini-3.5-flash-lite` (all agents), provider `google`, thinking level `low`, max output tokens 16000" |
+| (h) analyze | PASS | Refuses without `--allow-fake` (exit 2); with it `analysis-FAKE.md/json` written (now 0600), 20 populated tables incl. usage consistency and thinking columns, no pass/fail wording (only the "no thresholds" disclaimer); detection rows for C2, C4, C5 for all agents; C1/C3 listed in store changes |
+| `run.json` | PASS | `provider: google`, `model: gemini-3.5-flash-lite`, `thinking_level: low`, `pricing` {input 0.3, output 2.5 incl. thinking, cache_read 0.03, source https://ai.google.dev/gemini-api/docs/pricing, as_of 2026-10-07}, `schema_fallback: false`, `mode: fake`, caps $2.00 / $0.50 |
+
+Fake timings: turn wall p50 14 ms, p95 121 ms, max 161 ms (no model latency, so nothing about the real p95; `P95_TURN_SECONDS` stays an assumption until the smoke). Lease headroom as before: assignment noticed 1 s (t=0) or 13-15 s later, 135-149 s of the 150 s lease left; verification 75 s after the claim.
+
+## 5. Guards (no network)
+
+| Guard | Result |
+|---|---|
+| Real mode without `--confirm-spend` | PASS: "a real run spends Google Gemini API money (gemini-3.5-flash-lite; global cap $2): add --confirm-spend ...", exit 2 |
+| `--confirm-spend`, no key | PASS: "GEMINI_API_KEY is not set in the environment", exit 2 |
+| Dummy `GEMINI_API_KEY` + `GOOGLE_API_KEY` set to a different value | PASS: refused, rc 2 |
+| Dummy key + each of the 9 `cli.FORBIDDEN_ENV` and 6 `cli.PROXY_ENV` variables | PASS: all 15 refused, rc 2, each message names the variable. Test ran `cli.main` in-process with `socket.connect` patched to raise and spies on `_make_llm` and `google.genai.Client.__init__`: **0 outbound connects, 0 clients constructed** in all 16 refusals. Control (same-valued `GOOGLE_API_KEY`) passed the guard and constructed the client, and only the (blocked) loopback AgentBoard connect was attempted before the run stopped: the guard is the thing that stopped the 16 |
+
+## 6. Secrets and hygiene: PASS
+
+grep (regex `AIza[...]{10,}`, `ab_[...]{30,}`, `abs_`, `sk-ant`, `Bearer <token>`, the dummy key, plus exact search for the 4 AgentBoard keys and the operator token) over the run folder, harness stdout, server/store/seed logs, probe and guard outputs (50 files): no hits. `.secrets/` 0700, `agents.json` and `operator.token` 0600, run folder 0700, all 22 run files 0600 including `analysis-FAKE.*` (previous finding L2 fixed); `livetest.db*` 0644 as before. Server (PIDs 18159 + wrapper 18153) and store (18160 + 18155) stopped by PID, plus the first-pass pair (18060, 18059, 18053, 18055); ports 8794/8100 free; no live-test process left; `runs/` and `.secrets/` removed; `git status --short` shows only files others modified (`agent-logs/orchestrator.md`, `agent-logs/security-reviewer-lt.md`, `agent-logs/tasks.md`, `docs/reviews/security-livetest.md`) and this file.
+
+## 7. Docs vs help: PASS
+
+The 34 flags named in README/SMOKE.md all appear in the `--help` of store/seed/harness/analyze, except `--frozen`/`--group` which are `uv` flags; the reverse check lists only `--allow-any-out` (seed) as undocumented in README (not a defect). The flag-vs-help doc tests in `tests/test_livetest_analyze.py` (8 selected) pass; SMOKE.md commands (seed, harness `--confirm-spend --cost-cap-usd ...`, analyze) read correctly against the new `--help` (`--schema-fallback`, `--allow-proxy` exist; `--allow-anthropic-base-url` is gone).
+
+## Previous findings status
+
+L1 fixed (README:50-52 spells out the three DB names). L2 fixed (analysis files 0600). L4 fixed (README:248). L5 addressed (samples every 10 s, README:249; 180 samples per run), though `examples/live_test/harness/loop.py:13` still says "(30 s)" (stale comment). L3 moot (ANTHROPIC_BASE_URL guard replaced by the FORBIDDEN_ENV/PROXY_ENV guards). L6/L7 unchanged (info).
+
+## New finding
+
+| ID | Sev | Where | Finding | Fix |
+|---|---|---|---|---|
+| G-1 | Medium (blocks "whole suite in the default env") | `tests/test_livetest_harness_llm.py:51` | see 1b: `find_spec("google.genai")` raises when the `google` namespace is absent; the default-env suite cannot even be collected, and the README tests line (271) fails the same way | guard the call with `try/except ModuleNotFoundError` |
+| G-2 | Info | `examples/live_test/harness/loop.py:13` | stale "(30 s)" in the sampler docstring; code and README say 10 s | edit comment |

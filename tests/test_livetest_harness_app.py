@@ -13,6 +13,7 @@ import json
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -39,7 +40,44 @@ from tests.api_harness import (
     make_agent_actor,
     running_mcp,
 )
-from tests.livetest_harness_support import FakeStore, Spy, read_jsonl
+
+
+# ---- tiny local fakes (the shared fake world lives in the live-test project, which has the SDK)
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+class FakeStore:
+    """`GET /products/{slug}` -> a page with price and stock; records nothing else."""
+
+    def __init__(self) -> None:
+        self.state: dict[str, tuple[int, bool]] = {}
+        self.transport = httpx.MockTransport(self._handle)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        price, in_stock = self.state[request.url.path.rsplit("/", 1)[-1]]
+        return httpx.Response(
+            200,
+            text=(
+                f'<html><span data-price-minor="{price}">${price // 100}.{price % 100:02d}</span>'
+                f'<span data-in-stock="{str(in_stock).lower()}">stock</span></html>'
+            ),
+        )
+
+
+class Spy:
+    """Wraps an LLM client and records what the model was shown."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.firsts: list[str] = []
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.firsts.append(str(kwargs["messages"][0]["content"]))
+        return await self.inner.create(**kwargs)
+
 
 SLUG = "aurora-kettle"
 GOAL = {"goal_type": "price_at_or_below", "target": {"amount": "69.99", "currency": "USD"}}
@@ -245,3 +283,14 @@ async def test_a_verification_turn_is_dispatched_and_answered(stack: Stack, app:
     rounds = (await mcp.call("get_queue", {"queue_id": stack.queue_id})).json()
     votes = rounds["consensus_round"]["votes"]
     assert [v["vote"] for v in votes].count("agree") >= 1
+
+
+def test_the_harness_modules_import_without_the_model_sdk() -> None:
+    """The product environment has no `google-genai` (the live-test project owns it): importing
+    every harness module must not need it, the SDK is imported lazily in `GeminiLLM` only."""
+    import importlib
+    import sys
+
+    for name in ("cli", "llm", "evidence", "loop", "agent", "tools", "probe", "mcp_client"):
+        importlib.import_module(f"examples.live_test.harness.{name}")
+    assert "google.genai" not in sys.modules

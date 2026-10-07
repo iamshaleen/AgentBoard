@@ -28,6 +28,7 @@ import httpx
 
 from .config import (
     API_KEY_ENV,
+    GEMINI_BASE_URL,
     MAX_OUTPUT_TOKENS,
     MODEL_ID,
     STORE_PLATFORM,
@@ -198,6 +199,18 @@ _REFUSAL_FINISHES = frozenset(
 )
 
 
+def _normalise(value: Any) -> Any:
+    """Integral floats from the API (`8999.0`) become ints, recursively (CR-LT-40): the tools take
+    integer arguments and AgentBoard validates them strictly."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _normalise(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalise(v) for v in value]
+    return value
+
+
 def _count(value: Any) -> int:
     return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
 
@@ -239,6 +252,7 @@ class GeminiLLM:
         self._client: Any = genai.Client(
             api_key=key,
             http_options=types.HttpOptions(
+                base_url=GEMINI_BASE_URL,
                 timeout=int(timeout_seconds * 1000),
                 retry_options=types.HttpRetryOptions(attempts=1),
                 httpx_async_client=self._http,
@@ -365,7 +379,7 @@ class GeminiLLM:
                     ToolCall(
                         id=str(getattr(call, "id", None) or f"fc_{len(calls)}"),
                         name=str(call.name),
-                        input=dict(call.args or {}),
+                        input=_normalise(dict(call.args or {})),
                     )
                 )
             elif getattr(part, "text", None) and not getattr(part, "thought", None):

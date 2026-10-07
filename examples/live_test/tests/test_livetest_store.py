@@ -15,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from starlette.testclient import TestClient
+
 from examples.live_test.store.app import StoreConfig, create_app
 from examples.live_test.store.catalog import PRODUCTS, PRODUCTS_BY_SLUG
 from examples.live_test.store.cli import main as cli_main
@@ -32,14 +34,13 @@ from examples.live_test.store.schedule import (
     run_schedule,
 )
 from examples.live_test.store.state import StoreState
-from starlette.testclient import TestClient
 
 TOKEN = "test-operator-token-0123456789-abcdefgh"  # 41 characters >= MIN_TOKEN_LENGTH
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 KETTLE = "aurora-kettle"
 LAMP = "nimbus-lamp"
 BASE = "http://127.0.0.1:8100"  # the Host the operator routes accept
-SCHEDULES = Path(__file__).resolve().parents[1] / "examples" / "live_test" / "schedules"
+SCHEDULES = Path(__file__).resolve().parents[1] / "schedules"
 
 
 @pytest.fixture(autouse=True)
@@ -854,7 +855,7 @@ def test_run_schedule_without_start_argument_counts_from_now(change_log: Path) -
 
 
 def test_gitignore_covers_secrets_runs_and_tokens(tmp_path: Path) -> None:
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[3]  # the repository root
     live = "examples/live_test"
     for path in (
         f"{live}/.secrets/agents.json",

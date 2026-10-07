@@ -25,13 +25,13 @@ line (gap < 30 s):
 
 ```bash
 export GEMINI_API_KEY=...
-uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+uv run --project examples/live_test python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
   --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
-&& uv run --group livetest python -m examples.live_test.harness \
+&& uv run --project examples/live_test python -m examples.live_test.harness \
   --secrets examples/live_test/.secrets/agents.json \
   --store-operator-token-file examples/live_test/.secrets/operator.token \
   --out "$R" --minutes 5 --cost-cap-usd 0.50 --agent-cap-usd 0.25 --confirm-spend
-uv run python -m examples.live_test.analyze "$R"
+uv run --project examples/live_test python -m examples.live_test.analyze "$R"
 ```
 
 (A free fake-model rehearsal at the same timings, `--fake-model --minutes 3`, may precede it; it is

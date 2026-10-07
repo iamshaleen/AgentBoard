@@ -64,6 +64,12 @@ MAX_INDEPENDENT_AGENTS: Final[int] = 20
 #: (gate note L5); the status history remains the other source for who published when.
 SAMPLE_SECONDS: Final[float] = 10.0
 BELIEF_HEARTBEAT_SECONDS: Final[float] = 180.0
+#: Circuit breaker: this many consecutive EMPTY turns (malformed function call, max_tokens, refusal,
+#: or an ok turn that reported no belief) across agents stop the run (`no_progress`, CR-LT-39).
+EMPTY_TURN_LIMIT: Final[int] = 8
+#: The documented public Gemini API endpoint, passed explicitly so the environment cannot redirect
+#: the key (the SDK would otherwise read `GOOGLE_GEMINI_BASE_URL` and friends, SEC-LT-17).
+GEMINI_BASE_URL: Final[str] = "https://generativelanguage.googleapis.com/"
 #: Circuit breaker: this many consecutive error/timeout turns (across agents) stop the run.
 CONSECUTIVE_FAILURE_LIMIT: Final[int] = 5
 #: Transient API failures are retried ONCE by the harness (DESIGN 9.6): 429 and 503 (and connection

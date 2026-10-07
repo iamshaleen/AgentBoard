@@ -146,3 +146,37 @@ Done: F-22, F-23, F-24 and the section-9 updates of F-5/F-7/F-21; L5 (queue samp
   same command started in the foreground and auto-backgrounded after the tool timeout ran normally (3 min); not a project defect.
 
 Final check: ruff check/format and mypy clean on harness + my tests (19 files); `uv lock --check --offline` clean; pip-audit of the final lock (all groups): no known vulnerabilities.
+
+## T-210 + T-211 progress (checkpoint 1)
+- T-210 code+tests DONE: G-1 (`_has_sdk()` guard), G-2 (loop docstring "10 s"), CR-LT-38 (`blocked` only when the allowlist refused an
+  MCP tool), CR-LT-39 (`EMPTY_TURN_LIMIT` 8 consecutive empty turns -> reason `no_progress`; empty = malformed/max_tokens/refusal or an
+  ok turn with no belief), SEC-LT-17 (`HttpOptions(base_url=GEMINI_BASE_URL)` pinned), SEC-LT-18 (4 more names in `cli.FORBIDDEN_ENV`,
+  guard test uses `rglob`), CR-LT-40 (`_normalise` integral floats). Each new test fails with its fix mutated away.
+- T-211 DONE so far: `examples/live_test/pyproject.toml` + `uv.lock` (own project, google-genai 2.26.0 held by
+  `exclude-newer-package`, httpx 0.28.1); tests moved to `examples/live_test/tests/` (package `examples.live_test.tests`, shared fakes in
+  `support.py`): analyze, harness, harness_cli, harness_llm, harness_recheck, store; root keeps seed, profile, harness_app
+  (own tiny fakes; SDK-free). Root pyproject: livetest group removed, httpx back to `>=0.27,<0.28`; root `uv.lock` re-locked:
+  all product packages identical to commit 1a4f094 (httpx 0.27.2, websockets 17.1 pinned back), only the anthropic tree is gone.
+  README/SMOKE commands -> `uv run --project examples/live_test ...` (run from the repo root). Live-test suite: 309 passed.
+- Still to do: root suite (exact sync), pip-audit on both locks, final ruff/mypy, final report.
+
+## T-211 decision (USER): "Isolate the test tooling" - the product lock must not be changed by the live-test SDK. DONE
+- Layout: `examples/live_test/pyproject.toml` + `uv.lock` = separate uv project (`package = false`, not a workspace member):
+  google-genai>=2.25,<3 (locked 2.26.0 via `exclude-newer-package`), httpx>=0.28.1,<0.29, mcp, pydantic, starlette, uvicorn;
+  dev: pytest, pytest-asyncio, ruff, mypy (own ruff/mypy config copied from the root). Run from the REPO ROOT:
+  `uv run --project examples/live_test python -m examples.live_test.{store,seed,harness,analyze}`; AgentBoard server stays
+  `uv run python -m agentboard.main`. Tests: `uv run --project examples/live_test pytest -q examples/live_test/tests` (309) and
+  root `uv run pytest -q` (3131 passed, 17 skipped; includes seed, profile and the real-app harness test, all SDK-free).
+- Root `pyproject.toml`: `livetest` group removed, `httpx>=0.27,<0.28` restored (T-209's product change reverted).
+  Root `uv.lock` vs commit 1a4f094: every product package entry identical (httpx 0.27.2, websockets 17.1 pinned back with
+  `--upgrade-package websockets==17.1`); the only differences are the removed `livetest` group metadata and the anthropic tree
+  (anthropic, docstring-parser, httpcore2, httpx2, httpx2-jsfetch, jiter, truststore). `uv lock --check` clean on both locks;
+  exact `uv sync --frozen` leaves no google/anthropic package in the root env.
+- pip-audit (`uvx pip-audit -r <uv export>`): both locks, all groups: no known vulnerabilities.
+- Moved to the live-test project: test_livetest_{analyze,harness,harness_cli,harness_llm,harness_recheck,store}.py and the shared fakes
+  (`tests/support.py`); root keeps test_livetest_{seed,profile,harness_app}.py (harness_app has its own tiny FakeStore/Spy and a new
+  test that the harness modules import without `google.genai`). Docs: README + SMOKE commands changed to `--project examples/live_test`
+  (command changes plus the 4 added guard names only).
+- ruff (root and project config) and mypy (project over 34 files; root over the 3 root livetest tests) clean.
+- One flaky root test seen once while I ran a rehearsal concurrently (`test_webhook_delivery::TestRetries::test_success_after_failures_records_delivered`,
+  timing under load): green 3x alone and in the full re-run; not related to this work.

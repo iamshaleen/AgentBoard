@@ -145,6 +145,8 @@ class TurnState:
     truncated_tool_calls: int = 0
     #: (tool, original characters) of MCP results cut at the size budget.
     truncated_results: list[tuple[str, int]] = field(default_factory=list)
+    #: The turn made no progress (no belief, or ended on a malformed call / max_tokens / refusal).
+    empty: bool = False
     #: An in-flight model call was cancelled or timed out (its usage is an estimate).
     aborted: bool = False
 
@@ -328,7 +330,9 @@ class Toolbox:
             )
             text, is_error = json.dumps({"error": "internal tool error"}), True
         size = len(text)
-        blocked = self._refused(name) and is_error
+        blocked = (
+            is_error and self.mcp is not None and name in self._mcp_names and self._refused(name)
+        )
         cut = [orig for n, orig in turn.truncated_results if n == name]
         stats.tool_result_chars[name] = stats.tool_result_chars.get(name, 0) + size
         turn.tool_result_chars[name] = turn.tool_result_chars.get(name, 0) + size

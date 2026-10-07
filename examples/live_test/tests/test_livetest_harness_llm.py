@@ -25,6 +25,7 @@ from typing import Any
 
 import httpx
 import pytest
+
 from examples.live_test.harness import config
 from examples.live_test.harness.agent import system_prompt, turn_message
 from examples.live_test.harness.llm import (
@@ -35,8 +36,7 @@ from examples.live_test.harness.llm import (
 )
 from examples.live_test.harness.recorder import cost_usd
 from examples.live_test.harness.tools import TurnState
-
-from tests.livetest_harness_support import (
+from examples.live_test.tests.support import (
     FAKE_MCP_TOOLS,
     PRODUCTS,
     SERVER_INSTRUCTIONS,
@@ -48,7 +48,18 @@ from tests.livetest_harness_support import (
 )
 
 KEY = "AIzaSyStubKeyForTests0123456789abc"
-HAS_SDK = importlib.util.find_spec("google.genai") is not None
+
+
+def _has_sdk() -> bool:
+    """`find_spec("google.genai")` raises when the `google` package itself is absent (the default
+    environment of the product project): the module must still be collectable (gate G-1)."""
+    try:
+        return importlib.util.find_spec("google.genai") is not None
+    except ImportError:
+        return False
+
+
+HAS_SDK = _has_sdk()
 MCP_TOOLS_AS_SENT = [
     {"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]}
     for t in FAKE_MCP_TOOLS
@@ -189,7 +200,7 @@ async def test_client_and_request_follow_the_documented_shape(stub_sdk: type[Stu
     assert http["retry_options"].kwargs == {"attempts": 1}  # the SDK makes no hidden retries
     assert isinstance(http["httpx_async_client"], httpx.AsyncClient)
     assert http["httpx_async_client"]._trust_env is False
-    assert "base_url" not in http
+    assert http["base_url"] == "https://generativelanguage.googleapis.com/"  # pinned (SEC-LT-17)
 
     canned(
         client, [part(text="checking"), part(function_call=call("whoami", {"active_only": True}))]
@@ -418,7 +429,7 @@ def test_the_key_comes_from_gemini_api_key_only(
 
 
 # ------------------------------------------------------------------ the REAL SDK, mocked transport
-pytestmark_real = pytest.mark.skipif(not HAS_SDK, reason="google-genai (livetest group) absent")
+pytestmark_real = pytest.mark.skipif(not HAS_SDK, reason="google-genai (live-test project) absent")
 
 
 def generate_response(parts: list[dict[str, Any]], **meta: Any) -> dict[str, Any]:
@@ -548,20 +559,79 @@ def test_the_installed_sdk_has_every_name_the_harness_uses() -> None:
 
 @pytestmark_real
 def test_the_guard_list_covers_every_environment_variable_the_sdk_reads() -> None:
-    """The names are grepped from the INSTALLED package source (SDK README names were unverified)."""
+    """The names are grepped from EVERY module of the INSTALLED package (`rglob`, SEC-LT-18): the
+    Interactions/Agents client under `_gaos` reads more variables than `generate_content` does."""
     import re
 
-    from examples.live_test.harness.cli import FORBIDDEN_ENV
     from google import genai
 
+    from examples.live_test.harness.cli import FORBIDDEN_ENV
+
     source = ""
-    for module in sorted(Path(genai.__file__).parent.glob("*.py")):
-        source += module.read_text(encoding="utf-8")
+    for module in sorted(Path(genai.__file__).parent.rglob("*.py")):
+        if "tests" not in module.parts:
+            source += module.read_text(encoding="utf-8")
     read = set(re.findall(r"""(?:environ\.get|getenv)\(\s*['"]([A-Z_]+)['"]""", source))
-    sdk_env = {n for n in read if n.startswith("GOOGLE_") and n not in {"GOOGLE_API_KEY"}}
+    read |= set(re.findall(r"""environ\[\s*['"]([A-Z_]+)['"]""", source))
+    sdk_env = {n for n in read if n.startswith("GOOGLE_") and n != "GOOGLE_API_KEY"}
     assert {"GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI",
             "GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"} <= sdk_env  # fmt: skip
+    assert {"GOOGLE_GENAI_DEBUG", "GOOGLE_GENAI_API_KEY", "GOOGLE_GENAI_ACCESS_TOKEN",
+            "GOOGLE_GENAI_DEFAULT_HEADERS"} <= set(FORBIDDEN_ENV)  # fmt: skip
     assert sdk_env <= set(FORBIDDEN_ENV), sdk_env - set(FORBIDDEN_ENV)
+
+
+@pytestmark_real
+async def test_the_endpoint_is_pinned_so_the_environment_cannot_redirect_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SEC-LT-17: `GOOGLE_GEMINI_BASE_URL` would send the request (and the key header) elsewhere."""
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://evil.example/")
+    monkeypatch.setenv("GOOGLE_VERTEX_BASE_URL", "https://evil.example/")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=generate_response([{"text": "ok"}]))
+
+    llm = GeminiLLM(timeout_seconds=30.0, transport=httpx.MockTransport(handler))
+    await llm.create(system="s", messages=[{"role": "user", "content": "x"}], tools=[])
+    await llm.aclose()
+    (request,) = seen
+    assert request.url.host == "generativelanguage.googleapis.com"
+    assert config.GEMINI_BASE_URL.startswith("https://generativelanguage.googleapis.com")
+
+
+def test_a_missing_google_namespace_does_not_break_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gate G-1: `find_spec("google.genai")` raises when the `google` package is absent."""
+
+    def boom(_name: str) -> Any:
+        raise ModuleNotFoundError("No module named 'google'")
+
+    monkeypatch.setattr(importlib.util, "find_spec", boom)
+    assert _has_sdk() is False
+
+
+# ------------------------------------------------------------------ CR-LT-40
+async def test_integral_floats_in_function_arguments_become_ints(
+    stub_sdk: type[StubClient],
+) -> None:
+    llm, client = make_llm()
+    args = {"price_minor": 8999.0, "ratio": 2.5, "flag": True, "nested": {"n": [1.0, 2.5, "x"]}}
+    canned(client, [part(function_call=call("report_belief", args))])
+    response = await llm.create(system="s", messages=[{"role": "user", "content": "x"}], tools=[])
+    (tool_call,) = response.tool_calls
+    assert tool_call.input == {
+        "price_minor": 8999,
+        "ratio": 2.5,
+        "flag": True,
+        "nested": {"n": [1, 2.5, "x"]},
+    }
+    assert type(tool_call.input["price_minor"]) is int
+    assert type(tool_call.input["flag"]) is bool
 
 
 # ------------------------------------------------------------------ prompts
