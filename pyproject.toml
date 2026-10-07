@@ -29,6 +29,9 @@ dev = [
     "ruff>=0.7,<0.8",
     "mypy>=1.13,<2",
 ]
+livetest = [
+    "anthropic>=1.0",
+]
 
 [build-system]
 requires = ["hatchling"]
