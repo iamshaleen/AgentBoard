@@ -10,12 +10,21 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime
+from importlib import metadata
 from typing import Any
 
 import httpx
 
 from .clock import Clock
-from .config import HTTP_TIMEOUT_SECONDS, MODEL_ID, HarnessConfig
+from .config import (
+    HTTP_TIMEOUT_SECONDS,
+    MAX_OUTPUT_TOKENS,
+    MODEL_ID,
+    PRICING,
+    PROVIDER,
+    THINKING_LEVEL,
+    HarnessConfig,
+)
 from .recorder import Recorder, safe_exc
 from .tools import Toolbox
 
@@ -26,9 +35,9 @@ HISTORY_PAGE_LIMIT = 100
 HISTORY_MAX_PAGES = 5
 
 #: Per-unit cost estimates behind the projected cost (DESIGN section 3.2 / 4: est.).
-_EST_AB_TURN_USD = 0.05
-_EST_AGENT_WAKE_USD = 0.03
-_EST_INDEPENDENT_WAKE_USD = 0.08
+_EST_AB_TURN_USD = 0.01
+_EST_AGENT_WAKE_USD = 0.006
+_EST_INDEPENDENT_WAKE_USD = 0.016
 _CHECK_CYCLE_SECONDS = 235.0
 _VERIFICATION_CYCLE_SECONDS = 225.0
 _GOAL_CHANGE_WAKES_PER_15_MIN = 3
@@ -54,6 +63,13 @@ def projected_cost_usd(cfg: HarnessConfig) -> float:
             total += (run // cfg.ind_wake_seconds) * _EST_AGENT_WAKE_USD
     total += len(ind) * math.ceil(run / cfg.ind_wake_seconds) * _EST_INDEPENDENT_WAKE_USD
     return total
+
+
+def _sdk_version() -> str | None:
+    try:
+        return metadata.version("google-genai")
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _aware(value: str | None) -> datetime | None:
@@ -212,7 +228,20 @@ class Evidence:
         self._run_json = {
             "run_id": self.run_id,
             "mode": cfg.mode,
+            "provider": PROVIDER,
             "model": MODEL_ID,
+            "thinking_level": THINKING_LEVEL,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "sdk_version": _sdk_version(),
+            "schema_fallback": cfg.schema_fallback,
+            "pricing": {
+                "input_per_mtok": PRICING.input_per_mtok,
+                "output_per_mtok": PRICING.output_per_mtok,
+                "cache_read_per_mtok": PRICING.cache_read_per_mtok,
+                "output_includes_thinking": True,
+                "source": PRICING.source,
+                "as_of": PRICING.as_of,
+            },
             "t0": t0.isoformat(),
             "store_started_at": self.store_started_at,
             "cadences": {

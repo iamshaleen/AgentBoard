@@ -49,3 +49,8 @@ status schemas); one `graphify query` at the start returned a broad subgraph, th
 - New "Harness events" table (transient vs fatal, timeouts, tool-call errors, blocked_tool_call, published_free_text, truncations) and `ARM DAMAGED` warnings from run.json/violations/wakes; tolerant of absence. Exact harness field names are guesses: matched on violation types `blocked_tool_call`/`published_free_text`, wake fields `transient_errors`/`fatal_errors`/`truncated_tool_calls`, tool-call flags `blocked`/`truncated`, any key/outcome containing "damaged".
 - ab-4 status reads: 4 (first at t=180 s) in DESIGN.md line 101 (single permitted edit) and TIMING.md; README operator line updated for plain-text `GET /operator`.
 - 40 tests pass; ruff/mypy clean. Graph stale.
+
+## T-209 pass (Gemini; F-25, F-26, gate L1/L2/L4/L6)
+- analyze: Gemini usage mapping (uncached input, cached input, output, thinking own column, prompt total, usage_mismatch recomputed per call + warning), Gemini prices ($0.30/$2.50 incl. thinking/$0.03, source URL + 2026-10-07), raw/fresh/cached columns, finish reasons and API attempts in Harness events, provider fields in the run table, page-weight growth now net of output+thinking. L2: analysis files written 0600. L6: `already_correct` outcome (own column, not missed). 52 tests, ruff/mypy clean.
+- docs: README/SMOKE/TIMING Gemini rewrite (GEMINI_API_KEY, caps $2.00/$0.50 and smoke $0.50/$0.25, F-27 readings, no Anthropic text); L1 three DB file names; L4 violations.jsonl only when non-empty.
+- Pin test vs harness PRICING skips until the harness lands Gemini (MODEL_ID starts with "gemini").

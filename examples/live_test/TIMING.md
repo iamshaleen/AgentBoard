@@ -1,6 +1,6 @@
 # Live-test timing profile (T-206, recalibrated)
 
-Goal: in a **15-minute** run (after a 5-minute smoke) with 4 AgentBoard agents (Sonnet 5.5,
+Goal: in a **15-minute** run (after a 5-minute smoke) with 4 AgentBoard agents (Gemini 3.5 Flash-Lite,
 tool-using turns) on two product queues, a slow model turn must not miss its lease, and the agents
 check at the **180 s cadence** (user decisions D-2, D-3). Server side: `livetest.env`. Harness side
 and the effective values: `profile.py` (`tests/test_livetest_profile.py` proves they agree with the
@@ -8,8 +8,8 @@ real `policy.effective_params`). `config.py` defaults are untouched. Method and 
 [`docs/live-test/DESIGN.md`](../../docs/live-test/DESIGN.md) section 3.1.
 
 **Assumption to re-check:** p95 of one AgentBoard **queue turn** (three model calls: fetch the page,
-publish the status, a closing message; ~10k-token page, ~6k-token MCP tool prefix, effort `medium`)
-is **60 s** (typical 25-40 s). The 5-minute smoke measures it; see "Re-check" below. The profile test
+publish the status, a closing message; ~10k-token page, ~6k-token MCP tool prefix, `thinking_level` `low`)
+is **60 s** (typical 25-40 s; Flash-Lite is the fastest tier, so a turn will probably take 15-30 s, but the assumption stays: rate-limit retries and a cold first call can slow a turn, and a smaller figure would buy nothing because the interval is fixed at 180 s). The 5-minute smoke measures it; see "Re-check" below. The profile test
 labels every p95-derived inequality an assumption until then.
 
 ## Chosen values

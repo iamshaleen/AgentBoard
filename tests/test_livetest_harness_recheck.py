@@ -19,6 +19,7 @@ from examples.live_test.harness.recorder import CostTracker, Recorder, Redactor
 from examples.live_test.harness.tools import Toolbox, _minor
 
 from tests.livetest_harness_support import (
+    FAKE_MCP_TOOLS,
     PRODUCTS,
     FakeAgentBoard,
     FakeStore,
@@ -31,7 +32,7 @@ from tests.livetest_harness_support import (
 
 KETTLE, LAMP = "aurora-kettle", "nimbus-lamp"
 SLUGS = [p.slug for p in PRODUCTS]
-BLOCKED = sorted(config.BLOCKED_MCP_TOOLS)
+BLOCKED = sorted(t["name"] for t in FAKE_MCP_TOOLS if t["name"] not in config.ALLOWED_MCP_TOOLS)
 
 
 def world(
@@ -110,14 +111,14 @@ async def test_parallel_fetches_of_one_product_reach_the_store_once(tmp_path: Pa
 # ------------------------------------------------------------------ CR-LT-26: transient errors
 async def test_a_transient_failure_is_retried_and_not_billed(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0)
-    llm = Flaky(cfg, clock, ApiError(529, retry_after="5"), failures=1)
+    llm = Flaky(cfg, clock, ApiError(503, retry_after="5"), failures=1)
     result = await run_harness(cfg, lambda _s: llm, clock=clock)
     assert result.reason == "completed"
     assert wakes(cfg)[0]["outcome"] == "ok" and wakes(cfg)[0]["transient_errors"] == 1
     stats = result.recorder.stats["ind-1"]
     assert stats.retries == 1 and stats.transient_turns == 0 and stats.aborted_cost == 0
     assert llm.times[1] - llm.times[0] >= 5.0  # retry-after honoured
-    assert "retry 1/2 in 5.0s (not billed)" in (cfg.out_dir / "harness.log").read_text()
+    assert "retry 1/1 in 5.0s (not billed)" in (cfg.out_dir / "harness.log").read_text()
     assert "transient API failures: 1 retried" in summary(cfg)
 
 
@@ -138,17 +139,39 @@ async def test_connection_errors_are_transient_but_a_timeout_is_billed(tmp_path:
     assert wakes(cfg2)[0]["outcome"] == "error" or wakes(cfg2)[0]["outcome"] == "timeout"
 
 
-async def test_only_two_retries_and_never_for_a_fatal_status(tmp_path: Path) -> None:
-    cfg, _s, _a, clock = world(tmp_path / "a", n_ab=0, n_ind=1, run_seconds=20.0)
-    always = Flaky(cfg, clock, ApiError(503), failures=99)
+class GenaiError(Exception):
+    """Shaped like `google.genai.errors.APIError`: status in `.code`, headers in `.response`."""
+
+    def __init__(self, code: int, retry_after: str | None = None) -> None:
+        super().__init__(f"{code} STATUS")
+        self.code = code
+        self.response = type(
+            "R", (), {"headers": {"retry-after": retry_after} if retry_after else {}}
+        )()
+
+
+@pytest.mark.parametrize(
+    ("status", "calls", "outcome"),
+    [(429, 2, "transient"), (503, 2, "transient"), (500, 1, "transient"), (504, 1, "transient")],
+)
+async def test_only_429_and_503_are_retried_once(
+    tmp_path: Path, status: int, calls: int, outcome: str
+) -> None:
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0)
+    always = Flaky(cfg, clock, GenaiError(status), failures=99)  # the SDK error carries `.code`
     result = await run_harness(cfg, lambda _s: always, clock=clock)
-    assert always.calls == 3 and result.recorder.stats["ind-1"].retries == 2
-    assert wakes(cfg)[0]["outcome"] == "transient"
-    cfg2, _s2, _a2, clock2 = world(tmp_path / "b", n_ab=0, n_ind=1, run_seconds=20.0)
-    fatal = Flaky(cfg2, clock2, ApiError(401), failures=99)
-    result2 = await run_harness(cfg2, lambda _s: fatal, clock=clock2)
-    assert fatal.calls == 1 and result2.reason == "llm_error"
-    assert wakes(cfg2)[0]["fatal_errors"] == 1
+    assert always.calls == calls and result.recorder.stats["ind-1"].retries == calls - 1
+    assert wakes(cfg)[0]["outcome"] == outcome
+    assert always.times[-1] - always.times[0] >= (2.0 if calls == 2 else 0.0)  # backoff 2-5 s
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+async def test_fatal_statuses_stop_the_run_without_a_retry(tmp_path: Path, status: int) -> None:
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0)
+    fatal = Flaky(cfg, clock, GenaiError(status), failures=99)
+    result = await run_harness(cfg, lambda _s: fatal, clock=clock)
+    assert fatal.calls == 1 and result.reason == "llm_error"
+    assert wakes(cfg)[0]["fatal_errors"] == 1
 
 
 async def test_a_retry_that_does_not_fit_the_turn_timeout_is_not_made(tmp_path: Path) -> None:
@@ -160,7 +183,7 @@ async def test_a_retry_that_does_not_fit_the_turn_timeout_is_not_made(tmp_path: 
 
 async def test_five_simultaneous_transient_failures_do_not_stop_the_run(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path, run_seconds=400.0)
-    llm = Flaky(cfg, clock, ApiError(429), failures=15)  # every first turn fails its 3 attempts
+    llm = Flaky(cfg, clock, ApiError(429), failures=10)  # every first turn fails both attempts
     result = await run_harness(cfg, lambda _s: llm, clock=clock)
     assert result.reason == "completed"
     assert len(wakes(cfg, outcome="transient")) >= 3
@@ -317,10 +340,10 @@ async def test_a_held_turn_preempts_a_running_state_change_turn(tmp_path: Path) 
 # ------------------------------------------------------------------ CR-LT-31: reserve and caps
 async def test_a_cap_overshoot_is_reported(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0, cap=1.0)
-    llm = Scripted("ind-1", one_response(), usage=Usage(1_000_000, 0, 0, 0))  # $2 for one call
+    llm = Scripted("ind-1", one_response(), usage=Usage(10_000_000, 0, 0, 0))  # $3 for one call
     result = await run_harness(cfg, lambda _s: llm, clock=clock)
     assert result.reason == "cost_cap" and result.cost_usd > cfg.cost_cap_usd
-    assert "cap overshoot: $1.0" in summary(cfg)
+    assert "cap overshoot: $2.0" in summary(cfg)
 
 
 def test_the_default_agent_cap_follows_the_global_cap(tmp_path: Path) -> None:
@@ -356,9 +379,9 @@ def test_the_default_agent_cap_follows_the_global_cap(tmp_path: Path) -> None:
         )
         return cli.build_config(args)[0].agent_cap_usd
 
-    assert cap_for() == 1.5  # $5 / 5 agents x 1.5
-    assert cap_for("--cost-cap-usd", "1") == pytest.approx(0.3)  # the smoke is not contradicted
-    assert cap_for("--cost-cap-usd", "1", "--agent-cap-usd", "0.9") == 0.9  # explicit wins
+    assert cap_for() == 0.5  # $2 global -> $0.50 per agent
+    assert cap_for("--cost-cap-usd", "0.5") == pytest.approx(0.25)  # the smoke ($0.50 / $0.25)
+    assert cap_for("--cost-cap-usd", "0.5", "--agent-cap-usd", "0.4") == 0.4  # explicit wins
 
 
 # ------------------------------------------------------------------ SEC-LT-11: blocked tools
@@ -386,7 +409,7 @@ async def test_state_changing_tools_stay_listed_but_are_refused(tmp_path: Path) 
     assert all(
         r["is_error"] and "disabled in the live test" in r["content"] for r in seen["results"]
     )
-    assert not [c for c in ab.mcp_calls if c[1] in config.BLOCKED_MCP_TOOLS]  # nothing reached it
+    assert not [c for c in ab.mcp_calls if c[1] in BLOCKED]  # nothing reached it
     blocked = [
         v for v in read_jsonl(cfg.out_dir / "violations.jsonl") if v["type"] == "blocked_tool_call"
     ]
@@ -397,15 +420,18 @@ async def test_state_changing_tools_stay_listed_but_are_refused(tmp_path: Path) 
     assert f"blocked_tool_call: {len(BLOCKED)}" in summary(cfg)
 
 
-async def test_flag_status_is_allowed_and_recorded(tmp_path: Path) -> None:
+async def test_only_the_five_agent_tools_are_allowed(tmp_path: Path) -> None:
+    assert {
+        "whoami", "get_queue", "get_latest_status", "get_status_history", "publish_status"
+    } == config.ALLOWED_MCP_TOOLS  # fmt: skip
+    assert "flag_status" in BLOCKED and "browse_queues" not in config.ALLOWED_MCP_TOOLS
     cfg, _s, ab, clock = world(tmp_path, n_ab=1, n_ind=0, run_seconds=20.0)
     await run_harness(cfg, lambda _s: Scripted("ab-1", call_all(["flag_status"])), clock=clock)
-    assert [c[1] for c in ab.mcp_calls if c[1] == "flag_status"] == ["flag_status"]
-    recorded = [
-        v for v in read_jsonl(cfg.out_dir / "violations.jsonl") if v["type"] == "flag_status_call"
+    assert not [c for c in ab.mcp_calls if c[1] == "flag_status"]  # refused at dispatch
+    blocked = [
+        v for v in read_jsonl(cfg.out_dir / "violations.jsonl") if v["type"] == "blocked_tool_call"
     ]
-    assert len(recorded) == 1 and recorded[0]["accepted"] is True
-    assert "flag_status calls: 1" in summary(cfg)
+    assert [v["tool"] for v in blocked] == ["flag_status"]
 
 
 async def test_the_escape_hatch_lets_mutating_tools_through_and_says_so(tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -27,11 +28,14 @@ from .config import (
     MAX_ROUNDS_PER_TURN,
     MAX_TOOL_CALLS_PER_RESPONSE,
     MODEL_ID,
+    PROVIDER,
     RESERVE_OUTPUT_TOKENS,
     RESERVE_WAIT_SECONDS,
     RETRY_AFTER_MAX_SECONDS,
+    RETRY_BACKOFF_RANGE_SECONDS,
+    RETRYABLE_HTTP_STATUSES,
     STORE_PLATFORM,
-    TRANSIENT_BACKOFF_SECONDS,
+    THINKING_LEVEL,
     TRANSIENT_RETRIES,
     AgentSpec,
     HarnessConfig,
@@ -41,6 +45,8 @@ from .llm import (
     LLMResponse,
     ToolCall,
     estimate_tokens,
+    http_status,
+    is_retryable,
     is_transient,
     retry_after_seconds,
     timeout_types,
@@ -231,7 +237,7 @@ class AgentRunner:
             outcome = "killed"
             raise
         except Exception as exc:
-            status = getattr(exc, "status_code", None)
+            status = http_status(exc)
             if is_transient(exc, FATAL_HTTP_STATUSES):
                 # retries are spent; the run is only stopped by a SUSTAINED streak (loop.py)
                 outcome = "transient"
@@ -295,11 +301,12 @@ class AgentRunner:
         self._cost.charge(self.spec.label, abort_cost)
 
     def _retry_delay(self, exc: Exception, attempt: int, turn: TurnState) -> float | None:
-        """Seconds to wait before retrying a transient failure, or None (no retry): the budget is
-        `TRANSIENT_RETRIES` attempts and must leave room inside the turn timeout."""
-        if attempt >= TRANSIENT_RETRIES or not is_transient(exc, FATAL_HTTP_STATUSES):
+        """Seconds to wait before retrying a failure, or None (no retry). Only 429 / 503 (and
+        connection errors) are retried, `TRANSIENT_RETRIES` time(s), after `retry-after` or a
+        jittered 2-5 s, and only if that leaves room inside the turn timeout (DESIGN 9.6)."""
+        if attempt >= TRANSIENT_RETRIES or not is_retryable(exc, RETRYABLE_HTTP_STATUSES):
             return None
-        delay = TRANSIENT_BACKOFF_SECONDS[min(attempt, len(TRANSIENT_BACKOFF_SECONDS) - 1)]
+        delay = random.uniform(*RETRY_BACKOFF_RANGE_SECONDS)  # noqa: S311 - jitter, not security
         hinted = retry_after_seconds(exc)
         if hinted is not None:
             delay = min(max(delay, hinted), RETRY_AFTER_MAX_SECONDS)
@@ -343,7 +350,11 @@ class AgentRunner:
                 return "agent_cap"
             assert token is not None  # noqa: S101
             try:
-                return await self._llm.create(system=self._system, messages=messages, tools=tools)
+                response = await self._llm.create(
+                    system=self._system, messages=messages, tools=tools
+                )
+                turn.last_attempt = attempt + 1
+                return response
             except asyncio.CancelledError:
                 self._charge_aborted(turn, estimate_call_cost(input_tokens, MAX_OUTPUT_TOKENS))
                 raise
@@ -366,9 +377,74 @@ class AgentRunner:
                 self._cost.release(token)
         raise AssertionError("unreachable")  # pragma: no cover - the loop returns or raises
 
-    async def _conversation(self, turn: TurnState, message: str) -> str:
+    def _record_call(
+        self,
+        turn: TurnState,
+        response: LLMResponse,
+        tools: list[dict[str, Any]],
+        duration_ms: int,
+        round_no: int,
+    ) -> str:
+        """Book one model call: counters, spend, finish reasons and the token row."""
         stats = self._rec.stats[self.spec.label]
         kind_stats = stats.kind(turn.kind)
+        usage = response.usage
+        self._cost.add(self.spec.label, usage)
+        tools_chars = len(json.dumps(tools, default=str))
+        stats.tool_schema_chars = max(stats.tool_schema_chars, tools_chars)
+        stats.thinking_tokens += usage.thinking_tokens
+        stats.tool_use_prompt_tokens += usage.tool_use_prompt_tokens
+        stats.usage_mismatch += int(usage.mismatch)
+        reason = response.finish_reason or response.stop_reason
+        stats.finish_reasons[reason] = stats.finish_reasons.get(reason, 0) + 1
+        kind_stats.thinking_tokens += usage.thinking_tokens
+        stats.llm_calls += 1
+        turn.llm_calls += 1
+        stats.llm_ms += duration_ms
+        stats.input_tokens += usage.input_tokens
+        stats.output_tokens += usage.output_tokens
+        stats.cache_creation_input_tokens += usage.cache_creation_input_tokens
+        stats.cache_read_input_tokens += usage.cache_read_input_tokens
+        kind_stats.llm_calls += 1
+        kind_stats.input_tokens += usage.input_tokens
+        kind_stats.output_tokens += usage.output_tokens
+        kind_stats.cache_creation_input_tokens += usage.cache_creation_input_tokens
+        kind_stats.cache_read_input_tokens += usage.cache_read_input_tokens
+        kind_stats.cost += cost_usd(usage)
+        self._rec.token(
+            self.spec,
+            {
+                "ts": self._clock.utcnow().isoformat(),
+                "agent": self.spec.label,
+                "kind": self.spec.kind,
+                "wake_kind": turn.kind,
+                "queue": turn.queue,
+                "wake": turn.number,
+                "round": round_no,
+                "model": MODEL_ID,
+                "provider": PROVIDER,
+                "thinking_level": THINKING_LEVEL,
+                "prompt_tokens_total": usage.prompt_tokens_total,
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "thinking_tokens": usage.thinking_tokens,
+                "tool_use_prompt_tokens": usage.tool_use_prompt_tokens,
+                "cache_creation_input_tokens": usage.cache_creation_input_tokens,
+                "cache_read_input_tokens": usage.cache_read_input_tokens,
+                "total_tokens": usage.total_tokens,
+                "usage_mismatch": usage.mismatch,
+                "duration_ms": duration_ms,
+                "tool_calls": len(response.tool_calls),
+                "tool_schema_chars": tools_chars,
+                "attempt": turn.last_attempt,
+                "stop_reason": response.stop_reason,
+                "finish_reason": reason,
+            },
+        )
+        return reason
+
+    async def _conversation(self, turn: TurnState, message: str) -> str:
+        stats = self._rec.stats[self.spec.label]
         messages: list[dict[str, Any]] = [{"role": "user", "content": message}]
         outcome = "ok"
         for round_no in range(1, MAX_ROUNDS_PER_TURN + 1):
@@ -378,42 +454,13 @@ class AgentRunner:
             if isinstance(response, str):
                 return response
             duration_ms = int((self._clock.monotonic() - started) * 1000)
-            usage = response.usage
-            self._cost.add(self.spec.label, usage)
-            stats.llm_calls += 1
-            turn.llm_calls += 1
-            stats.llm_ms += duration_ms
-            stats.input_tokens += usage.input_tokens
-            stats.output_tokens += usage.output_tokens
-            stats.cache_creation_input_tokens += usage.cache_creation_input_tokens
-            stats.cache_read_input_tokens += usage.cache_read_input_tokens
-            kind_stats.llm_calls += 1
-            kind_stats.input_tokens += usage.input_tokens
-            kind_stats.output_tokens += usage.output_tokens
-            kind_stats.cache_creation_input_tokens += usage.cache_creation_input_tokens
-            kind_stats.cache_read_input_tokens += usage.cache_read_input_tokens
-            kind_stats.cost += cost_usd(usage)
-            self._rec.token(
-                self.spec,
-                {
-                    "ts": self._clock.utcnow().isoformat(),
-                    "agent": self.spec.label,
-                    "kind": self.spec.kind,
-                    "wake_kind": turn.kind,
-                    "queue": turn.queue,
-                    "wake": turn.number,
-                    "round": round_no,
-                    "model": MODEL_ID,
-                    "input_tokens": usage.input_tokens,
-                    "output_tokens": usage.output_tokens,
-                    "cache_creation_input_tokens": usage.cache_creation_input_tokens,
-                    "cache_read_input_tokens": usage.cache_read_input_tokens,
-                    "duration_ms": duration_ms,
-                    "tool_calls": len(response.tool_calls),
-                    "stop_reason": response.stop_reason,
-                },
-            )
+            self._record_call(turn, response, tools, duration_ms, round_no)
             messages.append({"role": "assistant", "content": response.assistant_content})
+            if response.stop_reason == "malformed_function_call":
+                # the model produced an unparseable call: nothing to execute
+                stats.malformed_calls += 1
+                self._log("WARN", f"turn {turn.number} ended with MALFORMED_FUNCTION_CALL")
+                return "malformed_function_call"
             if response.stop_reason == "refusal":
                 stats.refusals += 1
                 self._log("WARN", f"turn {turn.number} ended with stop_reason=refusal")
@@ -451,6 +498,7 @@ class AgentRunner:
                         {
                             "type": "tool_result",
                             "tool_use_id": call.id,
+                            "name": call.name,
                             "content": text,
                             **({"is_error": True} if is_error else {}),
                         }

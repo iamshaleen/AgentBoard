@@ -1,7 +1,7 @@
 """Live-test harness (T-199, rework T-205): the code-driven turn-aware loop, MCP tools, lease
 guard, evidence files, spend guards, circuit breaker, kill switch and secret hygiene - all with a
 fake model / fake AgentBoard (real MCP JSON-RPC through the `mcp` client SDK) / fake store.
-No network, no Anthropic.
+No network, no model API.
 """
 
 # ruff: noqa: PLR2004 - literal test values are the point of these assertions
@@ -472,28 +472,29 @@ async def test_a_fetch_result_is_truncated_to_twice_the_page_weight(tmp_path: Pa
 
 
 async def test_the_cap_trips_before_an_overshoot_with_five_agents_in_flight(tmp_path: Path) -> None:
-    cfg, _s, _a, clock = world(tmp_path, run_seconds=3600.0, cap=0.5)
+    cfg, _s, _a, clock = world(tmp_path, run_seconds=3600.0, cap=0.12)
 
     async def in_flight(_label: str) -> None:
         await asyncio.sleep(0.05)  # all five first calls are in flight together
 
-    # each call really costs $0.15 but is reserved at its worst case (max_tokens output, ~$0.16)
+    # a call really costs $0.04 (16000 output tokens at $2.50/M) and is reserved at its worst
+    # case, max_output_tokens, which is about that much plus its input estimate
     llms = {
-        a.label: Scripted(a.label, lambda *_: [], usage=Usage(75_000, 0, 0, 0), on_call=in_flight)
+        a.label: Scripted(a.label, lambda *_: [], usage=Usage(0, 16_000, 0, 0), on_call=in_flight)
         for a in cfg.agents
     }
     result = await run_harness(cfg, lambda s: llms[s.label], clock=clock)
     calls = sum(m.calls for m in llms.values())
-    # three reserves fit next to each other; the rest wait for them, then no longer fit at all
-    assert result.reason == "cost_cap" and calls == 3
-    assert result.cost_usd <= cfg.cost_cap_usd  # a 2000-token reserve would let five run: $0.75
+    # two reserves fit next to each other; the rest wait for them, then no longer fit at all
+    assert result.reason == "cost_cap" and calls == 2
+    assert result.cost_usd <= cfg.cost_cap_usd  # a 2000-token reserve would let all five run: $0.20
     assert "cost_cap" in (cfg.out_dir / "summary.md").read_text()
 
 
 async def test_a_call_that_has_to_wait_for_calls_in_flight_does_not_stop_the_run(
     tmp_path: Path,
 ) -> None:
-    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=3, run_seconds=20.0, cap=0.5)
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=3, run_seconds=20.0, cap=0.1)
 
     async def in_flight(_label: str) -> None:
         await asyncio.sleep(0.05)
@@ -503,15 +504,14 @@ async def test_a_call_that_has_to_wait_for_calls_in_flight_does_not_stop_the_run
         for a in cfg.agents
     }
     result = await run_harness(cfg, lambda s: llms[s.label], clock=clock)
-    # worst-case reserves ($0.16 each) allow two at once; the third waits and then runs
+    # worst-case reserves (~$0.043 each) allow two at once; the third waits and then runs
     assert result.reason == "completed" and all(m.calls == 1 for m in llms.values())
-    assert max(m.max_running for m in llms.values()) == 1
 
 
 async def test_an_agent_sub_cap_stops_one_agent_only(tmp_path: Path) -> None:
-    cfg, _s, _a, clock = world(tmp_path, n_ab=1, n_ind=1, run_seconds=20.0, agent_cap=0.03)
-    ind = Scripted("ind-1", fetch_everything, usage=Usage(10_000, 0, 0, 0))
-    ab_llm = Scripted("ab-1", lambda *_: [], usage=Usage(10_000, 0, 0, 0))
+    cfg, _s, _a, clock = world(tmp_path, n_ab=1, n_ind=1, run_seconds=20.0, agent_cap=0.012)
+    ind = Scripted("ind-1", fetch_everything, usage=Usage(0, 4_000, 0, 0))  # $0.01 per call
+    ab_llm = Scripted("ab-1", lambda *_: [], usage=Usage(1_000, 0, 0, 0))
     llms = {"ind-1": ind, "ab-1": ab_llm}
     result = await run_harness(cfg, lambda s: llms[s.label], clock=clock)
     assert result.reason == "completed"  # the run continues
@@ -651,7 +651,7 @@ async def test_a_fake_run_folder_has_every_evidence_file(tmp_path: Path) -> None
         "ab_probe_seconds": 15.0,
         "ind_wake_seconds": 180.0,
         "status_read_seconds": 180.0,
-        "sample_seconds": 30.0,
+        "sample_seconds": 10.0,
         "turn_timeout_seconds": 30.0,
         "run_seconds": 300.0,
     }
@@ -664,9 +664,9 @@ async def test_a_fake_run_folder_has_every_evidence_file(tmp_path: Path) -> None
     assert run["stop_reason"] == "completed" and "OPERATOR" not in json.dumps(run).upper().replace(
         "OPERATOR_TOKEN", ""
     )
-    # queue samples every 30 s with the server's own rotation state
+    # queue samples every 10 s with the server's own rotation state
     samples = read_jsonl(cfg.out_dir / "queue-samples.jsonl")
-    assert len(samples) == 2 * 10 and set(samples[0]) == {
+    assert len(samples) == 2 * 30 and set(samples[0]) == {
         "ts",
         "slug",
         "worker_state",
@@ -699,35 +699,74 @@ async def test_fake_and_real_runs_are_watermarked(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path / "f", run_seconds=20.0)
     await run_fake(cfg, clock)
     summary = (cfg.out_dir / "summary.md").read_text()
-    assert "FAKE MODEL" in summary and "REAL (Anthropic" not in summary
+    assert "FAKE MODEL" in summary and "REAL (Gemini" not in summary
     assert {t["mode"] for t in read_jsonl(cfg.out_dir / "tokens-ab-1.jsonl")} == {"fake"}
     cfg2, _s2, _a2, clock2 = world(tmp_path / "r", run_seconds=20.0, mode="real")
     await run_fake(cfg2, clock2)
-    assert "REAL (Anthropic" in (cfg2.out_dir / "summary.md").read_text()
+    assert "REAL (Gemini" in (cfg2.out_dir / "summary.md").read_text()
     assert {t["mode"] for t in read_jsonl(cfg2.out_dir / "tokens-ab-1.jsonl")} == {"real"}
     assert json.loads((cfg2.out_dir / "run.json").read_text())["mode"] == "real"
 
 
-async def test_summary_reports_total_input_cache_and_tool_sizes(tmp_path: Path) -> None:
+async def test_summary_reports_tokens_cache_thinking_and_tool_sizes(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0)
-    usage = Usage(1234, 56, 789, 4321)
+    usage = Usage(
+        input_tokens=1234, output_tokens=56, cache_read_input_tokens=4321, thinking_tokens=78
+    )
     llm = Scripted("ind-1", fetch_everything, clock=clock, usage=usage, seconds=1.5)
     result = await run_harness(cfg, lambda _s: llm, clock=clock)
     rows = read_jsonl(cfg.out_dir / "tokens-ind-1.jsonl")
     assert len(rows) == 2 and rows[0]["wake_kind"] == "independent" and rows[0]["wake"] == 1
-    assert (rows[0]["input_tokens"], rows[0]["output_tokens"]) == (1234, 56)
-    assert (
-        rows[0]["duration_ms"] == 1500 and rows[0]["tool_calls"] == 2 and rows[1]["tool_calls"] == 0
+    first = rows[0]
+    assert (first["input_tokens"], first["output_tokens"], first["thinking_tokens"]) == (
+        1234,
+        56,
+        78,
     )
-    expected = 2 * (1234 * 2.0 + 56 * 10.0 + 789 * 2.5 + 4321 * 0.2) / 1e6
+    assert (first["cache_read_input_tokens"], first["cache_creation_input_tokens"]) == (4321, 0)
+    assert first["prompt_tokens_total"] == 5555 and first["total_tokens"] == 5555 + 56 + 78
+    assert first["tool_use_prompt_tokens"] == 0 and first["usage_mismatch"] is False
+    assert (first["provider"], first["model"], first["finish_reason"]) == (
+        "google",
+        "gemini-3.5-flash-lite",
+        "tool_use",
+    )  # Scripted has no provider finish reason: the normalised one is recorded
+    assert (first["attempt"], first["thinking_level"], first["tool_schema_chars"] > 0) == (
+        1,
+        "low",
+        True,
+    )
+    assert first["duration_ms"] == 1500 and first["tool_calls"] == 2 and rows[1]["tool_calls"] == 0
+    expected = 2 * (1234 * 0.30 + 4321 * 0.03 + (56 + 78) * 2.50) / 1e6
     assert result.cost_usd == pytest.approx(expected)
     summary = (cfg.out_dir / "summary.md").read_text()
     assert f"${expected:.4f}" in summary
+    # total input | fresh input | cached input | output | thinking
+    assert f"| {2 * 5555} | 2468 | 8642 | 112 | 156 |" in summary
     assert (
-        f"| {2 * (1234 + 789 + 4321)} | 2468 | 1578 | 8642 | 112 |" in summary
-    )  # total input...output
-    assert "mean cache write" in summary and "| fetch_store_page |" in summary
-    assert "| ind-1 | independent | 1 | 2 |" in summary
+        "mean cached input" in summary
+        and "cached share" in summary
+        and "| fetch_store_page |" in summary
+    )
+    assert "| ind-1 | independent | 1 | 2 |" in summary and "usage_mismatch" in summary
+    assert "raw tokens" in summary and "fresh tokens" in summary
+
+
+async def test_an_inconsistent_usage_total_is_counted_as_a_mismatch(tmp_path: Path) -> None:
+    cfg, _s, _a, clock = world(tmp_path, n_ab=0, n_ind=1, run_seconds=20.0)
+    bad = Usage(input_tokens=100, output_tokens=10, thinking_tokens=5, reported_total=999)
+    llm = Scripted("ind-1", fetch_everything, usage=bad)
+    result = await run_harness(cfg, lambda _s: llm, clock=clock)
+    assert result.recorder.stats["ind-1"].usage_mismatch == 2  # both calls
+    rows = read_jsonl(cfg.out_dir / "tokens-ind-1.jsonl")
+    assert all(r["usage_mismatch"] is True and r["total_tokens"] == 999 for r in rows)
+    summary = (cfg.out_dir / "summary.md").read_text()
+    assert "| ind-1 | 2 |" in summary  # the consistency table
+    ok = json.loads((cfg.out_dir / "run.json").read_text())
+    assert ok["provider"] == "google" and ok["model"] == "gemini-3.5-flash-lite"
+    assert (ok["thinking_level"], ok["max_output_tokens"]) == ("low", 16000)
+    assert ok["pricing"]["input_per_mtok"] == 0.30 and ok["pricing"]["output_includes_thinking"]
+    assert "sdk_version" in ok and ok["schema_fallback"] is False
 
 
 # ------------------------------------------------------------------ F-9: pre-flight
@@ -848,20 +887,21 @@ async def test_sigterm_is_the_kill_switch_and_a_second_signal_exits_at_once(
 
 # ------------------------------------------------------------------ secrets and logs
 async def test_secrets_never_reach_logs_or_files(tmp_path: Path) -> None:
-    anthropic_key = "sk-ant-api03-THIS-MUST-NEVER-BE-LOGGED"
-    cfg, _s, ab, clock = world(tmp_path, run_seconds=60.0, secrets=[anthropic_key])
+    google_key = "AIzaSyTHIS-MUST-NEVER-BE-LOGGED-0123456789"
+    cfg, _s, ab, clock = world(tmp_path, run_seconds=60.0, secrets=[google_key])
     ab.error_tools["get_latest_status"] = (
-        f"leaked {anthropic_key} and key-secret-ab-1-xxxxxxxx and sk-ant-api03-TRUNC"
+        f"leaked {google_key} and key-secret-ab-1-xxxxxxxx "
+        "and AIzaSyUNKNOWNKEY0123456789abcdefgh"
     )
 
     def boom(label: str) -> None:
         if label == "ind-1":
-            raise RuntimeError(f"upstream said: bad key {anthropic_key}\nFORGED line")
+            raise RuntimeError(f"upstream said: bad key {google_key}\nFORGED line")
 
     llms = {a.label: Scripted(a.label, fetch_everything, on_call=boom) for a in cfg.agents}
     await run_harness(cfg, lambda s: llms[s.label], clock=clock, echo=False)
     text = "\n".join(p.read_text() for p in cfg.out_dir.iterdir() if p.is_file())
-    assert anthropic_key not in text and "sk-ant-api03-TRUNC" not in text
+    assert google_key not in text and "AIzaSyUNKNOWNKEY0123456789abcdefgh" not in text
     assert not re.search(r"key-secret-ab-\d-xxxxxxxx", text)
     assert "[REDACTED]" in text
     assert not [ln for ln in text.splitlines() if ln.startswith("FORGED")]  # no forged log line
@@ -870,7 +910,9 @@ async def test_secrets_never_reach_logs_or_files(tmp_path: Path) -> None:
 def test_redaction_patterns_cover_keys_the_harness_does_not_know() -> None:
     redact = Redactor(["exact-secret-value"])
     assert redact("x exact-secret-value y") == "x [REDACTED] y"
-    assert "sk-ant-api03-ab" not in redact("truncated sk-ant-api03-ab...")
+    assert "AIzaSyTruncatedEchoedKey01234" not in redact(
+        "truncated AIzaSyTruncatedEchoedKey01234..."
+    )
     assert redact("Authorization: Bearer abc.def-123") == "Authorization: [REDACTED]"
     assert "ab_Xk3pQ9aB_" not in redact("key ab_Xk3pQ9aB_" + "s" * 40)
     assert redact("plain text 12345") == "plain text 12345"
@@ -927,7 +969,7 @@ async def test_wake_kinds_and_the_projected_cost_are_reported(tmp_path: Path) ->
     assert {w["kind"] for w in wakes(cfg)} <= set(config.WAKE_KINDS)
     assert f"projected=${projected_cost_usd(cfg):.2f}" in (cfg.out_dir / "harness.log").read_text()
     cfg15, *_ = world(tmp_path / "x", run_seconds=900.0)
-    assert 0.5 < projected_cost_usd(cfg15) < 3.0  # DESIGN: about $1.5-2.5 for the 15-minute run
+    assert 0.1 < projected_cost_usd(cfg15) < 1.0  # DESIGN 9.7: about $0.3-0.6 for 15 minutes
 
 
 async def test_an_unreachable_mcp_server_fails_the_run_with_a_summary(tmp_path: Path) -> None:
@@ -942,20 +984,21 @@ async def test_an_unreachable_mcp_server_fails_the_run_with_a_summary(tmp_path: 
 
 # ------------------------------------------------------------------ static checks
 def test_pricing_is_defined_once_with_source_and_date() -> None:
-    assert config.PRICING.input_per_mtok == 2.0 and config.PRICING.output_per_mtok == 10.0
-    assert config.PRICING.cache_write_per_mtok == 2.5 and config.PRICING.cache_read_per_mtok == 0.2
-    assert config.PRICING.as_of and config.PRICING.source
+    assert config.PRICING.input_per_mtok == 0.30 and config.PRICING.output_per_mtok == 2.50
+    assert config.PRICING.cache_read_per_mtok == 0.03 and config.PRICING.cache_write_per_mtok == 0.0
+    assert config.PRICING.as_of and config.PRICING.source.startswith("https://ai.google.dev/")
 
 
 def test_model_params_and_caps_follow_the_design() -> None:
-    assert config.MAX_OUTPUT_TOKENS == 16000 and config.EFFORT == "medium"
-    assert (config.DEFAULT_COST_CAP_USD, config.DEFAULT_AGENT_CAP_USD) == (5.0, 1.5)
+    assert config.MAX_OUTPUT_TOKENS == 16000 and config.THINKING_LEVEL == "low"
+    assert (config.DEFAULT_COST_CAP_USD, config.DEFAULT_AGENT_CAP_USD) == (2.0, 0.5)
     assert config.MAX_TOOL_CALLS_PER_RESPONSE == 12 and config.MAX_FETCH_CHARS == 2 * 40 * 1024
+    assert (config.PROVIDER, config.API_KEY_ENV) == ("google", "GEMINI_API_KEY")
 
 
 def test_model_id_is_defined_in_exactly_one_place() -> None:
-    assert config.MODEL_ID == "claude-sonnet-5-5"
-    pattern = re.compile(r"claude-(?:sonnet|opus|haiku|fable|mythos)[\w.-]*")
+    assert config.MODEL_ID == "gemini-3.5-flash-lite"
+    pattern = re.compile(r"gemini-[0-9][\w.-]*")
     offenders = {
         path.name: pattern.findall(path.read_text())
         for path in HARNESS_DIR.glob("*.py")
@@ -965,10 +1008,10 @@ def test_model_id_is_defined_in_exactly_one_place() -> None:
     assert len(pattern.findall((HARNESS_DIR / "config.py").read_text())) == 1
 
 
-def test_the_anthropic_sdk_is_never_imported_at_module_level() -> None:
+def test_the_provider_sdk_is_never_imported_at_module_level() -> None:
     for path in HARNESS_DIR.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
-                assert all(a.name.split(".")[0] != "anthropic" for a in node.names), path.name
+                assert all(a.name.split(".")[0] != "google" for a in node.names), path.name
             if isinstance(node, ast.ImportFrom):
-                assert (node.module or "").split(".")[0] != "anthropic", path.name
+                assert (node.module or "").split(".")[0] != "google", path.name

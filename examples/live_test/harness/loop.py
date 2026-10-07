@@ -488,7 +488,6 @@ class _Run:
             name: sum(getattr(s, name) for s in stats)
             for name in (
                 "blocked_calls",
-                "flag_calls",
                 "free_text_publishes",
                 "retries",
                 "transient_turns",
@@ -497,13 +496,11 @@ class _Run:
         }
         if total["blocked_calls"]:
             flags.append(
-                f"blocked_tool_call: {total['blocked_calls']} call(s) to state-changing "
-                "AgentBoard tools were refused (they stay listed to the model)"
+                f"blocked_tool_call: {total['blocked_calls']} call(s) to AgentBoard tools outside "
+                "the allowed five were refused (they stay listed to the model)"
             )
         if self.cfg.allow_mutating_tools:
             flags.append("--allow-mutating-tools: the state-changing AgentBoard tools were usable")
-        if total["flag_calls"]:
-            flags.append(f"flag_status calls: {total['flag_calls']} (allowed, recorded)")
         if total["free_text_publishes"]:
             flags.append(
                 f"published_free_text: {total['free_text_publishes']} publish(es) carried free text"

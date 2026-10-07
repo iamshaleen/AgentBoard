@@ -20,8 +20,15 @@ Inputs (all but the first three are optional; a missing one skips the tables tha
 
 Definitions used by the tables (also printed in the report):
 
-* raw tokens = input + cache write + cache read + output (the API `usage` fields, summed);
-  fresh tokens = input + cache write; dollars from `PRICES` below (list prices, source and date).
+* usage mapping (DESIGN.md 9.4, the SDK's `GenerateContentResponseUsageMetadata`, generated tokens
+  in `candidates_token_count`): `input_tokens` = uncached prompt,
+  `cache_read_input_tokens` = cached prompt, `prompt_tokens_total` = both, `output_tokens`,
+  `thinking_tokens` (own column, billed at the output rate), `total_tokens`;
+  `cache_creation_input_tokens` is always 0 (implicit caching has no write charge).
+* raw tokens = prompt total + output + thinking; fresh tokens = uncached input + output +
+  thinking; cached = the cached part of the prompt; dollars from `PRICES` below (list prices,
+  source and date). `usage_mismatch` = total != prompt + output + thinking + tool-use prompt, or
+  prompt total != uncached + cached, recomputed per call.
 * a turn = one model conversation = one `wakes.jsonl` line; its token rows are joined on
   `(agent, wake[, queue])`; its kind is the wake `kind`.
 * a check = one store page fetched (`wakes.jsonl` `fetched`, else `beliefs.jsonl` `fetched_store`).
@@ -40,6 +47,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 from collections import defaultdict
@@ -56,8 +64,8 @@ SECONDS_PER_HOUR: Final[int] = 3600
 SENSITIVITY_PAGE_TOKENS: Final[tuple[int, ...]] = (2_000, 10_000, 30_000)
 #: Assumed page weight when the run folder allows no measurement (DESIGN.md 4e).
 DEFAULT_PAGE_TOKENS: Final[int] = 10_000
-#: Queue samples are taken every 30 s (LT-2); a publish may precede the first sample of its lease.
-SAMPLE_TOLERANCE_SECONDS: Final[float] = 35.0
+#: Queue samples are taken every 10 s; a publish may precede the first sample of its lease.
+SAMPLE_TOLERANCE_SECONDS: Final[float] = 15.0
 #: A publish counts toward a lease up to this long after its expiry (clock jitter).
 LEASE_GRACE_SECONDS: Final[float] = 5.0
 MIN_PERCENTILE_N: Final[int] = 20
@@ -90,20 +98,20 @@ class Prices:
     as_of: str
 
 
-#: Claude Sonnet 5.5 (`claude-sonnet-5-5`) list prices. Source: the `claude-api` skill,
-#: `shared/models.md` ("Claude Sonnet 5.5 ... $2 / $10 per MTok; cache reads $0.20") and
-#: `shared/prompt-caching.md` (cache write 1.25x input for the 5-minute TTL, which is what a
-#: top-level `cache_control` with the default TTL buys; cache read as listed). Output tokens
-#: include thinking. Re-check against the skill before a real run; `tests/test_livetest_analyze.py`
-#: pins these numbers to the harness's own `PRICING`.
+#: `gemini-3.5-flash-lite` standard paid tier, USD per million tokens (DESIGN.md 9.5; Google AI
+#: Studio pricing page, read 2026-10-07): input $0.30, output $2.50 **including thinking tokens**,
+#: cached input $0.03. Implicit caching has no separate write charge, so `cache_write` (always 0
+#: tokens) is priced like input. Re-check against the page before a real run;
+#: `tests/test_livetest_analyze.py` pins these numbers to the harness's own `PRICING`.
 PRICES: Final[Prices] = Prices(
-    input_per_mtok=2.00,
-    output_per_mtok=10.00,
-    cache_write_per_mtok=2.50,
-    cache_read_per_mtok=0.20,
+    input_per_mtok=0.30,
+    output_per_mtok=2.50,
+    cache_write_per_mtok=0.30,
+    cache_read_per_mtok=0.03,
     source=(
-        "claude-api skill: shared/models.md (Sonnet 5.5 $2/$10 per MTok, cache reads $0.20) "
-        "and shared/prompt-caching.md (5-minute cache write 1.25x input)"
+        "Google AI Studio pricing, gemini-3.5-flash-lite, standard paid tier "
+        "(https://ai.google.dev/gemini-api/docs/pricing; output includes thinking tokens), "
+        "DESIGN.md 9.5"
     ),
     as_of="2026-10-07",
 )
@@ -221,45 +229,60 @@ def _fetch_count(value: Any) -> int | None:
 
 @dataclass(slots=True)
 class Tok:
-    """Summed API usage."""
+    """Summed API usage (Gemini mapping, DESIGN.md 9.4)."""
 
     calls: int = 0
-    input: int = 0
+    input: int = 0  # uncached prompt tokens
     output: int = 0
-    cache_write: int = 0
-    cache_read: int = 0
+    thinking: int = 0
+    cache_write: int = 0  # always 0 with implicit caching; kept for the schema
+    cache_read: int = 0  # cached prompt tokens
+    tool_use: int = 0
+    mismatches: int = 0
 
     def add(self, other: Tok) -> None:
         self.calls += other.calls
         self.input += other.input
         self.output += other.output
+        self.thinking += other.thinking
         self.cache_write += other.cache_write
         self.cache_read += other.cache_read
+        self.tool_use += other.tool_use
+        self.mismatches += other.mismatches
+
+    @property
+    def prompt_total(self) -> int:
+        return self.input + self.cache_write + self.cache_read
+
+    @property
+    def generated(self) -> int:
+        """Output plus thinking: billed together at the output rate."""
+        return self.output + self.thinking
 
     @property
     def raw(self) -> int:
-        return self.input + self.output + self.cache_write + self.cache_read
+        return self.prompt_total + self.generated + self.tool_use
 
     @property
     def fresh(self) -> int:
-        return self.input + self.cache_write
+        return self.input + self.cache_write + self.generated + self.tool_use
 
     @property
     def usd(self) -> float:
         return (
-            self.input * PRICES.input_per_mtok
-            + self.output * PRICES.output_per_mtok
+            (self.input + self.tool_use) * PRICES.input_per_mtok
+            + self.generated * PRICES.output_per_mtok
             + self.cache_write * PRICES.cache_write_per_mtok
             + self.cache_read * PRICES.cache_read_per_mtok
         ) / TOKENS_PER_MTOK
 
     @property
     def total_input(self) -> int:
-        return self.input + self.cache_write + self.cache_read
+        return self.prompt_total
 
     @property
     def cache_read_share(self) -> float | None:
-        return _div(self.cache_read, self.total_input)
+        return _div(self.cache_read, self.prompt_total)
 
 
 @dataclass(slots=True)
@@ -274,6 +297,8 @@ class TokenRow:
     tok: Tok
     source: str
     wake_kind: str | None = None
+    finish_reason: str | None = None
+    attempt: int = 1
 
 
 @dataclass(slots=True)
@@ -356,6 +381,27 @@ def _arm_from_label(label: str) -> str:
     return ARM_IND if label.lower().startswith("ind") else ARM_AB
 
 
+def _row_usage(record: dict[str, Any]) -> Tok:
+    """One token row -> `Tok`, with the per-call consistency check (`usage_mismatch`)."""
+    tok = Tok(
+        calls=1,
+        input=_as_int(record.get("input_tokens")),
+        output=_as_int(record.get("output_tokens")),
+        thinking=_as_int(record.get("thinking_tokens")),
+        cache_write=_as_int(record.get("cache_creation_input_tokens")),
+        cache_read=_as_int(record.get("cache_read_input_tokens")),
+        tool_use=_as_int(record.get("tool_use_prompt_tokens")),
+    )
+    bad = record.get("usage_mismatch") is True
+    prompt, total = record.get("prompt_tokens_total"), record.get("total_tokens")
+    if _as_int(prompt) != tok.prompt_total and _is_number(prompt):
+        bad = True
+    if _as_int(total) != tok.prompt_total + tok.generated + tok.tool_use and _is_number(total):
+        bad = True
+    tok.mismatches = 1 if bad else 0
+    return tok
+
+
 def _load_token_rows(path: Path) -> list[TokenRow]:
     rows: list[TokenRow] = []
     fallback_agent = path.name.removeprefix("tokens-").removesuffix(".jsonl")
@@ -378,13 +424,13 @@ def _load_token_rows(path: Path) -> list[TokenRow]:
                 wake_kind=record.get("wake_kind")
                 if isinstance(record.get("wake_kind"), str)
                 else None,
-                tok=Tok(
-                    calls=1,
-                    input=_as_int(record.get("input_tokens")),
-                    output=_as_int(record.get("output_tokens")),
-                    cache_write=_as_int(record.get("cache_creation_input_tokens")),
-                    cache_read=_as_int(record.get("cache_read_input_tokens")),
+                tok=_row_usage(record),
+                finish_reason=(
+                    record.get("finish_reason")
+                    if isinstance(record.get("finish_reason"), str)
+                    else None
                 ),
+                attempt=_as_int(record.get("attempt")) or 1,
                 source=path.name,
             )
         )
@@ -796,7 +842,7 @@ def evaluate_detection(
             prior = [b for b in agent_beliefs if b.slug == transition.slug and b.ts < transition.ts]
             if prior and prior[-1].goal_met == transition.truth_after:
                 detections.append(
-                    Detection(transition, agent, False, None, None, "already_believed_before")
+                    Detection(transition, agent, False, None, None, "already_correct")
                 )
                 continue
             matching = [
@@ -854,7 +900,8 @@ def turn_metric(turn: Turn, metric: Metric, *, page: int | None, measured_page: 
     """Metric of one turn, optionally re-priced at `page` tokens per fetched page.
 
     Assumption (labelled in the report): a page fetched in a turn is exposed in every later round
-    of that turn (`rounds - 1` times): once as new input (cache write) and then as cache reads.
+    of that turn (`rounds - 1` times): once as new uncached input and then, assuming implicit
+    caching hits (not guaranteed, DESIGN.md 9.5), as cached reads.
     """
     tok = turn.tok
     base = {"raw": float(tok.raw), "fresh": float(tok.fresh), "usd": tok.usd}[metric]
@@ -866,17 +913,16 @@ def turn_metric(turn: Turn, metric: Metric, *, page: int | None, measured_page: 
         return base + delta * exposures
     if metric == "fresh":
         return base + delta
-    price = (
-        PRICES.cache_write_per_mtok + (exposures - 1) * PRICES.cache_read_per_mtok
-    ) / TOKENS_PER_MTOK
+    price = (PRICES.input_per_mtok + (exposures - 1) * PRICES.cache_read_per_mtok) / TOKENS_PER_MTOK
     return base + delta * price
 
 
 def measure_page_tokens(turns: Sequence[Turn]) -> tuple[float | None, int]:
     """Median tokens per fetched page, from usage growth inside fetching turns.
 
-    Growth of the input side from round to round, minus the previous round's output, is what the
-    tool results added; summed over a turn and divided by its fetches it is an upper-bound
+    Growth of the input side from round to round, minus the previous round's output and thinking
+    (the whole response is resent, thought signatures included), is what the tool results
+    added; summed over a turn and divided by its fetches it is an upper-bound
     estimate (small tool results are included).
     """
     estimates: list[float] = []
@@ -885,7 +931,8 @@ def measure_page_tokens(turns: Sequence[Turn]) -> tuple[float | None, int]:
             continue
         added = 0
         for earlier, later in zip(turn.rows, turn.rows[1:], strict=False):
-            added += max(later.tok.total_input - earlier.tok.total_input - earlier.tok.output, 0)
+            grown = later.tok.total_input - earlier.tok.total_input
+            added += max(grown - earlier.tok.generated, 0)
         estimates.append(added / turn.fetched)
     if not estimates:
         return None, 0
@@ -1077,7 +1124,10 @@ def _offset(ts: datetime | None, t0: datetime | None) -> float | None:
 
 
 def _tok_row(tok: Tok) -> list[Any]:
-    return [tok.input, tok.cache_write, tok.cache_read, tok.output, tok.raw, tok.fresh, tok.usd]
+    return [
+        tok.prompt_total, tok.input, tok.cache_read, tok.output, tok.thinking,
+        tok.raw, tok.fresh, tok.usd,
+    ]  # fmt: skip
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -1224,6 +1274,13 @@ def _prepare(data: RunData, targets: dict[str, int] | None, override: float | No
         for line in summary.read_text(encoding="utf-8").splitlines():
             if any(marker in line for marker in SUMMARY_FLAGS):
                 warnings.append(f"summary.md: {line.strip()[:200]}")
+    mismatches = sum(r.tok.mismatches for r in data.token_rows)
+    if mismatches:
+        warnings.append(
+            f"usage_mismatch on {mismatches} model call(s): the reported usage does not add up "
+            "(total != prompt + output + thinking + tool-use prompt, "
+            "or prompt != uncached + cached)"
+        )
     for flag in _damage_flags(data):
         warnings.append(f"ARM DAMAGED marker: {flag}")
     if unattributed:
@@ -1315,6 +1372,29 @@ TOKENS = "tokens-<agent>.jsonl"
 BELIEFS = "beliefs.jsonl"
 
 
+def _provider_rows(ctx: Ctx) -> list[list[Any]]:
+    meta = ctx.data.run_json
+    if meta is None:
+        return []
+    rows: list[list[Any]] = []
+    for label, names in (
+        ("provider", ["provider"]),
+        ("model", ["model"]),
+        ("thinking level", ["thinking_level"]),
+        ("max output tokens", ["max_output_tokens"]),
+        ("SDK version", ["sdk_version"]),
+    ):
+        value = find_key(meta, names)
+        rows.append(
+            [
+                label,
+                json.dumps(value, sort_keys=True) if isinstance(value, dict) else value,
+                "run.json",
+            ]
+        )
+    return rows
+
+
 def _table_run(ctx: Ctx) -> Table:
     data = ctx.data
     extra: list[list[Any]] = []
@@ -1334,6 +1414,7 @@ def _table_run(ctx: Ctx) -> Table:
     rows: list[list[Any]] = [
         ["run id", ctx.run_id, "run.json" if data.run_json else "none"],
         ["mode", ctx.mode, f"run.json, {TOKENS}"],
+        *_provider_rows(ctx),
         [
             "t0 (store run_start)",
             ctx.t0.isoformat() if ctx.t0 else None,
@@ -1346,15 +1427,18 @@ def _table_run(ctx: Ctx) -> Table:
         ["per-user-hour scale factor", ctx.scale, ctx.duration_basis],
         ["agents", agents, f"{TOKENS}, {WAKES}"],
         [
-            "prices USD/MTok in, out, cache write, cache read",
-            f"{p.input_per_mtok} / {p.output_per_mtok} / "
-            f"{p.cache_write_per_mtok} / {p.cache_read_per_mtok}",
+            "prices USD/MTok: input, output incl. thinking, cached input",
+            f"{p.input_per_mtok} / {p.output_per_mtok} / {p.cache_read_per_mtok}",
             "analyze.py PRICES",
         ],
         ["price source", p.source, "analyze.py PRICES"],
         ["price date", p.as_of, "analyze.py PRICES"],
     ]
-    notes = ["Raw tokens = input + cache write + cache read + output; fresh = input + cache write."]
+    notes = [
+        "Raw tokens = prompt total (uncached + cached) + output + thinking; fresh = uncached "
+        "input + output + thinking; cached = the cached part of the prompt (implicit caching: "
+        "not controlled, so always read the cached columns next to any dollar comparison)."
+    ]
     return Table("run", "Run", ["item", "value", "source"], rows, notes)
 
 
@@ -1367,6 +1451,7 @@ def _table_tokens_by_agent(ctx: Ctx) -> Table:
             ctx.turns_by_agent[a],
             ctx.by_agent[a].calls,
             *_tok_row(ctx.by_agent[a]),
+            ctx.by_agent[a].mismatches,
             TOKENS,
         ]
         for a in ctx.agents
@@ -1375,8 +1460,8 @@ def _table_tokens_by_agent(ctx: Ctx) -> Table:
     if ctx.mode == "FAKE":
         note += " Synthetic for a fake run."
     columns = [
-        "agent", "arm", "role", "turns", "LLM calls", "input", "cache write", "cache read",
-        "output", "raw", "fresh", "$", "source",
+        "agent", "arm", "role", "turns", "LLM calls", "prompt total", "input (uncached)",
+        "cached input", "output", "thinking", "raw", "fresh", "$", "usage mismatches", "source",
     ]  # fmt: skip
     return Table("tokens_by_agent", "Tokens by agent", columns, rows, [note])
 
@@ -1402,16 +1487,21 @@ def _table_tokens_by_arm(ctx: Ctx) -> Table:
                 total.calls,
                 *_tok_row(total),
                 None if share is None else round(share, 4),
+                total.mismatches,
                 TOKENS,
             ]
         )
     columns = [
-        "group", "agents", "turns", "LLM calls", "input", "cache write", "cache read", "output",
-        "raw", "fresh", "$", "cache read share of input side", "source",
+        "group", "agents", "turns", "LLM calls", "prompt total", "input (uncached)",
+        "cached input", "output", "thinking", "raw", "fresh", "$", "cached share of prompt",
+        "usage mismatches", "source",
     ]  # fmt: skip
     note = (
-        "Compare sums, not single agents: the AgentBoard agents warm one cache prefix for each "
-        "other (CR-LT-20); the independent agent only for itself."
+        "Compare sums, not single agents. Implicit caching is not controlled (documented minimum "
+        "4,096 tokens, hits not guaranteed): the AgentBoard agents share a ~6k-token prefix "
+        "and can "
+        "hit, the independent agent's ~1.4k-token prefix cannot. A dollar difference that depends "
+        "on cached input must be read together with the cached columns (DESIGN.md 9.5)."
     )
     return Table("tokens_by_arm", "Tokens by arm", columns, rows, [note])
 
@@ -1623,8 +1713,11 @@ def _detection_tables(ctx: Ctx) -> list[Table]:
             per_pair,
             [
                 "Latency = belief time - store change time (same host clock). `missed` = no belief "
-                "with the new goal truth before the next goal flip (or the end of the run data). "
-                "`llm` beliefs come from a model turn; `code` beliefs are read by the harness from "
+                "with the new goal truth before the next goal flip (or the end of the run data); "
+                "`already_correct` = the agent's last belief before the change already equalled "
+                "the new truth, so nothing was left to detect (counted as neither detected nor "
+                "missed). `llm` beliefs come from a model turn; `code` beliefs are read by "
+                "the harness from "
                 "AgentBoard's status (no model call), so they are reported in their own columns "
                 "and never pooled (CR-LT-30); the independent agent has llm beliefs only."
             ],
@@ -1638,7 +1731,8 @@ def _detection_tables(ctx: Ctx) -> list[Table]:
         per_agent.append(
             [
                 a, ctx.arms.get(a), len(mine), sum(1 for d in mine if d.detected),
-                sum(1 for d in mine if not d.detected), mean_or_none(lat),
+                sum(1 for d in mine if d.note == "missed"),
+                sum(1 for d in mine if d.note == "already_correct"), mean_or_none(lat),
                 min(lat) if lat else None, max(lat) if lat else None,
                 sum(1 for d in mine if "llm" in d.latency_by_source),
                 _mean_source(mine, "llm"),
@@ -1658,6 +1752,7 @@ def _detection_tables(ctx: Ctx) -> list[Table]:
                 "scored transitions",
                 "detected",
                 "missed",
+                "already correct",
                 "latency mean s (any source)",
                 "latency min s",
                 "latency max s",
@@ -1953,7 +2048,7 @@ def _queue_tables(ctx: Ctx) -> list[Table]:
             ],  # fmt: skip
             rows,
             [
-                "An assignment is a distinct (assignee, lease_expires_at) in the 30 s samples. The "
+                "An assignment is a distinct (assignee, lease_expires_at) in the 10 s samples. The "
                 "last column is a candidate lease-miss count: the lease expiry fell inside the "
                 "samples and the status history holds no claim by that agent in the lease window. "
                 "It assumes a verification turn's publish also appears in the history; confirm any "
@@ -2093,6 +2188,15 @@ def _count_event(
     return max(violations, calls)
 
 
+def _finish_reasons(ctx: Ctx, agent: str) -> str | None:
+    counts: dict[str, int] = defaultdict(int)
+    for row in ctx.data.token_rows:
+        reason = row.finish_reason
+        if row.agent == agent and reason and reason.upper() not in {"STOP", "TOOL_USE", "END_TURN"}:
+            counts[reason] += 1
+    return ", ".join(f"{k}={n}" for k, n in sorted(counts.items())) or None
+
+
 def _table_harness_events(ctx: Ctx) -> Table:
     rows: list[list[Any]] = []
     for a in ctx.agents:
@@ -2127,8 +2231,13 @@ def _table_harness_events(ctx: Ctx) -> Table:
                 _count_event(ctx, a, ("arm_damaged",), None),
                 sum(1 for c in mine if c.get("truncated") is True),
                 cut_calls,
+                _finish_reasons(ctx, a),
+                sum(max(r.attempt - 1, 0) for r in ctx.data.token_rows if r.agent == a),
                 _sources(
-                    WAKES, "tool-calls.jsonl" if ctx.data.tool_calls else None, "violations.jsonl"
+                    WAKES,
+                    TOKENS,
+                    "tool-calls.jsonl" if ctx.data.tool_calls else None,
+                    "violations.jsonl",
                 ),
             ]
         )
@@ -2137,7 +2246,7 @@ def _table_harness_events(ctx: Ctx) -> Table:
         "timeouts", "fatal API errors", "other turn outcomes", "turns re-run (retry)",
         "tool-call errors", "blocked tool calls", "flag_status calls", "published free text",
         "arm_damaged records", "MCP results truncated", "tool calls cut by a max_tokens stop",
-        "source",
+        "finish reasons other than STOP", "API attempts beyond the first", "source",
     ]  # fmt: skip
     note = (
         "Counted from what the run folder holds, with the harness's own names: wake outcomes "
@@ -2147,7 +2256,8 @@ def _table_harness_events(ctx: Ctx) -> Table:
         "`arm_damaged`; tool-call rows flagged `blocked` or `truncated` (a truncated MCP result, "
         "`original_chars` on the row). Zeros may mean the harness does not record that event in "
         "this run. Fatal API errors (400/401/403/404) stop the run; 429, 529 and 5xx and "
-        "connection errors are transient and retried."
+        "connection errors are transient and retried. Finish reasons (MAX_TOKENS, SAFETY, "
+        "MALFORMED_FUNCTION_CALL, ...) and `attempt` come from the token rows."
     )
     return Table("harness_events", "Harness events", columns, rows, [note])
 
@@ -2265,7 +2375,8 @@ def _table_sensitivity(ctx: Ctx) -> Table:
         )
     second = (
         "Each fetching turn is re-priced assuming the page is exposed in every later round of "
-        "that turn (rounds - 1 times): once as cache write, then as cache reads; dollars use "
+        "that turn (rounds - 1 times): once as uncached input, then as cached reads (assumed: "
+        "caching is implicit and not guaranteed); dollars use "
         "those prices. N = the number of AgentBoard agents in the run (shown per user-hour)."
     )
     return Table(
@@ -2428,14 +2539,20 @@ def _json_clean(value: Any) -> Any:
     return _round(value)
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write `text` with mode 0600, like every harness file (no secret inside, but same rule)."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    path.chmod(0o600)  # an existing file keeps its old mode otherwise
+
+
 def write_report(report: Report, out_dir: Path) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = "analysis" if report.mode == "REAL" else f"analysis-{report.mode}"
     md_path, json_path = out_dir / f"{stem}.md", out_dir / f"{stem}.json"
-    md_path.write_text(render_markdown(report), encoding="utf-8")
-    json_path.write_text(
-        json.dumps(report_json(report), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    _write_private(md_path, render_markdown(report))
+    _write_private(json_path, json.dumps(report_json(report), indent=2, ensure_ascii=False) + "\n")
     return md_path, json_path
 
 

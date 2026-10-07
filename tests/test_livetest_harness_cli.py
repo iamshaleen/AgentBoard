@@ -70,7 +70,7 @@ def test_cadence_defaults_come_from_the_profile_and_match_lt2(tmp_path: Path) ->
     assert cfg.ind_wake_seconds == profile.IND_WAKE_SECONDS
     assert cfg.turn_timeout_seconds == profile.TURN_TIMEOUT_SECONDS
     assert cfg.run_seconds == 60.0 * profile.RUN_MINUTES == 900.0
-    assert (cfg.cost_cap_usd, cfg.agent_cap_usd) == (5.0, 1.5)
+    assert (cfg.cost_cap_usd, cfg.agent_cap_usd) == (2.0, 0.5)
     assert [a.label for a in cfg.agents] == ["ab-1", "ab-2", "ab-3", "ab-4", "ind-1"]
     assert cfg.mode == "fake" and cfg.control_agent == "ab-4"
     assert (
@@ -217,50 +217,104 @@ def test_the_operator_token_file_must_be_private_and_long(tmp_path: Path) -> Non
         build(tmp_path, "--store-operator-token-file", str(token_file(tmp_path / "t3", "short")))
 
 
+GEMINI_KEY = "AIzaSyTestKeyForTheCliTests0123456789"
+
+
 def test_the_api_key_is_redacted_but_never_stored_in_the_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-env-key-value")
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
     cfg = build(tmp_path)
-    assert "sk-ant-api03-env-key-value" in cfg.secrets  # for redaction only
-    assert "sk-ant-api03-env-key-value" not in json.dumps(cfg.meta)
+    assert GEMINI_KEY in cfg.secrets  # for redaction only
+    assert GEMINI_KEY not in json.dumps(cfg.meta)
 
 
-# ------------------------------------------------------------------ real-run guards
+# ------------------------------------------------------------------ real-run guards (F-23)
 def run_main(tmp_path: Path, *extra: str) -> int:
     secrets = write_secrets(tmp_path / "agents.json")
     return cli.main(["--secrets", str(secrets), "--out", str(tmp_path / "o"), *extra])
 
 
-def test_a_real_run_needs_confirmation_the_key_and_a_clean_base_url(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """No Gemini/Google/proxy variable of the developer's shell leaks into a test."""
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", *cli.FORBIDDEN_ENV, *cli.PROXY_ENV):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_a_real_run_needs_confirmation_naming_the_provider_and_the_cap(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    assert run_main(tmp_path) == 2 and "--confirm-spend" in capsys.readouterr().err
+    assert run_main(tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "--confirm-spend" in err and "Google Gemini" in err and "gemini-3.5-flash-lite" in err
+    assert "$2" in err  # the global cap it is about to spend up to
+    assert run_main(tmp_path, "--cost-cap-usd", "0.5") == 2 and "$0.5" in capsys.readouterr().err
     assert run_main(tmp_path, "--confirm-spend") == 2
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-test-key-value")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9999")
-    assert run_main(tmp_path, "--confirm-spend") == 2
-    assert "ANTHROPIC_BASE_URL" in capsys.readouterr().err
+    assert "GEMINI_API_KEY is not set" in capsys.readouterr().err
     assert not (tmp_path / "o").exists()
 
 
-def test_fake_mode_needs_no_key_and_fails_only_on_the_missing_secrets_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_only_gemini_api_key_counts_and_a_differing_google_api_key_is_refused(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    clean_env.setenv("GOOGLE_API_KEY", GEMINI_KEY)  # only GOOGLE_API_KEY: not used
+    assert run_main(tmp_path, "--confirm-spend") == 2
+    assert "GEMINI_API_KEY is not set" in capsys.readouterr().err
+    clean_env.setenv(
+        "GEMINI_API_KEY", GEMINI_KEY + "x"
+    )  # both set, different: GOOGLE wins in the SDK
+    assert run_main(tmp_path, "--confirm-spend") == 2
+    assert "GOOGLE_API_KEY is set to a different value" in capsys.readouterr().err
+    assert GEMINI_KEY not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", cli.FORBIDDEN_ENV)
+def test_variables_that_reroute_the_key_or_switch_the_backend_are_refused(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    clean_env.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    clean_env.setenv(name, "http://127.0.0.1:9999" if "URL" in name else "1")
+    assert run_main(tmp_path, "--confirm-spend") == 2
+    assert name in capsys.readouterr().err
+    assert not (tmp_path / "o").exists()
+
+
+@pytest.mark.parametrize("name", ["HTTPS_PROXY", "http_proxy", "ALL_PROXY"])
+def test_a_proxy_variable_is_refused_unless_allowed(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    clean_env.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    clean_env.setenv(name, "http://proxy.example:3128")
+    assert run_main(tmp_path, "--confirm-spend") == 2
+    err = capsys.readouterr().err
+    assert name in err and "--allow-proxy" in err
+    cli._check_real_run(
+        cli.build_parser().parse_args(["--secrets", "x", "--confirm-spend", "--allow-proxy"])
+    )
+
+
+def test_fake_mode_needs_no_key_and_ignores_the_guards(
+    clean_env: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean_env.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
     assert cli.main(["--secrets", str(tmp_path / "missing.json"), "--fake-model"]) == 2
-    assert "cannot read" in capsys.readouterr().err
+    assert "cannot read" in capsys.readouterr().err  # past the key checks
+
+
+def test_the_old_provider_flag_is_gone() -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["--secrets", "x", "--allow-anthropic-base-url"])
+    args = cli.build_parser().parse_args(["--secrets", "x", "--allow-proxy", "--schema-fallback"])
+    assert args.allow_proxy and args.schema_fallback
 
 
 def test_a_missing_sdk_gets_the_uv_group_hint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-test-key-value")
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    monkeypatch.setitem(sys.modules, "anthropic", None)  # `import anthropic` -> ImportError
+    clean_env.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    clean_env.setitem(sys.modules, "google.genai", None)  # `import google.genai` -> ImportError
     assert run_main(tmp_path, "--confirm-spend") == 2
     assert "uv run --group livetest" in capsys.readouterr().err
 
@@ -291,10 +345,13 @@ def test_an_unexpected_exception_prints_a_redacted_one_liner_not_a_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def boom(_argv: Any) -> int:
-        raise RuntimeError("upstream: bad key sk-ant-api03-LEAKEDKEY\nforged: line")
+        raise RuntimeError(
+            f"upstream: bad key {GEMINI_KEY} and AIzaTruncatedKeyValue12345678\nforged: line"
+        )
 
     monkeypatch.setattr(cli, "_run", boom)
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
     assert cli.main(["--secrets", "x"]) == 1
     err = capsys.readouterr().err
-    assert "RuntimeError" in err and "sk-ant-api03-LEAKEDKEY" not in err
+    assert "RuntimeError" in err and GEMINI_KEY not in err and "AIzaTruncated" not in err
     assert "Traceback" not in err and err.count("\n") == 1  # one line; the newline is escaped

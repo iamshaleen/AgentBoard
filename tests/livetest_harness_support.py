@@ -594,7 +594,6 @@ def make_cfg(
         agent_cap_usd=agent_cap,
         mode="real" if mode == "real" else "fake",
         operator_token=operator_token,
-        sample_seconds=30.0,
         secrets=[a.api_key for a in agents if a.api_key] + (secrets or []),
         ab_transport=ab.transport,
         store_transport=store.transport,

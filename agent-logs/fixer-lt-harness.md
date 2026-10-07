@@ -99,3 +99,50 @@ ruff/mypy clean; real-process fake rehearsal repeated (16 turns, all ok).
 Record names emitted exactly as analyze reads them: violations `blocked_tool_call`, `published_free_text`; wake fields
 `transient_errors`, `fatal_errors`, `truncated_tool_calls`; tool-call flags `blocked`, `truncated`; `run.json` `damaged`.
 New CLI flag `--allow-mutating-tools`; `--agent-cap-usd` default now derived. Graph stale.
+
+## T-209 (harness part): Gemini `gemini-3.5-flash-lite` replaces Sonnet 5.5 (DESIGN section 9, D-5)
+Done: F-22, F-23, F-24 and the section-9 updates of F-5/F-7/F-21; L5 (queue samples every 10 s). No real API call, no spend.
+- **Dependency finding (needs a decision, see report):** `google-genai>=2.25` requires `httpx>=0.28.1`, the app declares
+  `httpx>=0.27,<0.28`; with that bound the newest resolvable google-genai is 1.2.0 (no `thinking_level`). I added
+  `[tool.uv] override-dependencies = ["httpx>=0.28.1,<0.29"]` so the lock resolves (google-genai 2.26.0 = newest release
+  >= 7 days old on 2026-10-07; httpx 0.27.2 -> 0.28.1, websockets 17.1 -> 16.1.1); `anthropic` removed from pyproject/uv.lock.
+  pip-audit (group and whole lock): no known vulnerabilities. Full-suite result below.
+- `llm.py`: `AnthropicLLM` removed; `GeminiLLM` (`client.aio.models.generate_content`), own `httpx.AsyncClient(trust_env=False)`
+  passed as `HttpOptions.httpx_async_client` (so the SDK never uses aiohttp or env proxies; also the test seam), timeout 90 000 ms,
+  `HttpRetryOptions(attempts=1)`, `automatic_function_calling.disable`, `thinking_level` low, `max_output_tokens` 16000,
+  MCP `inputSchema` as `parameters_json_schema` verbatim (`--schema-fallback` -> `simplify_schema`), thought signatures kept by
+  appending the model's own `Content`, all results of one response in ONE user Content in call order, `{"result": ...}` /
+  `{"error": ...}` wrappers.
+- Retry policy (9.6): 429/503 (and connection errors) once after `retry-after` or 2-5 s jitter; 500/504 no retry; 400/401/403/404
+  fatal; error status read from `.status_code` or `.code` (google.genai `APIError`).
+- Tool allowlist (9.3): only whoami, get_queue, get_latest_status, get_status_history, publish_status may be called; every other
+  listed tool is refused at dispatch (`blocked_tool_call`) unless `--allow-mutating-tools` (replaces the T-208 blocklist;
+  `flag_status` is now refused, not recorded).
+- Records: see "Verified SDK names" and token-row fields in the report; `summary.md` has thinking, cached share, raw vs fresh,
+  `usage_mismatch`, finish reasons, provider/thinking line; `run.json` has provider/model/thinking_level/max_output_tokens/
+  sdk_version/pricing/schema_fallback.
+- Caps: global $2.00 / per-agent $0.50 (default = min(0.50, global x 0.5): smoke `--cost-cap-usd 0.5` -> $0.25); pre-call
+  reserve uses max_output_tokens at $2.50/M; max accepted cap $10 without `--allow-high-cap`.
+- CLI: `GEMINI_API_KEY` only; refuses differing `GOOGLE_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`,
+  `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GENAI_USE_ENTERPRISE`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (+ the SDK's replay
+  variables), proxies unless `--allow-proxy`; `--allow-anthropic-base-url` removed; `--schema-fallback` added.
+- Tests: `test_livetest_harness_llm.py` (stub google.genai + the real SDK over a mocked transport), adjusted harness/recheck/cli
+  tests. Graph stale.
+- Verification: targeted `tests/test_livetest_harness*.py` + analyze + profile: 241 passed; ruff/mypy clean. Whole project suite once
+  inside the group on the new lock (httpx 0.28.1, google-genai 2.26.0): 3426 passed, 17 skipped, 1 failed (a docstring-literal
+  check in my own model-id test, fixed afterwards and re-run green). Real-process fake rehearsal (ports 8795/8101, killed): 17
+  turns, all ok, provider/thinking/usage fields in rows, 18 queue samples in 90 s.
+
+## T-209 follow-up: httpx bound (orchestrator decision) and allowlist confirmation
+- Product-side dependency change, approved by the orchestrator: `pyproject.toml` `[project].dependencies` `httpx>=0.27,<0.28`
+  -> `httpx>=0.27,<0.29`; the temporary `[tool.uv] override-dependencies` block is REMOVED; `uv lock` re-run (google-genai stays
+  2.26.0, httpx 0.28.1; `uv lock --check` clean). The gate must re-verify this app dependency change.
+- Verification after the change: whole project suite `uv run pytest -q` (default env): 3428 passed, 17 skipped; livetest-group
+  suite (`uv run --group livetest pytest -q`): 3428 passed, 17 skipped; `tests/test_livetest_*.py` in the group: 358 passed; pip-audit of the full lock (all groups): no known vulnerabilities.
+- Confirmed: the new MCP allowlist (whoami, get_queue, get_latest_status, get_status_history, publish_status) intentionally
+  REFUSES `flag_status` (and every other listed tool) at dispatch; this supersedes T-208's "flag_status allowed and recorded"
+  (approved by the orchestrator). `--allow-mutating-tools` re-enables them for sensitivity runs.
+- Operational note: a pytest run started with `run_in_background` from the first call hung at 2-6% (reproducible, 4x), while the
+  same command started in the foreground and auto-backgrounded after the tool timeout ran normally (3 min); not a project defect.
+
+Final check: ruff check/format and mypy clean on harness + my tests (19 files); `uv lock --check --offline` clean; pip-audit of the final lock (all groups): no known vulnerabilities.

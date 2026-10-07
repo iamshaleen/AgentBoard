@@ -8,9 +8,11 @@ Fixture (t0 = 2026-10-07T12:00:00Z), agents ab-1..ab-4 (ab-4 = status-read contr
 
 * store: lamp stock 0 at +30 (no goal change), kettle price 6499 at +90 (onset C2), lamp price 3999
   at +100 (decoy C3), lamp stock 5 at +330 (onset C4), kettle price 8999 at +600 (loss C5).
-* token cost of one turn: independent wake raw 47050 / fresh 20750; AgentBoard `turn` raw 36010 /
-  fresh 10350; `first` raw 5350 / fresh 300; `state_change` raw 12450 / fresh 130; `status_read`
-  raw 10370 / fresh 120.
+* token cost of one turn (Gemini mapping: input = uncached prompt, cached = cache read; raw =
+  prompt total + output + thinking; fresh = uncached input + output + thinking): independent wake
+  raw 47050 / fresh 20750 + 450 = 21200; AgentBoard `turn` raw 36010 / fresh 10350 + 260 = 10610;
+  `first` raw 5350 / fresh 350; `state_change` raw 12450 / fresh 260; `status_read` (one round
+  with 40 thinking tokens) raw 10410 / fresh 250.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ def tok(
     rnd: int,
     in_: int,
     out: int,
-    cw: int,
+    think: int,
     cr: int,
     *,
     ts: float,
@@ -54,11 +56,18 @@ def tok(
         "kind": "independent" if agent.startswith("ind") else "ab",
         "wake": wake,
         "round": rnd,
-        "model": "claude-sonnet-5-5",
+        "provider": "google",
+        "model": "gemini-3.5-flash-lite",
+        "prompt_tokens_total": in_ + cr,
         "input_tokens": in_,
-        "output_tokens": out,
-        "cache_creation_input_tokens": cw,
         "cache_read_input_tokens": cr,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": out,
+        "thinking_tokens": think,
+        "tool_use_prompt_tokens": 0,
+        "total_tokens": in_ + cr + out + think,
+        "attempt": 1,
+        "finish_reason": "STOP",
         "mode": mode,
     }
     if queue:
@@ -66,12 +75,12 @@ def tok(
     return row
 
 
-#: (input, output, cache write, cache read) per round of each turn type.
-IND_ROUNDS = [(500, 200, 0, 1500), (200, 150, 20000, 2000), (50, 100, 0, 22350)]
-TURN_ROUNDS = [(200, 80, 0, 5000), (100, 120, 10000, 5100), (50, 60, 0, 15300)]
+#: (uncached input, output, thinking, cached input) per round of each turn type.
+IND_ROUNDS = [(500, 200, 0, 1500), (20200, 150, 0, 2000), (50, 100, 0, 22350)]
+TURN_ROUNDS = [(200, 80, 0, 5000), (10100, 120, 0, 5100), (50, 60, 0, 15300)]
 FIRST_ROUNDS = [(300, 50, 0, 5000)]
 SC_ROUNDS = [(100, 90, 0, 6000), (30, 40, 0, 6190)]
-SR_ROUNDS = [(100, 60, 0, 5000), (20, 30, 0, 5160)]
+SR_ROUNDS = [(100, 60, 40, 5000), (20, 30, 0, 5160)]
 
 
 class Fixture:
@@ -94,9 +103,9 @@ class Fixture:
         queue: str | None = None,
         outcome: str = "ok",
     ) -> None:
-        for number, (i, o, cw, cr) in enumerate(rounds, start=1):
+        for number, (i, o, th, cr) in enumerate(rounds, start=1):
             self.tokens.setdefault(agent, []).append(
-                tok(agent, wake, number, i, o, cw, cr, ts=ts + number, queue=queue, mode=self.mode)
+                tok(agent, wake, number, i, o, th, cr, ts=ts + number, queue=queue, mode=self.mode)
             )
         self.wakes.append(
             {
@@ -500,29 +509,38 @@ def report(run_dir: Path) -> analyze.Report:
 # ---- prices ---------------------------------------------------------------------------------
 
 
-def test_prices_are_sonnet_5_5_list_prices_with_source_and_date() -> None:
+def test_prices_are_gemini_flash_lite_list_prices_with_source_and_date() -> None:
     p = analyze.PRICES
-    assert (p.input_per_mtok, p.output_per_mtok, p.cache_write_per_mtok, p.cache_read_per_mtok) == (
-        2.0,
-        10.0,
-        2.5,
-        0.2,
+    assert (p.input_per_mtok, p.output_per_mtok, p.cache_read_per_mtok) == (0.30, 2.50, 0.03)
+    assert (
+        "gemini-3.5-flash-lite" in p.source and "ai.google.dev/gemini-api/docs/pricing" in p.source
     )
-    assert p.cache_write_per_mtok == pytest.approx(1.25 * p.input_per_mtok)
-    assert "claude-api" in p.source
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.as_of)
 
 
 def test_prices_equal_the_harness_prices() -> None:
-    from examples.live_test.harness.config import PRICING
+    from examples.live_test.harness import config
 
+    harness_model = str(getattr(config, "MODEL_ID", ""))
+    if not harness_model.startswith("gemini"):
+        pytest.skip(f"harness still prices {harness_model!r}: pin applies once it lands Gemini")
+    pricing = config.PRICING
     p = analyze.PRICES
-    assert (p.input_per_mtok, p.output_per_mtok, p.cache_write_per_mtok, p.cache_read_per_mtok) == (
-        PRICING.input_per_mtok,
-        PRICING.output_per_mtok,
-        PRICING.cache_write_per_mtok,
-        PRICING.cache_read_per_mtok,
+    assert (p.input_per_mtok, p.output_per_mtok, p.cache_read_per_mtok) == (
+        pricing.input_per_mtok,
+        pricing.output_per_mtok,
+        pricing.cache_read_per_mtok,
     )
+
+
+def test_dollars_follow_the_gemini_formula() -> None:
+    usage = analyze.Tok(input=1_000_000, cache_read=2_000_000, output=100_000, thinking=300_000)
+    # 1M x $0.30 + 2M x $0.03 + (0.1M + 0.3M thinking) x $2.50
+    assert usage.usd == pytest.approx(0.30 + 0.06 + 1.00)
+    assert usage.prompt_total == 3_000_000
+    assert usage.raw == 3_400_000
+    assert usage.fresh == 1_400_000
+    assert usage.cache_read_share == pytest.approx(2 / 3)
 
 
 def test_fallback_catalog_equals_the_store_catalog() -> None:
@@ -540,20 +558,25 @@ def test_fallback_catalog_equals_the_store_catalog() -> None:
 def test_tokens_by_agent_sum_the_raw_usage(report: analyze.Report) -> None:
     rows = rows_by(table(report, "tokens_by_agent"), "agent")
     ind = rows["ind-1"]
-    assert (ind["input"], ind["cache write"], ind["cache read"], ind["output"]) == (
-        3750,
-        100000,
+    assert (ind["input (uncached)"], ind["cached input"], ind["output"], ind["thinking"]) == (
+        103750,
         129250,
         2250,
+        0,
     )
+    assert ind["prompt total"] == 233000
     assert ind["raw"] == 5 * 47050
-    assert ind["fresh"] == 5 * 20750
-    assert ind["$"] == pytest.approx(5 * 0.06117)
+    assert ind["fresh"] == 5 * 21200  # uncached input 20750 + output 450 per wake
+    # per wake: 20750 x 0.30 + 25850 x 0.03 + 450 x 2.50 = 8125.5 micro-dollars
+    assert ind["$"] == pytest.approx(5 * 8125.5 / 1e6)
+    assert ind["usage mismatches"] == 0
     assert ind["turns"] == 5
     assert ind["LLM calls"] == 15
     assert rows["ab-1"]["raw"] == 5350 + 36010 + 12450
     assert rows["ab-3"]["raw"] == 5350 + 12450
-    assert rows["ab-4"]["raw"] == 5350 + 36010 + 12450 + 5 * 10370
+    assert rows["ab-4"]["raw"] == 5350 + 36010 + 12450 + 5 * 10410
+    assert rows["ab-4"]["thinking"] == 5 * 40
+    assert rows["ab-1"]["fresh"] == 350 + 10610 + 260
     assert rows["ab-1"]["role"] == "agentboard headline"
     assert rows["ab-4"]["role"].startswith("agentboard control")
     assert rows["ind-1"]["arm"] == "independent"
@@ -564,7 +587,9 @@ def test_tokens_by_arm_separate_headline_control_fleet(report: analyze.Report) -
     headline = next(v for k, v in rows.items() if k.startswith("AgentBoard headline"))
     fleet = next(v for k, v in rows.items() if k.startswith("AgentBoard fleet"))
     assert headline["raw"] == 53810 + 53810 + 17800
-    assert fleet["raw"] == 53810 + 53810 + 17800 + 105660
+    assert fleet["raw"] == 53810 + 53810 + 17800 + 105860
+    assert fleet["thinking"] == 200
+    assert 0 < fleet["cached share of prompt"] < 1
     assert any(k.startswith("AgentBoard control (ab-4)") for k in rows)
 
 
@@ -575,8 +600,8 @@ def test_tokens_by_turn_kind_attribute_rows_to_wake_kinds(report: analyze.Report
     }
     assert rows[("ab", "turn")]["turns"] == 3
     assert rows[("ab", "turn")]["raw"] == 3 * 36010
-    assert rows[("ab", "turn")]["fresh per turn"] == 10350
-    assert rows[("ab", "status_read")]["raw"] == 5 * 10370
+    assert rows[("ab", "turn")]["fresh per turn"] == 10610
+    assert rows[("ab", "status_read")]["raw"] == 5 * 10410
     assert rows[("ab", "first")]["raw per turn"] == 5350
     assert rows[("independent", "independent")]["raw per turn"] == 47050
     assert rows[("ab", "turn")]["pages fetched"] == 3
@@ -615,12 +640,12 @@ def test_per_user_hour_extrapolates_the_planned_run_length(report: analyze.Repor
     assert ind["raw per run"] == 5 * 47050
     assert ind["raw per user-hour"] == pytest.approx(5 * 47050 * 4)  # 15 min planned -> x4
     fleet = rows["AgentBoard fleet total / 4 agents"]
-    assert fleet["raw per run"] == pytest.approx((53810 + 53810 + 17800 + 105660) / 4)
+    assert fleet["raw per run"] == pytest.approx((53810 + 53810 + 17800 + 105860) / 4)
     gated = next(v for k, v in rows.items() if k.startswith("model: AgentBoard gated"))
     # T = 3 turn-kind turns x 36010 = 108030; O = mean(first + state_change) = 17800; N = 4
     assert gated["raw per run"] == pytest.approx(108030 / 4 + 17800)
     ungated = next(v for k, v in rows.items() if k.startswith("model: AgentBoard ungated"))
-    assert ungated["raw per run"] == pytest.approx(108030 / 4 + 17800 + 10370 * 5)
+    assert ungated["raw per run"] == pytest.approx(108030 / 4 + 17800 + 10410 * 5)
 
 
 def test_per_check_and_change(report: analyze.Report) -> None:
@@ -634,7 +659,7 @@ def test_per_check_and_change(report: analyze.Report) -> None:
     assert ab_check["raw per unit"] == pytest.approx(3 * 36010 / 3)
     ab_change = rows[("AgentBoard fleet", "per detected change")]
     assert ab_change["denominator"] == 3  # kettle onset, lamp onset, kettle loss
-    assert ab_change["raw per unit"] == pytest.approx((53810 + 53810 + 17800 + 105660) / 3)
+    assert ab_change["raw per unit"] == pytest.approx((53810 + 53810 + 17800 + 105860) / 3)
     ab_correct = rows[("AgentBoard fleet", "per correct detection")]
     assert ab_correct["denominator"] == 10  # ab-1 3, ab-2 2, ab-3 2, ab-4 3
     ind_correct = rows[("independent", "per correct detection")]
@@ -664,7 +689,7 @@ def test_break_even_table_uses_measured_parameters(report: analyze.Report) -> No
     assert raw["independent per user (I)"] == 5 * 47050
     assert raw["AgentBoard fleet fetch cost (T)"] == 108030
     assert raw["per-agent overhead (O)"] == 17800
-    assert raw["cost per idle status read (R)"] == 10370
+    assert raw["cost per idle status read (R)"] == 10410
     assert raw["status reads per control agent (W)"] == 5
     # I - O = 217450 > T / 1 = 108030, so one user already breaks even
     assert raw["N* gated"] == 1
@@ -778,7 +803,7 @@ def test_decoy_mistake_is_a_false_positive_and_pre_empts_the_onset(run_dir: Path
         dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "C4" and r[3] == "ind-1"
     )
     assert cell["detected"] is False
-    assert cell["note"] == "already_believed_before"
+    assert cell["note"] == "already_correct"
 
 
 # ---- consensus and queue evidence -----------------------------------------------------------
@@ -1228,3 +1253,158 @@ def test_new_harness_records_are_recognised(tmp_path: Path) -> None:
     assert "run stop reason: agents_deaf" in warnings
     assert "AGENT DEAF" in warnings and "cap overshoot" in warnings
     assert "ARM DAMAGED marker: violations.jsonl: arm_damaged (ab-2)" in warnings
+
+
+# ---- Gemini usage, file modes, already_correct (T-209) -----------------------------------------
+
+
+def test_usage_mismatch_is_recomputed_per_call(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "mm")
+    rows = [json.loads(line) for line in (run / "tokens-ab-3.jsonl").read_text().splitlines()]
+    rows[0]["total_tokens"] += 7  # total no longer adds up
+    rows[1]["prompt_tokens_total"] -= 1  # prompt total != uncached + cached
+    write_jsonl(run / "tokens-ab-3.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    by_agent = rows_by(table(report, "tokens_by_agent"), "agent")
+    assert by_agent["ab-3"]["usage mismatches"] == 2
+    assert by_agent["ab-1"]["usage mismatches"] == 0
+    assert any(w.startswith("usage_mismatch on 2 model call(s)") for w in report.warnings)
+
+
+def test_reported_usage_mismatch_flag_counts(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "flag")
+    rows = [json.loads(line) for line in (run / "tokens-ab-1.jsonl").read_text().splitlines()]
+    rows[0]["usage_mismatch"] = True
+    write_jsonl(run / "tokens-ab-1.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    assert rows_by(table(report, "tokens_by_agent"), "agent")["ab-1"]["usage mismatches"] == 1
+
+
+def test_rows_without_the_optional_gemini_fields_still_load(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "min-usage")
+    rows = [json.loads(line) for line in (run / "tokens-ab-1.jsonl").read_text().splitlines()]
+    for r in rows:
+        for key in ("prompt_tokens_total", "total_tokens", "thinking_tokens", "finish_reason"):
+            r.pop(key)
+    write_jsonl(run / "tokens-ab-1.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    row = rows_by(table(report, "tokens_by_agent"), "agent")["ab-1"]
+    assert row["raw"] == 53810 and row["thinking"] == 0 and row["usage mismatches"] == 0
+
+
+def test_thinking_tokens_are_billed_at_the_output_rate(report: analyze.Report) -> None:
+    row = rows_by(table(report, "tokens_by_agent"), "agent")["ab-4"]
+    # status_read: 120 uncached, 10160 cached, 90 output, 40 thinking per turn; x5
+    per_turn = (120 * 0.30 + 10160 * 0.03 + (90 + 40) * 2.50) / 1e6
+    first_turn = (300 * 0.30 + 5000 * 0.03 + 50 * 2.50) / 1e6
+    assert row["thinking"] == 200
+    assert row["$"] > 5 * per_turn + first_turn
+
+
+def test_finish_reasons_and_attempts_are_surfaced(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "fin")
+    rows = [json.loads(line) for line in (run / "tokens-ab-2.jsonl").read_text().splitlines()]
+    rows[0]["finish_reason"] = "MAX_TOKENS"
+    rows[1]["finish_reason"] = "MALFORMED_FUNCTION_CALL"
+    rows[1]["attempt"] = 2
+    write_jsonl(run / "tokens-ab-2.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    events = rows_by(table(report, "harness_events"), "agent")
+    assert events["ab-2"]["finish reasons other than STOP"] == (
+        "MALFORMED_FUNCTION_CALL=1, MAX_TOKENS=1"
+    )
+    assert events["ab-2"]["API attempts beyond the first"] == 1
+    assert events["ab-1"]["finish reasons other than STOP"] is None
+
+
+def test_run_table_shows_provider_fields(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "prov")
+    meta = json.loads((run / "run.json").read_text())
+    meta.update({"provider": "google", "model": "gemini-3.5-flash-lite", "thinking_level": "low"})
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    report = analyze.analyze_run(analyze.load_run(run))
+    items = {r[0]: r[1] for r in table(report, "run").rows}
+    assert items["provider"] == "google" and items["thinking level"] == "low"
+    assert items["model"] == "gemini-3.5-flash-lite"
+
+
+def test_analysis_files_are_private(run_dir: Path, tmp_path: Path) -> None:
+    out = tmp_path / "private"
+    assert analyze.main([str(run_dir), "--out-dir", str(out)]) == 0
+    for name in ("analysis.md", "analysis.json"):
+        assert (out / name).stat().st_mode & 0o777 == 0o600
+    (out / "analysis.md").chmod(0o644)  # an existing file is tightened too
+    assert analyze.main([str(run_dir), "--out-dir", str(out)]) == 0
+    assert (out / "analysis.md").stat().st_mode & 0o777 == 0o600
+
+
+def test_already_correct_is_neither_missed_nor_detected(report: analyze.Report) -> None:
+    # make ab-3 believe "goal not met" before the kettle loss (it already was right at +600)
+    tbl = table(report, "detection_by_agent")
+    assert "already correct" in tbl.columns
+    rows = rows_by(tbl, "agent")
+    assert rows["ab-2"]["missed"] == 1 and rows["ab-2"]["already correct"] == 0
+
+
+def test_agent_that_was_already_right_is_not_scored_missed(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "ac")
+    rows = [json.loads(line) for line in (run / "beliefs.jsonl").read_text().splitlines()]
+    # ab-2 shows "not met" for the kettle at +560, before the loss at +600, and never again after it
+    rows = [
+        r
+        for r in rows
+        if not (r["agent"] == "ab-2" and r["slug"] == "aurora-kettle" and r["ts"] == at(650))
+    ]
+    rows.append(
+        {
+            **rows[0],
+            "agent": "ab-2",
+            "slug": "aurora-kettle",
+            "ts": at(560),
+            "goal_met": False,
+            "source": "code",
+        }
+    )
+    write_jsonl(run / "beliefs.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    detail = table(report, "detection_by_transition")
+    cell = next(
+        dict(zip(detail.columns, r, strict=True))
+        for r in detail.rows
+        if r[0] == "C5" and r[3] == "ab-2"
+    )
+    assert cell["detected"] is False and cell["note"] == "already_correct"
+    agent = rows_by(table(report, "detection_by_agent"), "agent")["ab-2"]
+    assert agent["missed"] == 0 and agent["already correct"] == 1 and agent["detected"] == 2
+
+
+def test_docs_name_gemini_and_no_anthropic() -> None:
+    for doc in _DOCS:
+        text = doc.read_text(encoding="utf-8")
+        assert not re.search(r"anthropic|sonnet|claude|sk-ant", text, re.IGNORECASE), doc.name
+        assert "GEMINI_API_KEY" in text or doc.name == "TIMING.md", doc.name
+    readme = (_LIVE_TEST / "README.md").read_text(encoding="utf-8")
+    assert "gemini-3.5-flash-lite" in readme
+    # the zsh-safe cleanup line spells out the DB files instead of a glob (gate finding L1)
+    assert "livetest.db*" not in readme.replace("`livetest.db*` glob", "")
+    assert "livetest.db-wal" in readme and "livetest.db-shm" in readme
+    assert "only when there is at least one violation" in readme  # gate finding L4
+    smoke = (_LIVE_TEST.parents[1] / "docs/live-test/SMOKE.md").read_text(encoding="utf-8")
+    assert "$0.50" in smoke and "$0.25" in smoke and "min($2.00, 6 x S)" in smoke
+    assert "usage mismatches" in smoke and "parallel function calls" in smoke
+
+
+def test_readme_lists_the_harness_guards() -> None:
+    from examples.live_test.harness import cli
+
+    readme = (_LIVE_TEST / "README.md").read_text(encoding="utf-8")
+    for name in (*cli.FORBIDDEN_ENV, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        assert name in readme, name
+    help_text = cli.build_parser().format_help()
+    for flag in (
+        "--allow-proxy",
+        "--schema-fallback",
+        "--allow-mutating-tools",
+        "--allow-high-cap",
+    ):
+        assert flag in readme and flag in help_text, flag

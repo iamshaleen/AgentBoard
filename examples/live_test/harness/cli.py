@@ -3,7 +3,7 @@
 Every guard here protects either the owner's money (caps, `--confirm-spend`, bounded numbers) or
 the wrong-target risk (a real AgentBoard or a remote host receiving the test's keys): loopback
 only unless `--allow-remote`, the secrets file must be 0600 and the user's own, no environment
-proxies, no `ANTHROPIC_BASE_URL` unless overridden.
+proxies, no Gemini base-URL / Vertex / enterprise variables (they would reroute the key).
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import (
-    AGENT_CAP_SHARE_FACTOR,
+    AGENT_CAP_FRACTION,
+    API_KEY_ENV,
     DEFAULT_AGENT_CAP_USD,
     DEFAULT_COST_CAP_USD,
     LLM_TIMEOUT_FRACTION,
@@ -35,8 +36,8 @@ from .config import (
     ProductSpec,
 )
 from .evidence import projected_cost_usd
-from .llm import AnthropicLLM, FakeLLM, LLMClient
-from .loop import KILLED_EXIT_CODE, run_harness
+from .llm import FakeLLM, GeminiLLM, LLMClient
+from .loop import KILLED_EXIT_CODE, RunResult, run_harness
 from .recorder import Redactor, safe_exc
 
 RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
@@ -128,8 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="runaway sub-cap per agent (default: min("
-        f"{DEFAULT_AGENT_CAP_USD}, global cap / agents x {AGENT_CAP_SHARE_FACTOR:g}), "
-        "so a $1 smoke gets $0.30 per agent)",
+        f"{DEFAULT_AGENT_CAP_USD}, global cap x {AGENT_CAP_FRACTION:g}), so a $0.50 smoke "
+        "gets $0.25 per agent)",
     )
     p.add_argument(
         "--store-operator-token-file",
@@ -145,12 +146,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--fake-model",
         action="store_true",
-        help="deterministic fake LLM: no Anthropic API call, ANTHROPIC_API_KEY not needed",
+        help=f"deterministic fake LLM: no Gemini API call, {API_KEY_ENV} not needed",
     )
     p.add_argument(
         "--confirm-spend",
         action="store_true",
-        help="required for a real run: acknowledges that it spends Anthropic API money",
+        help="required for a real run: acknowledges that it spends Google Gemini API money",
     )
     p.add_argument("--allow-remote", action="store_true", help="allow non-loopback URLs")
     p.add_argument(
@@ -164,9 +165,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-high-cap", action="store_true", help=f"allow a cap above ${MAX_COST_CAP_USD:g}"
     )
     p.add_argument(
-        "--allow-anthropic-base-url",
+        "--allow-proxy",
         action="store_true",
-        help="allow a real run while ANTHROPIC_BASE_URL is set (the key goes to that endpoint)",
+        help="allow a real run while HTTP_PROXY / HTTPS_PROXY / ALL_PROXY is set (the harness's "
+        "own clients ignore environment proxies; this only acknowledges the variable)",
+    )
+    p.add_argument(
+        "--schema-fallback",
+        action="store_true",
+        help="send simplified tool schemas (inline $defs, no title/default) instead of the MCP "
+        "inputSchema verbatim - only if the API rejected the verbatim ones in the smoke",
     )
     return p
 
@@ -278,11 +286,10 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     cap = _positive("--cost-cap-usd", args.cost_cap_usd)
     if cap > MAX_COST_CAP_USD and not args.allow_high_cap:
         raise UsageError(f"--cost-cap-usd above ${MAX_COST_CAP_USD:g} needs --allow-high-cap")
-    n_agents = len(secrets_file["agents"]) + args.independent
     agent_cap = (
         _positive("--agent-cap-usd", args.agent_cap_usd)
         if args.agent_cap_usd is not None
-        else min(DEFAULT_AGENT_CAP_USD, cap / max(n_agents, 1) * AGENT_CAP_SHARE_FACTOR)
+        else min(DEFAULT_AGENT_CAP_USD, cap * AGENT_CAP_FRACTION)
     )
 
     agents: list[AgentSpec] = []
@@ -310,7 +317,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     out = args.out or RUNS_DIR / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     if (out / "harness.log").exists():
         raise UsageError(f"{out} already holds a run; pass a fresh --out directory")
-    env_key = os.environ.get("ANTHROPIC_API_KEY")
+    env_key = os.environ.get(API_KEY_ENV)
     if env_key:
         secrets.append(env_key)  # redaction only; the value is never stored or printed
     mode: Mode = "fake" if args.fake_model else "real"
@@ -329,6 +336,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         agent_cap_usd=agent_cap,
         mode=mode,
         mcp_tools=allow,
+        schema_fallback=bool(args.schema_fallback),
         allow_mutating_tools=bool(args.allow_mutating_tools),
         deaf_after_seconds=float(profile.LEASE_SECONDS),
         operator_token=token,
@@ -349,11 +357,39 @@ def _make_llm(cfg: HarnessConfig, args: argparse.Namespace) -> LLMClient:
     if args.fake_model:
         return FakeLLM(cfg.products)
     try:
-        return AnthropicLLM(timeout_seconds=cfg.llm_timeout_seconds or cfg.turn_timeout_seconds)
+        return GeminiLLM(
+            timeout_seconds=cfg.llm_timeout_seconds or cfg.turn_timeout_seconds,
+            schema_fallback=cfg.schema_fallback,
+        )
     except ImportError:
         raise UsageError(
-            "the Anthropic SDK is not installed: run with `uv run --group livetest ...`"
+            "the google-genai SDK is not installed: run with `uv run --group livetest ...` "
+            "(`uv sync --frozen --group livetest`)"
         ) from None
+
+
+#: Environment variables that would reroute the Gemini key or switch the SDK to another backend
+#: (verified in the installed `google.genai` source: `_api_client.py`, `client.py`): refused.
+FORBIDDEN_ENV: tuple[str, ...] = (
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_ENTERPRISE",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    # test/replay modes of the SDK: they answer from files instead of the API
+    "GOOGLE_GENAI_CLIENT_MODE",
+    "GOOGLE_GENAI_REPLAYS_DIRECTORY",
+    "GOOGLE_GENAI_REPLAY_ID",
+)
+PROXY_ENV: tuple[str, ...] = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 
 
 def _check_real_run(args: argparse.Namespace) -> None:
@@ -361,16 +397,39 @@ def _check_real_run(args: argparse.Namespace) -> None:
         return
     if not args.confirm_spend:
         raise UsageError(
-            "a real run spends Anthropic API money: add --confirm-spend "
-            "(or use --fake-model for a free run)"
+            f"a real run spends Google Gemini API money ({MODEL_ID}; global cap "
+            f"${args.cost_cap_usd:g}): add --confirm-spend (or use --fake-model for a free run)"
         )
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise UsageError("ANTHROPIC_API_KEY is not set in the environment")
-    if os.environ.get("ANTHROPIC_BASE_URL") and not args.allow_anthropic_base_url:
+    key = os.environ.get(API_KEY_ENV)
+    if not key:
+        raise UsageError(f"{API_KEY_ENV} is not set in the environment")
+    other = os.environ.get("GOOGLE_API_KEY")
+    if other is not None and other != key:
         raise UsageError(
-            "ANTHROPIC_BASE_URL is set: the API key would go to that endpoint "
-            "(unset it, or pass --allow-anthropic-base-url)"
+            "GOOGLE_API_KEY is set to a different value and would win over "
+            f"{API_KEY_ENV}: unset it"
         )
+    forbidden = [name for name in FORBIDDEN_ENV if os.environ.get(name)]
+    if forbidden:
+        raise UsageError(
+            f"{', '.join(forbidden)} is set: the key could be sent to another endpoint or the "
+            "SDK switched to another backend (unset it)"
+        )
+    proxies = [name for name in PROXY_ENV if os.environ.get(name)]
+    if proxies and not args.allow_proxy:
+        raise UsageError(
+            f"{', '.join(proxies)} is set: unset it, or pass --allow-proxy "
+            "(the harness's own clients ignore environment proxies)"
+        )
+
+
+async def _main(cfg: HarnessConfig, shared: LLMClient) -> RunResult:
+    try:
+        return await run_harness(cfg, lambda _spec: shared, install_signal_handlers=True, echo=True)
+    finally:
+        close = getattr(shared, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _run(argv: Sequence[str] | None) -> int:
@@ -391,9 +450,7 @@ def _run(argv: Sequence[str] | None) -> int:
         f"projected~${projected_cost_usd(cfg):.2f} out={cfg.out_dir}",
         file=sys.stderr,
     )
-    result = asyncio.run(
-        run_harness(cfg, lambda _spec: shared, install_signal_handlers=True, echo=True)
-    )
+    result = asyncio.run(_main(cfg, shared))
     print(
         f"done: {result.reason}, ${result.cost_usd:.4f} estimated; see {cfg.out_dir}/summary.md",
         file=sys.stderr,
@@ -411,6 +468,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         return KILLED_EXIT_CODE
     except Exception as exc:
-        known = [os.environ.get("ANTHROPIC_API_KEY", "")]
+        known = [os.environ.get(API_KEY_ENV, "")]
         print(f"error: {Redactor(known)(safe_exc(exc))}", file=sys.stderr)
         return 1

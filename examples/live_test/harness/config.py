@@ -12,15 +12,19 @@ from typing import Any, Final, Literal
 
 import httpx
 
-#: The one model every test agent (AgentBoard and independent) runs on. Sonnet 5.5.
-MODEL_ID: Final[str] = "claude-sonnet-5-5"
+#: The one model every test agent (AgentBoard and independent) runs on (DESIGN section 9, D-5).
+MODEL_ID: Final[str] = "gemini-3.5-flash-lite"
+PROVIDER: Final[str] = "google"
+#: The environment variable the API key is read from (and nowhere else).
+API_KEY_ENV: Final[str] = "GEMINI_API_KEY"
 
-#: Effort level sent with every request (identical for every agent). Sonnet 5.5's default is
-#: `high`; the levels were recalibrated, and `medium` is the recommended start for multistep tool
-#: use. Thinking is left at the model default (adaptive); sampling parameters are not sent.
-EFFORT: Final[str] = "medium"
-#: Shared by thinking (adaptive, model default) and the visible answer: 16000 leaves room for both
-#: (design S-6, CR-LT-4). Cost is only incurred for tokens actually generated.
+#: Thinking level sent with every request (identical for every agent). Flash-Lite ships with
+#: thinking off; `low` buys a little reasoning for the error-prone tool arguments (`observed_at`,
+#: decimal price strings). `minimal` is the cheaper fallback if the smoke shows `low` is not
+#: needed. Sampling parameters are not sent.
+THINKING_LEVEL: Final[str] = "low"
+#: Shared by thinking and the visible answer; the model limit is 65,536 (design S-6, CR-LT-4).
+#: Cost is only incurred for tokens actually generated.
 MAX_OUTPUT_TOKENS: Final[int] = 16000
 #: Safety bound on LLM round trips inside one turn (a normal AgentBoard turn is 3-4).
 MAX_ROUNDS_PER_TURN: Final[int] = 8
@@ -41,29 +45,34 @@ RESERVE_OUTPUT_TOKENS: Final[int] = MAX_OUTPUT_TOKENS
 AGENT_RESERVE_OUTPUT_TOKENS: Final[int] = 2000
 #: Seconds a call waits (virtual or real) between reserve attempts.
 RESERVE_WAIT_SECONDS: Final[float] = 1.0
-#: The default per-agent sub-cap is `min(DEFAULT_AGENT_CAP_USD, global cap / agents x this)`.
-AGENT_CAP_SHARE_FACTOR: Final[float] = 1.5
+#: The default per-agent sub-cap is `min(DEFAULT_AGENT_CAP_USD, global cap x this)`: $2 -> $0.50
+#: for the 15-minute run, $0.50 -> $0.25 for the 5-minute smoke.
+AGENT_CAP_FRACTION: Final[float] = 0.5
 
-#: Global spend cap for a run (USD, estimated from `usage`): $5.00 for the 15-minute run, $1.00 for
-#: the 5-minute smoke (`--cost-cap-usd 1`). One cap stops everyone (the arms are deliberately
-#: unequal, so a symmetric per-agent cap would not be meaningful), plus a runaway sub-cap per agent
-#: (about 3x the estimate of the dearest agent): an agent tripping it stops, the run continues.
-DEFAULT_COST_CAP_USD: Final[float] = 5.0
-DEFAULT_AGENT_CAP_USD: Final[float] = 1.5
+#: Global spend cap for a run (USD, estimated from `usage`): $2.00 for the 15-minute run, $0.50 for
+#: the 5-minute smoke (`--cost-cap-usd 0.5`). One cap stops everyone (the arms are deliberately
+#: unequal, so a symmetric per-agent cap would not be meaningful), plus a runaway sub-cap per agent:
+#: an agent tripping it stops, the run continues.
+DEFAULT_COST_CAP_USD: Final[float] = 2.0
+DEFAULT_AGENT_CAP_USD: Final[float] = 0.5
 #: Upper bound for `--cost-cap-usd` without `--allow-high-cap`.
-MAX_COST_CAP_USD: Final[float] = 50.0
+MAX_COST_CAP_USD: Final[float] = 10.0
 MAX_INDEPENDENT_AGENTS: Final[int] = 20
 
 #: Ground-truth queue sampling and the code-recorded belief heartbeat (LT-2).
-SAMPLE_SECONDS: Final[float] = 30.0
+#: 10 s (was 30): a lease can be shorter than the sampling gap and then never shows in the samples
+#: (gate note L5); the status history remains the other source for who published when.
+SAMPLE_SECONDS: Final[float] = 10.0
 BELIEF_HEARTBEAT_SECONDS: Final[float] = 180.0
 #: Circuit breaker: this many consecutive error/timeout turns (across agents) stop the run.
 CONSECUTIVE_FAILURE_LIMIT: Final[int] = 5
-#: Transient API failures (429, 529, 5xx, connection errors; a failed request is not billed) are
-#: retried by the harness this many times, with these backoffs (a `retry-after` header wins,
-#: capped), while the turn timeout still bounds everything (CR-LT-26).
-TRANSIENT_RETRIES: Final[int] = 2
-TRANSIENT_BACKOFF_SECONDS: Final[tuple[float, ...]] = (2.0, 6.0)
+#: Transient API failures are retried ONCE by the harness (DESIGN 9.6): 429 and 503 (and connection
+#: errors; a failed request is not billed), after `retry-after` or a 2-5 s jittered backoff, while
+#: the turn timeout still bounds everything. 500/504 and other 5xx fail the turn without a retry
+#: but count as transient for the breaker.
+TRANSIENT_RETRIES: Final[int] = 1
+RETRYABLE_HTTP_STATUSES: Final[frozenset[int]] = frozenset({429, 503})
+RETRY_BACKOFF_RANGE_SECONDS: Final[tuple[float, float]] = (2.0, 5.0)
 RETRY_AFTER_MAX_SECONDS: Final[float] = 30.0
 #: The run stops (`errors`) only for a SUSTAINED transient streak: at least this many failed turns
 #: with no success in between, lasting at least this long (not 5 simultaneous failures).
@@ -77,23 +86,13 @@ DEAF_AFTER_SECONDS: Final[float] = 150.0
 DEAF_AGENTS_STOP: Final[int] = 2
 #: MCP tool result text handed to the model is cut at this size (SEC-LT-13).
 MAX_MCP_RESULT_CHARS: Final[int] = 40_000
-#: AgentBoard tools a measured run must not use. They stay LISTED (the token cost of the real
-#: surface is the measurement) but are refused at dispatch unless `--allow-mutating-tools`
-#: (SEC-LT-11): they would end or change an agent's participation or open an outbound channel.
-BLOCKED_MCP_TOOLS: Final[frozenset[str]] = frozenset(
-    {
-        "deactivate_agent",
-        "leave_queue",
-        "join_queue",
-        "create_queue",
-        "set_goal",
-        "set_preferences",
-        "set_webhook",
-        "remove_webhook",
-    }
+#: The only AgentBoard tools an agent may call (DESIGN 9.3). The whole server list stays SHOWN to
+#: the model (the token cost of the real surface is the measurement); every other tool is refused
+#: at dispatch with an error result unless `--allow-mutating-tools` (SEC-LT-11): they would end or
+#: change an agent's participation, dispute another agent's status or open an outbound channel.
+ALLOWED_MCP_TOOLS: Final[frozenset[str]] = frozenset(
+    {"whoami", "get_queue", "get_latest_status", "get_status_history", "publish_status"}
 )
-#: Allowed, but every call is recorded (it can dispute another agent's status).
-RECORDED_MCP_TOOLS: Final[frozenset[str]] = frozenset({"flag_status"})
 #: An API response with one of these HTTP statuses is a systematic failure: stop at once.
 FATAL_HTTP_STATUSES: Final[frozenset[int]] = frozenset({400, 401, 403, 404})
 #: The SDK request timeout is this fraction of the turn timeout (it must stay below it).
@@ -107,23 +106,25 @@ class Pricing:
     """USD per million tokens."""
 
     input_per_mtok: float
+    #: Output tokens INCLUDE thinking tokens ("response pricing is the sum of output tokens and
+    #: thinking tokens").
     output_per_mtok: float
+    #: Gemini's implicit caching has no separate write charge.
     cache_write_per_mtok: float
     cache_read_per_mtok: float
     source: str
     as_of: str
 
 
-#: Claude Sonnet 5.5 list prices. Cache write is the 5-minute-TTL price (1.25 x input), cache read
-#: is 0.1 x input. Output tokens include any thinking tokens. `source`/`as_of` are printed in
-#: `summary.md` so the dollar figures are auditable; re-check them before the live run.
+#: Gemini 3.5 Flash-Lite, standard paid tier, per 1M tokens. `source`/`as_of` are printed in
+#: `summary.md` and `run.json` so the dollar figures are auditable; re-check before the live run.
 PRICING: Final[Pricing] = Pricing(
-    input_per_mtok=2.00,
-    output_per_mtok=10.00,
-    cache_write_per_mtok=2.50,
-    cache_read_per_mtok=0.20,
-    source="claude-api skill 'Current Models' table = Anthropic list prices (cache read $0.20)",
-    as_of="2026-09-25",
+    input_per_mtok=0.30,
+    output_per_mtok=2.50,
+    cache_write_per_mtok=0.0,
+    cache_read_per_mtok=0.03,
+    source="https://ai.google.dev/gemini-api/docs/pricing (standard tier)",
+    as_of="2026-10-07",
 )
 
 AgentKind = Literal["ab", "independent"]
@@ -176,7 +177,7 @@ class HarnessConfig:
     run_seconds: float
     cost_cap_usd: float = DEFAULT_COST_CAP_USD
     agent_cap_usd: float = DEFAULT_AGENT_CAP_USD
-    #: `real` (Anthropic API) or `fake` (synthetic usage); watermarked into every output.
+    #: `real` (Gemini API) or `fake` (synthetic usage); watermarked into every output.
     mode: Mode = "fake"
     #: The always-LLM control agent: also runs a status-read model turn every `ind_wake_seconds`.
     control_agent: str | None = "ab-4"
@@ -186,6 +187,9 @@ class HarnessConfig:
     mcp_timeout_seconds: float = MCP_TIMEOUT_SECONDS
     #: Probe failures lasting this long make an agent "deaf" (CR-LT-27).
     deaf_after_seconds: float = DEAF_AFTER_SECONDS
+    #: Apply the documented schema transformation (inline `$defs`, drop `title`/`default`) to every
+    #: function declaration if the API rejects the verbatim MCP `inputSchema`s (DESIGN 9.3).
+    schema_fallback: bool = False
     #: Optional allowlist of MCP tool names shown to the model (a reported sensitivity only).
     mcp_tools: frozenset[str] | None = None
     #: Store operator token (arms the schedule via `POST /operator/run/start`); None = no schedule.

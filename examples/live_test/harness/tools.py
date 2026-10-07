@@ -33,11 +33,10 @@ import httpx
 
 from .clock import Clock
 from .config import (
-    BLOCKED_MCP_TOOLS,
+    ALLOWED_MCP_TOOLS,
     HTTP_TIMEOUT_SECONDS,
     MAX_FETCH_CHARS,
     MAX_MCP_RESULT_CHARS,
-    RECORDED_MCP_TOOLS,
     STORE_PLATFORM,
     AgentSpec,
     HarnessConfig,
@@ -73,7 +72,7 @@ TOOL_REPORT: dict[str, Any] = {
         "type": "object",
         "properties": {
             "slug": _SLUG,
-            "price_minor": {"type": ["integer", "null"], "minimum": 0},
+            "price_minor": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
             "in_stock": {"type": "boolean"},
             "goal_met": {"type": "boolean"},
         },
@@ -132,6 +131,8 @@ class TurnState:
     tool_result_chars: dict[str, int] = field(default_factory=dict)
     llm_calls: int = 0
     tool_calls: int = 0
+    #: Attempt number (1-based) of the model call that succeeded last.
+    last_attempt: int = 1
     #: Products whose fetch slot is taken (claimed BEFORE the first await, so parallel tool calls
     #: of one response cannot all pass the one-fetch-per-product guard, CR-LT-25).
     fetch_claimed: set[str] = field(default_factory=set)
@@ -327,7 +328,7 @@ class Toolbox:
             )
             text, is_error = json.dumps({"error": "internal tool error"}), True
         size = len(text)
-        blocked = name in BLOCKED_MCP_TOOLS and not self._cfg.allow_mutating_tools and is_error
+        blocked = self._refused(name) and is_error
         cut = [orig for n, orig in turn.truncated_results if n == name]
         stats.tool_result_chars[name] = stats.tool_result_chars.get(name, 0) + size
         turn.tool_result_chars[name] = turn.tool_result_chars.get(name, 0) + size
@@ -355,7 +356,7 @@ class Toolbox:
         if name == "report_belief":
             return self._report(args, turn), False
         if self.mcp is not None and name in self._mcp_names:
-            if name in BLOCKED_MCP_TOOLS and not self._cfg.allow_mutating_tools:
+            if self._refused(name):
                 return self._blocked(name, args, turn), True
             result = await self.mcp.call(name, args)
             if name == "publish_status":
@@ -363,8 +364,6 @@ class Toolbox:
                     self._after_publish(args, result, turn)
                 except Exception as exc:  # bookkeeping must never replace the server's answer
                     self._log_warn(f"publish bookkeeping failed: {safe_exc(exc)}")
-            elif name in RECORDED_MCP_TOOLS:
-                self._record_flag(name, args, result, turn)
             return self._bounded(name, result.text, turn), result.is_error
         raise ToolError(f"unknown tool {name!r}")
 
@@ -372,7 +371,7 @@ class Toolbox:
         self._rec.log("WARN", f"[{self.spec.label}] {message}", self._clock.utcnow())
 
     def _blocked(self, name: str, args: dict[str, Any], turn: TurnState) -> str:
-        """Refuse a state-changing tool at dispatch (it stays listed): SEC-LT-11."""
+        """Refuse a tool outside the allowed five at dispatch (it stays listed): SEC-LT-11."""
         stats = self._rec.stats[self.spec.label]
         stats.blocked_calls += 1
         self._rec.violation(
@@ -391,21 +390,10 @@ class Toolbox:
             {"error": f"{name} is disabled in the live test (it would change the measured setup)"}
         )
 
-    def _record_flag(
-        self, name: str, args: dict[str, Any], result: McpResult, turn: TurnState
-    ) -> None:
-        self._rec.stats[self.spec.label].flag_calls += 1
-        self._rec.violation(
-            {
-                "ts": self._clock.utcnow().isoformat(),
-                "agent": self.spec.label,
-                "wake": turn.number,
-                "wake_kind": turn.kind,
-                "type": "flag_status_call",
-                "tool": name,
-                "accepted": not result.is_error,
-            }
-        )
+    def _refused(self, name: str) -> bool:
+        """Every MCP tool outside the five an agent needs is refused at dispatch (it stays
+        listed), unless `--allow-mutating-tools`."""
+        return name not in ALLOWED_MCP_TOOLS and not self._cfg.allow_mutating_tools
 
     def _bounded(self, name: str, text: str, turn: TurnState) -> str:
         """Cut an MCP result at a fixed size (SEC-LT-13); the original size is logged."""

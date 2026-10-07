@@ -74,7 +74,7 @@ class McpConnection:
         self._reopen_lock = asyncio.Lock()
         #: How often a dead session was reopened (CR-LT-27).
         self.reopens = 0
-        #: `tools/list` as the Anthropic API takes it (name, description, input_schema).
+        #: `tools/list` as the model client takes it (name, description, input_schema).
         self.tools: list[dict[str, Any]] = []
         self.instructions: str = ""
 
