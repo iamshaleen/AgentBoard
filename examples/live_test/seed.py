@@ -1,6 +1,6 @@
 """Live-test seed (T-198): the AgentBoard side of the live test, made through the public REST API.
 
-    uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8000 \\
+    uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \\
         --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json [--reset]
 
 What it makes (all through `/v1/**`, exactly like `examples/demo_agent`):
@@ -15,11 +15,27 @@ What it makes (all through `/v1/**`, exactly like `examples/demo_agent`):
   `{store_url}/products/{slug}`. The first agent creates it (or finds it: create is an idempotent
   get-or-create), the others find it by the same identifiers (`GET /v1/queues/search`) and join.
 * **8 memberships** (4 agents x 2 queues), every one with the catalog goal
-  `price_at_or_below <= target_price_minor` (AgentBoard has no "and in stock" goal: a status
-  carries `in_stock` separately, so the in-stock half of the test goal is judged by the agents).
+  `price_at_or_below <= target_price_minor`. Being in stock is part of the *server's* goal check:
+  `goal_reached` / the verification rounds treat a status that is not `in_stock` as not meeting
+  any goal (`policy.goal_met_filter`), so a cheap price while out of stock (the schedule's decoy)
+  is correctly "not met" without any agent judgement.
 
 The result is the shared-contract JSON (`{"base_url", "store_url", "agents": [...], "queues"}`),
-written atomically with mode 0600 into a 0700 directory. No key or password is ever printed.
+written atomically with mode 0600 into a 0700 directory, **after every sign-up** (a failure on
+the third account leaves keys 1-2 in the file; the next run resumes with the missing ones). No key
+or password is ever printed.
+
+**Wrong-target protection (SEC-LT-1).** The default server is `http://127.0.0.1:8794` (the
+live-test profile's port, not the dev server's 8000). `--base-url` and `--store-url` must be
+loopback unless `--allow-remote`. Before any queue or membership is created the seed browses the
+server's queues (`GET /v1/queues`, archived included) with agent 1's key and refuses (exit 1) when
+it holds a queue that is not one of the live-test products, or when that check cannot run (fail
+closed). Only the first account is created before this check, because browsing needs a key and the
+server offers no key-less way to see its data (`/healthz` reports component health only, no counts;
+the `/api` board and every `/v1` read need a key). A run against a non-throwaway server therefore
+leaves one `ab-1@livetest.example.test` account and its key file behind: accepted and documented
+(CR-LT-36, SEC-LT-15). `--out` must sit under a `.secrets/` directory (ignored by git)
+unless `--allow-any-out`.
 
 **Idempotent.** With an existing secrets file the run only verifies (`GET /v1/me` per agent) and
 changes nothing; a membership that is missing is re-joined and reported as a repair. A key the
@@ -50,10 +66,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from examples.live_test import profile
 from examples.live_test.store.catalog import PRODUCTS, Product
+from examples.live_test.store.operator_auth import is_loopback_host
 
 __all__ = ["SeedError", "SeedReport", "amain", "main", "run_seed"]
 
@@ -67,6 +86,11 @@ GOAL_TYPE = "price_at_or_below"
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 DEFAULT_OUT = Path("examples/live_test/.secrets/agents.json")
+SECRETS_DIR_NAME = ".secrets"
+DEFAULT_BASE_URL = f"http://127.0.0.1:{profile.SERVER_PORT}"
+DEFAULT_STORE_URL = "http://127.0.0.1:8100"
+#: Queue page size of the wrong-target check; a server with more queues is foreign by definition.
+BROWSE_LIMIT = 100
 #: A 429 whose `Retry-After` is at most this is waited out (a minute bucket); longer is an error.
 MAX_RETRY_WAIT_SECONDS = 65
 MAX_RETRIES = 2
@@ -233,11 +257,33 @@ def _goal_matches(membership: dict[str, Any], product: Product) -> bool:
     )
 
 
-def _normalise_url(raw: str, what: str) -> str:
+def _normalise_url(raw: str, what: str, *, allow_remote: bool = True) -> str:
     url = raw.strip().rstrip("/")
     if not url.startswith(("http://", "https://")) or " " in url:
         raise SeedError(f"{what} must be an http(s) URL, got {raw!r}")
+    if not allow_remote:
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        if host != "localhost" and not is_loopback_host(host):
+            raise SeedError(
+                f"{what} must be a loopback address (127.0.0.1, ::1 or localhost) so the "
+                f"live-test keys and data stay on this machine, got {url!r}; "
+                "pass --allow-remote to override"
+            )
     return url
+
+
+def _check_out(out: Path, *, allow_any_out: bool) -> None:
+    """The secrets file must live under a `.secrets/` directory (git-ignored) unless allowed."""
+    if allow_any_out:
+        return
+    if SECRETS_DIR_NAME not in out.resolve().parent.parts:
+        raise SeedError(
+            f"--out must be inside a {SECRETS_DIR_NAME}/ directory (git-ignored), got {out}; "
+            "pass --allow-any-out to override"
+        )
 
 
 # --------------------------------------------------------------------------- secrets file
@@ -267,7 +313,7 @@ def _write_secret_file(path: Path, payload: dict[str, Any]) -> None:
     created = not directory.exists()
     directory.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
     mode = stat.S_IMODE(directory.stat().st_mode)
-    if created or (directory.name == ".secrets" and mode != PRIVATE_DIR_MODE):
+    if created or (directory.name == SECRETS_DIR_NAME and mode != PRIVATE_DIR_MODE):
         directory.chmod(PRIVATE_DIR_MODE)
     text = json.dumps(payload, indent=2) + "\n"
     descriptor, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=directory)
@@ -286,35 +332,33 @@ def _write_secret_file(path: Path, payload: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------------------- steps
-async def _signup_all(api: _Api, report: SeedReport, *, fresh_suffix: bool) -> list[_Agent]:
-    agents: list[_Agent] = []
-    for index in range(1, AGENT_COUNT + 1):
-        label = f"{LABEL_PREFIX}{index}"
-        emails = [f"{label}@{EMAIL_DOMAIN}", f"{label}-{secrets.token_hex(3)}@{EMAIL_DOMAIN}"]
-        if fresh_suffix:
-            emails.reverse()
-        password = secrets.token_urlsafe(24)  # used once below, never stored or printed
-        data: dict[str, Any] | None = None
-        email = emails[0]
-        for email in emails:
-            status, data = await api.call(
-                "POST",
-                "/v1/auth/signup",
-                json_body={"email": email, "password": password, "create_api_key": True},
-                ok_statuses=(409,),
-            )
-            if status != httpx.codes.CONFLICT:
-                break
-            data = None  # email taken (an earlier run on this database): try the suffixed one
-        if data is None:
-            raise SeedError(f"could not create an account for {label}: email already taken")
-        issued = data.get("api_key") or {}
-        if not issued.get("api_key"):
-            raise SeedError(f"sign-up for {label} returned no API key")
-        agents.append(_Agent(label, email, label, str(issued["api_key"]), str(data["user_id"])))
-        report.accounts_created += 1
-        api.log(f"account {label} created")
-    return agents
+async def _signup_one(api: _Api, report: SeedReport, index: int, *, fresh_suffix: bool) -> _Agent:
+    """Create account `ab-<index>` with an API key (the password is used once and dropped)."""
+    label = f"{LABEL_PREFIX}{index}"
+    emails = [f"{label}@{EMAIL_DOMAIN}", f"{label}-{secrets.token_hex(3)}@{EMAIL_DOMAIN}"]
+    if fresh_suffix:
+        emails.reverse()
+    password = secrets.token_urlsafe(24)  # used once below, never stored or printed
+    data: dict[str, Any] | None = None
+    email = emails[0]
+    for email in emails:
+        status, data = await api.call(
+            "POST",
+            "/v1/auth/signup",
+            json_body={"email": email, "password": password, "create_api_key": True},
+            ok_statuses=(409,),
+        )
+        if status != httpx.codes.CONFLICT:
+            break
+        data = None  # email taken (an earlier run on this database): try the suffixed one
+    if data is None:
+        raise SeedError(f"could not create an account for {label}: email already taken")
+    issued = data.get("api_key") or {}
+    if not issued.get("api_key"):
+        raise SeedError(f"sign-up for {label} returned no API key")
+    report.accounts_created += 1
+    api.log(f"account {label} created")
+    return _Agent(label, email, label, str(issued["api_key"]), str(data["user_id"]))
 
 
 async def _verify_key(api: _Api, agent: _Agent) -> dict[str, Any]:
@@ -337,6 +381,55 @@ async def _verify_key(api: _Api, agent: _Agent) -> dict[str, Any]:
     if str(me.get("user_id")) != agent.user_id:
         raise SeedError(f"{agent.label}: the key belongs to another account; use --reset")
     return me
+
+
+def _is_livetest_queue(item: object) -> bool:
+    """A queue this seed makes: task type `price_watch`, titled
+    `<product name> (<store>/products/<slug>)` for a catalog product (the store URL part may
+    differ: an earlier run may have used another URL)."""
+    if not isinstance(item, dict) or item.get("task_type") != TASK_TYPE:
+        return False
+    title = item.get("title")
+    if not isinstance(title, str):
+        return False
+    return any(
+        title.startswith(f"{product.name} (") and title.endswith(f"/products/{product.slug})")
+        for product in PRODUCTS
+    )
+
+
+async def _refuse_foreign_queues(api: _Api, state: _State) -> None:
+    """Fail closed unless the server holds only live-test queues (SEC-LT-1): this seed must never
+    add accounts, queues and memberships to a development or production database."""
+    first = state.agents[0]
+    try:
+        _, page = await api.call(
+            "GET",
+            "/v1/queues",
+            key=first.api_key,
+            agent=first.agent_name,
+            params={"limit": str(BROWSE_LIMIT), "include_archived": "true"},
+        )
+    except SeedError as exc:
+        raise SeedError(
+            f"cannot check that the server holds only live-test data ({exc}); refusing to "
+            "create queues. Use a fresh throwaway database (see README)."
+        ) from None
+    items = page.get("items")
+    if not isinstance(items, list):
+        raise SeedError(
+            "cannot check that the server holds only live-test data (unexpected response); "
+            "refusing to create queues"
+        )
+    foreign = [item for item in items if not _is_livetest_queue(item)]
+    if foreign or page.get("next_cursor"):
+        shown = foreign[0].get("title") if foreign and isinstance(foreign[0], dict) else None
+        raise SeedError(
+            f"the server at {api.client.base_url} holds queues that are not live-test queues "
+            f"({len(foreign)} found{f', e.g. {str(shown)[:40]!r}' if shown else ''}); refusing "
+            "to create anything there. Start the live-test server on a fresh throwaway database "
+            "(livetest.env, port 8794)."
+        )
 
 
 async def _resolve_queue(api: _Api, state: _State, product: Product, report: SeedReport) -> str:
@@ -439,20 +532,46 @@ async def _leave_old_agents(
             report.old_agents_left += 1
 
 
+async def _complete_agents(
+    api: _Api, state: _State, out: Path, report: SeedReport, *, fresh_suffix: bool
+) -> None:
+    """Sign up the missing agents `ab-<n+1>`..`ab-4`, saving the file after each one so a failure
+    never orphans an issued key (CR-LT-11)."""
+    for index in range(len(state.agents) + 1, AGENT_COUNT + 1):
+        state.agents.append(await _signup_one(api, report, index, fresh_suffix=fresh_suffix))
+        _write_secret_file(out, state.as_json())
+        report.wrote_file = True
+
+
+def _check_existing(existing: _State, base_url: str, store_url: str, out: Path) -> None:
+    if existing.base_url != base_url or existing.store_url != store_url:
+        raise SeedError(
+            f"{out} was written for base_url={existing.base_url} "
+            f"store_url={existing.store_url}; use --reset for these URLs"
+        )
+    labels = [agent.label for agent in existing.agents]
+    expected = [f"{LABEL_PREFIX}{index}" for index in range(1, len(labels) + 1)]
+    if not 1 <= len(labels) <= AGENT_COUNT or labels != expected:
+        raise SeedError(f"{out} has agents {labels}, expected ab-1..ab-{AGENT_COUNT}; use --reset")
+
+
 async def run_seed(
     client: httpx.AsyncClient,
     *,
     store_url: str,
     out: Path,
     reset: bool = False,
+    allow_remote: bool = False,
+    allow_any_out: bool = False,
     log: Log | None = None,
 ) -> SeedReport:
     """Create or verify the live-test accounts/queues/memberships; see the module docstring.
     `client.base_url` is the AgentBoard server."""
     say: Log = log if log is not None else (lambda _message: None)
     api = _Api(client, say)
-    base_url = _normalise_url(str(client.base_url), "--base-url")
-    store_url = _normalise_url(store_url, "--store-url")
+    base_url = _normalise_url(str(client.base_url), "--base-url", allow_remote=allow_remote)
+    store_url = _normalise_url(store_url, "--store-url", allow_remote=allow_remote)
+    _check_out(out, allow_any_out=allow_any_out)
     report = SeedReport()
     existing: _State | None
     try:
@@ -463,33 +582,30 @@ async def run_seed(
         existing = None
 
     if existing is not None and not reset:
-        if existing.base_url != base_url or existing.store_url != store_url:
-            raise SeedError(
-                f"{out} was written for base_url={existing.base_url} "
-                f"store_url={existing.store_url}; use --reset for these URLs"
-            )
-        if len(existing.agents) != AGENT_COUNT:
-            raise SeedError(f"{out} has {len(existing.agents)} agents, expected {AGENT_COUNT}")
+        _check_existing(existing, base_url, store_url, out)
         state = existing
         for agent in state.agents:  # fail early, before anything is created
             await _verify_key(api, agent)
+        await _refuse_foreign_queues(api, state)
+        await _complete_agents(api, state, out, report, fresh_suffix=False)  # resume a partial run
     else:
         if reset:
             await _leave_old_agents(api, existing, base_url, report)
-        agents = await _signup_all(api, report, fresh_suffix=reset)
-        state = _State(base_url, store_url, agents, {})
-        # Keys exist only in memory until here: save them before the queue calls so a failure
-        # later does not orphan them (a re-run then verifies and repairs the rest).
+        first = await _signup_one(api, report, 1, fresh_suffix=reset)
+        state = _State(base_url, store_url, [first], {})
+        # Keys are saved the moment they exist, so no failure later can orphan one.
         _write_secret_file(out, state.as_json())
         report.wrote_file = True
+        await _refuse_foreign_queues(api, state)  # before any further account, queue or join
+        await _complete_agents(api, state, out, report, fresh_suffix=reset)
 
-    before = dict(state.queues)
     for product in PRODUCTS:
-        state.queues[product.slug] = await _resolve_queue(api, state, product, report)
+        queue_id = await _resolve_queue(api, state, product, report)
+        if state.queues.get(product.slug) != queue_id:
+            state.queues[product.slug] = queue_id
+            _write_secret_file(out, state.as_json())
+            report.wrote_file = True
     await _ensure_memberships(api, state, report)
-    if state.queues != before:
-        _write_secret_file(out, state.as_json())
-        report.wrote_file = True
 
     report.agents = len(state.agents)
     report.queues = len(state.queues)
@@ -503,9 +619,30 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m examples.live_test.seed",
         description="Create (or verify) the live-test AgentBoard accounts, queues and memberships.",
     )
-    parser.add_argument("--base-url", default="http://127.0.0.1:8000", help="AgentBoard server")
-    parser.add_argument("--store-url", default="http://127.0.0.1:8100", help="test store")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="secrets JSON (0600)")
+    parser.add_argument(
+        "--base-url",
+        default=DEFAULT_BASE_URL,
+        help="AgentBoard live-test server (default %(default)s; loopback only)",
+    )
+    parser.add_argument(
+        "--store-url", default=DEFAULT_STORE_URL, help="test store (default %(default)s)"
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUT,
+        help="secrets JSON (0600); must be inside a .secrets/ directory",
+    )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a non-loopback --base-url / --store-url (keys are sent there!)",
+    )
+    parser.add_argument(
+        "--allow-any-out",
+        action="store_true",
+        help="allow --out outside a .secrets/ directory (it may then not be git-ignored)",
+    )
     parser.add_argument(
         "--reset",
         action="store_true",
@@ -523,18 +660,25 @@ async def amain(
     """The CLI body. `client` (tests): an already-built client for the AgentBoard server."""
     args = _parser().parse_args(argv)
     owned = client is None
-    if client is None:
-        base_url = _normalise_url(args.base_url, "--base-url")
-        client = httpx.AsyncClient(base_url=base_url, timeout=15.0)
     try:
+        if client is None:
+            base_url = _normalise_url(args.base_url, "--base-url", allow_remote=args.allow_remote)
+            # trust_env=False: proxy variables must never reroute the agents' keys
+            client = httpx.AsyncClient(base_url=base_url, timeout=15.0, trust_env=False)
         report = await run_seed(
-            client, store_url=args.store_url, out=args.out, reset=args.reset, log=stdout
+            client,
+            store_url=args.store_url,
+            out=args.out,
+            reset=args.reset,
+            allow_remote=args.allow_remote,
+            allow_any_out=args.allow_any_out,
+            log=stdout,
         )
     except SeedError as exc:
         print(f"seed failed: {exc}", file=sys.stderr)
         return 1
     finally:
-        if owned:
+        if owned and client is not None:
             await client.aclose()
     if report.unchanged:
         stdout(
@@ -554,6 +698,7 @@ async def amain(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    os.umask(0o077)  # every file and directory this process makes is owner-only
     return asyncio.run(amain(argv))
 
 

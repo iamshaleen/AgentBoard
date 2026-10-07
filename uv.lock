@@ -57,7 +57,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=6.0,<8" },
     { name = "ruff", specifier = ">=0.7,<0.8" },
 ]
-livetest = [{ name = "anthropic", specifier = ">=1.0" }]
+livetest = [{ name = "anthropic", specifier = ">=1.11,<2" }]
 
 [[package]]
 name = "aiosqlite"

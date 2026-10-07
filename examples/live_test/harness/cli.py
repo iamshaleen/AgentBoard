@@ -1,29 +1,77 @@
-"""`python -m examples.live_test.harness`: argument parsing and wiring (no logic of its own)."""
+"""`python -m examples.live_test.harness`: argument parsing, guards and wiring.
+
+Every guard here protects either the owner's money (caps, `--confirm-spend`, bounded numbers) or
+the wrong-target risk (a real AgentBoard or a remote host receiving the test's keys): loopback
+only unless `--allow-remote`, the secrets file must be 0600 and the user's own, no environment
+proxies, no `ANTHROPIC_BASE_URL` unless overridden.
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import math
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
-from .config import DEFAULT_COST_CAP_USD, MODEL_ID, AgentSpec, HarnessConfig, ProductSpec
+from .config import (
+    AGENT_CAP_SHARE_FACTOR,
+    DEFAULT_AGENT_CAP_USD,
+    DEFAULT_COST_CAP_USD,
+    LLM_TIMEOUT_FRACTION,
+    MAX_COST_CAP_USD,
+    MAX_INDEPENDENT_AGENTS,
+    MODEL_ID,
+    AgentSpec,
+    HarnessConfig,
+    Mode,
+    ProductSpec,
+)
+from .evidence import projected_cost_usd
 from .llm import AnthropicLLM, FakeLLM, LLMClient
-from .loop import run_harness
+from .loop import KILLED_EXIT_CODE, run_harness
+from .recorder import Redactor, safe_exc
 
 RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
-KILLED_EXIT_CODE = 130
+MIN_OPERATOR_TOKEN_LENGTH = 32
+_PROFILE_NAMES = (
+    "CHECK_INTERVAL_SECONDS",
+    "LEASE_SECONDS",
+    "ROTATION_TICK_SECONDS",
+    "AB_PROBE_SECONDS",
+    "IND_WAKE_SECONDS",
+    "TURN_TIMEOUT_SECONDS",
+    "RUN_MINUTES",
+    "SMOKE_MINUTES",
+    "P95_TURN_SECONDS",
+    "CLOCK_SKEW_SECONDS",
+    "VERIFICATION_RECHECK_SECONDS",
+    "NEWCOMER_MAX_MISSES",
+    "QUARANTINE_BASE_SECONDS",
+    "QUARANTINE_MAX_SECONDS",
+    "SERVER_PORT",
+)
 
 
 class UsageError(Exception):
     pass
 
 
+def _profile() -> Any:
+    from examples.live_test import profile
+
+    return profile
+
+
 def build_parser() -> argparse.ArgumentParser:
+    profile = _profile()
     p = argparse.ArgumentParser(
         prog="python -m examples.live_test.harness",
         description=f"AgentBoard live-test harness: AgentBoard agents + independent agents, "
@@ -31,19 +79,68 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--secrets", type=Path, required=True, help="agents.json written by seed.py")
     p.add_argument("--store-url", help="store base URL (default: store_url from the secrets file)")
-    p.add_argument("--base-url", help="AgentBoard URL (default: base_url from the secrets file)")
-    p.add_argument("--out", type=Path, help="run directory (default: runs/<UTC timestamp>/)")
-    p.add_argument("--independent", type=int, default=1, help="independent agents (default 1)")
-    p.add_argument("--minutes", type=float, help="run length (default profile.RUN_MINUTES)")
-    p.add_argument("--wake-seconds", type=float, help="override profile.WAKE_SECONDS")
     p.add_argument(
-        "--turn-timeout-seconds", type=float, help="override profile.TURN_TIMEOUT_SECONDS"
+        "--base-url",
+        help="AgentBoard URL; must equal base_url of the secrets file (default: that value)",
+    )
+    p.add_argument("--out", type=Path, help="run directory (default: runs/<UTC timestamp>/)")
+    p.add_argument(
+        "--independent",
+        type=int,
+        default=1,
+        help=f"independent agents, 0-{MAX_INDEPENDENT_AGENTS} (default 1)",
+    )
+    p.add_argument(
+        "--minutes",
+        type=float,
+        help=f"run length (default profile.RUN_MINUTES = {profile.RUN_MINUTES}; smoke: "
+        f"{profile.SMOKE_MINUTES})",
+    )
+    p.add_argument(
+        "--independent-wake-seconds",
+        type=float,
+        default=float(profile.IND_WAKE_SECONDS),
+        help="model-turn cadence of the independent agents and of the ab-4 status reads "
+        f"(default profile.IND_WAKE_SECONDS = {profile.IND_WAKE_SECONDS})",
+    )
+    p.add_argument(
+        "--ab-probe-seconds",
+        type=float,
+        default=float(profile.AB_PROBE_SECONDS),
+        help="AgentBoard agents' code probe cadence "
+        f"(default profile.AB_PROBE_SECONDS = {profile.AB_PROBE_SECONDS})",
+    )
+    p.add_argument(
+        "--turn-timeout-seconds",
+        type=float,
+        default=float(profile.TURN_TIMEOUT_SECONDS),
+        help=f"abort a model turn after this long (default {profile.TURN_TIMEOUT_SECONDS})",
     )
     p.add_argument(
         "--cost-cap-usd",
         type=float,
         default=DEFAULT_COST_CAP_USD,
-        help=f"stop cleanly at this estimated cost (default {DEFAULT_COST_CAP_USD})",
+        help=f"stop cleanly at this estimated cost (default {DEFAULT_COST_CAP_USD}; "
+        f"at most {MAX_COST_CAP_USD:g} without --allow-high-cap)",
+    )
+    p.add_argument(
+        "--agent-cap-usd",
+        type=float,
+        default=None,
+        help="runaway sub-cap per agent (default: min("
+        f"{DEFAULT_AGENT_CAP_USD}, global cap / agents x {AGENT_CAP_SHARE_FACTOR:g}), "
+        "so a $1 smoke gets $0.30 per agent)",
+    )
+    p.add_argument(
+        "--store-operator-token-file",
+        type=Path,
+        help="store operator token file (0600): arms the store schedule at t0 "
+        "(POST /operator/run/start)",
+    )
+    p.add_argument(
+        "--mcp-tools",
+        help="comma-separated allowlist of AgentBoard MCP tools shown to the model "
+        "(a reported sensitivity only; default: the server's full list)",
     )
     p.add_argument(
         "--fake-model",
@@ -55,17 +152,71 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="required for a real run: acknowledges that it spends Anthropic API money",
     )
+    p.add_argument("--allow-remote", action="store_true", help="allow non-loopback URLs")
+    p.add_argument(
+        "--allow-mutating-tools",
+        action="store_true",
+        help="let the model use the state-changing AgentBoard tools (deactivate_agent, "
+        "leave_queue, set_webhook, ...); by default they are listed but refused (sensitivity "
+        "runs only)",
+    )
+    p.add_argument(
+        "--allow-high-cap", action="store_true", help=f"allow a cap above ${MAX_COST_CAP_USD:g}"
+    )
+    p.add_argument(
+        "--allow-anthropic-base-url",
+        action="store_true",
+        help="allow a real run while ANTHROPIC_BASE_URL is set (the key goes to that endpoint)",
+    )
     return p
 
 
-def load_secrets(path: Path) -> dict[str, object]:
+# ------------------------------------------------------------------------------- validation
+def _positive(name: str, value: float) -> float:
+    if not math.isfinite(value) or value <= 0:
+        raise UsageError(f"{name} must be a finite number > 0 (got {value})")
+    return value
+
+
+def is_loopback(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"} or host.endswith(".localhost")
+
+
+def _require_private_file(path: Path, what: str) -> None:
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise UsageError(f"cannot read {what} {path}: {type(exc).__name__}") from None
+    if info.st_mode & 0o077:
+        raise UsageError(f"{what} {path} is readable by group/others: chmod 600 it")
+    if info.st_uid != os.getuid():
+        raise UsageError(f"{what} {path} is not owned by you")
+
+
+def load_secrets(path: Path, *, allow_remote: bool = False) -> dict[str, Any]:
+    _require_private_file(path, "secrets file")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise UsageError(f"cannot read secrets file {path}: {type(exc).__name__}") from None
     if not isinstance(data, dict) or not data.get("agents") or not data.get("queues"):
         raise UsageError(f"{path} is not a seed.py agents.json (needs 'agents' and 'queues')")
-    return data
+    for entry in data["agents"]:
+        if not str(entry.get("agent_name", "")).startswith("ab-"):
+            raise UsageError("every agent in the secrets file must be named ab-N")
+    for key in ("base_url", "store_url"):
+        if not allow_remote and not is_loopback(str(data.get(key, ""))):
+            raise UsageError(f"{key} in the secrets file is not loopback (use --allow-remote)")
+    return {str(k): v for k, v in data.items()}
+
+
+def load_operator_token(path: Path) -> str:
+    _require_private_file(path, "operator token file")
+    token = path.read_text(encoding="utf-8").strip()
+    if len(token) < MIN_OPERATOR_TOKEN_LENGTH:
+        raise UsageError(f"operator token is shorter than {MIN_OPERATOR_TOKEN_LENGTH} characters")
+    return token
 
 
 def load_products() -> list[ProductSpec]:
@@ -74,19 +225,69 @@ def load_products() -> list[ProductSpec]:
     return [ProductSpec(p.slug, p.name, p.currency, p.target_price_minor) for p in PRODUCTS]
 
 
+def _git(*args: str) -> str | None:
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            cwd=Path(__file__).resolve().parent,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _normal(url: str) -> str:
+    return url.rstrip("/")
+
+
 def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     """Returns the config and the secrets to redact (never printed)."""
-    from examples.live_test import profile
-
-    secrets_file = load_secrets(args.secrets)
+    profile = _profile()
+    secrets_file = load_secrets(args.secrets, allow_remote=args.allow_remote)
     products = load_products()
-    queues = {str(k): str(v) for k, v in dict(secrets_file["queues"]).items()}  # type: ignore[call-overload]
+    queues = {str(k): str(v) for k, v in dict(secrets_file["queues"]).items()}
     missing = [p.slug for p in products if p.slug not in queues]
     if missing:
         raise UsageError(f"secrets file has no queue for product(s): {missing}")
+    base_url = str(secrets_file["base_url"])
+    if args.base_url and _normal(args.base_url) != _normal(base_url):
+        raise UsageError(
+            "--base-url differs from base_url in the secrets file: refusing to send "
+            "the agents' keys to a different server"
+        )
+    store_url = args.store_url or str(secrets_file["store_url"])
+    if not args.allow_remote and not is_loopback(store_url):
+        raise UsageError("--store-url is not loopback (use --allow-remote)")
+
+    if not 0 <= args.independent <= MAX_INDEPENDENT_AGENTS:
+        raise UsageError(f"--independent must be between 0 and {MAX_INDEPENDENT_AGENTS}")
+    minutes = float(profile.RUN_MINUTES) if args.minutes is None else float(args.minutes)
+    if not math.isfinite(minutes) or minutes < 0:
+        raise UsageError("--minutes must be a finite number >= 0")
+    ind_wake = _positive("--independent-wake-seconds", args.independent_wake_seconds)
+    probe = _positive("--ab-probe-seconds", args.ab_probe_seconds)
+    timeout = _positive("--turn-timeout-seconds", args.turn_timeout_seconds)
+    if timeout >= float(profile.LEASE_SECONDS):
+        raise UsageError(
+            f"--turn-timeout-seconds must stay below the lease ({profile.LEASE_SECONDS}s)"
+        )
+    cap = _positive("--cost-cap-usd", args.cost_cap_usd)
+    if cap > MAX_COST_CAP_USD and not args.allow_high_cap:
+        raise UsageError(f"--cost-cap-usd above ${MAX_COST_CAP_USD:g} needs --allow-high-cap")
+    n_agents = len(secrets_file["agents"]) + args.independent
+    agent_cap = (
+        _positive("--agent-cap-usd", args.agent_cap_usd)
+        if args.agent_cap_usd is not None
+        else min(DEFAULT_AGENT_CAP_USD, cap / max(n_agents, 1) * AGENT_CAP_SHARE_FACTOR)
+    )
+
     agents: list[AgentSpec] = []
     secrets: list[str] = []
-    for entry in secrets_file["agents"]:  # type: ignore[attr-defined]
+    for entry in secrets_file["agents"]:
         agents.append(
             AgentSpec(
                 label=str(entry["label"]),
@@ -96,57 +297,98 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
             )
         )
         secrets.append(str(entry["api_key"]))
-    if args.independent < 0:
-        raise UsageError("--independent must be >= 0")
     agents.extend(
         AgentSpec(label=f"ind-{i}", kind="independent") for i in range(1, args.independent + 1)
     )
-    if args.cost_cap_usd <= 0:
-        raise UsageError("--cost-cap-usd must be > 0")
+    token: str | None = None
+    if args.store_operator_token_file is not None:
+        token = load_operator_token(args.store_operator_token_file)
+        secrets.append(token)
+    allow = None
+    if args.mcp_tools:
+        allow = frozenset(n.strip() for n in args.mcp_tools.split(",") if n.strip())
     out = args.out or RUNS_DIR / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     if (out / "harness.log").exists():
         raise UsageError(f"{out} already holds a run; pass a fresh --out directory")
     env_key = os.environ.get("ANTHROPIC_API_KEY")
     if env_key:
         secrets.append(env_key)  # redaction only; the value is never stored or printed
+    mode: Mode = "fake" if args.fake_model else "real"
     cfg = HarnessConfig(
         out_dir=out,
-        ab_base_url=args.base_url or str(secrets_file["base_url"]),
-        store_url=args.store_url or str(secrets_file["store_url"]),
+        ab_base_url=_normal(base_url),
+        store_url=_normal(store_url),
         agents=agents,
         products=products,
         queues=queues,
-        wake_seconds=args.wake_seconds or float(profile.WAKE_SECONDS),
-        turn_timeout_seconds=args.turn_timeout_seconds or float(profile.TURN_TIMEOUT_SECONDS),
-        run_seconds=60.0 * (args.minutes if args.minutes is not None else profile.RUN_MINUTES),
-        cost_cap_usd=args.cost_cap_usd,
+        probe_seconds=probe,
+        ind_wake_seconds=ind_wake,
+        turn_timeout_seconds=timeout,
+        run_seconds=60.0 * minutes,
+        cost_cap_usd=cap,
+        agent_cap_usd=agent_cap,
+        mode=mode,
+        mcp_tools=allow,
+        allow_mutating_tools=bool(args.allow_mutating_tools),
+        deaf_after_seconds=float(profile.LEASE_SECONDS),
+        operator_token=token,
+        llm_timeout_seconds=timeout * LLM_TIMEOUT_FRACTION,
         secrets=secrets,
-        notes={"fake_model": bool(args.fake_model)},
+        meta={
+            "git_commit": _git("rev-parse", "HEAD"),
+            "git_dirty": bool(_git("status", "--porcelain")),
+            "profile": {n: getattr(profile, n) for n in _PROFILE_NAMES if hasattr(profile, n)},
+            "allow_remote": bool(args.allow_remote),
+            "allow_mutating_tools": bool(args.allow_mutating_tools),
+        },
     )
     return cfg, secrets
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _make_llm(cfg: HarnessConfig, args: argparse.Namespace) -> LLMClient:
+    if args.fake_model:
+        return FakeLLM(cfg.products)
+    try:
+        return AnthropicLLM(timeout_seconds=cfg.llm_timeout_seconds or cfg.turn_timeout_seconds)
+    except ImportError:
+        raise UsageError(
+            "the Anthropic SDK is not installed: run with `uv run --group livetest ...`"
+        ) from None
+
+
+def _check_real_run(args: argparse.Namespace) -> None:
+    if args.fake_model:
+        return
+    if not args.confirm_spend:
+        raise UsageError(
+            "a real run spends Anthropic API money: add --confirm-spend "
+            "(or use --fake-model for a free run)"
+        )
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise UsageError("ANTHROPIC_API_KEY is not set in the environment")
+    if os.environ.get("ANTHROPIC_BASE_URL") and not args.allow_anthropic_base_url:
+        raise UsageError(
+            "ANTHROPIC_BASE_URL is set: the API key would go to that endpoint "
+            "(unset it, or pass --allow-anthropic-base-url)"
+        )
+
+
+def _run(argv: Sequence[str] | None) -> int:
+    os.umask(0o077)
     args = build_parser().parse_args(argv)
     try:
-        if not args.fake_model:
-            if not args.confirm_spend:
-                raise UsageError(
-                    "a real run spends Anthropic API money: add --confirm-spend "
-                    "(or use --fake-model for a free run)"
-                )
-            if not os.environ.get("ANTHROPIC_API_KEY"):
-                raise UsageError("ANTHROPIC_API_KEY is not set in the environment")
+        _check_real_run(args)
         cfg, _ = build_config(args)
+        shared = _make_llm(cfg, args)
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-
-    shared: LLMClient = FakeLLM(cfg.products) if args.fake_model else AnthropicLLM()
     print(
         f"{'FAKE-MODEL' if args.fake_model else 'REAL'} run: model={MODEL_ID} "
-        f"agents={len(cfg.agents)} wake={cfg.wake_seconds:g}s run={cfg.run_seconds / 60:g}min "
-        f"cost_cap=${cfg.cost_cap_usd:.2f} out={cfg.out_dir}",
+        f"agents={len(cfg.agents)} probe={cfg.probe_seconds:g}s "
+        f"ind_wake={cfg.ind_wake_seconds:g}s run={cfg.run_seconds / 60:g}min "
+        f"cost_cap=${cfg.cost_cap_usd:.2f} agent_cap=${cfg.agent_cap_usd:.2f} "
+        f"projected~${projected_cost_usd(cfg):.2f} out={cfg.out_dir}",
         file=sys.stderr,
     )
     result = asyncio.run(
@@ -156,4 +398,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"done: {result.reason}, ${result.cost_usd:.4f} estimated; see {cfg.out_dir}/summary.md",
         file=sys.stderr,
     )
-    return KILLED_EXIT_CODE if result.reason == "killed" else 0
+    if result.reason == "killed":
+        return KILLED_EXIT_CODE
+    return 0 if result.reason == "completed" else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Top-level handler: an unexpected exception prints its type and a redacted, escaped
+    message (never a raw traceback, which could carry a key)."""
+    try:
+        return _run(argv)
+    except KeyboardInterrupt:
+        return KILLED_EXIT_CODE
+    except Exception as exc:
+        known = [os.environ.get("ANTHROPIC_API_KEY", "")]
+        print(f"error: {Redactor(known)(safe_exc(exc))}", file=sys.stderr)
+        return 1

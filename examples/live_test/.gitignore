@@ -1,3 +1,8 @@
+# Secrets: seed output, operator token (SEC-LT-8). Also covered wherever a --out lands.
 .secrets/
-runs/*
-!runs/*/summary.md
+agents.json
+*.token
+# Run folders and the throwaway DB. The whole directory is ignored: git cannot re-include a file
+# inside an ignored directory, so a negation for runs/*/summary.md never worked. Copy summaries
+# (and the analysis) to docs/live-test/runs/<ts>/ to keep them (see README).
+runs/

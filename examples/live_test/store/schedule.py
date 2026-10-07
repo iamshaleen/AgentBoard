@@ -1,8 +1,10 @@
 """Optional scripted change schedule: repeatable price/stock changes during a run.
 
 The schedule file is a JSON list of `{"at_seconds": int, "slug": str, "price_minor"?: int,
-"stock_count"?: int}`; offsets are seconds from the moment the store starts. The clock and the
-sleep function are injectable so tests replay a schedule without waiting.
+"stock_count"?: int}`; offsets are seconds from the moment the run is armed (`POST
+/operator/run/start`, LT-2), never from store start: nothing runs before that call. The clock and
+the sleep function are injectable so tests replay a schedule without waiting. The shipped files
+live in `examples/live_test/schedules/` (`schedule-15min.json`, `schedule-smoke.json`).
 """
 
 from __future__ import annotations
@@ -70,17 +72,27 @@ async def run_schedule(
     *,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    start: float | None = None,
 ) -> None:
-    """Apply every entry at `start + at_seconds` (start = when this coroutine begins)."""
-    start = clock()
+    """Apply every entry at `start + at_seconds` (`start` = a reading of `clock`, default: now).
+
+    An entry that changes nothing is logged by the state with `changed: false`.
+    """
+    if start is None:
+        start = clock()
     for entry in sorted(entries, key=lambda item: item.at_seconds):
         delay = start + entry.at_seconds - clock()
         if delay > 0:
             await sleep(delay)
-        state.update(
+        _, changed = state.apply(
             entry.slug,
             price_minor=entry.price_minor,
             stock_count=entry.stock_count,
             source="schedule",
         )
-        logger.info("schedule applied at t+%ss: %s", entry.at_seconds, entry.slug)
+        logger.info(
+            "schedule applied at t+%ss: %s%s",
+            entry.at_seconds,
+            entry.slug,
+            "" if changed else " (no effect)",
+        )

@@ -1,7 +1,8 @@
-"""Operator access control: loopback-only clients plus a bearer token.
+"""Operator access control: loopback-only clients, a loopback `Host`, plus a bearer token.
 
 The token is read from (or, if the file is missing, generated into) a 0600 file and is never
-logged, printed or echoed back in a response.
+logged, printed or echoed back in a response. A token file that is group/world accessible or
+whose token is shorter than `MIN_TOKEN_LENGTH` is refused, not just warned about (SEC-LT-8).
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 logger = logging.getLogger("livetest.store.auth")
+
+#: A user-supplied token shorter than this is refused (a generated one is 43 characters).
+MIN_TOKEN_LENGTH = 32
 
 
 class TokenFileError(ValueError):
@@ -33,7 +37,14 @@ def load_or_create_token(path: Path) -> str:
         if not existing:
             raise TokenFileError(f"operator token file {path} is empty")
         if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            logger.warning("operator token file %s is readable by other users; chmod 600", path)
+            raise TokenFileError(
+                f"operator token file {path} is accessible by other users; run: chmod 600 {path}"
+            )
+        if len(existing) < MIN_TOKEN_LENGTH:
+            raise TokenFileError(
+                f"operator token in {path} is shorter than {MIN_TOKEN_LENGTH} characters; "
+                "delete the file to generate a strong one"
+            )
         return existing
     token = secrets.token_urlsafe(32)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -55,6 +66,22 @@ def is_loopback_host(host: str | None) -> bool:
     if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
         return address.ipv4_mapped.is_loopback
     return address.is_loopback
+
+
+def is_loopback_host_header(value: str | None) -> bool:
+    """True when a `Host` header names this machine: `localhost` or a loopback IP, any port.
+
+    The store is only meant to be reached as `127.0.0.1`, `[::1]` or `localhost`; any other name
+    (a DNS-rebinding hostname, say) is refused on the operator routes.
+    """
+    if not value:
+        return False
+    host = value.strip().lower()
+    if host.startswith("["):
+        host = host[1:].partition("]")[0]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+    return host == "localhost" or is_loopback_host(host)
 
 
 def bearer_token(authorization: str | None) -> str | None:

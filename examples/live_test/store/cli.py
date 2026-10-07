@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -39,7 +40,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--schedule",
         type=Path,
         default=None,
-        help='JSON list of {"at_seconds", "slug", "price_minor"?, "stock_count"?} changes',
+        help=(
+            'JSON list of {"at_seconds", "slug", "price_minor"?, "stock_count"?} changes, e.g. '
+            "examples/live_test/schedules/schedule-15min.json; offsets count from the "
+            "POST /operator/run/start call, nothing runs before it"
+        ),
     )
     parser.add_argument(
         "--page-weight-kb",
@@ -53,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    os.umask(0o077)  # token file, change log: owner only (SEC-LT-8)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if args.host != "localhost" and not is_loopback_host(args.host):
         parser.error("--host must be a loopback address (127.0.0.1, ::1 or localhost)")
@@ -75,7 +81,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     app = create_app(config)
     logger.info(
-        "store on http://%s:%s (operator token in %s, change log %s, %d scheduled changes)",
+        "store on http://%s:%s (operator token in %s, change log %s, %d scheduled changes, "
+        "armed by POST /operator/run/start)",
         args.host,
         args.port,
         args.operator_token_file,

@@ -7,3 +7,9 @@ Model (actually ran): claude-sonnet-5-5
 - Tests: `uv run pytest -q tests/test_livetest_*.py` -> 90 passed. No servers started, no API calls, no network. `/cso` not run (it writes elsewhere).
 - Result: 0 Critical, 0 High, 3 Medium (SEC-LT-1 wrong-target guard, -2 spend amplification per response, -3 untracked spend and no breaker), 6 Low (-4 CLI validation, -5 kill-switch edges, -6 publish not bound to fetched page, -7 redaction/env/tracebacks, -8 perms/gitignore, -9 operator hardening), 1 Info (-10 dependency group).
 - Confirmed clean: no SSRF in `fetch_store_page` (slug-only, catalog allowlist, no redirects), keys never in model context, redaction on all write paths, store has no injectable text, operator token/loopback/CSRF, secrets file atomic 0600/0700.
+
+## Re-check 2026-10-07 (T-205/T-206/T-207 fixes, MCP-only harness)
+- Read-only re-review of the uncommitted tree on e6f355a: harness (tools, mcp_client, agent, loop, probe, evidence, recorder, llm, cli, config), store (app, cli, operator_auth, state), seed diff, pyproject/uv.lock, DESIGN 6-8, MCP server tool list, webhook SSRF guard. Appended "Re-check 2026-10-07" to docs/reviews/security-livetest.md.
+- Tests: `uv run --group livetest pytest -q tests/test_livetest_*.py` -> 276 passed; `uv lock --check --offline` ok. No servers, no API calls. One stand-alone Python snippet confirmed the `_minor` OverflowError (SEC-LT-14).
+- Graphify: no new query this round (earlier graph was stale for examples/live_test); nothing written to graphify-out/.
+- Result: SEC-LT-1..10 all CLOSED. New: 1 Medium (SEC-LT-11 unrestricted destructive/outbound MCP tools, no in-run damage detection), 3 Low (-12 unfiltered agent text, -13 unbounded MCP results, -14 `_minor` overflow), 2 Info (-15 residual gaps, -16 dead operator form).

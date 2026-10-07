@@ -1,160 +1,258 @@
 # AgentBoard live test: runbook
 
-A ~60-minute run that compares **4 AgentBoard agents** with **N independent agents** (default 1),
-all on **Sonnet 5.5 (`claude-sonnet-5-5`)**, all watching the same two products in a test store.
-Question: what does coordination through AgentBoard save in tokens, and what does it cost in
-detection delay?
+A **15-minute** run (after a **5-minute smoke test**) that compares **4 AgentBoard agents** with
+**1 independent agent**, all on **Sonnet 5.5 (`claude-sonnet-5-5`)**, all watching the same two
+products in a test store at the **same 180 s checking cadence**. Question: for the same watch goal,
+how many tokens (and dollars) do agents spend when they coordinate through AgentBoard compared with
+agents that each check the store themselves, and what does AgentBoard cost in detection delay and
+correctness? The test **reports numbers only**: no pass/fail bars (decision D-4). Design, method
+and the reasoning for every number: [`docs/live-test/DESIGN.md`](../../docs/live-test/DESIGN.md).
 
-| Piece | Where | Task |
-|---|---|---|
-| Test store (2 products, operator control, change log) | [`store/`](store/) | T-196 |
-| Timing profile (server env, wake cadence, run length) | [`livetest.env`](livetest.env), [`profile.py`](profile.py), [`TIMING.md`](TIMING.md) | T-197 |
-| Seed (4 accounts, 2 queues, 8 memberships -> `.secrets/agents.json`) | [`seed.py`](seed.py) | T-198 |
-| Agent harness (this runbook's subject) | [`harness/`](harness/) | T-199 |
+| Piece | Where |
+|---|---|
+| Test store (2 products, operator control, change log, schedules) | [`store/`](store/), [`schedules/`](schedules/) |
+| Timing profile (server env, probe/wake cadence, run length) | [`livetest.env`](livetest.env), [`profile.py`](profile.py), [`TIMING.md`](TIMING.md) |
+| Seed (4 accounts, 2 queues, 8 memberships -> `.secrets/agents.json`) | [`seed.py`](seed.py) |
+| Agent harness (MCP client, turn-aware loop, recorder) | [`harness/`](harness/) |
+| Analysis tool (run folder -> tables) | [`analyze.py`](analyze.py) |
+| Smoke procedure and spend-cap calibration | [`docs/live-test/SMOKE.md`](../../docs/live-test/SMOKE.md) |
 
-All commands run from the **repo root**. Use ports 8000 (AgentBoard) and 8100 (store); change them
-in `livetest.env` / the flags if they are taken. Everything the run writes lands under
-`examples/live_test/runs/` and `.secrets/` (both gitignored, see [`.gitignore`](.gitignore)); nothing
-touches the repo-root `agentboard.db`.
+All commands run from the **repo root**. The live-test AgentBoard uses **port 8794** (not the
+dev-server 8000, so a stray dev server is never the default target); the store uses 8100. Everything
+a run writes lands under `examples/live_test/runs/` and `examples/live_test/.secrets/` (both
+gitignored, see [`.gitignore`](.gitignore)); nothing touches the repo-root `agentboard.db`.
 
-## 0. Prerequisites
+## The one rule: AgentBoard state is never reused
 
-```bash
-uv sync --group livetest          # adds the Anthropic SDK (only a REAL run needs it)
-R=examples/live_test/runs/$(date -u +%Y%m%dT%H%M%SZ)   # one fresh folder per run
-mkdir -p "$R" examples/live_test/.secrets
-```
+A smoke test, a rehearsal and the real run each need **a fresh database, a fresh seed and a fresh
+harness start**, in this order and close together. Why: queues are due at creation and rotation
+assigns turns immediately, so agents left idle between `seed` and the harness accrue missed leases
+(the lease is 150 s) and can be quarantined before their first turn; and a leftover queue holds
+statuses from the earlier run. **Start the harness within about 30 s of `seed`** (run them in one
+shell line, below). The pre-flight check refuses a start that finds a quarantined agent, more than
+one missed turn per agent, a non-pristine queue or a status already published.
 
-## 1. Start the store (terminal 1)
-
-```bash
-uv run python -m examples.live_test.store --host 127.0.0.1 --port 8100 \
-  --operator-token-file examples/live_test/.secrets/operator.token \
-  --change-log "$R/store-changes.jsonl" \
-  [--schedule examples/live_test/my-schedule.json] [--page-weight-kb 40]
-curl -s http://127.0.0.1:8100/healthz        # -> ok
-```
-
-* The change log is opened in **append** mode: use a fresh path inside each run folder.
-* `--schedule` is a JSON list `[{"at_seconds": 600, "slug": "aurora-kettle", "price_minor": 6500}]`
-  (offsets from store start) for scripted price/stock changes; otherwise change things by hand
-  with the operator form at `http://127.0.0.1:8100/operator` (loopback only).
-* A page is ~40 KiB (~10k tokens) by default: that *is* the cost of one `fetch_store_page`.
-  `--page-weight-kb 0` gives a minimal page (cheap dry runs).
-
-## 2. Start AgentBoard with the live-test profile (terminal 2)
+## 0. Prerequisites (once per run)
 
 ```bash
-mkdir -p examples/live_test/runs
-set -a; source examples/live_test/livetest.env; set +a
-uv run python -m agentboard.main
-curl -s http://127.0.0.1:8000/healthz
+uv sync --group livetest                    # adds the Anthropic SDK (only a REAL run needs it)
+mkdir -m 700 -p examples/live_test/.secrets examples/live_test/runs
+R=examples/live_test/runs/$(date -u +%Y%m%dT%H%M%SZ)    # one fresh folder per run (smoke, rehearsal, real)
+mkdir -m 700 "$R"
 ```
 
-The DB is `examples/live_test/runs/livetest.db` (throwaway). Lease 360 s, check interval 420 s,
-rotation tick 3 s, 100 sign-ups/hour: reasons in [`TIMING.md`](TIMING.md).
+`mkdir -m 700` matters: the run folder, `.secrets/` (API keys, operator token) must not be readable
+by other users. Use a new `$R` for every start below; never reuse one.
 
-## 3. Seed
+## 1. Fresh state, in this order
+
+1. **Stop everything** (a previous harness, store, AgentBoard server).
+2. **Delete the throwaway DB and the old key file:**
+   `rm -f examples/live_test/runs/livetest.db* examples/live_test/.secrets/agents.json`
+3. **Terminal A, AgentBoard with the live-test profile** (port 8794, DB
+   `examples/live_test/runs/livetest.db`):
+
+   ```bash
+   set -a; source examples/live_test/livetest.env; set +a
+   uv run python -m agentboard.main
+   curl -s http://127.0.0.1:8794/healthz
+   ```
+
+   Do not start it with plain `uvicorn` (proxy-header trust). Profile values and their reasons:
+   [`TIMING.md`](TIMING.md). Interval 180 s and lease 150 s are pinned, so agent votes cannot move
+   them.
+4. **Terminal B, the store**, with the change log **inside this run folder** and the schedule that
+   fits the run (smoke: `schedule-smoke.json`; real run: `schedule-15min.json`):
+
+   ```bash
+   uv run python -m examples.live_test.store --host 127.0.0.1 --port 8100 \
+     --operator-token-file examples/live_test/.secrets/operator.token \
+     --change-log "$R/store-changes.jsonl" \
+     --schedule examples/live_test/schedules/schedule-15min.json
+   curl -s http://127.0.0.1:8100/healthz        # -> ok
+   ```
+
+   * The schedule is **idle until `POST /operator/run/start`** (the harness makes that call at its
+     t0, step 3). Offsets count from that call, so a rehearsal or a late start cannot consume the
+     scripted changes. A second call restarts the clock; do not call it by hand when a harness run
+     is coming.
+   * The change log is opened in append mode and is the **ground truth** `analyze` scores
+     detection against; the line `{"source":"run_start"}` marks t0. A line without a `changed` key
+     is a change; `"changed": false` is a scheduled entry that had no effect.
+   * The schedule is read at store start, so **restart the store (new `$R`, new change log)
+     between the smoke and the real run**.
+   * A page is ~40 KiB (~10k tokens): that *is* the cost of one `fetch_store_page`.
+     `--page-weight-kb 0` gives a minimal page (cheap dry runs only).
+   * Manual changes (not part of a measured run): `GET /operator` serves no form, only a short
+     plain-text note (bearer token and a loopback `Host` header required) that points to
+     `POST /operator/products/{slug}` and `POST /operator/run/start`. Use curl with the bearer token:
+
+     ```bash
+     curl -s -X POST http://127.0.0.1:8100/operator/products/aurora-kettle \
+       -H "Authorization: Bearer $(cat examples/live_test/.secrets/operator.token)" \
+       -H 'Content-Type: application/json' -d '{"price_minor": 6499}'
+     ```
+
+## 2. Seed, then start the harness (one shell line, gap < 30 s)
+
+Free rehearsal with the fake model (no key, no spend, same stack, real store and real AgentBoard;
+its `$` and tokens are synthetic and every output says FAKE):
 
 ```bash
-uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8000 \
-  --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json
+uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+  --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
+&& uv run python -m examples.live_test.harness \
+  --secrets examples/live_test/.secrets/agents.json \
+  --store-operator-token-file examples/live_test/.secrets/operator.token \
+  --out "$R" --fake-model --minutes 3
 ```
 
-Idempotent; `--reset` makes four brand-new accounts (old ones leave the queues first; mind the
-60 s rejoin cooldown). `agents.json` holds the four API keys (mode 0600): never commit, paste or
-log it.
+`seed` creates `ab-1` first and then checks that the server holds only live-test data; it refuses a
+non-loopback URL (without `--allow-remote`) and a server with foreign queues (at worst one account
+is created on a wrong server, nothing else). `agents.json` (mode 0600) holds the four API keys:
+never commit, paste or log it. **Against an existing `agents.json` seed only verifies** (`GET /v1/me`
+per key) and changes nothing; if the database was replaced, the old keys are unknown to the server
+and seed stops with an error asking for `--reset`. That is why step 1 deletes `agents.json` together
+with the DB: start every run from a fresh file (do not rely on `--reset`, which first tries to make
+the old accounts leave their queues). After a rehearsal, **go back to step 1** (new `$R`) before the smoke or
+the real run.
 
-## 4. Free rehearsal: fake model (no Anthropic call, no key needed)
+## 3. Smoke test first (spends money: needs the owner's go-ahead)
 
-```bash
-uv run python -m examples.live_test.harness \
-  --secrets examples/live_test/.secrets/agents.json --out "$R/dry" \
-  --fake-model --minutes 10 --wake-seconds 30
-```
-
-The fake client has scripted tool calls and deterministic synthetic `usage` numbers, but the
-tools are real: it hits the real store and the real AgentBoard, so rotation, lease checks,
-publishing, violations and all output files are exercised. The `$` figure of a fake run is
-synthetic. This is what the T-200 gate runs.
-
-## 5. The real run (spends money: needs the owner's go-ahead, T-201)
+Five minutes of the real stack with all five agents, cap **$1.00**, expected **$0.5-0.7**. It shows
+what a one-call test cannot: model parameters accepted, lease hand-off, `observed_at` accepted under
+skew 60, MCP publish arguments, one full consensus round, the real p95 turn time and the real cost
+per turn. Procedure, checks and how the spend caps are derived from it:
+[`docs/live-test/SMOKE.md`](../../docs/live-test/SMOKE.md).
 
 ```bash
 export ANTHROPIC_API_KEY=...     # environment only; never a flag, never logged
-uv run --group livetest python -m examples.live_test.harness \
-  --secrets examples/live_test/.secrets/agents.json --out "$R/live" \
-  --confirm-spend --cost-cap-usd 12
+# step 1 with  --schedule .../schedule-smoke.json, then, within 30 s of each other:
+uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+  --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
+&& uv run --group livetest python -m examples.live_test.harness \
+  --secrets examples/live_test/.secrets/agents.json \
+  --store-operator-token-file examples/live_test/.secrets/operator.token \
+  --out "$R" --minutes 5 --cost-cap-usd 1.00 --confirm-spend
+uv run python -m examples.live_test.analyze "$R"
 ```
 
-Defaults come from [`profile.py`](profile.py): wake every `WAKE_SECONDS` (60 s), turn timeout
-`TURN_TIMEOUT_SECONDS` (180 s), `RUN_MINUTES` (60). Override with `--minutes`, `--wake-seconds`,
-`--turn-timeout-seconds`; add independent agents with `--independent N` (labels `ind-1`..).
-Without `--confirm-spend` and an `ANTHROPIC_API_KEY` a non-fake run refuses to start.
+## 4. The real run (spends money: needs the owner's go-ahead)
 
-Estimated spend (list prices in [`harness/config.py`](harness/config.py), with source and date):
-an agent that fetches a page pays roughly $0.03-0.06 per wake; the independent agent fetches both
-pages every wake, an AgentBoard agent only when it holds a lease (about one wake in four per
-product). Expect on the order of **$8-10** for the full 60-minute 4+1 run; the default
-**cost cap is $12** (a *running estimate* from the API `usage` fields; the run stops cleanly
-when it is reached). Re-check the estimate on the first minutes of the real run.
+After the smoke gate is met (SMOKE.md) and the caps are set from it: **repeat step 1 completely**
+(stop, delete DB and `agents.json`, new `$R`, server, store with `schedule-15min.json`), then:
 
-**Kill switch:** Ctrl-C or `kill -TERM <pid>`. In-flight turns are cancelled, every file is
-flushed and `summary.md` is written (`Stop reason: killed`, exit code 130).
+```bash
+export ANTHROPIC_API_KEY=...
+uv run python -m examples.live_test.seed --base-url http://127.0.0.1:8794 \
+  --store-url http://127.0.0.1:8100 --out examples/live_test/.secrets/agents.json \
+&& uv run --group livetest python -m examples.live_test.harness \
+  --secrets examples/live_test/.secrets/agents.json \
+  --store-operator-token-file examples/live_test/.secrets/operator.token \
+  --out "$R" --minutes 15 --cost-cap-usd 5.00 --agent-cap-usd 1.50 --confirm-spend
+```
 
-While it runs, change the store (operator form or `--schedule`) so there is something to detect;
-the store's change log and `beliefs.jsonl` share wall-clock UTC timestamps for the
-detection-delay analysis.
+Harness flags (`--help` has the full text): `--secrets`, `--store-operator-token-file`, `--out`,
+`--minutes`, `--cost-cap-usd` (global), `--agent-cap-usd` (per-agent runaway sub-cap),
+`--confirm-spend`, `--fake-model`, `--independent`, `--independent-wake-seconds`,
+`--ab-probe-seconds`, `--turn-timeout-seconds`, `--mcp-tools` (a reported sensitivity only),
+`--store-url`, `--base-url` (must equal the value in the secrets file), and the guard overrides
+`--allow-remote`, `--allow-high-cap`, `--allow-anthropic-base-url` (leave them off). Defaults come
+from [`profile.py`](profile.py): AgentBoard probe every `AB_PROBE_SECONDS` (15 s),
+independent wake every `IND_WAKE_SECONDS` (180 s), turn timeout `TURN_TIMEOUT_SECONDS` (100 s), run
+`RUN_MINUTES` (15). Without `--confirm-spend` and an `ANTHROPIC_API_KEY` a non-fake run refuses to
+start. The harness: pre-flight (4 agents active and unquarantined, at most one missed turn each,
+both queues pristine, no status yet, the server is the live-test one) -> `POST /operator/run/start`
+on the store -> the run -> end-of-run evidence files -> `summary.md` with a REAL or FAKE watermark.
+
+Expected spend (list prices in `analyze.py` `PRICES`, source and date there): about **$1.5-2.5** for
+the 15-minute run (an estimate; the smoke replaces it). Caps: a global cap (**$5.00**, lowered
+after the smoke, see SMOKE.md) stops every agent; per-agent runaway sub-caps (**$1.50**) stop one
+agent and flag `agent_cap`. The cap is a *running estimate* from the API `usage` fields.
+
+**Kill switch:** Ctrl-C or `kill -TERM <pid>`. In-flight turns are cancelled, files are flushed and
+`summary.md` is written (`Stop reason: killed`, exit code 130); a second Ctrl-C exits at once.
+
+## 5. After the run: analyse and archive
+
+```bash
+uv run python -m examples.live_test.analyze "$R"        # writes $R/analysis.md and $R/analysis.json
+```
+
+`analyze` is deterministic and offline (no LLM, no network). It refuses a fake run unless
+`--allow-fake` (then the output is named `analysis-FAKE.*` and watermarked). Every table row names
+its source file; the report has no thresholds and no verdict (see "Analysis" below).
+
+**`runs/` is ignored by git completely**, so nothing from a run is tracked unless you copy it:
+
+```bash
+D=docs/live-test/runs/$(basename "$R"); mkdir -p "$D"
+cp "$R"/summary.md "$R"/analysis.md "$R"/analysis.json "$R"/run.json "$D"/
+tar -C "$(dirname "$R")" -czf ~/livetest-$(basename "$R").tgz "$(basename "$R")"   # raw folder: keep outside the repo
+```
+
+Then write `docs/live-test/token-report.md` (T-202) from `analysis.md`. Stop the store and the
+server, and delete `.secrets/agents.json` if you will not seed again.
 
 ## What the harness does
 
-* **Wake loop.** Every `wake_seconds` the harness starts ONE LLM turn for EVERY agent
-  (concurrently), so token use is comparable. All agents get the same base system prompt
-  (goal, targets, "report one belief per product per wake"), the same wake message, model,
-  effort (`medium`), token limit and a **fresh conversation per wake**; only a short tool
-  addendum differs. A turn ends when the model stops calling tools (max 8 LLM round trips).
-* **Turn timeout vs wake interval.** The turn timeout (180 s) is longer than the wake
-  interval (60 s). Policy, identical for every agent: an agent whose previous turn is **still
-  running** when its next wake is due **skips that wake** (logged, counted in
-  `wakes.jsonl` / `summary.md` as `skipped`); two LLM turns of one agent never overlap and a
-  slow agent never delays the others. A turn that hits the timeout is aborted
-  (`outcome: timeout`; the in-flight call's usage is lost, so such rows slightly under-count).
-* **AgentBoard agents (`ab-1`..`ab-4`)** call AgentBoard over **REST (`/v1/**`)**, not `/mcp`:
-  the harness is a measurement rig, not an MCP client; REST needs no session handshake or extra
-  dependency, has the same semantics as the MCP tools, and reuses the call shapes of
-  `examples/demo_agent`. Tools: `get_queue_turn(slug)`, `get_latest_status(slug)`,
-  `publish_status(slug, price_minor, in_stock)` (only after a fetch in the same wake; sent with
-  `platform_ref`, because the server rejects an IP-literal `source_url`), `fetch_store_page(slug)`,
-  `report_belief(...)`. They are told to fetch the store only where they hold the turn (a
-  `verification` turn counts), otherwise to read the latest AgentBoard status.
-* **Lease state is decided by AgentBoard, never by the model:** before every
-  `fetch_store_page` an AgentBoard agent's harness reads `GET /v1/queues/{id}` and holds the
-  lease iff `worker.state == ASSIGNED`, the assignee is this agent and `lease_expires_at` is in
-  the future. A fetch without it is still executed (the cost is what we measure) but recorded in
-  `violations.jsonl`; an unreadable queue is recorded as `lease: unknown`.
-* **Independent agents (`ind-1`..)** have exactly two tools, `fetch_store_page` and
-  `report_belief`, and a prompt that never mentions AgentBoard.
-* **Beliefs.** Each wake ends with one `report_belief(slug, price_minor, in_stock, goal_met)` per
-  product (the goal is price <= target AND in stock: AgentBoard has no in-stock goal type, the
-  agent judges it). A missing belief is logged (`missing_beliefs` in `wakes.jsonl`).
+* **AgentBoard agents (`ab-1`..`ab-4`) use the real MCP server** (`/mcp`, bearer key,
+  `X-AgentBoard-Agent`) through the `mcp` client SDK: the model sees the server's own tool list,
+  descriptions, `instructions` and tool results unchanged. REST (`/v1/**`) is used only by non-LLM
+  probes (queue samples, end snapshots), which cost no tokens.
+* **Turn-aware loop in code (S-2).** Each AgentBoard agent polls `whoami(active_only=true)` over MCP
+  every 15 s (0 tokens) and starts a model turn (i) on the first probe, (ii) **per queue** when it
+  holds a turn (regular or verification), (iii) when its goal status for a queue changes. Otherwise
+  code records the belief from `get_latest_status` (`beliefs.jsonl` `source: code`). It fetches the
+  store **only while it holds the lease**; a fetch without one is recorded as
+  `store_fetch_without_lease` in `violations.jsonl`.
+* **`ab-4` is the LLM-polling control:** besides the same turns it runs a model turn every 180 s that
+  reads `get_latest_status` for both queues (the always-LLM policy at the independent agent's
+  cadence; its first status read is at t = 180 s, so four in 15 minutes). It bounds the cost of an un-gated AgentBoard agent and is reported on its own line.
+* **The independent agent (`ind-1`)** has exactly two tools, `fetch_store_page` and `report_belief`,
+  a prompt that never mentions AgentBoard, and runs one model turn every 180 s (skipped if the
+  previous one is still running). `--independent N` adds more (default 1); they do not interact.
+* **Same for every agent:** model, base prompt (the goal and the coordination rule, not a tool
+  recipe), effort `medium`, `max_tokens` 16000, a fresh conversation per turn. The fetch tool result
+  starts with a `fetched_at: <UTC ISO>` line and the prompt tells the model to use it as
+  `observed_at`.
+* **Beliefs.** Each turn ends with the agent's belief per product (price, in stock, `goal_met`); the
+  goal is *price <= target AND in stock*.
 
-## Output files (`--out`)
+## Output files (the run folder `$R`)
 
 | File | Content |
 |---|---|
-| `tokens-<agent>.jsonl` | one line per LLM call: `ts, agent, kind (ab/independent), wake, round, model, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, duration_ms, tool_calls, stop_reason` (the API `usage` fields; output includes thinking) |
-| `beliefs.jsonl` | `ts, agent, kind, wake, slug, price_minor, in_stock, goal_met, fetched_store, published` |
-| `violations.jsonl` | `store_fetch_without_lease`: `ts, agent, wake, slug, queue_id, lease (not_assigned / assigned_to_other / lease_expired / unknown), worker_state, assignee_agent_id, lease_expires_at` |
-| `wakes.jsonl` | one line per agent per wake: `outcome` (ok / timeout / error / killed / stopped / skipped), `wall_ms`, `llm_calls`, `tool_calls`, `lease_at_start`, `fetched`, `published`, `violations`, `missing_beliefs`. `wall_ms` is the wake wall time T-200 uses to re-check `P95_TURN_SECONDS`. `lease_at_start` is read at wake start; that read can itself trigger the server's lazy assignment, so a lease granted by it shows up in `fetched`/`published` rather than here |
+| `run.json` | `run_id, mode (real/fake), t0, cadences, arms (keys `agentboard`, `independent`, `llm_polling_control`), caps (global and per-agent), projected cost, queues, git commit, profile values` |
+| `preflight.json` | the pre-flight report (agents active and unquarantined, missed turns, queues pristine, live-test server) |
+| `tokens-<agent>.jsonl` | one line per model call: `ts, agent, kind (arm: ab/independent), wake_kind, queue (slug), mode, wake, round, model, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, duration_ms, tool_calls, stop_reason` (API `usage` fields; output includes thinking) |
+| `wakes.jsonl` | one line **per model turn** (`wake` is an integer unique per agent: the join key across wakes, tokens, beliefs, tool calls and violations): `kind` (`first`, `turn`, `state_change`, `status_read`, `independent`), `queue` (for `turn`), `llm_calls`, `wall_ms`, `outcome` (ok/timeout/error/killed/stopped/skipped), fetched/published |
+| `beliefs.jsonl` | `ts, agent, kind, wake, slug, price_minor, in_stock, goal_met, fetched_store, published, source (llm/code)` |
+| `tool-calls.jsonl` | one line per tool call: `ts, agent, wake, wake_kind, queue, tool, is_error, args_chars, tool_result_chars` (page weight per fetch) |
+| `violations.jsonl` | `store_fetch_without_lease`, `published_mismatch` |
+| `queue-samples.jsonl` | every 30 s per queue: `ts, slug, worker_state, assignee_agent_id, turn_kind, lease_expires_at` (server-side lease evidence) |
+| `status-history-<slug>.json` | end-of-run status history of each queue (claims, consensus state and times) |
+| `whoami-<agent>-end.json` | end-of-run `/v1/me` per agent (misses, quarantine, publish count) |
+| `store-changes.jsonl` | the store change log (ground truth); you pass its path to the store (step 1) |
 | `harness.log` | every tool call (name + args), skips, timeouts, errors; secrets are redacted |
-| `summary.md` | per-agent totals and `$` estimate, AgentBoard-vs-independent means, stop reason (`completed` / `cost_cap` / `killed`), the prices used with their source and date |
+| `summary.md` | per-agent totals, `$` estimate, probe counters, stop reason (`completed` / `cost_cap` / `killed` / ...), prices with source and date; carries the **REAL or FAKE MODEL watermark** |
+| `analysis.md`, `analysis.json` | written by `analyze` |
 
-`summary.md` is the only file that is not gitignored.
+## Analysis (`analyze`)
+
+`uv run python -m examples.live_test.analyze <run folder>`: tokens by agent, arm and turn kind (raw,
+fresh, `$`), per user-hour (extrapolated from the run length and labelled so), per product check,
+per detected change and per correct detection; detection latency, false and missed detections per
+agent and store change (t0 = the change log `run_start`), with model (`llm`) and code-read beliefs in separate latency columns and compared like with like per arm; the change -> claim -> corroboration chain
+from the status history; queue-sample and `/v1/me` evidence of lease misses; per-turn percentiles;
+harness events (transient vs fatal errors, blocked tool calls, free-text publishes, truncations, ARM DAMAGED markers); the un-gated bound from `ab-4`; break-even group size N*; page-weight sensitivity (2k/10k/30k
+tokens per page). Prices: Sonnet 5.5 list prices with source and date in `analyze.py`. Options:
+`--out-dir`, `--allow-fake`, `--change-log`, `--target SLUG=MINOR`, `--duration-seconds`.
 
 ## Tests
 
 ```bash
-uv run pytest tests/test_livetest_harness.py tests/test_livetest_harness_app.py
+uv run pytest tests/test_livetest_*.py -q        # store, seed, profile, harness, analyze
 ```
 
-Fake model only, virtual clock, fake AgentBoard/store plus one in-process run against the real app.
+Fake model only, virtual clock, fake AgentBoard/store plus in-process runs against the real app.

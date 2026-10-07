@@ -30,7 +30,7 @@ dev = [
     "mypy>=1.13,<2",
 ]
 livetest = [
-    "anthropic>=1.0",
+    "anthropic>=1.11,<2",
 ]
 
 [build-system]

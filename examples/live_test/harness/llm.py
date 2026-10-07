@@ -7,14 +7,18 @@ call; the tool loop lives in `agent.py`, so the fake and the real client are int
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .config import EFFORT, MAX_OUTPUT_TOKENS, MODEL_ID, ProductSpec
+import httpx
+
+from .config import EFFORT, MAX_OUTPUT_TOKENS, MODEL_ID, STORE_PLATFORM, ProductSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,18 +59,61 @@ class LLMClient(Protocol):
     ) -> LLMResponse: ...
 
 
+# ------------------------------------------------------------------------------- error kinds
+def _sdk_types(*names: str) -> tuple[type[BaseException], ...]:
+    """Exception classes of the Anthropic SDK, when it is loaded (a real run imported it)."""
+    sdk = sys.modules.get("anthropic")
+    found = (getattr(sdk, name, None) for name in names)
+    return tuple(t for t in found if isinstance(t, type) and issubclass(t, BaseException))
+
+
+def timeout_types() -> tuple[type[BaseException], ...]:
+    """A request that may have reached the API and run: billed, usage unknown."""
+    return (TimeoutError, asyncio.TimeoutError, *_sdk_types("APITimeoutError"))
+
+
+def connection_types() -> tuple[type[BaseException], ...]:
+    """Transport failures (the request failed, not billed)."""
+    return (ConnectionError, httpx.TransportError, *_sdk_types("APIConnectionError"))
+
+
+def http_status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) and not isinstance(status, bool) else None
+
+
+def is_transient(exc: BaseException, fatal: frozenset[int]) -> bool:
+    """429, 529, 5xx or a connection error: worth a retry, not billed, not a systematic failure."""
+    status = http_status(exc)
+    if status is not None:
+        return status not in fatal and (status in {429, 529} or status >= 500)  # noqa: PLR2004
+    return isinstance(exc, connection_types()) and not isinstance(exc, timeout_types())
+
+
+def retry_after_seconds(exc: BaseException) -> float | None:
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    try:
+        return float(headers.get("retry-after")) if headers is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 # ------------------------------------------------------------------------------- real client
 class AnthropicLLM:
     """Real Anthropic Messages API client. The SDK is imported lazily (only a real run needs the
     `livetest` dependency group) and `ANTHROPIC_API_KEY` is read from the environment only; it is
-    never stored on this object, logged or written anywhere."""
+    never stored on this object, logged or written anywhere.
 
-    def __init__(self) -> None:
+    Spend safety (SEC-LT-3): `max_retries=0` and an explicit per-request timeout below the turn
+    timeout. The harness owns retrying (`agent.py`): it retries only failures that are not billed
+    (429, 529, 5xx, connection errors), inside the turn timeout, and counts them (CR-LT-26)."""
+
+    def __init__(self, *, timeout_seconds: float) -> None:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             msg = "ANTHROPIC_API_KEY is not set (it is read from the environment only)"
             raise RuntimeError(msg)
         sdk = importlib.import_module("anthropic")
-        self._client: Any = sdk.AsyncAnthropic()
+        self._client: Any = sdk.AsyncAnthropic(max_retries=0, timeout=timeout_seconds)
 
     async def create(
         self,
@@ -75,6 +122,8 @@ class AnthropicLLM:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> LLMResponse:
+        # No `thinking` (Sonnet 5.5: adaptive by default), no sampling parameters (non-default
+        # values are a 400), no forced `tool_choice` (a 400 on this model).
         response = await self._client.messages.create(
             model=MODEL_ID,
             max_tokens=MAX_OUTPUT_TOKENS,
@@ -83,7 +132,7 @@ class AnthropicLLM:
             messages=messages,
             output_config={"effort": EFFORT},
             # Auto-cache the growing conversation prefix: the store page read in round 1 is not
-            # re-billed at full price in round 2+ of the same wake.
+            # re-billed at full price in round 2+ of the same turn.
             cache_control={"type": "ephemeral"},
         )
         usage = response.usage
@@ -93,17 +142,22 @@ class AnthropicLLM:
             if block.type == "text":
                 text_parts.append(str(block.text))
             elif block.type == "tool_use":
-                calls.append(ToolCall(id=str(block.id), name=str(block.name), input=block.input))
+                calls.append(
+                    ToolCall(id=str(block.id), name=str(block.name), input=dict(block.input))
+                )
         return LLMResponse(
             text="".join(text_parts),
             tool_calls=calls,
             usage=Usage(
-                input_tokens=int(usage.input_tokens or 0),
-                output_tokens=int(usage.output_tokens or 0),
-                cache_creation_input_tokens=int(usage.cache_creation_input_tokens or 0),
-                cache_read_input_tokens=int(usage.cache_read_input_tokens or 0),
+                input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+                output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+                cache_creation_input_tokens=int(
+                    getattr(usage, "cache_creation_input_tokens", 0) or 0
+                ),
+                cache_read_input_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
             ),
-            stop_reason=str(response.stop_reason),
+            stop_reason=str(response.stop_reason or ""),
+            # Thinking blocks must round-trip unchanged in the next request.
             assistant_content=list(response.content),
         )
 
@@ -131,24 +185,32 @@ def parse_store_page(text: str) -> tuple[int | None, bool]:
     return price, not ("out of stock" in lowered or "sold out" in lowered)
 
 
-def _estimate_tokens(value: Any) -> int:
+def estimate_tokens(value: Any) -> int:
+    """Rough token count (characters / 4) of anything JSON-ish; used for spend reserves and by the
+    fake model's synthetic usage."""
     return max(1, len(json.dumps(value, default=str)) // 4)
+
+
+_TURN_KIND = re.compile(r"^Turn kind: (\w+)", re.MULTILINE)
+_SCOPE_LINE = re.compile(r"^- slug=(\S+)(?: queue_id=(\S+))?", re.MULTILINE)
+_FETCHED_AT = re.compile(r"^fetched_at: (\S+)", re.MULTILINE)
 
 
 class FakeLLM:
     """Deterministic stand-in: scripted tool calls, synthetic `usage`, no network of any kind.
 
-    It follows the intended behaviour of both agent kinds. AgentBoard agent: `get_queue_turn` for
-    every product, then `fetch_store_page` where it holds the lease (else `get_latest_status`),
-    then `publish_status` for what it fetched and one `report_belief` per product. Independent
-    agent: `fetch_store_page` for every product, then one `report_belief` each. The kind is read
-    from the tool list it is given, the state from the conversation (so the instance is stateless
+    It follows the intended behaviour of both agent kinds, with the REAL AgentBoard tool names.
+    AgentBoard agent, on a `turn`: `fetch_store_page`, then `publish_status` (price as a decimal
+    string, `observed_at` from the page's `fetched_at` line) plus `report_belief`; on a `first`,
+    `state_change` or `status_read` turn: `get_latest_status` per queue, then `report_belief`.
+    Independent agent: `fetch_store_page` per product, then `report_belief`. The kind and scope
+    are read from the turn message, the state from the conversation (so the instance is stateless
     and one instance can serve every agent).
     """
 
     def __init__(self, products: list[ProductSpec]) -> None:
         self._targets = {p.slug: p.target_price_minor for p in products}
-        self._slugs = [p.slug for p in products]
+        self._currency = {p.slug: p.currency for p in products}
 
     # -- helpers
     @staticmethod
@@ -173,12 +235,14 @@ class FakeLLM:
             if isinstance(b, dict) and b.get("type") == "tool_result"
         }
 
-    def _usage(self, system: str, messages: list[dict[str, Any]], rounds: int) -> Usage:
+    def _usage(
+        self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]], rounds: int
+    ) -> Usage:
         if rounds == 0:
-            return Usage(input_tokens=_estimate_tokens([system, messages]), output_tokens=0)
+            return Usage(input_tokens=estimate_tokens([system, tools, messages]), output_tokens=0)
         # Rounds after the first re-read the earlier conversation from the cache.
-        cached = _estimate_tokens([system, messages[:-2]])
-        fresh = _estimate_tokens(messages[-2:])
+        cached = estimate_tokens([system, tools, messages[:-2]])
+        fresh = estimate_tokens(messages[-2:])
         return Usage(
             input_tokens=12,
             cache_creation_input_tokens=fresh,
@@ -187,8 +251,7 @@ class FakeLLM:
 
     def _respond(
         self,
-        system: str,
-        messages: list[dict[str, Any]],
+        usage: Usage,
         rounds: int,
         calls: list[tuple[str, dict[str, Any]]],
         text: str,
@@ -197,7 +260,6 @@ class FakeLLM:
             ToolCall(id=f"fake_{rounds}_{i}", name=name, input=args)
             for i, (name, args) in enumerate(calls)
         ]
-        usage = self._usage(system, messages, rounds)
         usage = Usage(
             input_tokens=usage.input_tokens,
             output_tokens=24 + 31 * len(calls) + len(text) // 4,
@@ -228,66 +290,85 @@ class FakeLLM:
     ) -> LLMResponse:
         names = {str(t["name"]) for t in tools}
         rounds = sum(1 for m in messages if m["role"] == "assistant")
-        is_ab = "get_queue_turn" in names
+        first = str(messages[0]["content"])
+        found = _TURN_KIND.search(first)
+        kind = found.group(1) if found else ""
+        scope = [(slug, queue_id or "") for slug, queue_id in _SCOPE_LINE.findall(first)]
         previous = self._previous_round(messages)
         calls: list[tuple[str, dict[str, Any]]] = []
         text = ""
         if rounds == 0:
-            first = "get_queue_turn" if is_ab else "fetch_store_page"
-            calls = [(first, {"slug": s}) for s in self._slugs]
-        elif is_ab and rounds == 1:
-            for slug, (name, _, (body, _err)) in previous.items():
-                held = False
-                if name == "get_queue_turn":
-                    held = _load_json(body).get("my_turn") is True
-                calls.append(("fetch_store_page" if held else "get_latest_status", {"slug": slug}))
-        elif (is_ab and rounds == 2) or (not is_ab and rounds == 1):  # noqa: PLR2004
-            calls = self._publish_and_report(previous, publish=is_ab)
+            calls = self._first_round(kind, scope, "publish_status" in names)
+        elif rounds == 1:
+            calls = self._second_round(kind, scope, previous)
         else:
-            text = "Wake complete; beliefs reported."
-        return self._respond(system, messages, rounds, calls, text)
+            text = "Turn complete; beliefs reported."
+        return self._respond(self._usage(system, messages, tools, rounds), rounds, calls, text)
+
+    @staticmethod
+    def _first_round(
+        kind: str, scope: list[tuple[str, str]], is_ab: bool
+    ) -> list[tuple[str, dict[str, Any]]]:
+        if is_ab and kind != "turn":
+            return [("get_latest_status", {"queue_id": queue_id}) for _slug, queue_id in scope]
+        return [("fetch_store_page", {"slug": slug}) for slug, _queue_id in scope]
 
     def _previous_round(
         self, messages: list[dict[str, Any]]
-    ) -> dict[str, tuple[str, dict[str, Any], tuple[str, bool]]]:
-        """slug -> (tool name, tool input, (result text, is_error)) for the last tool round."""
+    ) -> dict[tuple[str, str], tuple[str, bool]]:
+        """(tool name, slug or queue id) -> (result text, is_error) of the last tool round."""
         if len(messages) < 2:  # noqa: PLR2004
             return {}
         uses = self._tool_uses(messages[-2])
         results = self._results(messages[-1])
-        out: dict[str, tuple[str, dict[str, Any], tuple[str, bool]]] = {}
+        out: dict[tuple[str, str], tuple[str, bool]] = {}
         for call_id, (name, args) in uses.items():
-            if call_id in results and "slug" in args:
-                out[str(args["slug"])] = (name, args, results[call_id])
+            key = args.get("slug") or args.get("queue_id")
+            if call_id in results and key:
+                out[(name, str(key))] = results[call_id]
         return out
 
-    def _publish_and_report(
+    def _second_round(
         self,
-        previous: dict[str, tuple[str, dict[str, Any], tuple[str, bool]]],
-        *,
-        publish: bool,
+        kind: str,
+        scope: list[tuple[str, str]],
+        previous: dict[tuple[str, str], tuple[str, bool]],
     ) -> list[tuple[str, dict[str, Any]]]:
         publishes: list[tuple[str, dict[str, Any]]] = []
         reports: list[tuple[str, dict[str, Any]]] = []
-        for slug in self._slugs:
-            name, _args, (body, is_error) = previous.get(slug, ("", {}, ("", True)))
+        for slug, queue_id in scope:
             price: int | None = None
             in_stock = False
             goal_met = False
-            if not is_error and name == "fetch_store_page":
+            body, is_error = previous.get(("fetch_store_page", slug), ("", True))
+            if ("fetch_store_page", slug) in previous and not is_error:
                 price, in_stock = parse_store_page(body)
                 goal_met = price is not None and in_stock and price <= self._targets[slug]
-                if publish and price is not None:
+                stamp = _FETCHED_AT.search(body)
+                if kind == "turn" and queue_id and price is not None and stamp:
                     publishes.append(
                         (
                             "publish_status",
-                            {"slug": slug, "price_minor": price, "in_stock": in_stock},
+                            {
+                                "queue_id": queue_id,
+                                "platform": STORE_PLATFORM,
+                                "price": f"{price // 100}.{price % 100:02d}",
+                                "currency": self._currency[slug],
+                                "in_stock": in_stock,
+                                "observed_at": stamp.group(1),
+                                "platform_ref": f"{STORE_PLATFORM}/products/{slug}",
+                                "idempotency_key": re.sub(r"[^A-Za-z0-9._-]", "-", stamp.group(1))[
+                                    :64
+                                ],
+                            },
                         )
                     )
-            elif not is_error and name == "get_latest_status":
+            elif ("get_latest_status", queue_id) in previous:
+                body, is_error = previous[("get_latest_status", queue_id)]
                 status = _load_json(body)
-                price = status.get("price_minor")
-                in_stock = status.get("in_stock") is True
+                update = status.get("status_update") or {}
+                price = update.get("price_minor")
+                in_stock = update.get("in_stock") is True
                 goal_met = status.get("goal_status") == "met"
             reports.append(
                 (

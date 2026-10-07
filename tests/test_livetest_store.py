@@ -1,10 +1,14 @@
-"""T-196: the live-test store (pages, operator auth, change log, schedule replay, page weight)."""
+"""T-196/T-206: the live-test store (pages, operator auth and hardening, change log, run control,
+schedule replay, page weight)."""
 # ruff: noqa: PLR2004, S105  # literal status codes/prices are the expected values; fake token
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import stat
+import subprocess
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -15,8 +19,10 @@ from examples.live_test.store.app import StoreConfig, create_app
 from examples.live_test.store.catalog import PRODUCTS, PRODUCTS_BY_SLUG
 from examples.live_test.store.cli import main as cli_main
 from examples.live_test.store.operator_auth import (
+    MIN_TOKEN_LENGTH,
     TokenFileError,
     is_loopback_host,
+    is_loopback_host_header,
     load_or_create_token,
 )
 from examples.live_test.store.schedule import (
@@ -28,10 +34,21 @@ from examples.live_test.store.schedule import (
 from examples.live_test.store.state import StoreState
 from starlette.testclient import TestClient
 
-TOKEN = "test-operator-token-0123456789"
+TOKEN = "test-operator-token-0123456789-abcdefgh"  # 41 characters >= MIN_TOKEN_LENGTH
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 KETTLE = "aurora-kettle"
 LAMP = "nimbus-lamp"
+BASE = "http://127.0.0.1:8100"  # the Host the operator routes accept
+SCHEDULES = Path(__file__).resolve().parents[1] / "examples" / "live_test" / "schedules"
+
+
+@pytest.fixture(autouse=True)
+def _restore_umask() -> Iterator[None]:
+    """`cli.main` sets a private umask for the whole process; do not leak it into other tests."""
+    previous = os.umask(0o022)
+    os.umask(previous)
+    yield
+    os.umask(previous)
 
 
 class FakeClock:
@@ -67,14 +84,14 @@ def make_config(change_log: Path, **overrides: object) -> StoreConfig:
 @pytest.fixture
 def client(change_log: Path) -> Iterator[TestClient]:
     app = create_app(make_config(change_log), clock=FakeClock())
-    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
 
 
 @pytest.fixture
 def remote_client(change_log: Path) -> Iterator[TestClient]:
     app = create_app(make_config(change_log), clock=FakeClock())
-    with TestClient(app, client=("203.0.113.7", 50000)) as test_client:
+    with TestClient(app, base_url=BASE, client=("203.0.113.7", 50000)) as test_client:
         yield test_client
 
 
@@ -199,11 +216,64 @@ def test_operator_non_loopback_is_403_even_with_good_token(remote_client: TestCl
     assert remote_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 8999
 
 
-def test_operator_page_is_html_on_loopback(client: TestClient) -> None:
-    response = client.get("/operator")
+def test_operator_page_is_a_plain_text_pointer_to_the_json_api(client: TestClient) -> None:
+    response = client.get("/operator", headers=AUTH)
     assert response.status_code == 200
-    assert "Store operator" in response.text
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "/operator/products/{slug}" in response.text
+    assert "/operator/run/start" in response.text
+    assert "<form" not in response.text
     assert TOKEN not in response.text
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "no-store"
+    assert "content-security-policy" not in response.headers  # no HTML, no script, no nonce
+
+
+def test_operator_page_needs_the_token(client: TestClient) -> None:
+    """SEC-LT-9: GET /operator is not an open state page."""
+    assert client.get("/operator").status_code == 401
+    assert client.get("/operator", headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+def test_operator_json_responses_have_hardening_headers(client: TestClient) -> None:
+    response = client.post(f"/operator/products/{KETTLE}", json={"price_minor": 6500}, headers=AUTH)
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["evil.example", "127.0.0.1.evil.example", "localhost.evil.example", "10.0.0.5:8100", ""],
+)
+def test_operator_refuses_a_non_loopback_host_header(
+    change_log: Path, host: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """DNS-rebinding guard: even a loopback client with the right token is refused."""
+    app = create_app(make_config(change_log), clock=FakeClock())
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
+        headers = {**AUTH, "Host": host}
+        for method, path in (
+            ("GET", "/operator"),
+            ("POST", f"/operator/products/{KETTLE}"),
+            ("POST", "/operator/run/start"),
+        ):
+            response = test_client.request(method, path, headers=headers, json={"price_minor": 1})
+            assert response.status_code == 403, (method, path, host)
+        assert test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 8999
+    assert TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1", "127.0.0.1:8100", "localhost", "LOCALHOST:8100", "[::1]", "[::1]:8100"]
+)
+def test_loopback_host_headers_are_accepted(host: str) -> None:
+    assert is_loopback_host_header(host)
+
+
+@pytest.mark.parametrize("host", [None, "", "example.com", "testserver", "0.0.0.0", "[::2]:80"])  # noqa: S104
+def test_other_host_headers_are_refused(host: str | None) -> None:
+    assert not is_loopback_host_header(host)
 
 
 def test_operator_validation(client: TestClient) -> None:
@@ -219,6 +289,36 @@ def test_operator_validation(client: TestClient) -> None:
         == 404
     )
     assert client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 8999
+
+
+def test_body_cap_is_enforced_on_content_length_before_reading(client: TestClient) -> None:
+    """A declared oversized body is refused without consuming the stream (SEC-LT-9)."""
+    seen = 0
+
+    def body() -> Iterator[bytes]:
+        nonlocal seen
+        for _ in range(64):
+            seen += 1024
+            yield b"x" * 1024
+
+    # httpx sends a generator with chunked transfer encoding (no Content-Length): the streaming
+    # cap must stop it after the limit, not after the 64 KiB.
+    response = client.post(f"/operator/products/{KETTLE}", content=body(), headers=AUTH)
+    assert response.status_code == 413
+    assert seen <= 64 * 1024
+    declared = client.post(
+        f"/operator/products/{KETTLE}",
+        content=b"{}",
+        headers={**AUTH, "Content-Length": "999999"},
+    )
+    assert declared.status_code in (400, 413)  # h11 may reject the mismatch first
+
+
+def test_run_start_body_cap_and_bad_content_length(client: TestClient) -> None:
+    assert client.post("/operator/run/start", content=b"x" * 5000, headers=AUTH).status_code == 413
+    # exactly at the cap is still read (and then rejected as invalid JSON, not as too large)
+    at_cap = client.post("/operator/run/start", content=b" " * 4096, headers=AUTH)
+    assert at_cap.status_code == 200  # whitespace only = an empty body
 
 
 def test_loopback_detection() -> None:
@@ -246,10 +346,67 @@ def test_token_file_is_created_0600_and_reused(tmp_path: Path) -> None:
 def test_token_file_errors(tmp_path: Path) -> None:
     empty = tmp_path / "empty.token"
     empty.write_text("\n")
+    empty.chmod(0o600)
     with pytest.raises(TokenFileError):
         load_or_create_token(empty)
     with pytest.raises(TokenFileError):
         load_or_create_token(tmp_path)  # a directory
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660, 0o666, 0o670])
+def test_token_file_with_group_or_world_access_is_refused(tmp_path: Path, mode: int) -> None:
+    path = tmp_path / "operator.token"
+    path.write_text("x" * 40 + "\n")
+    path.chmod(mode)
+    with pytest.raises(TokenFileError, match="chmod 600") as excinfo:
+        load_or_create_token(path)
+    assert "x" * 40 not in str(excinfo.value)
+
+
+def test_short_token_is_refused_long_enough_is_accepted(tmp_path: Path) -> None:
+    short = tmp_path / "short.token"
+    short.write_text("a" * (MIN_TOKEN_LENGTH - 1) + "\n")
+    short.chmod(0o600)
+    with pytest.raises(TokenFileError, match="shorter than 32"):
+        load_or_create_token(short)
+    ok = tmp_path / "ok.token"
+    ok.write_text("a" * MIN_TOKEN_LENGTH + "\n")
+    ok.chmod(0o600)
+    assert load_or_create_token(ok) == "a" * MIN_TOKEN_LENGTH
+    assert MIN_TOKEN_LENGTH == 32
+
+
+def test_cli_refuses_a_loose_or_short_token_file(tmp_path: Path) -> None:
+    for name, text, mode in (("loose", "t" * 40, 0o644), ("short", "tiny", 0o600)):
+        token_file = tmp_path / name
+        token_file.write_text(text + "\n")
+        token_file.chmod(mode)
+        with pytest.raises(SystemExit) as excinfo:
+            cli_main(
+                [
+                    "--operator-token-file",
+                    str(token_file),
+                    "--change-log",
+                    str(tmp_path / "c.jsonl"),
+                ]
+            )
+        assert excinfo.value.code == 2
+    assert not (tmp_path / "c.jsonl").exists()
+
+
+def test_cli_sets_a_private_umask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    previous = os.umask(0o022)
+    try:
+        monkeypatch.setattr("examples.live_test.store.cli.uvicorn.run", lambda *a, **k: None)
+        token_file = tmp_path / "t" / "operator.token"
+        cli_main(
+            ["--operator-token-file", str(token_file), "--change-log", str(tmp_path / "c.jsonl")]
+        )
+        assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE((tmp_path / "c.jsonl").stat().st_mode) == 0o600
+        assert os.umask(0o022) == 0o077
+    finally:
+        os.umask(previous)
 
 
 def test_token_never_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -257,7 +414,7 @@ def test_token_never_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) ->
     path = tmp_path / "operator.token"
     token = load_or_create_token(path)
     app = create_app(make_config(tmp_path / "c.jsonl", operator_token=token))
-    with TestClient(app, client=("127.0.0.1", 1)) as test_client:
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
         test_client.post(
             f"/operator/products/{KETTLE}",
             json={"price_minor": 5},
@@ -421,22 +578,304 @@ async def test_run_schedule_applies_late_entries_immediately(change_log: Path) -
     assert state.get(KETTLE).price_minor == 1
 
 
-def test_schedule_runs_inside_the_app_lifespan(change_log: Path) -> None:
-    config = make_config(
-        change_log,
-        schedule=[ScheduleEntry(at_seconds=0, slug=KETTLE, price_minor=6000)],
-    )
-    app = create_app(config, clock=FakeClock())
-    with TestClient(app, client=("127.0.0.1", 1)) as test_client:
-        deadline = time.monotonic() + 2
-        price = 0
-        while time.monotonic() < deadline:
-            price = test_client.get(f"/products/{KETTLE}.json").json()["price_minor"]
-            if price == 6000:
-                break
-            time.sleep(0.01)
-        assert price == 6000
+class ManualClock:
+    """A schedule clock the test moves by hand; `sleep` records and advances it."""
+
+    def __init__(self) -> None:
+        self.now = 5000.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def scheduled_app(change_log: Path, entries: list[ScheduleEntry], manual: ManualClock) -> object:
+    config = make_config(change_log, schedule=entries)
+    return create_app(config, clock=FakeClock(), schedule_clock=manual, schedule_sleep=manual.sleep)
+
+
+def wait_for(predicate: object, timeout: float = 2.0) -> bool:
+    assert callable(predicate)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_schedule_is_idle_until_run_start(change_log: Path) -> None:
+    manual = ManualClock()
+    entries = [ScheduleEntry(at_seconds=0, slug=KETTLE, price_minor=6000)]
+    app = scheduled_app(change_log, entries, manual)
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:  # type: ignore[arg-type]
+        time.sleep(0.3)  # the app is up, the old code would have replayed by now
+        assert test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 8999
+        assert manual.slept == []
+        assert [line["source"] for line in read_log(change_log)] == ["init", "init"]
+
+        response = test_client.post("/operator/run/start", headers=AUTH)
+        assert response.status_code == 200
+        assert wait_for(
+            lambda: test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 6000
+        )
     assert read_log(change_log)[-1]["source"] == "schedule"
+
+
+def test_run_start_response_resets_state_and_logs_marker_and_resets(change_log: Path) -> None:
+    app = create_app(make_config(change_log), clock=FakeClock())
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
+        test_client.post(
+            f"/operator/products/{KETTLE}",
+            json={"price_minor": 100, "stock_count": 0},
+            headers=AUTH,
+        )
+        test_client.post(f"/operator/products/{LAMP}", json={"stock_count": 9}, headers=AUTH)
+        response = test_client.post("/operator/run/start", headers=AUTH)
+        assert response.status_code == 200
+        body = response.json()
+        assert set(body) == {"run_id", "started_at"}
+        assert body["run_id"]
+        started = datetime.fromisoformat(body["started_at"])
+        assert started.tzinfo is not None
+        for product in PRODUCTS:
+            now = test_client.get(f"/products/{product.slug}.json").json()
+            assert now["price_minor"] == product.initial_price_minor
+            assert now["stock_count"] == product.initial_stock
+    lines = read_log(change_log)
+    assert [line["source"] for line in lines] == [
+        "init",
+        "init",
+        "operator",
+        "operator",
+        "run_start",
+        "reset",
+        "reset",
+    ]
+    marker = lines[4]
+    assert marker == {"ts": body["started_at"], "source": "run_start", "run_id": body["run_id"]}
+    resets = lines[5:]
+    assert [line["slug"] for line in resets] == [KETTLE, LAMP]
+    assert resets[0]["price_minor"] == 8999
+    assert resets[0]["stock_count"] == 12
+    assert resets[0]["in_stock"] is True
+    assert resets[0]["ts"] == marker["ts"]
+
+
+def test_run_start_accepts_a_caller_run_id_and_rejects_junk(change_log: Path) -> None:
+    app = create_app(make_config(change_log), clock=FakeClock())
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
+        ok = test_client.post("/operator/run/start", json={"run_id": "smoke-1"}, headers=AUTH)
+        assert ok.json()["run_id"] == "smoke-1"
+        assert test_client.post("/operator/run/start", json={}, headers=AUTH).status_code == 200
+        for bad in ({"run_id": "has space"}, {"run_id": ""}, {"run_id": 5}, {"other": 1}):
+            assert (
+                test_client.post("/operator/run/start", json=bad, headers=AUTH).status_code == 422
+            )
+        assert (
+            test_client.post("/operator/run/start", content=b"{", headers=AUTH).status_code == 422
+        )
+    markers = [line for line in read_log(change_log) if line["source"] == "run_start"]
+    assert markers[0]["run_id"] == "smoke-1"
+    assert len(markers) == 2  # the rejected calls reset nothing
+
+
+def test_run_start_is_operator_protected(change_log: Path, remote_client: TestClient) -> None:
+    assert remote_client.post("/operator/run/start", headers=AUTH).status_code == 403
+    app = create_app(make_config(change_log), clock=FakeClock())
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
+        missing = test_client.post("/operator/run/start")
+        assert missing.status_code == 401
+        assert missing.headers["www-authenticate"] == "Bearer"
+        wrong = test_client.post("/operator/run/start", headers={"Authorization": "Bearer nope"})
+        assert wrong.status_code == 401
+        assert test_client.get("/operator/run/start", headers=AUTH).status_code == 405
+        assert TOKEN not in wrong.text
+    assert {line["source"] for line in read_log(change_log)} == {"init"}  # nothing was reset
+
+
+def test_second_run_start_restarts_the_clock_and_resets_again(change_log: Path) -> None:
+    manual = ManualClock()
+    entries = [
+        ScheduleEntry(at_seconds=0, slug=KETTLE, price_minor=6000),
+        ScheduleEntry(at_seconds=60, slug=LAMP, stock_count=0),
+    ]
+    app = scheduled_app(change_log, entries, manual)
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:  # type: ignore[arg-type]
+        test_client.post("/operator/run/start", json={"run_id": "first"}, headers=AUTH)
+        assert wait_for(lambda: len(manual.slept) == 1)
+        assert wait_for(
+            lambda: test_client.get(f"/products/{LAMP}.json").json()["stock_count"] == 0
+        )
+        manual.slept.clear()
+        second = test_client.post("/operator/run/start", json={"run_id": "second"}, headers=AUTH)
+        assert second.json()["run_id"] == "second"
+        # reset happened (the lamp is back, the kettle too) and the schedule replays from t0
+        assert wait_for(lambda: len(manual.slept) == 1)
+        assert wait_for(
+            lambda: test_client.get(f"/products/{LAMP}.json").json()["stock_count"] == 0
+        )
+        assert test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 6000
+    sources = [line["source"] for line in read_log(change_log)]
+    assert sources.count("run_start") == 2
+    assert sources.count("reset") == 4
+    assert sources.count("schedule") >= 4
+
+
+def test_restart_cancels_an_unfinished_schedule(change_log: Path) -> None:
+    """A schedule that is still waiting is cancelled by the next run/start, not left to fire."""
+    now = [100.0]
+    gate_calls: list[float] = []
+
+    async def hanging_sleep(seconds: float) -> None:
+        gate_calls.append(seconds)
+        await asyncio.Event().wait()  # never wakes up
+
+    config = make_config(
+        change_log, schedule=[ScheduleEntry(at_seconds=300, slug=KETTLE, price_minor=1)]
+    )
+    app = create_app(
+        config, clock=FakeClock(), schedule_clock=lambda: now[0], schedule_sleep=hanging_sleep
+    )
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
+        test_client.post("/operator/run/start", headers=AUTH)
+        assert wait_for(lambda: gate_calls == [300])
+        test_client.post("/operator/run/start", headers=AUTH)
+        assert wait_for(lambda: gate_calls == [300, 300])
+        assert test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 8999
+
+
+def test_scheduled_entry_with_no_effect_is_logged_as_changed_false(change_log: Path) -> None:
+    manual = ManualClock()
+    entries = [
+        ScheduleEntry(at_seconds=0, slug=KETTLE, price_minor=8999),  # already the price
+        ScheduleEntry(at_seconds=5, slug=KETTLE, price_minor=6499),
+    ]
+    app = scheduled_app(change_log, entries, manual)
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:  # type: ignore[arg-type]
+        test_client.post("/operator/run/start", headers=AUTH)
+        assert wait_for(
+            lambda: test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 6499
+        )
+    schedule_lines = [line for line in read_log(change_log) if line["source"] == "schedule"]
+    assert len(schedule_lines) == 2
+    assert schedule_lines[0]["changed"] is False
+    assert schedule_lines[0]["slug"] == KETTLE
+    assert schedule_lines[0]["price_minor"] == 8999
+    assert "changed" not in schedule_lines[1]
+    assert schedule_lines[1]["price_minor"] == 6499
+
+
+def test_scheduled_changes_fire_at_run_start_plus_offset(change_log: Path) -> None:
+    """Real clock: the offset counts from run/start (+-2 s), not from store start."""
+    entries = [ScheduleEntry(at_seconds=1, slug=KETTLE, price_minor=6000)]
+    app = create_app(make_config(change_log, schedule=entries))
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
+        time.sleep(1.3)  # longer than the offset: a store-start clock would have fired already
+        assert test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 8999
+        test_client.post("/operator/run/start", headers=AUTH)
+        armed = time.monotonic()
+        assert wait_for(
+            lambda: test_client.get(f"/products/{KETTLE}.json").json()["price_minor"] == 6000,
+            timeout=4,
+        )
+        elapsed = time.monotonic() - armed
+    assert 1 - 0.1 <= elapsed <= 1 + 2
+    lines = read_log(change_log)
+    start = datetime.fromisoformat(str(next(x for x in lines if x["source"] == "run_start")["ts"]))
+    fired = datetime.fromisoformat(str(lines[-1]["ts"]))
+    assert 0.9 <= (fired - start).total_seconds() <= 3.0
+
+
+def test_shipped_schedules_follow_the_lt2_contract() -> None:
+    slugs = {product.slug for product in PRODUCTS}
+    fifteen = load_schedule(SCHEDULES / "schedule-15min.json", slugs)
+    assert [(e.at_seconds, e.slug, e.price_minor, e.stock_count) for e in fifteen] == [
+        (30, LAMP, None, 0),
+        (90, KETTLE, 6499, None),
+        (100, LAMP, 3999, None),
+        (330, LAMP, None, 5),
+        (600, KETTLE, 8999, None),
+    ]
+    smoke = load_schedule(SCHEDULES / "schedule-smoke.json", slugs)
+    assert [(e.at_seconds, e.slug, e.price_minor, e.stock_count) for e in smoke] == [
+        (0, KETTLE, 6499, None)
+    ]
+
+
+def goal_met(slug: str, price: int, stock: int) -> bool:
+    return stock > 0 and price <= PRODUCTS_BY_SLUG[slug].target_price_minor
+
+
+def test_15min_schedule_produces_the_designed_goal_transitions() -> None:
+    """DESIGN.md 4d: onset 1 (kettle, 1:30), decoy (lamp 1:40: cheap but out of stock), onset 2
+    (lamp, 5:30), loss (kettle, 10:00): the truth after each change."""
+    state = {p.slug: (p.initial_price_minor, p.initial_stock) for p in PRODUCTS}
+    slugs = set(state)
+    truth: list[tuple[int, str, bool]] = []
+    for entry in load_schedule(SCHEDULES / "schedule-15min.json", slugs):
+        price, stock = state[entry.slug]
+        state[entry.slug] = (
+            price if entry.price_minor is None else entry.price_minor,
+            stock if entry.stock_count is None else entry.stock_count,
+        )
+        truth.append((entry.at_seconds, entry.slug, goal_met(entry.slug, *state[entry.slug])))
+    assert truth == [
+        (30, LAMP, False),
+        (90, KETTLE, True),  # onset 1
+        (100, LAMP, False),  # decoy: 3999 <= 4499 but out of stock
+        (330, LAMP, True),  # onset 2
+        (600, KETTLE, False),  # loss
+    ]
+    assert PRODUCTS_BY_SLUG[LAMP].target_price_minor >= 3999  # the decoy is below target
+
+
+def test_run_schedule_without_start_argument_counts_from_now(change_log: Path) -> None:
+    # default behaviour kept for direct callers (see the two replay tests below)
+    state = StoreState(PRODUCTS, change_log, clock=FakeClock())
+    now = [10.0]
+
+    async def fake_sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    asyncio.run(
+        run_schedule(
+            state,
+            [ScheduleEntry(at_seconds=7, slug=LAMP, stock_count=1)],
+            clock=lambda: now[0],
+            sleep=fake_sleep,
+        )
+    )
+    assert now[0] == 17.0
+
+
+def test_gitignore_covers_secrets_runs_and_tokens(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    live = "examples/live_test"
+    for path in (
+        f"{live}/.secrets/agents.json",
+        f"{live}/.secrets/operator.token",
+        f"{live}/runs/20261007/summary.md",  # fully ignored: the old negation never worked
+        f"{live}/runs/livetest.db",
+        f"{live}/anything/agents.json",
+        f"{live}/operator.token",
+    ):
+        result = subprocess.run(  # noqa: S603 - fixed argv, repo-relative probe paths
+            ["git", "check-ignore", "-q", path],  # noqa: S607
+            cwd=root,
+            check=False,
+        )
+        assert result.returncode == 0, f"{path} is not git-ignored"
+    rules = [
+        line.strip()
+        for line in (root / live / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert not [rule for rule in rules if rule.startswith("!")]  # git cannot re-include inside
 
 
 # -- page weight ----------------------------------------------------------------------------
@@ -445,7 +884,7 @@ def test_schedule_runs_inside_the_app_lifespan(change_log: Path) -> None:
 @pytest.mark.parametrize("weight_kb", [8, 40, 120])
 def test_page_weight_is_configurable(change_log: Path, weight_kb: int) -> None:
     app = create_app(make_config(change_log, page_weight_kb=weight_kb), clock=FakeClock())
-    with TestClient(app, client=("127.0.0.1", 1)) as test_client:
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
         for slug in (KETTLE, LAMP):
             html = test_client.get(f"/products/{slug}").text
             size = len(html.encode("utf-8"))
@@ -468,10 +907,10 @@ def test_page_weight_is_deterministic_and_small_by_default_zero(change_log: Path
         make_config(change_log.with_suffix(".b"), page_weight_kb=20), clock=FakeClock()
     )
     with (
-        TestClient(first, client=("127.0.0.1", 1)) as a,
-        TestClient(second, client=("127.0.0.1", 1)) as b,
+        TestClient(first, base_url=BASE, client=("127.0.0.1", 1)) as a,
+        TestClient(second, base_url=BASE, client=("127.0.0.1", 1)) as b,
     ):
         assert a.get(f"/products/{KETTLE}").text == b.get(f"/products/{KETTLE}").text
     small = create_app(make_config(change_log.with_suffix(".c"), page_weight_kb=0))
-    with TestClient(small, client=("127.0.0.1", 1)) as test_client:
+    with TestClient(small, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
         assert len(test_client.get(f"/products/{KETTLE}").content) < 4096

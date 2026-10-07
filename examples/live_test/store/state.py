@@ -1,12 +1,17 @@
 """Mutable store state plus the JSONL change log (the ground truth for detection latency).
 
-One line is appended per *state change* (not per rejected or no-op update):
+One line is appended per *state change* (not per rejected or no-op operator update):
 
     {"ts": ISO-8601 UTC, "slug", "price_minor", "stock_count", "in_stock",
-     "source": "init" | "operator" | "schedule"}
+     "source": "init" | "operator" | "schedule" | "reset"}
 
-`init` lines are written once per product when the store starts. The log file is opened in
-append mode, so reusing a path keeps earlier runs' lines; use a fresh path per run.
+`init` lines are written once per product when the store starts. `POST /operator/run/start`
+(LT-2) appends a marker `{"ts", "source": "run_start", "run_id"}` and then one `reset` line per
+product (the catalog initial state, in the same shape as above). A scheduled entry that changes
+nothing is still logged, with `"changed": false` (state fields as they were), so an analysis can
+tell "applied, no effect" from "skipped"; every other line is a change and has no `changed` key.
+The log file is opened in append mode, so reusing a path keeps earlier runs' lines; use a fresh
+path per run (the `run_start` line is t0 for the analysis).
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from typing import Literal
 
 from .catalog import Product
 
-Source = Literal["init", "operator", "schedule"]
+Source = Literal["init", "operator", "schedule", "reset"]
 Clock = Callable[[], datetime]
 
 
@@ -69,6 +74,7 @@ class StoreState:
         self, products: Iterable[Product], change_log: Path, *, clock: Clock = utc_now
     ) -> None:
         self._clock = clock
+        self._products = tuple(products)
         self._change_log = change_log
         self._lock = threading.Lock()
         change_log.parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +88,7 @@ class StoreState:
                 stock_count=product.initial_stock,
                 updated_at=now,
             )
-            for product in products
+            for product in self._products
         }
         with self._lock:
             for state in self._states.values():
@@ -111,7 +117,19 @@ class StoreState:
         stock_count: int | None = None,
         source: Source,
     ) -> ProductState:
-        """Apply a price and/or stock change; logs a line only if something actually changed."""
+        """Apply a price and/or stock change; logs a line only if something actually changed
+        (a no-op *scheduled* entry is logged with `changed: false`)."""
+        return self.apply(slug, price_minor=price_minor, stock_count=stock_count, source=source)[0]
+
+    def apply(
+        self,
+        slug: str,
+        *,
+        price_minor: int | None = None,
+        stock_count: int | None = None,
+        source: Source,
+    ) -> tuple[ProductState, bool]:
+        """Like `update`, also returning whether anything changed."""
         with self._lock:
             try:
                 current = self._states[slug]
@@ -120,7 +138,9 @@ class StoreState:
             new_price = current.price_minor if price_minor is None else price_minor
             new_stock = current.stock_count if stock_count is None else stock_count
             if new_price == current.price_minor and new_stock == current.stock_count:
-                return current
+                if source == "schedule":
+                    self._append(current, source, changed=False)
+                return current, False
             updated = ProductState(
                 slug=current.slug,
                 name=current.name,
@@ -131,16 +151,47 @@ class StoreState:
             )
             self._states[slug] = updated
             self._append(updated, source)
-            return updated
+            return updated, True
 
-    def _append(self, state: ProductState, source: Source) -> None:
-        line = {
-            "ts": state.updated_at.isoformat(),
+    def reset(self, run_id: str) -> datetime:
+        """Back to the catalog initial state for a new run (`POST /operator/run/start`).
+
+        Appends the `run_start` marker, then one `reset` line per product (always, even when the
+        product is already at its initial state). Returns the marker's timestamp.
+        """
+        with self._lock:
+            started_at = self._clock()
+            marker: dict[str, object] = {
+                "ts": started_at.isoformat(),
+                "source": "run_start",
+                "run_id": run_id,
+            }
+            self._write(marker)
+            for product in self._products:
+                self._states[product.slug] = ProductState(
+                    slug=product.slug,
+                    name=product.name,
+                    currency=product.currency,
+                    price_minor=product.initial_price_minor,
+                    stock_count=product.initial_stock,
+                    updated_at=started_at,
+                )
+                self._append(self._states[product.slug], "reset")
+            return started_at
+
+    def _append(self, state: ProductState, source: Source, *, changed: bool = True) -> None:
+        line: dict[str, object] = {
+            "ts": (state.updated_at if changed else self._clock()).isoformat(),
             "slug": state.slug,
             "price_minor": state.price_minor,
             "stock_count": state.stock_count,
             "in_stock": state.in_stock,
             "source": source,
         }
+        if not changed:
+            line["changed"] = False
+        self._write(line)
+
+    def _write(self, line: dict[str, object]) -> None:
         with self._change_log.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, separators=(",", ":")) + "\n")

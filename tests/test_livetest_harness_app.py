@@ -1,125 +1,247 @@
-"""Live-test harness (T-199) against the REAL AgentBoard app, in-process (ASGI, in-memory DB):
-the REST shapes the tools rely on (`/v1/me`, queue `worker`, `status/latest`, publish) match the
-server, and lease state read through the harness agrees with what rotation really assigned."""
+"""Live-test harness against the REAL AgentBoard app, in-process (ASGI, in-memory DB), through
+`/mcp` with the `mcp` client SDK (T-205, F-1 / F-20): the server's real tool list reaches the
+model, the code probes (`whoami(active_only=true)`) find the real turn holder, a publish with the
+model-supplied `observed_at` is accepted under `CLOCK_SKEW_SECONDS=60`, and a verification turn
+(consensus round) is dispatched and answered. Fakes only for the store and the model."""
 
 # ruff: noqa: PLR2004 - literal test values are the point of these assertions
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncGenerator, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
 import pytest_asyncio
+from examples.live_test.harness.agent import AgentRunner
 from examples.live_test.harness.clock import SystemClock
 from examples.live_test.harness.config import AgentSpec, HarnessConfig, ProductSpec
+from examples.live_test.harness.llm import FakeLLM, estimate_tokens
+from examples.live_test.harness.probe import AbProbe, Dispatch
 from examples.live_test.harness.recorder import CostTracker, Recorder, Redactor
-from examples.live_test.harness.tools import Toolbox, WakeState
+from examples.live_test.harness.tools import Toolbox
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agentboard.config import get_settings
+from agentboard.mcp_server import TOOL_NAMES
+from agentboard.security.rate_limit import get_default_store
 from tests.api_harness import (
     Actor,
     build_app,
     create_body,
+    force_due,
     make_actor,
+    make_agent_actor,
+    running_mcp,
 )
-from tests.livetest_harness_support import FakeStore
-
-pytestmark = pytest.mark.asyncio
+from tests.livetest_harness_support import FakeStore, Spy, read_jsonl
 
 SLUG = "aurora-kettle"
 GOAL = {"goal_type": "price_at_or_below", "target": {"amount": "69.99", "currency": "USD"}}
 
 
+@pytest.fixture(autouse=True)
+def _live_test_server_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The live-test profile's clock skew / recheck (60 s), like `livetest.env`."""
+    monkeypatch.setenv("CLOCK_SKEW_SECONDS", "60")
+    monkeypatch.setenv("VERIFICATION_RECHECK_SECONDS", "60")
+    get_settings.cache_clear()
+    get_default_store().reset()
+    yield
+    get_settings.cache_clear()
+    get_default_store().reset()
+
+
 @pytest_asyncio.fixture
-async def app(db_sessionmaker: async_sessionmaker[AsyncSession]) -> FastAPI:
-    return build_app(db_sessionmaker)
+async def app(db_sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncGenerator[FastAPI, None]:
+    application = build_app(db_sessionmaker)
+    async with running_mcp(application):
+        yield application
 
 
-async def test_tools_agree_with_the_real_rotation_and_publish_path(
+@dataclass
+class Stack:
+    cfg: HarnessConfig
+    recorder: Recorder
+    boxes: dict[str, Toolbox]
+    runners: dict[str, AgentRunner]
+    probes: dict[str, AbProbe]
+    spies: dict[str, Spy]
+    store: FakeStore
+    queue_id: str
+    actors: dict[str, Actor]
+    http: httpx.AsyncClient
+    sessionmaker: async_sessionmaker[AsyncSession]
+
+
+@pytest_asyncio.fixture
+async def stack(
     app: FastAPI, db_sessionmaker: async_sessionmaker[AsyncSession], tmp_path: Path
-) -> None:
-    first = await make_actor(db_sessionmaker, "lt-one")
-    second = await make_actor(db_sessionmaker, "lt-two")
-    actors: list[Actor] = [first, second]
-    async with httpx.AsyncClient(
+) -> AsyncGenerator[Stack, None]:
+    actors: dict[str, Actor] = {}
+    for i in range(1, 4):
+        account = await make_actor(db_sessionmaker, f"lt-{i}")
+        actors[f"ab-{i}"] = await make_agent_actor(db_sessionmaker, account, f"ab-{i}")
+    http = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t"
-    ) as raw:
-        created = await raw.post("/v1/queues", json=create_body(goal=GOAL), headers=first.headers)
-        assert created.status_code in {200, 201}, created.text
-        queue_id = created.json()["id"]
-        joined = await raw.post(
-            f"/v1/queues/{queue_id}/join", json={"goal": GOAL}, headers=second.headers
+    )
+    created = await http.post(
+        "/v1/queues", json=create_body(goal=GOAL), headers=actors["ab-1"].headers
+    )
+    assert created.status_code in {200, 201}, created.text
+    queue_id = created.json()["id"]
+    for label in ("ab-2", "ab-3"):
+        joined = await http.post(
+            f"/v1/queues/{queue_id}/join", json={"goal": GOAL}, headers=actors[label].headers
         )
         assert joined.status_code in {200, 201}, joined.text
-
     store = FakeStore()
-    clock = SystemClock()  # lease times come from the real server's clock
+    store.state[SLUG] = (6500, True)  # meets the 69.99 target
     specs = [
-        AgentSpec(f"ab-{i}", "ab", api_key=actor.api_key, agent_name=actor.name)
-        for i, actor in enumerate(actors, 1)
+        AgentSpec(label, "ab", api_key=actor.api_key, agent_name=actor.name)
+        for label, actor in actors.items()
     ]
     cfg = HarnessConfig(
         out_dir=tmp_path / "run",
         ab_base_url="http://t",
-        store_url="http://store.test",
+        store_url="http://127.0.0.1:8100",
         agents=specs,
         products=[ProductSpec(SLUG, "Kettle", "USD", 6999)],
         queues={SLUG: queue_id},
-        wake_seconds=60,
+        probe_seconds=15,
+        ind_wake_seconds=180,
         turn_timeout_seconds=30,
         run_seconds=60,
+        mode="fake",
         ab_transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         store_transport=store.transport,
     )
-    recorder = Recorder(cfg.out_dir, Redactor([]), specs, CostTracker(100.0), echo=False)
-    boxes = [Toolbox(spec, cfg, recorder, clock) for spec in specs]
-    try:
-        for box in boxes:
-            await box.setup()
-        assert [b.agent_id for b in boxes] == [a.agent_id for a in actors]
-        wake = [WakeState(1), WakeState(1)]
-
-        async def call(i: int, tool: str, **args: Any) -> tuple[dict[str, Any], bool]:
-            text, is_error = await boxes[i].execute(tool, args, wake[i])
-            return json.loads(text), is_error
-
-        turns = [(await call(i, "get_queue_turn", slug=SLUG))[0] for i in range(2)]
-        assert sorted(t["my_turn"] for t in turns) == [False, True]  # exactly one holder
-        holder = 0 if turns[0]["my_turn"] else 1
-        other = 1 - holder
-        assert turns[holder]["turn_kind"] == "regular" and turns[holder]["lease_seconds_left"] > 0
-
-        # the holder fetches and publishes; no violation
-        page, err = await boxes[holder].execute("fetch_store_page", {"slug": SLUG}, wake[holder])
-        assert not err and "data-price-minor" in page
-        published, err = await call(
-            holder, "publish_status", slug=SLUG, price_minor=6500, in_stock=True
+    clock = SystemClock()  # lease and observation times come from the real server's clock
+    cost = CostTracker(100.0)
+    recorder = Recorder(cfg.out_dir, Redactor([]), specs, cost, mode="fake", echo=False)
+    boxes = {s.label: Toolbox(s, cfg, recorder, clock) for s in specs}
+    spies = {s.label: Spy(FakeLLM(cfg.products)) for s in specs}
+    runners = {
+        s.label: AgentRunner(
+            s, cfg, spies[s.label], boxes[s.label], recorder, cost, clock, lambda *_: None
         )
-        assert not err and published["ok"] is True
-        assert (cfg.out_dir / "violations.jsonl").exists() is False
-
-        # the other agent can't publish (not its turn) but sees the holder's status via AgentBoard
-        refused, err = await call(other, "publish_status", slug=SLUG, price_minor=1, in_stock=True)
-        assert (
-            err and "fetch_store_page" in refused["error"]
-        )  # must fetch (and hold the turn) first
-        latest, err = await call(other, "get_latest_status", slug=SLUG)
-        assert not err and latest["has_status"] and latest["price_minor"] == 6500
-        assert latest["published_by_me"] is False and latest["goal_status"]
-
-        # a fetch by the non-holder is recorded as a violation, decided from the real server state
-        await boxes[other].execute("fetch_store_page", {"slug": SLUG}, wake[other])
-        violation = [
-            json.loads(x) for x in (cfg.out_dir / "violations.jsonl").read_text().splitlines()
-        ]
-        assert [(v["agent"], v["lease"]) for v in violation] == [
-            (specs[other].label, "not_assigned")  # publishing ended the turn
-        ]
+        for s in specs
+    }
+    probes = {s.label: AbProbe(cfg, boxes[s.label], recorder, clock) for s in specs}
+    try:
+        for label, box in boxes.items():
+            await box.setup()
+            runners[label].prepare()
+        yield Stack(
+            cfg,
+            recorder,
+            boxes,
+            runners,
+            probes,
+            spies,
+            store,
+            queue_id,
+            actors,
+            http,
+            db_sessionmaker,
+        )
     finally:
-        for box in boxes:
+        for box in boxes.values():
             await box.aclose()
         recorder.close()
+        await http.aclose()
+
+
+async def poll_all(stack: Stack) -> dict[str, list[Dispatch]]:
+    return {label: await probe.poll(lambda _slug: None) for label, probe in stack.probes.items()}
+
+
+async def test_the_model_sees_the_real_tool_surface_and_a_publish_is_accepted_under_skew_60(
+    stack: Stack, app: FastAPI
+) -> None:
+    # the real tools/list, verbatim, plus the two harness tools: >= 4k tokens of schemas
+    box = stack.boxes["ab-1"]
+    names = [t["name"] for t in box.schemas]
+    assert names == [*TOOL_NAMES, "fetch_store_page", "report_belief"]
+    assert estimate_tokens(box.schemas) >= 4000
+    assert box.server_instructions and box.server_instructions == app.state.mcp_server.instructions
+    assert box.server_instructions in stack.runners["ab-1"]._system
+
+    # the code probes: whoami(active_only=true) over MCP finds exactly one real holder
+    dispatches = await poll_all(stack)
+    assert all(d[0].kind == "first" for d in dispatches.values())
+    holders = [(label, d) for label, ds in dispatches.items() for d in ds if d.kind == "turn"]
+    assert len(holders) == 1
+    holder, turn_dispatch = holders[0]
+    assert turn_dispatch.slug == SLUG and turn_dispatch.turn_kind == "regular"
+    assert turn_dispatch.lease_expires_at is not None
+    lease = {label: (await b.lease_state(SLUG)).held for label, b in stack.boxes.items()}
+    assert [lbl for lbl, held in lease.items() if held] == [holder]  # read-only /v1/me agrees
+
+    # tool-result sizes equal the server's JSON: nothing is trimmed on the way to the model
+    raw = await box.mcp.call("whoami", {"active_only": True})  # type: ignore[union-attr]
+    assert raw.text == json.dumps(raw.structured) and not raw.is_error
+    from examples.live_test.harness.tools import TurnState
+
+    probe_turn = TurnState(number=99, kind="first")
+    text, is_error = await box.execute(
+        "get_latest_status", {"queue_id": stack.queue_id}, probe_turn
+    )
+    again = await box.mcp.call("get_latest_status", {"queue_id": stack.queue_id})  # type: ignore[union-attr]
+    assert not is_error and text == again.text
+    assert probe_turn.tool_result_chars["get_latest_status"] == len(again.text)
+
+    # the holder's model turn: fetch (fake store) + publish_status with the model's observed_at
+    runner = stack.runners[holder]
+    turn = runner.new_turn("turn", queue=SLUG, turn_kind="regular")
+    assert await runner.run(turn) == "ok"
+    assert turn.published == {SLUG} and turn.violations == 0 and turn.mismatches == 0
+    latest = (await stack.boxes["ab-2"].probe_latest(stack.queue_id))["status_update"]
+    assert latest["price_minor"] == 6500 and latest["currency"] == "USD"
+    assert read_jsonl(stack.cfg.out_dir / "violations.jsonl") == []
+    await stack.probes[holder].refresh_baseline(SLUG)  # what the loop does after an own turn
+
+    # the others now see an unverified claim: a goal-status change -> state_change turns
+    after = await poll_all(stack)
+    for label, ds in after.items():
+        kinds = [d.kind for d in ds]
+        assert ("state_change" in kinds) == (label != holder)
+    stack.recorder.close()
+
+
+async def test_a_verification_turn_is_dispatched_and_answered(stack: Stack, app: FastAPI) -> None:
+    first = await poll_all(stack)
+    holder = next(label for label, ds in first.items() if any(d.kind == "turn" for d in ds))
+    runner = stack.runners[holder]
+    assert await runner.run(runner.new_turn("turn", queue=SLUG, turn_kind="regular")) == "ok"
+
+    await asyncio.sleep(1.1)  # `fetched_at` has second resolution: a validator must observe later
+    # the claim meets the others' goal: a consensus round asks them to verify, one at a time
+    await force_due(stack.sessionmaker, stack.queue_id)
+    advanced = await stack.http.get(
+        f"/v1/queues/{stack.queue_id}", headers=stack.actors["ab-1"].headers
+    )
+    assert advanced.json()["worker"]["turn_kind"] == "verification"
+    dispatched: dict[str, Dispatch] = {}
+    for label, probe in stack.probes.items():
+        for d in await probe.poll(lambda _s: None):
+            if d.kind == "turn":
+                dispatched[label] = d
+    assert len(dispatched) == 1
+    validator, dispatch = next(iter(dispatched.items()))
+    assert validator != holder and dispatch.turn_kind == "verification"
+
+    runner = stack.runners[validator]
+    turn = runner.new_turn("turn", queue=SLUG, turn_kind="verification")
+    assert await runner.run(turn) == "ok"
+    assert turn.published == {SLUG} and turn.violations == 0 and turn.mismatches == 0
+    mcp = stack.boxes[validator].mcp
+    assert mcp is not None
+    rounds = (await mcp.call("get_queue", {"queue_id": stack.queue_id})).json()
+    votes = rounds["consensus_round"]["votes"]
+    assert [v["vote"] for v in votes].count("agree") >= 1

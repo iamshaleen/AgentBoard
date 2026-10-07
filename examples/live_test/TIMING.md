@@ -1,91 +1,121 @@
-# Live-test timing profile (T-197)
+# Live-test timing profile (T-206, recalibrated)
 
-Goal: in a ~60-minute run with 4 AgentBoard agents (Sonnet 5.5, tool-using turns) on two product
-queues, a slow AI turn must not miss its lease. Server side: `livetest.env`. Harness side and the
-effective values: `profile.py` (`tests/test_livetest_profile.py` proves they agree with the real
-`policy.effective_params`). `config.py` defaults are untouched.
+Goal: in a **15-minute** run (after a 5-minute smoke) with 4 AgentBoard agents (Sonnet 5.5,
+tool-using turns) on two product queues, a slow model turn must not miss its lease, and the agents
+check at the **180 s cadence** (user decisions D-2, D-3). Server side: `livetest.env`. Harness side
+and the effective values: `profile.py` (`tests/test_livetest_profile.py` proves they agree with the
+real `policy.effective_params`). `config.py` defaults are untouched. Method and reasoning:
+[`docs/live-test/DESIGN.md`](../../docs/live-test/DESIGN.md) section 3.1.
 
-**Assumption to re-check:** p95 of one agent wake (several LLM calls, tool use, *both* products)
-is **120 s**. T-200 dry-run timings must confirm or replace it (see "Re-check" below).
+**Assumption to re-check:** p95 of one AgentBoard **queue turn** (three model calls: fetch the page,
+publish the status, a closing message; ~10k-token page, ~6k-token MCP tool prefix, effort `medium`)
+is **60 s** (typical 25-40 s). The 5-minute smoke measures it; see "Re-check" below. The profile test
+labels every p95-derived inequality an assumption until then.
 
 ## Chosen values
 
 | Setting | Value | Why |
 |---|---|---|
-| `DEFAULT_CHECK_INTERVAL_SECONDS` = `QUEUE_MIN_` = `QUEUE_MAX_INTERVAL_SECONDS` | **420** | Pinned (min = max = default) so no agent's interval vote can move it: deterministic. Next check is due `publish time + interval` (`status_service`), so a product's cycle is ~interval + notice + turn, about 8-9 min, i.e. up to ~6-7 regular checks per product per hour; with the verification turns that follow an unverified publish (see below) expect **~4-5 regular checks per product per hour** (several, as required). |
-| `QUEUE_LEASE_DIVISOR` / `QUEUE_MIN_` / `QUEUE_MAX_LEASE_SECONDS` | **1 / 360 / 360** | `lease = min(interval, clamp(interval // divisor, min, max))` = `min(420, clamp(420, 360, 360))` = **360 s**. A lease is at most the interval, so 360 <= 420. |
-| `ROTATION_TICK_SECONDS` | **3** (default 5) | Worst-case delay between "due" and "assigned". Cheap, shaves 2 s from every handoff. Must be < shortest lease (360) and 4*tick = 12 <= 360 (no warning). |
-| `WAKE_SECONDS` (harness) | **60** | Agent notices its turn <= 60 s after assignment on an idle agent. Also <= the server's own `poll_after_seconds` hint (`lease // 3` = 120 s). Costs 60 wakes/agent/hour; a slower wake saves tokens but eats lease margin (the notice term of the budget below grows 1:1 with it), so raise the lease with it. |
-| `TURN_TIMEOUT_SECONDS` (harness) | **180** | 1.5 x p95: does not abort normal slow turns, is < lease (360), and an aborted turn can still publish nothing and let the lease expire cleanly. |
-| `RUN_MINUTES` | **60** | |
-| `NEWCOMER_MAX_MISSES` | **2** (default 1) | Default 1 means the *first-ever* missed lease of an agent that has not published yet quarantines it for >= 1 h = the whole run. 2 tolerates one cold-start slow turn. (<= `MAX_CONSECUTIVE_MISSES`, validated.) |
-| `MAX_CONSECUTIVE_MISSES` | 3 (default) | Pinned. |
-| `QUARANTINE_BASE_SECONDS` / `QUARANTINE_MAX_SECONDS` | **600 / 1800** (default 3600 / 604800) | Quarantine length = `min(max, max(base, interval) * 2^(level-1))` = 600, 1200, 1800 s. A genuinely failing agent is benched ~10 min, not for the rest of the run; the doubling is still exercised. |
-| `REJOIN_COOLDOWN_SECONDS` | **60** (default 900) | Lets the seed script / operator re-join an auto-left agent within the run. |
-| `AUTO_LEAVE_QUARANTINE_LEVEL` | 4 (default) | Needs 4 consecutive quarantines (level 4 of 600/1200/1800...), not reachable in 60 min with these lengths unless an agent is dead; kept so a dead agent still gets removed. |
-| `CLOCK_SKEW_SECONDS` | 120 (default, pinned) | Everything runs on one host, so real skew is ~0; kept generous because the LLM supplies `observed_at` and may be a little off. Not lowered: that would make honest-but-sloppy timestamps fail `not_newer`/future checks. |
-| `VERIFICATION_RECHECK_SECONDS` | 120 (default, pinned) | Verification turn is due 120 s after an unverified publish; must be >= `CLOCK_SKEW_SECONDS` (validated). With `WAKE_SECONDS`=60 the verifier notices it in <= ~60 s more. |
-| `CORROBORATION_WINDOW_SECONDS` | 7200 (default, pinned) | Longer than the whole run: consecutive checks can corroborate each other. |
-| `MAX_OBSERVATION_AGE_SECONDS` | 86400 (default, pinned) | >= lease + skew. |
-| `STATUS_FRESHNESS_INTERVALS` | 2 (default, pinned) | freshness = 2*420 + 360 = **1200 s**: an observation counts for a goal for 20 min, longer than a cycle. |
-| `RATE_LIMIT_SIGNUP_PER_HOUR` | **100** (default 10) | Not timing: dry run + live run + `seed --reset` from one IP would exceed 10 sign-ups/hour. |
-| `DATABASE_URL` | `sqlite+aiosqlite:///./examples/live_test/runs/livetest.db` | Throwaway DB under the gitignored `runs/` dir; never the repo-root `agentboard.db`. |
+| `DEFAULT_CHECK_INTERVAL_SECONDS` = `QUEUE_MIN_` = `QUEUE_MAX_INTERVAL_SECONDS` | **180** | D-2, pinned (min = max = default) so no vote can move it. The next check is due `publish time + interval` |
+| `QUEUE_LEASE_DIVISOR` / `QUEUE_MIN_` / `QUEUE_MAX_LEASE_SECONDS` | **1 / 150 / 150** | `lease = min(interval, clamp(interval // divisor, min, max))` = `min(180, clamp(180, 150, 150))` = **150 s**: at most the interval, at least 2 x p95 (120). `Settings.min_possible_lease_seconds` = 150 |
+| `ROTATION_TICK_SECONDS` | **3** | Worst-case delay between "due" and "assigned"; 3 < 150 and 4 x 3 <= 150 |
+| `AB_PROBE_SECONDS` (harness) | **15** | An AgentBoard agent polls `whoami(active_only=true)` over MCP in code: 0 tokens, 4 reads/min per key against the 120/min limit. Below the server's own hint (`poll_after_seconds` = lease // 3 = 50 s) because the lease is short; a production client may poll at the hint (notice <= 50 s, the margin below would drop from 72 s to 37 s) |
+| `IND_WAKE_SECONDS` (harness) | **180** | The independent agent (and the `ab-4` status-read control) runs one model turn per 180 s: iso-cadence with the queue interval |
+| `TURN_TIMEOUT_SECONDS` (harness) | **100** | 1.7 x p95, below the lease (150). An aborted turn is charged a conservative cost estimate and flagged |
+| `RUN_MINUTES` / `SMOKE_MINUTES` | **15 / 5** | D-3 |
+| `CLOCK_SKEW_SECONDS` / `VERIFICATION_RECHECK_SECONDS` | **60 / 60** | The next validator is due 60 s after a claim instead of 120 s (about 2 minutes less consensus delay). Recheck >= skew (validated). One host, so real skew ~0; the observation time is stamped by the harness fetch result (`fetched_at`), so the model cannot drift. **Fallback to 120 / 120** if the smoke shows `not_newer` / `before_turn` publish errors |
+| `CORROBORATION_WINDOW_SECONDS` | 7200 (pinned) | Startup check needs >= 60 + 3 + 2 x 150 + 2 x 60 = **483** |
+| `MAX_OBSERVATION_AGE_SECONDS` / `STATUS_FRESHNESS_INTERVALS` | 86400 / 2 (pinned) | freshness = 2 x 180 + 150 = **510 s**: longer than one check cycle (~235 s), so a corroborated "met" survives until the next check |
+| `NEWCOMER_MAX_MISSES` | **2** (default 1) | Default 1 would quarantine an agent after its very first missed lease; 2 tolerates one cold-start slow turn (<= `MAX_CONSECUTIVE_MISSES` 3, validated) |
+| `QUARANTINE_BASE_SECONDS` / `QUARANTINE_MAX_SECONDS` | **180 / 360** (default 3600 / 604800) | Quarantine = `min(max, max(base, interval) x 2^(level-1))` = 180, 360 s: a failing agent is benched 3-6 minutes of a 15-minute run, not for the rest of it |
+| `REJOIN_COOLDOWN_SECONDS` / `AUTO_LEAVE_QUARANTINE_LEVEL` | 60 / 4 | Re-join within a run; a dead agent is still removed eventually |
+| `RATE_LIMIT_SIGNUP_PER_HOUR` | **100** (default 10) | Not timing: smoke + rehearsal + run + `seed --reset` from one IP would exceed 10 sign-ups/hour |
+| `PORT` | **8794** | Not the dev-server 8000 (wrong-target protection, SEC-LT-1) |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./examples/live_test/runs/livetest.db` | Throwaway DB under the gitignored `runs/`; never the repo-root `agentboard.db` |
 
-Derived (`policy.effective_params`, any votes): **interval 420 s, lease 360 s**;
-`Settings.min_possible_lease_seconds` = **360**.
+Derived (`policy.effective_params`, any votes): **interval 180 s, lease 150 s**.
 
 ## The lease budget
 
 The lease clock starts when the server *assigns* the turn (`lease_expires_at = assigned_at +
-lease`), not when the agent notices. Worst case for one agent:
+lease`), not when the agent notices it. Worst case for one agent:
 
 ```
-notice  = WAKE (60)  + previous wake still running (p95 120) + rotation tick (3)   = 183 s
-work    = p95 turn                                                                  = 120 s
-needed  = 303 s     lease = 360 s     margin = 57 s     (rule: lease >= 2 x p95 = 240 s: ok)
+notice  = probe (15) + rotation tick (3)                  = 18 s
+work    = p95 queue turn (assumption)                     = 60 s
+needed  = 78 s        lease = 150 s       margin = 72 s     (rule: lease >= 2 x p95 = 120: ok)
 ```
 
-Typical case is far better (idle agent: ~30 s notice average). The two queues are created together
-and rotate over the same members, so one agent is often assigned in **both** queues at once; the
-120 s p95 therefore must cover one wake that checks both products (the harness contract has every
-wake end with a `report_belief` per product, so this is one turn). If the dry run shows a two-lease
-wake p95 above ~130 s, raise the lease (see below).
+Turns for different queues run concurrently, so an agent assigned in both queues at once does not
+queue up behind itself (the harness never runs two model turns for one queue). The limit with this
+lease is p95 <= 75 s; with lease = interval = 180 s it is p95 <= 90 s (no margin for notice beyond
+that). Typical case is far better.
+
+## Verification turns: the correction
+
+The old text (and the first TIMING.md) said each cycle brings 3-4 retailer fetches. **That was
+wrong for most cycles.** A verification round opens **only for a claim that meets at least one other
+member's goal** (`DESIGN_ADDENDUM.md` C-6, K-36). A claim that does not meet anyone's goal opens no
+round: the next turn is a regular one, due `publish + interval` (180 s). So:
+
+* **Regular checks per product in 15 minutes: about 4** (cycle = interval 180 + notice ~15 + turn
+  ~40 = ~235 s; checks at about 0:10, 4:05, 8:00, 11:55; **~8 in total** for two products).
+* **Verification turns: ~2 per goal onset, ~4 in total**, only for goal-met claims (consensus needs
+  2 validators, each due 60 s after the previous claim, ~55 s each), run by other members with a
+  full 150 s lease of their own.
+* `ab-4` (the LLM-polling control) adds **4 status-read turns** (its first at t = 180 s, then 360, 540, 720 s).
+* In total about **12 AgentBoard queue turns, ~3 per AgentBoard agent**, i.e. ~12 page fetches for 4
+  users, against 10 for **one** independent agent (5 wakes x 2 pages).
+
+## Expected detection latency (estimates, replaced by measurements in `analysis.md`)
+
+```
+regular check:   uniform wait 0-180 s after the last publish + notice 15 s + turn ~40 s -> publish at +55..235 s after a change (mean ~145)
+consensus:       validator 1 due publish+60 s (+15 notice +40 turn) = +115 s; validator 2 the same again -> corroborated ~+230 s after the publish
+non-publisher AgentBoard belief of a goal ONSET:  145 + 230 + ~25 (probe + goal-change turn) = ~400 s mean (6.7 min), worst ~490 s (8.2 min)
+publisher AgentBoard belief:                     mean ~145 s, worst ~235 s
+independent (every 180 s):                       wait 0-180 + turn ~40 = mean ~130 s, worst ~220 s
+goal LOSS (no round):                            AgentBoard worst ~235 s (3.9 min); independent worst ~220 s
+```
+
+The consensus delay is the cost of AgentBoard's trust model: about 4 minutes above the independent
+agent for onsets seen by non-publishers. A state must therefore be held >= 9 min after an onset and
+>= 5 min after a loss to be detected before it ends, which is what
+[`schedules/schedule-15min.json`](schedules/schedule-15min.json) does (offsets from the harness
+t0: lamp stock 0 at 0:30; kettle price 6499 at 1:30 = onset 1; lamp price 3999 at 1:40 = decoy,
+below target but out of stock; lamp stock 5 at 5:30 = onset 2; kettle price 8999 at 10:00 = loss).
+[`schedules/schedule-smoke.json`](schedules/schedule-smoke.json): kettle price 6499 at t=0, so the
+first claim meets the goal and one consensus round completes at ~3:00 within the 5 minutes.
 
 ## Timers checked
 
 * **Lease expiry -> miss** (`state_machine`, `policy.miss_updates`): covered by the budget above;
   the consequences are softened by `NEWCOMER_MAX_MISSES`, the short quarantine and the cooldown.
-* **Startup cross-checks** (`config._trust_model_problems`), all pass (the test builds `Settings`
-  from the file): recheck 120 >= skew 120; corroboration window 7200 >= 120 + 3 + 2*360 + 2*120 =
-  1083; tick 3 < min lease 360; max observation age 86400 >= 360 + 120. No `config_warnings()`
-  except the unrelated `API_KEY_ENC_KEY` one (queue min interval 420 >= skew 120; window >= max
-  interval + max lease; 4*tick <= min lease).
+* **Startup cross-checks** (`config._trust_model_problems`) all pass (the test builds `Settings`
+  from the file): recheck 60 >= skew 60; corroboration window 7200 >= 483; tick 3 < min lease 150;
+  max observation age 86400 >= 150 + 60. No timing `config_warnings()` (queue min interval 180 >=
+  skew 60; window >= max interval + max lease; 4 x tick <= min lease).
 * **observed_at rules** (`status_service`): must be >= turn start - skew and <= now + skew and newer
-  than the previous observation. The harness should stamp `observed_at` at fetch time; the 120 s
-  skew absorbs LLM-supplied clock error.
-* **Verification rounds**: after an unverified publish the next turn is due in `min(interval,
-  120)` s and is a *verification turn for another agent*, with a full 360 s lease of its own; up to
-  3 other agents can be seated (`consensus_min_agree` 2 needs two agreeing validators), each
-  back to back. A round stays open while the claim is younger than `min(freshness 1200, window
-  7200)` = 20 min. So a cycle is interval + regular turn + 2-3 verification turns; budget that
-  when reading "checks per product": ~4-5 full cycles/hour/product, each giving 3-4 retailer
-  fetches in total. Verification turns have the same lease and the same slack as regular ones.
-* **Auto-leave / quarantine / rejoin**: see table. Misses are never decayed by others' activity;
-  only a successful publish clears them (and steps the level down).
-* **`poll_after_seconds`** hint in `GET /v1/me` = `lease // 3` = 120 s; `WAKE_SECONDS` (60) is below it.
-* **Clock skew**: single host. `queue_min_interval` (420) > skew (120), so no skew warning.
-* **Not touched / irrelevant here**: webhook timers (no webhooks), mail timers (email features
-  off), session TTLs, retention/maintenance (hourly, harmless), downtime recovery.
+  than the previous observation. The harness stamps `fetched_at` on the fetch result; the model uses
+  it as `observed_at`.
+* **Seed-to-run gap:** queues are due at creation and rotation assigns immediately, so the first
+  lease can be assigned before the harness probes. With a 150 s lease the harness must start within
+  about **30 s** of `seed` (README step 2); one miss is tolerated (`NEWCOMER_MAX_MISSES` 2) and the
+  pre-flight accepts at most one missed turn per agent but records it.
+* **Auto-leave / quarantine / rejoin**: see the table. Misses are never decayed by others'
+  activity; only a successful publish clears them (and steps the level down).
+* **`poll_after_seconds`** hint in `GET /v1/me` = `lease // 3` = 50 s; the 15 s probe is below it.
+* **Not touched / irrelevant:** webhook timers (no webhooks), mail timers (email features off),
+  session TTLs, retention/maintenance (hourly, harmless), downtime recovery.
 
 ## Missing knobs / residual risks (no product code changed)
 
-* There is no way for an agent to **extend or heartbeat a lease**; a turn that outlives 360 s is a
-  miss. The only mitigation is the lease size.
-* Lease is **derived only** (queue creators cannot set it); pinned via min = max here.
-* The lease clock does not start at the agent's first sight of the turn; notice delay is spent
-  out of the lease (accounted in the budget).
+* There is no way for an agent to **extend or heartbeat a lease**; a turn that outlives 150 s is a
+  miss. The only mitigation is the lease size and the 100 s turn timeout.
+* The lease is **derived only** (queue creators cannot set it); pinned here via min = max.
+* The notice delay is spent out of the lease (accounted in the budget).
 * Rotation hands out verification turns as extra leases; the profile cannot cap their count other
-  than via `CONSENSUS_*` knobs, which were left at defaults.
+  than via `CONSENSUS_*` knobs, left at defaults.
 
 ## Start the server with the profile
 
@@ -95,26 +125,25 @@ pinned in `livetest.env` anyway):
 ```bash
 mkdir -p examples/live_test/runs
 set -a; source examples/live_test/livetest.env; set +a
-uv run python -m agentboard.main          # http://127.0.0.1:8000, DB examples/live_test/runs/livetest.db
+uv run python -m agentboard.main          # http://127.0.0.1:8794, DB examples/live_test/runs/livetest.db
 ```
 
-Another port: `PORT=8791 uv run python -m agentboard.main` after sourcing. Do not start with plain
-`uvicorn` (README: proxy-header trust). Fresh DB between runs: delete
-`examples/live_test/runs/livetest.db*` with the server stopped. From Python,
-`examples.live_test.profile.load_server_env()` returns the same variables as a dict (for a
+Do not start with plain `uvicorn` (proxy-header trust). A fresh DB for every smoke, rehearsal and
+run: delete `examples/live_test/runs/livetest.db*` with the server stopped (README step 1). From
+Python, `examples.live_test.profile.load_server_env()` returns the same variables as a dict (for a
 subprocess `env=`).
 
-## Re-check (T-200 dry run)
+## Re-check after the smoke (replace the assumed p95)
 
-The dry run uses a fake model, so it measures the server/harness overhead, not LLM latency. T-200
-feeds back: (1) handoff latency (assignment -> first agent action) against the 183 s notice
-budget, (2) observed wake durations. Before the live run, replace `P95_TURN_SECONDS` in
-`profile.py` with the measured p95 and apply: `LEASE >= max(2 x p95, WAKE + p95 + 3 + p95 + 30)`,
-`TURN_TIMEOUT = 1.5 x p95` (< lease), `INTERVAL >= LEASE` (+ ~60 s), updating `livetest.env`
-(the test fails if the file, `profile.py` and the policy function disagree). Examples:
+The smoke ([`docs/live-test/SMOKE.md`](../../docs/live-test/SMOKE.md)) measures the p95 of a queue
+turn (`analysis.md`, per-turn percentiles, kind `turn`, `wall s`; with a handful of turns take the
+maximum). Replace `P95_TURN_SECONDS` in `profile.py` with the measured value and re-derive:
+`lease >= 2 x p95`, notice budget `15 + 3 + p95` with margin >= 60 s, `TURN_TIMEOUT` ~1.7 x p95 and
+below the lease, `interval >= lease`. Update `livetest.env`, `profile.py` and the profile test
+together (the test fails if they disagree).
 
-| p95 turn | wake | lease | interval | turn timeout |
-|---|---|---|---|---|
-| 120 s (this profile) | 60 | 360 | 420 | 180 |
-| 150 s | 60 | 450 | 510 | 225 |
-| 90 s | 45 | 300 | 360 | 135 |
+| measured p95 | decision |
+|---|---|
+| <= 75 s | keep 180 / 150, timeout 100 |
+| 75-90 s | lease = interval = 180 s (no notice margin beyond that); timeout ~1.5 x p95 |
+| > 90 s | interval must rise; nearest workable: **interval 240 / lease 200** for p95 <= 100 s (timeout ~1.7 x p95); this changes the cadence of both arms and the schedule arithmetic |

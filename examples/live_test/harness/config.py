@@ -19,16 +19,87 @@ MODEL_ID: Final[str] = "claude-sonnet-5-5"
 #: `high`; the levels were recalibrated, and `medium` is the recommended start for multistep tool
 #: use. Thinking is left at the model default (adaptive); sampling parameters are not sent.
 EFFORT: Final[str] = "medium"
-MAX_OUTPUT_TOKENS: Final[int] = 4096
-#: Safety bound on LLM round trips inside one wake (a normal AgentBoard wake is 3-4).
-MAX_ROUNDS_PER_WAKE: Final[int] = 8
+#: Shared by thinking (adaptive, model default) and the visible answer: 16000 leaves room for both
+#: (design S-6, CR-LT-4). Cost is only incurred for tokens actually generated.
+MAX_OUTPUT_TOKENS: Final[int] = 16000
+#: Safety bound on LLM round trips inside one turn (a normal AgentBoard turn is 3-4).
+MAX_ROUNDS_PER_TURN: Final[int] = 8
+#: At most this many tool calls of ONE model response are executed (SEC-LT-2); the rest get an
+#: error result so the conversation stays valid.
+MAX_TOOL_CALLS_PER_RESPONSE: Final[int] = 12
 
-#: Default global spend cap for a run (USD, estimated from `usage`). Override with `--cost-cap-usd`.
-#: Sizing: the store page is ~40 KiB (~10k tokens) by default, so a fetching agent pays ~$0.03-0.06
-#: per wake and an independent agent fetches both pages every wake. A 60-minute, 60-wake run with
-#: 4 AgentBoard + 1 independent agent is estimated at roughly $8-10 (T-200's dry-run page sizes
-#: and T-201's first minutes refine this); the cap leaves headroom without being open-ended.
-DEFAULT_COST_CAP_USD: Final[float] = 12.0
+#: The store page weight the test is calibrated for (~10k tokens) and the hard bound on one fetch
+#: result handed to the model: twice that, with a truncation marker (SEC-LT-2).
+PAGE_WEIGHT_BYTES: Final[int] = 40 * 1024
+MAX_FETCH_CHARS: Final[int] = 2 * PAGE_WEIGHT_BYTES
+
+#: Output tokens reserved against the GLOBAL cap before a call starts: the real maximum, so calls
+#: in flight can never push the total past the cap (CR-LT-31). A call whose reserve does not fit
+#: next to the calls in flight WAITS for them to finish instead of stopping the run.
+RESERVE_OUTPUT_TOKENS: Final[int] = MAX_OUTPUT_TOKENS
+#: The per-agent sub-cap is a runaway guard, not a hard bound: it reserves a realistic output.
+AGENT_RESERVE_OUTPUT_TOKENS: Final[int] = 2000
+#: Seconds a call waits (virtual or real) between reserve attempts.
+RESERVE_WAIT_SECONDS: Final[float] = 1.0
+#: The default per-agent sub-cap is `min(DEFAULT_AGENT_CAP_USD, global cap / agents x this)`.
+AGENT_CAP_SHARE_FACTOR: Final[float] = 1.5
+
+#: Global spend cap for a run (USD, estimated from `usage`): $5.00 for the 15-minute run, $1.00 for
+#: the 5-minute smoke (`--cost-cap-usd 1`). One cap stops everyone (the arms are deliberately
+#: unequal, so a symmetric per-agent cap would not be meaningful), plus a runaway sub-cap per agent
+#: (about 3x the estimate of the dearest agent): an agent tripping it stops, the run continues.
+DEFAULT_COST_CAP_USD: Final[float] = 5.0
+DEFAULT_AGENT_CAP_USD: Final[float] = 1.5
+#: Upper bound for `--cost-cap-usd` without `--allow-high-cap`.
+MAX_COST_CAP_USD: Final[float] = 50.0
+MAX_INDEPENDENT_AGENTS: Final[int] = 20
+
+#: Ground-truth queue sampling and the code-recorded belief heartbeat (LT-2).
+SAMPLE_SECONDS: Final[float] = 30.0
+BELIEF_HEARTBEAT_SECONDS: Final[float] = 180.0
+#: Circuit breaker: this many consecutive error/timeout turns (across agents) stop the run.
+CONSECUTIVE_FAILURE_LIMIT: Final[int] = 5
+#: Transient API failures (429, 529, 5xx, connection errors; a failed request is not billed) are
+#: retried by the harness this many times, with these backoffs (a `retry-after` header wins,
+#: capped), while the turn timeout still bounds everything (CR-LT-26).
+TRANSIENT_RETRIES: Final[int] = 2
+TRANSIENT_BACKOFF_SECONDS: Final[tuple[float, ...]] = (2.0, 6.0)
+RETRY_AFTER_MAX_SECONDS: Final[float] = 30.0
+#: The run stops (`errors`) only for a SUSTAINED transient streak: at least this many failed turns
+#: with no success in between, lasting at least this long (not 5 simultaneous failures).
+TRANSIENT_STREAK_FAILURES: Final[int] = 5
+TRANSIENT_STREAK_SECONDS: Final[float] = 120.0
+#: A failed `turn` is retried once if the lease has more than this many seconds left (CR-LT-28).
+TURN_RETRY_MIN_LEASE_SECONDS: Final[float] = 40.0
+#: An agent whose probe fails for this long (one lease) is "deaf"; this many deaf agents stop the
+#: run (`agents_deaf`); any deaf agent is flagged in the summary (CR-LT-27).
+DEAF_AFTER_SECONDS: Final[float] = 150.0
+DEAF_AGENTS_STOP: Final[int] = 2
+#: MCP tool result text handed to the model is cut at this size (SEC-LT-13).
+MAX_MCP_RESULT_CHARS: Final[int] = 40_000
+#: AgentBoard tools a measured run must not use. They stay LISTED (the token cost of the real
+#: surface is the measurement) but are refused at dispatch unless `--allow-mutating-tools`
+#: (SEC-LT-11): they would end or change an agent's participation or open an outbound channel.
+BLOCKED_MCP_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        "deactivate_agent",
+        "leave_queue",
+        "join_queue",
+        "create_queue",
+        "set_goal",
+        "set_preferences",
+        "set_webhook",
+        "remove_webhook",
+    }
+)
+#: Allowed, but every call is recorded (it can dispute another agent's status).
+RECORDED_MCP_TOOLS: Final[frozenset[str]] = frozenset({"flag_status"})
+#: An API response with one of these HTTP statuses is a systematic failure: stop at once.
+FATAL_HTTP_STATUSES: Final[frozenset[int]] = frozenset({400, 401, 403, 404})
+#: The SDK request timeout is this fraction of the turn timeout (it must stay below it).
+LLM_TIMEOUT_FRACTION: Final[float] = 0.9
+#: Per-call timeout of the code-side MCP/REST probes.
+MCP_TIMEOUT_SECONDS: Final[float] = 20.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +127,9 @@ PRICING: Final[Pricing] = Pricing(
 )
 
 AgentKind = Literal["ab", "independent"]
+Mode = Literal["real", "fake"]
+#: The kinds of model turn (`wakes.jsonl` `kind`, LT-2).
+WAKE_KINDS: Final[tuple[str, ...]] = ("first", "turn", "state_change", "status_read", "independent")
 
 #: The platform name AgentBoard agents publish under (the test store is the only "retailer").
 STORE_PLATFORM: Final[str] = "livetest-store"
@@ -94,13 +168,42 @@ class HarnessConfig:
     products: list[ProductSpec]
     #: slug -> AgentBoard queue id.
     queues: dict[str, str]
-    wake_seconds: float
+    #: Code probe cadence of the AgentBoard agents (`whoami(active_only=true)` over MCP).
+    probe_seconds: float
+    #: Model-turn cadence of the independent agents and of the control agent's status reads.
+    ind_wake_seconds: float
     turn_timeout_seconds: float
     run_seconds: float
     cost_cap_usd: float = DEFAULT_COST_CAP_USD
+    agent_cap_usd: float = DEFAULT_AGENT_CAP_USD
+    #: `real` (Anthropic API) or `fake` (synthetic usage); watermarked into every output.
+    mode: Mode = "fake"
+    #: The always-LLM control agent: also runs a status-read model turn every `ind_wake_seconds`.
+    control_agent: str | None = "ab-4"
+    #: Let the model use the state-changing AgentBoard tools (sensitivity runs only, SEC-LT-11).
+    allow_mutating_tools: bool = False
+    #: Per-call timeout of the code-side MCP probes and calls (a dead stream never answers).
+    mcp_timeout_seconds: float = MCP_TIMEOUT_SECONDS
+    #: Probe failures lasting this long make an agent "deaf" (CR-LT-27).
+    deaf_after_seconds: float = DEAF_AFTER_SECONDS
+    #: Optional allowlist of MCP tool names shown to the model (a reported sensitivity only).
+    mcp_tools: frozenset[str] | None = None
+    #: Store operator token (arms the schedule via `POST /operator/run/start`); None = no schedule.
+    operator_token: str | None = None
+    sample_seconds: float = SAMPLE_SECONDS
+    llm_timeout_seconds: float | None = None
     #: Strings that must never appear in any output file or log line (API keys, ...).
     secrets: list[str] = field(default_factory=list)
+    #: Extra facts copied into `run.json` (profile values, git commit, ...).
+    meta: dict[str, Any] = field(default_factory=dict)
     ab_transport: httpx.AsyncBaseTransport | None = None
     store_transport: httpx.AsyncBaseTransport | None = None
-    #: Free-form notes copied into the summary (e.g. "fake model").
-    notes: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ab_agents(self) -> list[AgentSpec]:
+        return [a for a in self.agents if a.kind == "ab"]
+
+    @property
+    def queue_slug(self) -> dict[str, str]:
+        """queue id -> product slug."""
+        return {queue_id: slug for slug, queue_id in self.queues.items()}

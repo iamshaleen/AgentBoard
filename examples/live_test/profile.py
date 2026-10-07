@@ -1,9 +1,9 @@
-"""Timing profile of the ~60-minute AgentBoard live test (T-197).
+"""Timing profile of the 15-minute AgentBoard live test (T-206, recalibrated to DESIGN.md 3.1).
 
 The server half lives in `livetest.env` (read by `agentboard.config.Settings`); this module
-exports the harness half (wake cadence, turn timeout, run length) and the *effective* values the
-server derives from that file, so the harness, the seed script and the tests share one source.
-Reasoning for every number: `TIMING.md` next to this file.
+exports the harness half (probe and wake cadence, turn timeout, run length) and the *effective*
+values the server derives from that file, so the harness, the seed script and the tests share one
+source. Reasoning for every number: `docs/live-test/DESIGN.md` section 3.1 and `TIMING.md`.
 
 Deliberately free of `agentboard` imports: the harness runs in a different dependency group.
 `tests/test_livetest_profile.py` proves the constants below equal what the real server derives.
@@ -16,21 +16,36 @@ from typing import Final
 
 SERVER_ENV_FILE: Final[Path] = Path(__file__).resolve().parent / "livetest.env"
 
-#: p95 of one agent turn (several tool-using LLM calls); T-200 dry-run timings re-check it.
-P95_TURN_SECONDS: Final[int] = 120
-#: Agent wake cadence, identical for all agents: every wake each agent runs one LLM turn, and an
-#: AgentBoard agent that finds itself assigned does its check in that turn.
-WAKE_SECONDS: Final[int] = 60
-#: The harness aborts an LLM turn after this long (1.5 x p95). Must stay below the lease.
-TURN_TIMEOUT_SECONDS: Final[int] = 180
-#: Length of the live run.
-RUN_MINUTES: Final[int] = 60
+#: ASSUMPTION (not yet measured): p95 of one queue turn (3 model calls: fetch, publish, close).
+#: After the smoke run replace it by the measured value and re-derive the lease (DESIGN.md 3.1;
+#: nearest workable fallback: interval 240 / lease 200 for p95 <= 100 s).
+P95_TURN_SECONDS: Final[int] = 60
+#: An AgentBoard agent polls `whoami(active_only=true)` in code at this cadence (0 tokens).
+AB_PROBE_SECONDS: Final[int] = 15
+#: The independent agent (and the `ab-4` status-read control) runs one model turn this often:
+#: iso-cadence with the queue interval (user decision D-2).
+IND_WAKE_SECONDS: Final[int] = 180
+#: The harness aborts a model turn after this long (about 1.7 x p95). Must stay below the lease.
+TURN_TIMEOUT_SECONDS: Final[int] = 100
+#: Length of the real run (user decision D-3); the smoke test runs `SMOKE_MINUTES`.
+RUN_MINUTES: Final[int] = 15
+SMOKE_MINUTES: Final[int] = 5
 
 #: Effective queue parameters the server derives from `livetest.env` (policy.effective_params).
-CHECK_INTERVAL_SECONDS: Final[int] = 420
-LEASE_SECONDS: Final[int] = 360
+CHECK_INTERVAL_SECONDS: Final[int] = 180
+LEASE_SECONDS: Final[int] = 150
 #: `ROTATION_TICK_SECONDS` of the server env (worst-case assignment latency).
 ROTATION_TICK_SECONDS: Final[int] = 3
+
+#: Other server-env values the harness and the analysis tool report (LT-2); the tests assert that
+#: each one equals its `livetest.env` line.
+CLOCK_SKEW_SECONDS: Final[int] = 60
+VERIFICATION_RECHECK_SECONDS: Final[int] = 60
+NEWCOMER_MAX_MISSES: Final[int] = 2
+QUARANTINE_BASE_SECONDS: Final[int] = 180
+QUARANTINE_MAX_SECONDS: Final[int] = 360
+#: The live-test AgentBoard listens here, not on the dev-server port 8000 (SEC-LT-1).
+SERVER_PORT: Final[int] = 8794
 
 
 def load_server_env(path: Path | None = None) -> dict[str, str]:

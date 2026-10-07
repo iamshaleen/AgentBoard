@@ -139,3 +139,118 @@ What is solid: the lease decision logic matches the server's `is_my_turn` rule (
 
 ## Not found
 No defects in: wake scheduling arithmetic (absolute deadlines, no drift), skip-while-running policy (never two concurrent turns per agent, tested), kill switch and signal-handler cleanup, redaction, seed file permissions, store catalog/contract conformance.
+
+---
+
+# Re-check (after T-205 / T-206 / T-207), code-reviewer-lt (claude-sonnet-5-5)
+
+- Tree reviewed: uncommitted changes on top of e6f355a (harness rework, store/seed/profile, analyze + docs).
+- Ran: `uv run --group livetest pytest -q tests/test_livetest_*.py` -> 276 passed; the whole project suite inside the livetest group (analyze tests excluded from that second run, they passed in the first) -> 3308 passed, 17 skipped. One ad hoc script (scratchpad, not in the repo) to confirm CR-LT-25. No servers, no API calls. ruff/mypy not run.
+- Reviewed new/reworked code: `harness/mcp_client.py`, `probe.py`, `evidence.py`, `loop.py`, `agent.py`, `tools.py`, `llm.py`, `recorder.py`, `cli.py`; store `run/start` (`app.py`, `state.py`, `schedule.py`, `operator_auth.py`); `seed.py`; `analyze.py` (loaders, joins, transitions, detection, break-even); `profile.py`/`livetest.env` via their tests.
+
+## Closure of CR-LT-1..24
+
+| Finding | Status | Evidence / residual |
+|---|---|---|
+| CR-LT-1 (High) schedule anchored to store start | CLOSED | `POST /operator/run/start` (`store/app.py` `run_start`) resets state, writes the `run_start` marker and starts the schedule clock (`_ScheduleRunner.start`, `schedule.py` `start=`); the harness arms it after pre-flight and before t0 (`evidence.arm_store`, `loop.py:407-414`); `analyze` anchors t0 to the last `run_start`. A second call restarts cleanly. |
+| CR-LT-2 real client untested | CLOSED | `tests/test_livetest_harness_llm.py` (stub SDK: kwargs, blocks, `None` usage, SDK signature test that skips without the group). The real API call itself is still unproven until the smoke (see CR-LT-37). |
+| CR-LT-3 no circuit breaker | CLOSED | Fatal 400/401/403/404 stop at once, 5 consecutive error/timeout turns stop, zero calls never `completed` (`loop.py:168-180,419`). New brittleness in CR-LT-26. |
+| CR-LT-4 `max_tokens` 4096 | CLOSED | 16000, `max_tokens` stop never executes a truncated tool call, counters in the summary (`agent.py:348-360`). |
+| CR-LT-5 trimmed/invented tools | CLOSED | Server `tools/list` and `instructions` passed verbatim, results verbatim over MCP (`mcp_client.py`, `tools.py:186-199,331-335`); per-call `tool_result_chars` recorded. |
+| CR-LT-6 LLM-polled turn, rotation-advancing endpoint | CLOSED (with an Info note) | Code probe `whoami(active_only=true)` every 15 s (`probe.py`), model turn only on `is_my_turn`/goal change; lease check is read-only `/v1/me`; `GET /v1/queues/{id}` is gone from the harness. See CR-LT-34 for the one remaining lazily-advancing read. |
+| CR-LT-7 fake summary / dead `notes` | CLOSED | `mode` watermark in `summary.md`, token rows, `run.json`; `analyze` refuses fake/unknown runs without `--allow-fake`; `notes` removed. |
+| CR-LT-8 one cost pool, lost usage | CLOSED | Pre-call reserve counting in-flight calls, per-agent sub-cap, aborted calls charged `input estimate + max_tokens` and flagged (`recorder.CostTracker`, `agent._call`). Residual softness in CR-LT-31. |
+| CR-LT-9 summary lacks total input / cache write | CLOSED | `total input`, `cache write` columns in `summary.md`; analyze reports total/fresh/raw. |
+| CR-LT-10 README fetch-frequency claim | CLOSED | Sentence removed (grep clean); README/TIMING rewritten to the 180 s design. |
+| CR-LT-11 partial sign-up orphans keys | CLOSED | `_complete_agents` writes the file after every sign-up and resumes a partial file (`seed.py`). |
+| CR-LT-12 CLI validation | CLOSED | `_positive` (finite, > 0), turn timeout < lease, SDK-missing message, top-level handler with redaction (`cli.py`). |
+| CR-LT-13 KeyError mapped to "bad arguments" | CLOSED | REST wrapper removed from the model path; `execute` separates `ToolError`/`McpError`/network/internal. |
+| CR-LT-14 random idempotency key | ACCEPTED | The model now supplies `idempotency_key` through the real MCP tool. |
+| CR-LT-15 permissive FakeAgentBoard | CLOSED | Fake speaks MCP JSON-RPC, a publish ends the turn, `not_newer`/`not_your_turn` modelled; two real-app tests through `/mcp` (publish under skew 60, a verification turn dispatched and answered). |
+| CR-LT-16 tests that cannot fail | CLOSED | Host-string scan removed, p95 tests relabelled as assumption. One new instance of the pattern found: `test_tool_fan_out_is_limited` passes only because the mock transport never yields (CR-LT-25). |
+| CR-LT-17 `httpx2` / dependency | CLOSED | `anthropic>=1.11,<2`; the full project suite inside the group passes (3308). |
+| CR-LT-18 no-op entries / no run anchor | CLOSED | `changed:false` lines, `run_start` + `reset` markers. |
+| CR-LT-19 unused/duplicated code | CLOSED | Cleaned in harness and store; one new dead item in CR-LT-33. |
+| CR-LT-20 shared cache prefix | ACCEPTED | Report caveat. |
+| CR-LT-21 closing round billed | ACCEPTED | Symmetric across arms. |
+| CR-LT-22 refusal fallbacks off | ACCEPTED | Refusals counted and flagged. |
+| CR-LT-23 p95 turn time unmeasured | OPEN by design | Recalibrated (p95 60 s est., lease 150 s, timeout 100 s); validated only by the smoke (SMOKE.md reading 2). |
+| CR-LT-24 verified correct | n/a | |
+
+Summary: 19 CLOSED, 4 ACCEPTED (14, 20, 21, 22), 1 OPEN by design (23), 24 informational.
+
+## New findings
+
+### CR-LT-25 (Medium) The one-fetch-per-product-per-turn guard is bypassed by parallel tool calls
+- `harness/tools.py:345-364` (`_fetch`: the `slug in turn.fetches` check runs before the first `await`; the entry is written after the store GET), `harness/agent.py:392-408` (`asyncio.gather` over the response's calls), `tests/test_livetest_harness.py:436-453`.
+- Problem: concurrent calls for the same slug all pass the check. Confirmed with a store transport that yields once: 12 `fetch_store_page` calls in one response made 12 store hits and 0 errors. The existing test passes only because `httpx.MockTransport` completes without suspending.
+- Failure scenario: a model that fires 12 parallel fetches (or a prompt-injected page) puts 12 x ~10k tokens into the next round and each fetch of an AgentBoard agent is a lease check plus store hit; spend is bounded only by the 12-call cap and the caps ($0.5-1.5 per such turn). The AgentBoard-vs-independent fetch counts would also be wrong.
+- Fix: reserve the slot before the first await (`turn.fetches[slug] = pending` or a per-turn `asyncio.Lock`), and give the fake store transport an `await asyncio.sleep(0)` so the test can fail.
+
+### CR-LT-26 (Medium) `max_retries=0` plus the breaker makes the run brittle to transient API errors
+- `harness/llm.py:64-72` (`max_retries=0`), `harness/agent.py:216-226`, `harness/loop.py:172-180`.
+- Problem: the stated reason ("an SDK retry would bill calls the tracker never sees") does not hold for 429/5xx/529/connection errors: a failed request is not billed. With no retry, a transient 429/529 fails the turn (`error`), the assignment is never retried (CR-LT-28), and 5 consecutive failures across the 5 concurrent agents stop the whole run (`reason: errors`). A new API key on a low tier is likely to hit 429 (input tokens per minute) when five agents start their first calls together.
+- Failure scenario: smoke or 15-minute run ends at minute 1 with `errors`, or an agent misses a lease on a one-off 529, after spending part of the budget.
+- Fix: `max_retries=2` (SDK backoff honours `retry-after`) with the existing 0.9 x turn timeout as a hard bound, or one harness retry for 429/5xx; count 429/5xx separately in the breaker (stop on a sustained streak, not 5 simultaneous failures); log `retry-after`.
+
+### CR-LT-27 (Medium) A dead MCP session is never reopened and is invisible to the breaker
+- `harness/mcp_client.py:85-135` (owner task ends on any exception, `_session=None`; `call` then raises `McpError("the MCP session is not open")` forever), `harness/probe.py:71-76`, `harness/loop.py:251-258`.
+- Problem: there is no reconnect and no health signal beyond `probe_errors`. After a dropped stream/transport error the agent's probe returns `[]` every 15 s: no turns, silently, while the run continues and ends `completed`; the agent's leases expire (misses, quarantine after 2 for a newcomer) and its model tools fail with "AgentBoard MCP call failed".
+- Failure scenario: one agent goes deaf mid-run; the analysis shows it with no turns and the tokens comparison under-counts the AgentBoard arm without any flag.
+- Fix: on `McpError` from the owner task, reopen the session (bounded attempts) before the next probe; count consecutive probe failures per agent, flag them in `summary.md` (`probe_errors` is recorded but not surfaced) and stop the run after N agents are deaf for more than one lease.
+
+### CR-LT-28 (Low) One model turn per assignment: a failed turn is never retried inside the lease
+- `harness/probe.py:94-106` (the key is added to `handled` at dispatch), `harness/loop.py:230-242`.
+- Problem: if the turn ends with `error`/`timeout`/`refusal`/`max_tokens`/`agent_cap` before a publish, the lease (up to 150 s, about 50-100 s left) is wasted and counted as a miss.
+- Fix: allow one re-dispatch when the turn ended without `published` and the lease has more than about 40 s left (remove the key from `handled` on failure).
+
+### CR-LT-29 (Low) A running `state_change` turn delays a held turn on the same queue; `first`/`status_read` are not slotted
+- `harness/probe.py:93-98`, `harness/loop.py:190-228` (slot `q:<slug>`; `first` and `status_read` use slot `all`).
+- Problem: the "a held turn has priority" rule only holds when the held turn is seen first. If a `state_change` turn (30-60 s typical, up to the 100 s timeout) is running for the slug when a verification lease arrives, the lease waits behind it until the next probe after it ends. Meanwhile a `first`/`status_read` turn can run concurrently with a `turn` on a queue slot.
+- Failure scenario: a verification turn is assigned right after the agent's own state-change wake; a slow wake consumes most of the 150 s lease.
+- Fix: when a held turn is seen and a `state_change` for that slug is running, cancel it (it only reads) or run the held turn anyway; document the `all`-slot overlap or take both slots.
+
+### CR-LT-30 (Low) Detection latency pools code-read beliefs and model beliefs
+- `harness/probe.py:139-170` (`source: "code"` belief at every probe on change plus a 180 s heartbeat), `analyze.py:773-840` (`evaluate_detection` credits the first belief of either source), `analyze.py:1651-1680` (arm table has no source split).
+- Problem: an AgentBoard agent's detection is timestamped at the code read of the shared status (at most 15 s after the server state changes), with no model step, while the independent arm's detection includes a full model turn (about 30-60 s) and a 180 s cadence. The per-pair table shows the belief source, but the per-agent and per-arm latency means do not.
+- Failure scenario: the T-202 report quotes an arm-level latency advantage that is partly a measurement-source difference.
+- Fix: add `latency (llm-sourced beliefs only)` and `latency (code-sourced)` columns to the per-agent/per-arm tables, and state the asymmetry in the report note.
+
+### CR-LT-31 (Low) The cost cap is soft by up to the unreserved output of the calls in flight
+- `harness/config.py:38` (`RESERVE_OUTPUT_TOKENS` 2000), `harness/agent.py:277-278`, `harness/config.py:24` (`MAX_OUTPUT_TOKENS` 16000), `DEFAULT_AGENT_CAP_USD` 1.5.
+- Problem: the reserve assumes 2000 output tokens; a medium-effort call with thinking can use up to 16000 ($0.16). Five concurrent calls can pass a $1.00 smoke cap by up to about $0.7 before the next reserve check trips; the per-agent default sub-cap ($1.5) exceeds the smoke cap.
+- Fix: reserve the expected p90 output (for example 4000) or stop on the first response that carries `usage` past the cap for all agents; default `--agent-cap-usd` to at most the global cap; report the overshoot in the summary.
+
+### CR-LT-32 (Low) The default tool list exposes destructive AgentBoard tools to a model reading untrusted page text
+- `harness/config.py` (`mcp_tools: None`), `harness/tools.py:186-194`; server tools in `mcp_server/server.py` (`deactivate_agent`, `leave_queue`, `create_queue`, `set_goal`, `set_webhook`, `set_preferences`).
+- Problem: S-1 deliberately gives the model the full verbatim surface. A single spurious or injected call to `leave_queue` / `deactivate_agent` / `set_webhook` silently ends an agent's participation or changes its goal mid-run; the analysis would read it as the agent being idle.
+- Fix: keep verbatim as the default for the measured run if wanted, but count and flag every call to a non-turn-path tool (`tool-calls.jsonl` already has the names; surface a "mutating tools used" line in `summary.md`), and add it to SMOKE.md reading 7.
+
+### CR-LT-33 (Low) The operator HTML form is unreachable
+- `store/app.py` `operator_page` (now requires the bearer header on `GET /operator`), `_operator_html`.
+- Problem: a browser navigation cannot send `Authorization`, so the page and its token form/JS/CSP nonce are dead; the README correctly points to `curl`.
+- Fix: delete the form and the nonce machinery, or accept the token on a one-time query/cookie (not recommended).
+
+### CR-LT-34 (Info) Probe reads over MCP still advance rotation lazily
+- `harness/probe.py:121-130` and `mcp_server/server.py:498` (`get_latest_status` calls `ops.load_queue` with `advance=True`); docstrings at `harness/tools.py:17-19`, `harness/evidence.py:5`, `harness/loop.py` say reads never advance rotation.
+- Only `whoami` and the REST reads are read-only. The probe's `get_latest_status` (per queue, every 15 s, 4 agents) advances due queues in-request. This is what a real MCP agent does and is not harmful (assignment latency is already at most one tick), but the comments overstate it, and notice latency is "probe or tick, whichever advances first".
+
+### CR-LT-35 (Low) Small robustness nits
+- `harness/tools.py:135-140`: `_minor("Infinity")` raises `OverflowError` (not caught), so a publish that already happened returns "internal tool error" to the model; catch `(InvalidOperation, ValueError, OverflowError)`.
+- `harness/agent.py:290`: `"Timeout" in type(exc).__name__` is brittle and also charges a never-sent request (`ConnectTimeout`) the full `max_tokens` estimate; prefer the SDK's `APITimeoutError` / `asyncio.TimeoutError` types.
+- `harness/loop.py:411-415`: the `run_start` marker (store) and harness t0 differ by the HTTP round trip plus the `run.json` write (milliseconds); fine, but `run.json` t0 and the marker should both be cited in the analysis (it uses the marker).
+
+### CR-LT-36 (Info) Seed refuses a foreign server only after creating the first account
+- `seed.py` `_refuse_foreign_queues` runs after the first sign-up. On a non-throwaway server one `ab-1` account is already created before the refusal. Move the queue browse before the sign-up (it needs a key, so use an unauthenticated count if available) or document it.
+
+### CR-LT-37 (Info) Real-API unknowns left for the smoke
+- Whether the API accepts the MCP `inputSchema`s as they are (pydantic `$defs`/`anyOf`), `output_config` with top-level `cache_control` on real calls, and whether 429s occur at the account's tier with 5 concurrent agents (see CR-LT-26). SMOKE.md reading 1 covers the first two; add a reading for 429/529 counts.
+
+## Verified correct in the new code
+
+- Turn gating vs the server signal: dispatch on `worker.is_my_turn` from MCP `whoami(active_only=true)` (server rule: ASSIGNED, caller is the holder agent, lease still running; stored state at most one rotation tick old), once per assignment (`(queue_id, assigned_at)` key), verification turns included, regular and verification turns for different queues concurrently, never two for one queue (`loop._running`), not-busy deferral keeps the key unhandled.
+- Violation check: read-only `GET /v1/me?active_only=true` at fetch time, same `is_my_turn` plus `lease_remaining_seconds`; an unreadable server is recorded as `unknown`.
+- MCP lifecycle: one owner task enters and exits the transport contexts, `aclose` stops it in order, `start()` failure cleans up, a failed `setup` still lets the run write a summary (tested).
+- Cost accounting under concurrency: reserve, release and charge happen with no `await` in between, so one agent cannot slip between another's release and add; aborted calls are charged once; totals equal per-agent sums.
+- Analyze joins: per-agent `wake` numbers are unique, `(agent, wake, queue)` joins token rows to `wakes.jsonl`; skipped wakes carry no number and are excluded; latency = belief ts minus the change-log ts of the transition (same host clock), windows end at the next goal flip of the same product, `already_believed_before` is excluded, decoys are scored as false positives only. Percentiles are nearest-rank; per-user-hour scales by the planned run length.
+- Store: `run/start` is serialised by the state lock, a second call cancels the old schedule task, markers and `reset` lines are written before the schedule starts, the operator body cap holds on the stream, Host allow-list and token length are enforced.

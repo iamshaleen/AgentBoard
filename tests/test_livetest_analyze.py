@@ -1,0 +1,1188 @@
+# ruff: noqa: PLR2004  # the fixture's expected numbers are the point of these tests
+"""`examples/live_test/analyze.py` (F-12): tables from a hand-built LT-2 run folder.
+
+The fixture is small enough to verify by hand; the expected numbers in the comments are worked out
+from it, not copied from the tool's output.
+
+Fixture (t0 = 2026-10-07T12:00:00Z), agents ab-1..ab-4 (ab-4 = status-read control) and ind-1:
+
+* store: lamp stock 0 at +30 (no goal change), kettle price 6499 at +90 (onset C2), lamp price 3999
+  at +100 (decoy C3), lamp stock 5 at +330 (onset C4), kettle price 8999 at +600 (loss C5).
+* token cost of one turn: independent wake raw 47050 / fresh 20750; AgentBoard `turn` raw 36010 /
+  fresh 10350; `first` raw 5350 / fresh 300; `state_change` raw 12450 / fresh 130; `status_read`
+  raw 10370 / fresh 120.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from examples.live_test import analyze
+
+T0 = datetime(2026, 10, 7, 12, 0, 0, tzinfo=UTC)
+
+
+def at(offset: float) -> str:
+    return (T0 + timedelta(seconds=offset)).isoformat()
+
+
+def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def tok(
+    agent: str,
+    wake: int,
+    rnd: int,
+    in_: int,
+    out: int,
+    cw: int,
+    cr: int,
+    *,
+    ts: float,
+    queue: str | None = None,
+    mode: str = "real",
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "ts": at(ts),
+        "agent": agent,
+        "kind": "independent" if agent.startswith("ind") else "ab",
+        "wake": wake,
+        "round": rnd,
+        "model": "claude-sonnet-5-5",
+        "input_tokens": in_,
+        "output_tokens": out,
+        "cache_creation_input_tokens": cw,
+        "cache_read_input_tokens": cr,
+        "mode": mode,
+    }
+    if queue:
+        row["queue"] = queue
+    return row
+
+
+#: (input, output, cache write, cache read) per round of each turn type.
+IND_ROUNDS = [(500, 200, 0, 1500), (200, 150, 20000, 2000), (50, 100, 0, 22350)]
+TURN_ROUNDS = [(200, 80, 0, 5000), (100, 120, 10000, 5100), (50, 60, 0, 15300)]
+FIRST_ROUNDS = [(300, 50, 0, 5000)]
+SC_ROUNDS = [(100, 90, 0, 6000), (30, 40, 0, 6190)]
+SR_ROUNDS = [(100, 60, 0, 5000), (20, 30, 0, 5160)]
+
+
+class Fixture:
+    def __init__(self, path: Path, mode: str = "real") -> None:
+        self.path = path
+        self.mode = mode
+        self.tokens: dict[str, list[dict[str, Any]]] = {}
+        self.wakes: list[dict[str, Any]] = []
+
+    def turn(
+        self,
+        agent: str,
+        wake: int,
+        kind: str,
+        rounds: list[tuple[int, int, int, int]],
+        *,
+        ts: float,
+        fetched: list[str] | None = None,
+        wall_ms: int = 30000,
+        queue: str | None = None,
+        outcome: str = "ok",
+    ) -> None:
+        for number, (i, o, cw, cr) in enumerate(rounds, start=1):
+            self.tokens.setdefault(agent, []).append(
+                tok(agent, wake, number, i, o, cw, cr, ts=ts + number, queue=queue, mode=self.mode)
+            )
+        self.wakes.append(
+            {
+                "ts": at(ts + len(rounds)),
+                "agent": agent,
+                "kind": kind,
+                "wake": wake,
+                "queue": queue,
+                "llm_calls": len(rounds),
+                "wall_ms": wall_ms,
+                "outcome": outcome,
+                "fetched": fetched or [],
+                "published": [],
+            }
+        )
+
+    def write(self) -> Path:
+        p = self.path
+        p.mkdir(parents=True, exist_ok=True)
+        for agent, rows in self.tokens.items():
+            write_jsonl(p / f"tokens-{agent}.jsonl", rows)
+        write_jsonl(p / "wakes.jsonl", self.wakes)
+        return p
+
+
+def build_run(path: Path, mode: str = "real") -> Path:
+    fx = Fixture(path, mode)
+    kettle, lamp = "aurora-kettle", "nimbus-lamp"
+    for n in range(5):  # independent: 5 wakes at 0, 180, ..., 720, two pages each
+        fx.turn(
+            "ind-1",
+            n + 1,
+            "independent",
+            IND_ROUNDS,
+            ts=180 * n + 5,
+            fetched=[kettle, lamp],
+            wall_ms=45000,
+        )
+    fx.turn("ab-1", 1, "first", FIRST_ROUNDS, ts=10, wall_ms=20000)
+    fx.turn("ab-1", 2, "turn", TURN_ROUNDS, ts=140, fetched=[kettle], wall_ms=40000, queue=kettle)
+    fx.turn("ab-1", 3, "state_change", SC_ROUNDS, ts=160, wall_ms=15000)
+    fx.turn("ab-2", 1, "first", FIRST_ROUNDS, ts=10, wall_ms=20000)
+    fx.turn("ab-2", 2, "turn", TURN_ROUNDS, ts=390, fetched=[lamp], wall_ms=38000, queue=lamp)
+    fx.turn("ab-2", 3, "state_change", SC_ROUNDS, ts=420, wall_ms=15000)
+    fx.turn("ab-3", 1, "first", FIRST_ROUNDS, ts=10, wall_ms=20000)
+    fx.turn("ab-3", 2, "state_change", SC_ROUNDS, ts=330, wall_ms=15000)
+    fx.turn("ab-4", 1, "first", FIRST_ROUNDS, ts=10, wall_ms=20000)
+    fx.turn("ab-4", 2, "turn", TURN_ROUNDS, ts=250, fetched=[kettle], wall_ms=55000, queue=kettle)
+    fx.turn("ab-4", 3, "state_change", SC_ROUNDS, ts=340, wall_ms=15000)
+    for n in range(5):
+        fx.turn("ab-4", 4 + n, "status_read", SR_ROUNDS, ts=180 * n + 60, wall_ms=12000)
+    fx.wakes.append(
+        {"ts": at(100), "agent": "ab-3", "kind": "turn", "wake": 99, "outcome": "skipped"}
+    )
+    p = fx.write()
+
+    (p / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": "fx-1",
+                "mode": mode,
+                "t0": at(0),
+                "cadences": {
+                    "check_interval_seconds": 180,
+                    "independent_wake_seconds": 180,
+                    "ab_probe_seconds": 15,
+                },
+                "arms": {"agentboard": ["ab-1", "ab-2", "ab-3", "ab-4"], "independent": ["ind-1"]},
+                "git_commit": "abc1234",
+                "profile": {"RUN_MINUTES": 15},
+                "caps": {"global_usd": 5.0, "per_agent_usd": 1.5},
+            }
+        ),
+        encoding="utf-8",
+    )
+    write_jsonl(
+        p / "store-changes.jsonl",
+        [
+            {"ts": at(0), "source": "run_start", "run_id": "fx-1"},
+            {
+                "ts": at(0),
+                "slug": kettle,
+                "price_minor": 8999,
+                "stock_count": 12,
+                "in_stock": True,
+                "source": "reset",
+            },
+            {
+                "ts": at(0),
+                "slug": lamp,
+                "price_minor": 5999,
+                "stock_count": 5,
+                "in_stock": True,
+                "source": "reset",
+            },
+            {
+                "ts": at(30),
+                "slug": lamp,
+                "price_minor": 5999,
+                "stock_count": 0,
+                "in_stock": False,
+                "source": "schedule",
+            },
+            {
+                "ts": at(90),
+                "slug": kettle,
+                "price_minor": 6499,
+                "stock_count": 12,
+                "in_stock": True,
+                "source": "schedule",
+            },
+            {
+                "ts": at(100),
+                "slug": lamp,
+                "price_minor": 3999,
+                "stock_count": 0,
+                "in_stock": False,
+                "source": "schedule",
+            },
+            {"ts": at(200), "slug": kettle, "changed": False, "source": "schedule"},
+            {
+                "ts": at(330),
+                "slug": lamp,
+                "price_minor": 3999,
+                "stock_count": 5,
+                "in_stock": True,
+                "source": "schedule",
+            },
+            {
+                "ts": at(600),
+                "slug": kettle,
+                "price_minor": 8999,
+                "stock_count": 12,
+                "in_stock": True,
+                "source": "schedule",
+            },
+        ],
+    )
+
+    def bel(
+        agent: str,
+        slug: str,
+        offset: float,
+        goal: bool,
+        source: str = "llm",
+        published: bool = False,
+    ) -> dict[str, Any]:
+        return {
+            "ts": at(offset),
+            "agent": agent,
+            "kind": "independent" if agent.startswith("ind") else "ab",
+            "wake": 1,
+            "slug": slug,
+            "price_minor": 0,
+            "in_stock": True,
+            "goal_met": goal,
+            "fetched_store": False,
+            "published": published,
+            "source": source,
+        }
+
+    beliefs = [
+        # ind-1: detects kettle onset +200 (110 s), lamp onset +380 (50 s), loss +740 (140 s)
+        bel("ind-1", kettle, 20, False),
+        bel("ind-1", lamp, 20, False),
+        bel("ind-1", kettle, 200, True),
+        bel("ind-1", lamp, 200, False),  # decoy handled correctly
+        bel("ind-1", kettle, 380, True),
+        bel("ind-1", lamp, 380, True),
+        bel("ind-1", kettle, 560, True),
+        bel("ind-1", lamp, 560, True),
+        bel("ind-1", kettle, 740, False),
+        bel("ind-1", lamp, 740, True),
+        # ab-1: kettle +160 (70 s, publisher), lamp +500 (170 s), loss +690 (90 s)
+        bel("ab-1", kettle, 10, False, "code"),
+        bel("ab-1", kettle, 160, True, "llm", True),
+        bel("ab-1", lamp, 500, True, "code"),
+        bel("ab-1", kettle, 690, False, "code"),
+        # ab-2: kettle +330 (240 s), lamp +420 (90 s), loss never; stale True at +650
+        bel("ab-2", kettle, 330, True, "code"),
+        bel("ab-2", lamp, 420, True, "llm", True),
+        bel("ab-2", kettle, 650, True, "code"),
+        # ab-3: kettle +330 (240 s), lamp never, loss +700 (100 s)
+        bel("ab-3", kettle, 330, True, "code"),
+        bel("ab-3", kettle, 700, False, "code"),
+        # ab-4: kettle +340 (250 s), lamp +520 (190 s), loss +700 (100 s), then a flip back
+        bel("ab-4", kettle, 340, True, "code"),
+        bel("ab-4", lamp, 520, True, "code"),
+        bel("ab-4", kettle, 700, False, "code"),
+        bel("ab-4", kettle, 730, True, "code"),
+    ]
+    write_jsonl(p / "beliefs.jsonl", beliefs)
+    write_jsonl(
+        p / "violations.jsonl",
+        [{"ts": at(400), "agent": "ab-2", "type": "store_fetch_without_lease", "slug": lamp}],
+    )
+
+    def claim(
+        cid: str,
+        created: float,
+        agent_id: str,
+        name: str,
+        price: int,
+        stock: bool,
+        state: str,
+        decided: float | None,
+        verification: str,
+    ) -> dict[str, Any]:
+        return {
+            "id": cid,
+            "created_at": at(created),
+            "observed_at": at(created - 2),
+            "price_minor": price,
+            "in_stock": stock,
+            "verification": verification,
+            "publisher": {"agent_id": agent_id, "display_name": name},
+            "consensus": {
+                "state": state,
+                "validators": 2 if decided else 0,
+                "agree": 2 if decided else 0,
+                "decided_at": at(decided) if decided else None,
+            },
+        }
+
+    (p / "status-history-aurora-kettle.json").write_text(
+        json.dumps(
+            {
+                "items": [  # newest first, like the API
+                    claim(
+                        "c2c2c2c2c2",
+                        680,
+                        "id-ab-1",
+                        "ab-1",
+                        8999,
+                        True,
+                        "no_validators",
+                        None,
+                        "unverified",
+                    ),
+                    claim(
+                        "c1c1c1c1c1",
+                        145,
+                        "id-ab-1",
+                        "ab-1",
+                        6499,
+                        True,
+                        "corroborated",
+                        265,
+                        "corroborated",
+                    ),
+                    claim(
+                        "c0c0c0c0c0",
+                        20,
+                        "id-ab-1",
+                        "ab-1",
+                        8999,
+                        True,
+                        "no_validators",
+                        None,
+                        "unverified",
+                    ),
+                ],
+                "next_cursor": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (p / "status-history-nimbus-lamp.json").write_text(
+        json.dumps(
+            {
+                "items": [
+                    claim(
+                        "l1l1l1l1l1",
+                        400,
+                        "id-ab-2",
+                        "ab-2",
+                        3999,
+                        True,
+                        "corroborated",
+                        520,
+                        "corroborated",
+                    )
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    write_jsonl(
+        p / "tool-calls.jsonl",
+        [
+            {
+                "ts": at(20),
+                "agent": "ind-1",
+                "wake": 1,
+                "wake_kind": "independent",
+                "queue": None,
+                "tool": "fetch_store_page",
+                "is_error": False,
+                "args_chars": 30,
+                "tool_result_chars": 40000,
+            },
+            {
+                "ts": at(21),
+                "agent": "ind-1",
+                "wake": 1,
+                "wake_kind": "independent",
+                "queue": None,
+                "tool": "fetch_store_page",
+                "is_error": False,
+                "args_chars": 30,
+                "tool_result_chars": 41000,
+            },
+            {
+                "ts": at(22),
+                "agent": "ab-1",
+                "wake": 2,
+                "wake_kind": "turn",
+                "queue": "aurora-kettle",
+                "tool": "publish_status",
+                "is_error": False,
+                "args_chars": 200,
+                "tool_result_chars": 900,
+            },
+        ],
+    )
+    (p / "preflight.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
+    samples: list[dict[str, Any]] = []
+
+    def sample(
+        offset: float, slug: str, assignee: str | None, kind: str | None, expires: float | None
+    ) -> None:
+        samples.append(
+            {
+                "ts": at(offset),
+                "slug": slug,
+                "worker_state": "ASSIGNED" if assignee else "IDLE",
+                "assignee_agent_id": assignee,
+                "turn_kind": kind,
+                "lease_expires_at": at(expires) if expires is not None else None,
+            }
+        )
+
+    for off in (120, 150, 180, 210):
+        sample(off, kettle, "id-ab-1", "regular", 270)
+    for off in (240, 270):
+        sample(off, kettle, None, None, None)
+    for off in (300, 330, 360, 390, 420):
+        sample(off, kettle, "id-ab-2", "regular", 450)  # ab-2 never publishes on the kettle
+    for off in (450, 480):
+        sample(off, kettle, None, None, None)
+    for off in (380, 410, 440, 470, 500):
+        sample(off, lamp, "id-ab-2", "regular", 530)
+    for off in (530, 560):
+        sample(off, lamp, None, None, None)
+    write_jsonl(p / "queue-samples.jsonl", samples)
+    for n in (1, 2, 3, 4):
+        (p / f"whoami-ab-{n}-end.json").write_text(
+            json.dumps(
+                {
+                    "agent_id": f"id-ab-{n}",
+                    "memberships": [
+                        {
+                            "queue_id": "q1",
+                            "consecutive_misses": 1 if n == 2 else 0,
+                            "quarantined_until": None,
+                            "publish_count": 1,
+                        },
+                        {
+                            "queue_id": "q2",
+                            "consecutive_misses": 0,
+                            "quarantined_until": None,
+                            "publish_count": 0,
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    return p
+
+
+@pytest.fixture
+def run_dir(tmp_path: Path) -> Path:
+    return build_run(tmp_path / "run")
+
+
+def table(report: analyze.Report, key: str) -> analyze.Table:
+    return next(t for t in report.tables if t.key == key)
+
+
+def rows_by(tbl: analyze.Table, column: str) -> dict[Any, dict[str, Any]]:
+    index = tbl.columns.index(column)
+    return {row[index]: dict(zip(tbl.columns, row, strict=True)) for row in tbl.rows}
+
+
+@pytest.fixture
+def report(run_dir: Path) -> analyze.Report:
+    return analyze.analyze_run(analyze.load_run(run_dir))
+
+
+# ---- prices ---------------------------------------------------------------------------------
+
+
+def test_prices_are_sonnet_5_5_list_prices_with_source_and_date() -> None:
+    p = analyze.PRICES
+    assert (p.input_per_mtok, p.output_per_mtok, p.cache_write_per_mtok, p.cache_read_per_mtok) == (
+        2.0,
+        10.0,
+        2.5,
+        0.2,
+    )
+    assert p.cache_write_per_mtok == pytest.approx(1.25 * p.input_per_mtok)
+    assert "claude-api" in p.source
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.as_of)
+
+
+def test_prices_equal_the_harness_prices() -> None:
+    from examples.live_test.harness.config import PRICING
+
+    p = analyze.PRICES
+    assert (p.input_per_mtok, p.output_per_mtok, p.cache_write_per_mtok, p.cache_read_per_mtok) == (
+        PRICING.input_per_mtok,
+        PRICING.output_per_mtok,
+        PRICING.cache_write_per_mtok,
+        PRICING.cache_read_per_mtok,
+    )
+
+
+def test_fallback_catalog_equals_the_store_catalog() -> None:
+    from examples.live_test.store.catalog import PRODUCTS
+
+    expected = {
+        p.slug: (p.target_price_minor, p.initial_price_minor, p.initial_stock) for p in PRODUCTS
+    }
+    assert expected == analyze._FALLBACK_CATALOG
+
+
+# ---- tokens ---------------------------------------------------------------------------------
+
+
+def test_tokens_by_agent_sum_the_raw_usage(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "tokens_by_agent"), "agent")
+    ind = rows["ind-1"]
+    assert (ind["input"], ind["cache write"], ind["cache read"], ind["output"]) == (
+        3750,
+        100000,
+        129250,
+        2250,
+    )
+    assert ind["raw"] == 5 * 47050
+    assert ind["fresh"] == 5 * 20750
+    assert ind["$"] == pytest.approx(5 * 0.06117)
+    assert ind["turns"] == 5
+    assert ind["LLM calls"] == 15
+    assert rows["ab-1"]["raw"] == 5350 + 36010 + 12450
+    assert rows["ab-3"]["raw"] == 5350 + 12450
+    assert rows["ab-4"]["raw"] == 5350 + 36010 + 12450 + 5 * 10370
+    assert rows["ab-1"]["role"] == "agentboard headline"
+    assert rows["ab-4"]["role"].startswith("agentboard control")
+    assert rows["ind-1"]["arm"] == "independent"
+
+
+def test_tokens_by_arm_separate_headline_control_fleet(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "tokens_by_arm"), "group")
+    headline = next(v for k, v in rows.items() if k.startswith("AgentBoard headline"))
+    fleet = next(v for k, v in rows.items() if k.startswith("AgentBoard fleet"))
+    assert headline["raw"] == 53810 + 53810 + 17800
+    assert fleet["raw"] == 53810 + 53810 + 17800 + 105660
+    assert any(k.startswith("AgentBoard control (ab-4)") for k in rows)
+
+
+def test_tokens_by_turn_kind_attribute_rows_to_wake_kinds(report: analyze.Report) -> None:
+    rows = {
+        (r[0], r[1]): dict(zip(table(report, "tokens_by_turn_kind").columns, r, strict=True))
+        for r in table(report, "tokens_by_turn_kind").rows
+    }
+    assert rows[("ab", "turn")]["turns"] == 3
+    assert rows[("ab", "turn")]["raw"] == 3 * 36010
+    assert rows[("ab", "turn")]["fresh per turn"] == 10350
+    assert rows[("ab", "status_read")]["raw"] == 5 * 10370
+    assert rows[("ab", "first")]["raw per turn"] == 5350
+    assert rows[("independent", "independent")]["raw per turn"] == 47050
+    assert rows[("ab", "turn")]["pages fetched"] == 3
+
+
+def test_turn_percentiles_use_nearest_rank(report: analyze.Report) -> None:
+    tbl = table(report, "turn_percentiles")
+    rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    wall = rows[("ab", "turn", "wall s")]
+    # wall times 40, 38, 55 s: nearest-rank p50 = 2nd smallest = 40, p90 = p95 = max = 55
+    assert (wall["n"], wall["p50"], wall["p90"], wall["p95"], wall["max"]) == (
+        3,
+        40.0,
+        55.0,
+        55.0,
+        55.0,
+    )
+    assert rows[("ab", "turn", "LLM calls")]["p50"] == 3.0
+
+
+def test_percentile_helper() -> None:
+    assert analyze.percentile([], 50) is None
+    assert analyze.percentile([7], 95) == 7
+    assert analyze.percentile(list(range(1, 11)), 50) == 5
+    assert analyze.percentile(list(range(1, 11)), 90) == 9
+    assert analyze.percentile(list(range(1, 11)), 100) == 10
+
+
+# ---- normalisation --------------------------------------------------------------------------
+
+
+def test_per_user_hour_extrapolates_the_planned_run_length(report: analyze.Report) -> None:
+    tbl = table(report, "per_user_hour")
+    rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    ind = rows["independent, per user (mean of 1)"]
+    assert ind["raw per run"] == 5 * 47050
+    assert ind["raw per user-hour"] == pytest.approx(5 * 47050 * 4)  # 15 min planned -> x4
+    fleet = rows["AgentBoard fleet total / 4 agents"]
+    assert fleet["raw per run"] == pytest.approx((53810 + 53810 + 17800 + 105660) / 4)
+    gated = next(v for k, v in rows.items() if k.startswith("model: AgentBoard gated"))
+    # T = 3 turn-kind turns x 36010 = 108030; O = mean(first + state_change) = 17800; N = 4
+    assert gated["raw per run"] == pytest.approx(108030 / 4 + 17800)
+    ungated = next(v for k, v in rows.items() if k.startswith("model: AgentBoard ungated"))
+    assert ungated["raw per run"] == pytest.approx(108030 / 4 + 17800 + 10370 * 5)
+
+
+def test_per_check_and_change(report: analyze.Report) -> None:
+    tbl = table(report, "per_check_and_change")
+    rows = {(r[0], r[1].split(" (")[0]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    ind_check = rows[("independent", "per product check")]
+    assert ind_check["denominator"] == 10
+    assert ind_check["raw per unit"] == pytest.approx(5 * 47050 / 10)
+    ab_check = rows[("AgentBoard fleet", "per product check")]
+    assert ab_check["denominator"] == 3
+    assert ab_check["raw per unit"] == pytest.approx(3 * 36010 / 3)
+    ab_change = rows[("AgentBoard fleet", "per detected change")]
+    assert ab_change["denominator"] == 3  # kettle onset, lamp onset, kettle loss
+    assert ab_change["raw per unit"] == pytest.approx((53810 + 53810 + 17800 + 105660) / 3)
+    ab_correct = rows[("AgentBoard fleet", "per correct detection")]
+    assert ab_correct["denominator"] == 10  # ab-1 3, ab-2 2, ab-3 2, ab-4 3
+    ind_correct = rows[("independent", "per correct detection")]
+    assert ind_correct["denominator"] == 3
+
+
+# ---- break-even and sensitivity -------------------------------------------------------------
+
+
+def test_break_even_function() -> None:
+    n, cont = analyze.break_even(100, 20, 60)
+    assert n == 3
+    assert cont == pytest.approx(2.5)
+    n, cont = analyze.break_even(100, 20, 120)
+    assert n == 1
+    assert cont == pytest.approx(1.0)
+    assert analyze.break_even(100, 60, 60) == (None, None)  # overhead alone costs as much
+    assert analyze.break_even(100, 70, 60) == (None, None)
+    n, cont = analyze.break_even(90, 0, 30)
+    assert n == 3
+    assert cont == pytest.approx(3.0)  # exact integer does not round up
+
+
+def test_break_even_table_uses_measured_parameters(report: analyze.Report) -> None:
+    tbl = table(report, "break_even")
+    raw = next(dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "raw")
+    assert raw["independent per user (I)"] == 5 * 47050
+    assert raw["AgentBoard fleet fetch cost (T)"] == 108030
+    assert raw["per-agent overhead (O)"] == 17800
+    assert raw["cost per idle status read (R)"] == 10370
+    assert raw["status reads per control agent (W)"] == 5
+    # I - O = 217450 > T / 1 = 108030, so one user already breaks even
+    assert raw["N* gated"] == 1
+    assert raw["N* ungated"] == 1
+    usd = next(dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "$")
+    assert usd["N* gated"] == 1
+
+
+def test_page_weight_sensitivity_reprices_fetching_turns(report: analyze.Report) -> None:
+    f = report.model["page_tokens"]["value"]
+    # independent wake: growth r1->r2 = 22200-2000-200 = 20000, r2->r3 = 22400-22200-150 = 50;
+    # (20000 + 50) / 2 pages
+    assert f == pytest.approx(10025)
+    assert report.model["page_tokens"]["basis"] == "measured"
+    tbl = table(report, "page_weight_sensitivity")
+    rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    assert {2000, 10000, 30000} <= set(rows)
+    # independent turn: 2 pages, 3 rounds -> each page exposed twice (47050 raw per wake at f_m).
+    # At f = 30000: + (30000 - 10025) * 2 pages * 2 exposures per wake, x5 wakes, x4 for the hour
+    expected = (5 * 47050 + 5 * (30000 - 10025) * 2 * 2) * 4
+    assert rows[30000]["raw independent per user-hour"] == pytest.approx(expected)
+    lighter = rows[2000]["raw independent per user-hour"]
+    assert (
+        lighter
+        < rows[10000]["raw independent per user-hour"]
+        < rows[30000]["raw independent per user-hour"]
+    )
+    assert tbl.rows[0][-1] == "tokens-<agent>.jsonl, tool-calls.jsonl, wakes.jsonl"
+
+
+# ---- detection ------------------------------------------------------------------------------
+
+
+def test_transitions_come_from_the_change_log(report: analyze.Report) -> None:
+    rows = [
+        dict(zip(table(report, "transitions").columns, r, strict=True))
+        for r in table(report, "transitions").rows
+    ]
+    assert [(r["id"], r["product"], r["t0 + s"], r["type"]) for r in rows] == [
+        ("C1", "nimbus-lamp", 30.0, "no goal change"),
+        ("C2", "aurora-kettle", 90.0, "goal onset"),
+        ("C3", "nimbus-lamp", 100.0, "decoy (price at or below target, out of stock)"),
+        ("C4", "nimbus-lamp", 330.0, "goal onset"),
+        ("C5", "aurora-kettle", 600.0, "goal loss"),
+    ]
+    assert all(r["source"] == "store-changes.jsonl" for r in rows)
+
+
+def test_detection_latency_per_agent_and_transition(report: analyze.Report) -> None:
+    tbl = table(report, "detection_by_transition")
+    cells = {(r[0], r[3]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    expect = {
+        ("C2", "ind-1"): 110,
+        ("C4", "ind-1"): 50,
+        ("C5", "ind-1"): 140,
+        ("C2", "ab-1"): 70,
+        ("C4", "ab-1"): 170,
+        ("C5", "ab-1"): 90,
+        ("C2", "ab-2"): 240,
+        ("C4", "ab-2"): 90,
+        ("C2", "ab-3"): 240,
+        ("C5", "ab-3"): 100,
+        ("C2", "ab-4"): 250,
+        ("C4", "ab-4"): 190,
+        ("C5", "ab-4"): 100,
+    }
+    for key, latency in expect.items():
+        assert cells[key]["detected"] is True
+        assert cells[key]["latency s (first belief of any source)"] == pytest.approx(latency), key
+    assert cells[("C5", "ab-2")]["detected"] is False
+    assert cells[("C5", "ab-2")]["note"] == "missed"
+    assert cells[("C4", "ab-3")]["detected"] is False
+    assert cells[("C2", "ab-1")]["first belief source"] == "llm"
+    assert cells[("C2", "ab-1")]["published in that turn"] is True
+    assert cells[("C2", "ab-2")]["first belief source"] == "code"
+    assert cells[("C2", "ab-1")]["source"] == "beliefs.jsonl, store-changes.jsonl"
+    assert len(tbl.rows) == 15  # 5 agents x 3 scored transitions
+
+
+def test_false_positives_stale_and_missed_per_agent(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "detection_by_agent"), "agent")
+    assert rows["ind-1"]["false positives"] == 0
+    assert rows["ind-1"]["detected"] == 3
+    assert rows["ab-2"]["stale beliefs"] == 1  # True at +650, after the loss, before it saw it
+    assert rows["ab-2"]["false positives"] == 0
+    assert rows["ab-2"]["missed"] == 1
+    assert rows["ab-3"]["missed"] == 1
+    assert rows["ab-4"]["false positives"] == 1  # flip back after acknowledging the loss
+    assert rows["ab-4"]["stale beliefs"] == 0
+    assert rows["ab-1"]["latency mean s (any source)"] == pytest.approx((70 + 170 + 90) / 3)
+    assert rows["ab-1"]["code beliefs"] == 3 and rows["ab-1"]["llm beliefs"] == 1
+    pooled = {
+        (r[0], r[1]): dict(zip(table(report, "detection_by_arm").columns, r, strict=True))
+        for r in table(report, "detection_by_arm").rows
+    }
+    assert pooled[("ab", "any")]["detected pairs"] == 10
+    assert pooled[("ab", "any")]["transitions detected by at least one agent"] == 3
+    assert pooled[("independent", "any")]["detected pairs"] == 3
+
+
+def test_decoy_mistake_is_a_false_positive_and_pre_empts_the_onset(run_dir: Path) -> None:
+    rows = [json.loads(line) for line in (run_dir / "beliefs.jsonl").read_text().splitlines()]
+    for r in rows:
+        if r["agent"] == "ind-1" and r["slug"] == "nimbus-lamp" and r["ts"] == at(200):
+            r["goal_met"] = True  # claims the goal during the decoy (below target, out of stock)
+    write_jsonl(run_dir / "beliefs.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run_dir))
+    assert rows_by(table(report, "detection_by_agent"), "agent")["ind-1"]["false positives"] == 1
+    tbl = table(report, "detection_by_transition")
+    cell = next(
+        dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "C4" and r[3] == "ind-1"
+    )
+    assert cell["detected"] is False
+    assert cell["note"] == "already_believed_before"
+
+
+# ---- consensus and queue evidence -----------------------------------------------------------
+
+
+def test_consensus_chain_from_status_history(report: analyze.Report) -> None:
+    tbl = table(report, "consensus_chain")
+    rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    assert rows["C2"]["change to claim s"] == pytest.approx(55)  # claim at +145, change at +90
+    assert rows["C2"]["claim to corroboration s"] == pytest.approx(120)
+    assert rows["C2"]["change to corroboration s"] == pytest.approx(175)
+    assert rows["C2"]["publisher"] == "ab-1"
+    assert rows["C4"]["change to claim s"] == pytest.approx(70)
+    assert rows["C4"]["claim to corroboration s"] == pytest.approx(120)
+    assert rows["C5"]["change to claim s"] == pytest.approx(80)
+    assert rows["C5"]["claim to corroboration s"] is None  # a loss opens no round
+    assert rows["C5"]["consensus state"] == "no_validators"
+    claims = table(report, "consensus_claims")
+    assert len(claims.rows) == 4
+
+
+def test_queue_samples_and_candidate_lease_misses(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "queue_samples"), "product")
+    kettle = rows["aurora-kettle"]
+    assert kettle["samples"] == 13
+    assert kettle["assignments seen"] == 2
+    # ab-1 published at +145 inside its lease; ab-2 (+300..+450) published nothing on the kettle
+    assert kettle["assignments with no publish by the assignee before expiry"] == 1
+    lamp = rows["nimbus-lamp"]
+    assert lamp["samples"] == 7 and lamp["assignments seen"] == 1
+    assert lamp["assignments with no publish by the assignee before expiry"] == 0
+    by_agent = rows_by(table(report, "queue_samples_by_agent"), "agent")
+    assert by_agent["ab-2"]["samples as assignee"] == 10
+
+
+def test_whoami_end_and_violations(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "whoami_end"), "agent")
+    assert rows["ab-2"]["consecutive misses (sum)"] == 1
+    assert rows["ab-1"]["consecutive misses (sum)"] == 0
+    out = rows_by(table(report, "outcomes_and_violations"), "agent")
+    assert out["ab-2"]["violations"] == "store_fetch_without_lease=1"
+    assert out["ab-3"]["skipped wakes"] == 1
+    assert out["ind-1"]["pages fetched"] == 10
+
+
+# ---- traceability, determinism, wording -----------------------------------------------------
+
+
+def test_every_row_names_its_source_files(report: analyze.Report, run_dir: Path) -> None:
+    allowed = {p.name for p in run_dir.iterdir()} | {
+        "tokens-<agent>.jsonl",
+        "whoami-<agent>-end.json",
+        "analyze.py PRICES",
+    }
+    allowed |= {
+        "run.json, tokens-<agent>.jsonl",
+        "tokens-<agent>.jsonl, wakes.jsonl, beliefs.jsonl",
+    }
+    for tbl in report.tables:
+        assert tbl.columns[-1] == "source", tbl.key
+        for row in tbl.rows:
+            source = str(row[-1])
+            assert source and source != "None", (tbl.key, row)
+            for name in (s.strip() for s in source.split(",")):
+                assert (
+                    name in allowed
+                    or name.startswith(("run.json", "--duration", "observed span"))
+                    or name == "wakes.jsonl"
+                ), (tbl.key, name)
+    doc = analyze.report_json(report)
+    first = next(t for t in doc["tables"] if t["key"] == "detection_by_transition")
+    assert first["rows"][0]["source"] == ["beliefs.jsonl", "store-changes.jsonl"]
+    assert {i["file"] for i in doc["inputs"]} >= {"run.json", "wakes.jsonl", "tokens-ind-1.jsonl"}
+    assert all(len(i["sha256"]) == 64 for i in doc["inputs"])
+
+
+def test_output_is_deterministic(run_dir: Path, tmp_path: Path) -> None:
+    out_a, out_b = tmp_path / "a", tmp_path / "b"
+    assert analyze.main([str(run_dir), "--out-dir", str(out_a)]) == 0
+    assert analyze.main([str(run_dir), "--out-dir", str(out_b)]) == 0
+    for name in ("analysis.md", "analysis.json"):
+        assert (out_a / name).read_bytes() == (out_b / name).read_bytes()
+    doc = json.loads((out_a / "analysis.json").read_text(encoding="utf-8"))
+    assert doc["mode"] == "REAL" and doc["watermark"] is None
+    assert doc["prices"]["as_of"] == analyze.PRICES.as_of
+
+
+def test_report_has_no_thresholds_or_verdict_wording(run_dir: Path, tmp_path: Path) -> None:
+    assert analyze.main([str(run_dir), "--out-dir", str(tmp_path)]) == 0
+    text = (tmp_path / "analysis.md").read_text(encoding="utf-8") + (
+        tmp_path / "analysis.json"
+    ).read_text(encoding="utf-8")
+    assert not re.search(
+        r"\b(pass|passed|passes|fail|failed|fails|failure|verdict|threshold|bar)\b",
+        text,
+        re.IGNORECASE,
+    )
+    assert "n/a" in text  # missing values are shown, never invented
+    assert "Numbers only" in text
+
+
+def test_markdown_tables_are_well_formed(run_dir: Path, tmp_path: Path) -> None:
+    analyze.main([str(run_dir), "--out-dir", str(tmp_path)])
+    lines = (tmp_path / "analysis.md").read_text(encoding="utf-8").splitlines()
+    i = 0
+    seen = 0
+    while i < len(lines):
+        if lines[i].startswith("| ") and i + 1 < len(lines) and lines[i + 1].startswith("|---"):
+            width = lines[i].count(" | ")
+            j = i + 2
+            while j < len(lines) and lines[j].startswith("| "):
+                assert lines[j].replace("\\|", "").count(" | ") == width, lines[j]
+                j += 1
+            seen += 1
+            i = j
+        else:
+            i += 1
+    assert seen >= 15
+
+
+# ---- fake runs and degraded folders ---------------------------------------------------------
+
+
+def test_fake_run_is_refused_without_the_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = build_run(tmp_path / "fake", mode="fake")
+    out = tmp_path / "out"
+    assert analyze.main([str(run), "--out-dir", str(out)]) == 2
+    assert not out.exists()
+    assert "refusing" in capsys.readouterr().err
+
+
+def test_fake_run_with_flag_is_watermarked(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "fake", mode="FAKE MODEL")
+    out = tmp_path / "out"
+    assert analyze.main([str(run), "--out-dir", str(out), "--allow-fake"]) == 0
+    assert not (out / "analysis.md").exists()
+    md = (out / "analysis-FAKE.md").read_text(encoding="utf-8")
+    assert md.splitlines()[2].startswith("> **FAKE MODEL RUN.**")
+    doc = json.loads((out / "analysis-FAKE.json").read_text(encoding="utf-8"))
+    assert doc["mode"] == "FAKE" and "synthetic" in doc["watermark"]
+
+
+def test_mixed_modes_count_as_fake(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "mixed")
+    rows = [json.loads(line) for line in (run / "tokens-ab-1.jsonl").read_text().splitlines()]
+    rows[0]["mode"] = "fake"
+    write_jsonl(run / "tokens-ab-1.jsonl", rows)
+    assert analyze.run_mode(analyze.load_run(run)) == "FAKE"
+    assert analyze.main([str(run), "--out-dir", str(tmp_path / "o")]) == 2
+
+
+def test_unknown_mode_is_refused_then_labelled(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "nomode")
+    (run / "run.json").unlink()
+    for file in run.glob("tokens-*.jsonl"):
+        rows = [json.loads(line) for line in file.read_text().splitlines()]
+        for r in rows:
+            r.pop("mode", None)
+        write_jsonl(file, rows)
+    assert analyze.main([str(run), "--out-dir", str(tmp_path / "o")]) == 2
+    assert analyze.main([str(run), "--out-dir", str(tmp_path / "o"), "--allow-fake"]) == 0
+    assert "RUN MODE UNKNOWN" in (tmp_path / "o" / "analysis-UNKNOWN.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_minimal_folder_still_analyses(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path / "min")
+    fx.turn("ind-1", 1, "independent", IND_ROUNDS, ts=5, fetched=["aurora-kettle", "nimbus-lamp"])
+    run = fx.write()
+    (run / "run.json").write_text(
+        json.dumps({"run_id": "m", "mode": "real", "run_minutes": 15}), encoding="utf-8"
+    )
+    report = analyze.analyze_run(analyze.load_run(run))
+    assert any("no store change log" in w for w in report.warnings)
+    keys = {t.key for t in report.tables}
+    assert "tokens_by_agent" in keys and "transitions" not in keys and "queue_samples" not in keys
+    assert (
+        rows_by(table(report, "per_user_hour"), "basis")["independent, per user (mean of 1)"][
+            "raw per run"
+        ]
+        == 47050
+    )
+    be = next(
+        dict(zip(table(report, "break_even").columns, r, strict=True))
+        for r in table(report, "break_even").rows
+    )
+    assert be["N* gated"] is None  # no AgentBoard arm: n/a, nothing invented
+
+
+def test_missing_mandatory_files_and_bad_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert analyze.main([str(empty)]) == 1
+    assert "no tokens-" in capsys.readouterr().err
+    bad = build_run(tmp_path / "bad")
+    (bad / "wakes.jsonl").write_text("{not json}\n", encoding="utf-8")
+    assert analyze.main([str(bad)]) == 1
+    assert "wakes.jsonl:1" in capsys.readouterr().err
+    assert analyze.main([str(tmp_path / "nope")]) == 1
+
+
+def test_cli_option_validation(run_dir: Path, tmp_path: Path) -> None:
+    assert (
+        analyze.main([str(run_dir), "--out-dir", str(tmp_path), "--duration-seconds", "nan"]) == 1
+    )
+    assert analyze.main([str(run_dir), "--out-dir", str(tmp_path), "--duration-seconds", "-5"]) == 1
+    assert analyze.main([str(run_dir), "--out-dir", str(tmp_path), "--target", "bad"]) == 1
+    assert (
+        analyze.main(
+            [
+                str(run_dir),
+                "--out-dir",
+                str(tmp_path),
+                "--duration-seconds",
+                "1800",
+                "--target",
+                "nimbus-lamp=4499",
+            ]
+        )
+        == 0
+    )
+    doc = json.loads((tmp_path / "analysis.json").read_text(encoding="utf-8"))
+    assert doc["model"]["scale_to_user_hour"] == pytest.approx(2.0)
+
+
+def test_analyze_does_not_touch_the_network_or_clock() -> None:
+    source = Path(analyze.__file__).read_text(encoding="utf-8")
+    for forbidden in (
+        "httpx",
+        "requests",
+        "urllib",
+        "socket",
+        "datetime.now",
+        "utcnow",
+        "time.time",
+        "random",
+    ):
+        assert forbidden not in source, forbidden
+
+
+# ---- docs stay in step with the profile -----------------------------------------------------
+
+_LIVE_TEST = Path(analyze.__file__).parent
+_DOCS = [
+    _LIVE_TEST / "README.md",
+    _LIVE_TEST / "TIMING.md",
+    _LIVE_TEST.parents[1] / "docs/live-test/SMOKE.md",
+]
+
+
+def test_docs_quote_the_profile_values() -> None:
+    from examples.live_test import profile
+
+    readme = (_LIVE_TEST / "README.md").read_text(encoding="utf-8")
+    timing = (_LIVE_TEST / "TIMING.md").read_text(encoding="utf-8")
+    for text in (readme, timing):
+        assert str(profile.SERVER_PORT) in text
+        assert re.search(r"(?<![\w_])WAKE_SECONDS", text) is None  # replaced by AB_PROBE / IND_WAKE
+    for value in (
+        profile.CHECK_INTERVAL_SECONDS,
+        profile.LEASE_SECONDS,
+        profile.AB_PROBE_SECONDS,
+        profile.IND_WAKE_SECONDS,
+        profile.TURN_TIMEOUT_SECONDS,
+        profile.P95_TURN_SECONDS,
+        profile.CLOCK_SKEW_SECONDS,
+        profile.QUARANTINE_BASE_SECONDS,
+        profile.QUARANTINE_MAX_SECONDS,
+    ):
+        assert re.search(rf"\b{value}\b", timing), value
+    assert (
+        f"{profile.RUN_MINUTES}-minute" in readme or f"**{profile.RUN_MINUTES}-minute**" in readme
+    )
+
+
+def test_docs_have_no_stale_60_minute_profile() -> None:
+    for doc in _DOCS:
+        text = doc.read_text(encoding="utf-8")
+        assert "420 s" not in text and "Lease 360" not in text and "360 / 420" not in text, doc.name
+        assert "60-minute" not in text and "$12" not in text, doc.name
+        assert "http://127.0.0.1:8000" not in text, doc.name
+
+
+def test_tool_call_sizes_cross_check_the_page_weight(report: analyze.Report) -> None:
+    note = " ".join(table(report, "page_weight_sensitivity").notes)
+    assert "2 fetch_store_page results, mean 40500 characters" in note
+    assert "tool-calls.jsonl" in table(report, "page_weight_sensitivity").rows[0][-1]
+    assert report.model["page_tokens"]["basis"] == "measured"  # usage deltas win when available
+
+
+def test_tool_call_sizes_are_the_fallback_page_measure(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "chars")
+    for file in run.glob("tokens-*.jsonl"):
+        rows = [json.loads(line) for line in file.read_text().splitlines()]
+        for r in rows:
+            r["wake"] = 900 + (r["wake"] or 0)  # no wake line matches: nothing to measure growth on
+        write_jsonl(file, rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    assert report.model["page_tokens"]["value"] == pytest.approx(40500 / 4)
+    assert any("tool_result_chars / 4" in w for w in report.warnings)
+
+
+def test_wake_kind_attributes_orphan_token_rows(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "wk")
+    rows = [json.loads(line) for line in (run / "tokens-ab-3.jsonl").read_text().splitlines()]
+    for r in rows:
+        r["wake"] += 500
+        r["wake_kind"] = "first"
+    write_jsonl(run / "tokens-ab-3.jsonl", rows)
+    report = analyze.analyze_run(analyze.load_run(run))
+    kinds = {(r[0], r[1]) for r in table(report, "tokens_by_turn_kind").rows}
+    assert ("ab", "unattributed") not in kinds
+    assert any("matched no wakes.jsonl" in w for w in report.warnings)
+
+
+def test_incomplete_status_history_is_warned(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "inc")
+    path = run / "status-history-nimbus-lamp.json"
+    payload = json.loads(path.read_text())
+    payload["complete"] = False
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    report = analyze.analyze_run(analyze.load_run(run))
+    assert any("status history incomplete" in w and "nimbus-lamp" in w for w in report.warnings)
+
+
+def test_latency_is_reported_per_belief_source(report: analyze.Report) -> None:
+    per_agent = rows_by(table(report, "detection_by_agent"), "agent")
+    # ab-1: kettle onset by an llm belief (70 s); lamp onset (170 s) and loss (90 s) by code reads
+    assert per_agent["ab-1"]["detected by llm belief"] == 1
+    assert per_agent["ab-1"]["latency mean llm s"] == pytest.approx(70)
+    assert per_agent["ab-1"]["detected by code belief"] == 2
+    assert per_agent["ab-1"]["latency mean code s"] == pytest.approx(130)
+    assert per_agent["ind-1"]["detected by code belief"] == 0
+    assert per_agent["ind-1"]["latency mean code s"] is None
+    tbl = table(report, "detection_by_transition")
+    cell = {(r[0], r[3]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    assert cell[("C2", "ab-1")]["latency llm s"] == pytest.approx(70)
+    assert cell[("C2", "ab-1")]["latency code s"] is None
+    assert cell[("C2", "ab-2")]["latency code s"] == pytest.approx(240)
+    pooled = {
+        (r[0], r[1]): dict(zip(table(report, "detection_by_arm").columns, r, strict=True))
+        for r in table(report, "detection_by_arm").rows
+    }
+    # matching sources: AgentBoard model beliefs (ab-1 70 s, ab-2 90 s) vs the independent agent's
+    assert pooled[("ab", "llm")]["detected pairs"] == 2
+    assert pooled[("ab", "llm")]["latency mean s"] == pytest.approx(80)
+    assert pooled[("independent", "llm")]["detected pairs"] == 3
+    assert pooled[("independent", "llm")]["latency mean s"] == pytest.approx((110 + 50 + 140) / 3)
+    assert pooled[("ab", "code")]["detected pairs"] == 8
+    assert ("independent", "code") not in pooled
+
+
+def test_harness_events_surface_when_present_and_tolerate_absence(tmp_path: Path) -> None:
+    run = build_run(tmp_path / "ev")
+    report = analyze.analyze_run(analyze.load_run(run))
+    events = rows_by(table(report, "harness_events"), "agent")
+    assert events["ab-1"]["blocked tool calls"] == 0 and events["ab-1"]["fatal API errors"] == 0
+    assert not any("ARM DAMAGED" in w for w in report.warnings)
+
+    violations = [
+        {"ts": at(1), "agent": "ab-2", "type": "blocked_tool_call"},
+        {"ts": at(2), "agent": "ab-2", "type": "blocked_tool_call"},
+        {"ts": at(3), "agent": "ab-3", "type": "published_free_text"},
+    ]
+    write_jsonl(run / "violations.jsonl", violations)
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        if w["agent"] == "ab-1" and w["kind"] == "turn":
+            w["outcome"] = "error"
+            w["transient_errors"] = 2
+        if w["agent"] == "ab-4" and w["kind"] == "first":
+            w["outcome"] = "fatal"
+        if w["agent"] == "ind-1" and w["wake"] == 1:
+            w["truncated_tool_calls"] = 3
+    write_jsonl(run / "wakes.jsonl", wakes)
+    calls = [json.loads(line) for line in (run / "tool-calls.jsonl").read_text().splitlines()]
+    calls.append(
+        {
+            "agent": "ab-1",
+            "wake": 2,
+            "tool": "get_latest_status",
+            "is_error": True,
+            "truncated": True,
+        }
+    )
+    write_jsonl(run / "tool-calls.jsonl", calls)
+    (run / "run.json").write_text(
+        json.dumps(
+            {"run_id": "fx-1", "mode": "real", "arm_damaged": {"agentboard": "3 fatal errors"}}
+        ),
+        encoding="utf-8",
+    )
+    report = analyze.analyze_run(analyze.load_run(run))
+    events = rows_by(table(report, "harness_events"), "agent")
+    assert events["ab-2"]["blocked tool calls"] == 2
+    assert events["ab-3"]["published free text"] == 1
+    assert events["ab-1"]["transient errors (outcome error)"] == 3  # 1 error outcome + 2 transient
+    assert events["ab-1"]["tool-call errors"] == 1
+    assert events["ab-1"]["MCP results / tool calls truncated"] == 1
+    assert events["ab-4"]["fatal API errors"] == 1
+    assert events["ind-1"]["MCP results / tool calls truncated"] == 3
+    assert any(w.startswith("ARM DAMAGED marker: run.json.arm_damaged") for w in report.warnings)

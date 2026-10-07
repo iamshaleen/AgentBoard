@@ -1,0 +1,101 @@
+Model (actually ran): claude-sonnet-5-5
+
+# fixer-lt-harness - T-205 Group H (live-test harness), DESIGN.md section 6 fixes
+
+Status: F-1, F-2, F-5, F-6, F-7, F-8, F-9, F-10, F-11, F-15, F-16, F-20, F-21 done. No commit, no git state change (only
+`graphify-out/cache/last_query_stamp` restored). No real Anthropic API call, no spend (fake model + stub client only).
+Session was cut once by an API limit; resumed from the partial tree.
+
+## Files (all mine)
+- `examples/live_test/harness/`: `config.py`, `recorder.py` (redaction, 0600/0700, CostTracker with reserves and sub-caps,
+  summary), `llm.py` (real client + FakeLLM on real tool names), `mcp_client.py` (new), `tools.py` (rewritten), `probe.py`
+  (new), `agent.py` (prompts + `AgentRunner`), `evidence.py` (new: pre-flight, run/start, run.json, samples, snapshots,
+  projected cost), `loop.py` (scheduler), `cli.py`, `__init__.py`.
+- Tests: `tests/test_livetest_harness.py` (loop/guards/evidence/spend/breaker/kill, 52), `..._cli.py` (41),
+  `..._llm.py` (7, stub `anthropic`), `..._app.py` (2, real app through `/mcp`), `tests/livetest_harness_support.py`
+  (fake AgentBoard with real MCP JSON-RPC at `/mcp`).
+- `pyproject.toml` livetest group `anthropic>=1.11,<2`; `uv.lock` (specifier line only; `uv lock --offline`).
+
+## Design as built
+- AgentBoard agents: one `mcp` SDK session per agent (owner task, streamable HTTP, `Authorization` + `X-AgentBoard-Agent`,
+  `trust_env=False`). Model sees the server's `tools/list` verbatim (+ `fetch_store_page`, `report_belief`), the server
+  `instructions` verbatim in the system prompt, results verbatim. Prompt: goal, store facts (`fetched_at:` line = observed_at),
+  coordination rule, queue ids; no tool recipe.
+- Loop (`loop.py`): one scheduler; per AB agent a code probe every 15 s (`whoami(active_only=true)` over MCP + one
+  `get_latest_status` per queue, 0 tokens). Model turn kinds: `first`, `turn` (per held assignment, regular or
+  verification, one per assignment, concurrent across queues, never two per queue), `state_change` (goal-status change not
+  caused by the agent's own turn), `status_read` (ab-4 only, every 180 s from t=180), `independent` (every 180 s,
+  skip-if-running). A held turn has priority over a state_change on the same queue (same slot). Lease check for violations:
+  read-only `GET /v1/me`. `GET /v1/queues/{id}` is never called (asserted in tests); samples use `GET /v1/queues` (browse).
+- Spend: pre-call reserve (input estimate at the cache-write price + 2000 output tokens) counting calls in flight; global cap
+  $5 (smoke $1 via `--cost-cap-usd 1`), per-agent sub-cap $1.5 (`--agent-cap-usd`, agent stops with outcome `agent_cap`, run
+  continues); aborted call charged input estimate + max_tokens; SDK `max_retries=0`, timeout = 0.9 x turn timeout; <= 12 tool
+  calls per response; one fetch per slug per turn; fetch text truncated at 2 x 40 KiB.
+- Breaker: HTTP 400/401/403/404 -> `llm_error`; 5 consecutive error/timeout turns -> `errors`; zero calls -> `no_model_calls`.
+  Exit codes: completed 0, killed 130, everything else 1 (usage errors 2).
+
+## Verification
+- `uv run --group livetest pytest -q tests/test_livetest_harness*.py`: 102 passed (3 repeats stable, also in the plain env
+  without the group: the SDK-signature test skips). ruff check/format and mypy clean on harness + my tests.
+- End-to-end rehearsal with REAL processes (ports 8795 AgentBoard with `livetest.env` overrides, 8101 store, scratch DB/secrets,
+  all killed afterwards): seed -> harness `--fake-model --minutes 1.5 --ab-probe-seconds 5`: pre-flight ok, run/start armed
+  the store, real MCP over HTTP, 19 turns incl. a real verification turn (ab-4) answered, no violations, all LT-2 files;
+  it found one bug (pre-flight rejected the account's `default` agent) which is fixed. `examples.live_test.analyze --allow-fake`
+  reads the folder.
+- pip-audit (`uvx pip-audit -r <export of the livetest group>`): no known vulnerabilities. The full project suite inside the
+  group was NOT run (brief: targeted only; gate T-200).
+
+## graphify
+Ran `graphify explain "mcp_server/server.py"` and one `graphify query` on `whoami active_only is_my_turn ...`: the explain gave
+the file location, the query was noisy (docs/ui nodes); fell back to Read of `mcp_server/server.py`, `api/schemas.py`,
+`api/operations.py`, `tests/api_harness.py`, `tests/test_mcp_tools.py`. Wrote nothing to graphify-out/. **Graph stale** (new
+harness modules, new tests, pyproject/uv.lock).
+
+## Handoffs / notes for others
+1. LT-2 field names as written: per-agent `wake` (int, unique per agent) is the join key in `wakes.jsonl`, token rows,
+   `beliefs.jsonl`, `tool-calls.jsonl`, `violations.jsonl`; `wakes.jsonl` `kind` = wake kind (`first|turn|state_change|
+   status_read|independent`), token rows keep `kind` = arm (`ab|independent`) plus `wake_kind`, `queue` (slug), `mode`;
+   wake rows have `arm`, `turn_kind`, `lease_expires_at`, `tool_result_chars` (dict), `aborted`, `mismatches`.
+   New file `tool-calls.jsonl` (per tool call: `tool`, `tool_result_chars`, `args_chars`, `is_error`), `preflight.json`.
+2. Real-API unknowns left for the smoke (cannot be tested offline): whether the Anthropic API accepts the MCP `inputSchema`s as
+   they are (pydantic `$defs`/`anyOf`), and `output_config` + top-level `cache_control` on real calls (shape matches the
+   claude-api skill facts and the pinned SDK 1.11.0 signature, test asserts it).
+3. `ab-4` status reads start at t=180 (the `first` turn covers t=0); DESIGN 3.2 estimated 5 reads in 15 min, this gives 4.
+4. Pre-flight accepts an account's `default` agent (every real signup creates one) and refuses any other non-`ab-N` agent.
+5. `fetched_at` has one-second resolution: two observations of one queue within the same second would be `not_newer`
+   (only relevant to back-to-back test calls, not to a 180 s cadence).
+6. `docs/live-test/SMOKE.md` / README flag names: `--store-operator-token-file`, `--minutes`, `--cost-cap-usd`,
+   `--agent-cap-usd` (per-agent sub-cap), `--confirm-spend`, `--fake-model`, `--independent-wake-seconds`,
+   `--ab-probe-seconds`, `--turn-timeout-seconds`, `--independent`, `--mcp-tools`, `--allow-remote`, `--allow-high-cap`,
+   `--allow-anthropic-base-url`.
+
+## T-208 (re-check findings, harness part)
+Done with tests that fail without the fix (checked by mutating each fix away): `tests/test_livetest_harness_recheck.py` (31 tests),
+plus adjusted `test_livetest_harness.py` (reserve semantics), `livetest_harness_support.py` (async store, more fake tools, outage
+switches), `test_livetest_harness_app.py` (probe busy callback). 134 tests pass in the group, 174 with analyze in the plain env;
+ruff/mypy clean; real-process fake rehearsal repeated (16 turns, all ok).
+- CR-LT-25: fetch slot claimed before the first await (`TurnState.fetch_claimed`); fake store now suspends.
+- CR-LT-26: harness retries 429/529/5xx/connection errors twice (2 s, 6 s or `retry-after` capped at 30 s) only if the turn timeout
+  leaves room; not billed, counted (`retries`, wake `transient_errors`); a turn lost after retries is outcome `transient`; the
+  breaker stops (`errors`) only for >= 5 transient turns with no success over >= 120 s. SDK stays `max_retries=0`.
+- CR-LT-27: `McpConnection` reopens a dead session on the next call (`reopens`, summary line); a timed-out call drops the session
+  (precaution: the mutation test shows the SDK also recovers on its own in the fake); `whoami` failure streak per agent, "deaf"
+  after one lease (150 s, from `profile.LEASE_SECONDS`): summary `AGENT DEAF`, 2 deaf agents stop the run (`agents_deaf`).
+- CR-LT-28: a held `turn` that ended error/timeout/transient/refusal/max_tokens without publishing is run once more when the lease
+  has > 40 s left (wake row `retry: true`).
+- CR-LT-29: a held turn cancels a running `state_change` of the same queue (that wake ends `killed`); `first`/`status_read` share the
+  `all` slot and may run beside a queue turn (documented in `loop.py`).
+- CR-LT-31: global reserve uses max_tokens (16000); a call that does not fit next to calls in flight WAITS (no premature stop), one
+  that cannot fit even alone stops the run; per-agent check uses a realistic reserve; default `--agent-cap-usd` =
+  min(1.5, global / agents x 1.5) (smoke $1 -> $0.30); summary flags `cap overshoot`.
+- SEC-LT-11 / CR-LT-32: the 8 state-changing tools stay listed but are refused at dispatch (`blocked_tool_call`, tool-call row
+  `blocked`, summary flag); `flag_status` allowed and recorded (`flag_status_call`); `--allow-mutating-tools`; probe tripwire
+  (missing/inactive membership, changed goal) -> violation `arm_damaged`, summary `ARM DAMAGED`, `run.json` key `damaged`.
+- SEC-LT-13: MCP results cut at 40,000 chars with a marker; original size in the log and tool-call row (`truncated`, `original_chars`).
+- SEC-LT-12: `published_free_text` violation (promo_*, source_url, unexpected platform_ref) + summary flag.
+- SEC-LT-14 / CR-LT-35: `_minor` catches ArithmeticError, bookkeeping can never replace the server's answer; "Timeout" name match
+  replaced by explicit types (`timeout_types()`, `connection_types()`; SDK classes resolved from `sys.modules`).
+- CR-LT-34: comments corrected; `get_latest_status` stays in the probe (`whoami` has no price or goal status).
+Record names emitted exactly as analyze reads them: violations `blocked_tool_call`, `published_free_text`; wake fields
+`transient_errors`, `fatal_errors`, `truncated_tool_calls`; tool-call flags `blocked`, `truncated`; `run.json` `damaged`.
+New CLI flag `--allow-mutating-tools`; `--agent-cap-usd` default now derived. Graph stale.

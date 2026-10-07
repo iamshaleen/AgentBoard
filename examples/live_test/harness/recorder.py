@@ -1,14 +1,21 @@
-"""Output files, redaction, per-agent counters, the running cost estimate and `summary.md`.
+"""Output files, redaction, per-agent counters, the spend tracker and `summary.md`.
 
-Files in the run directory (all append-only JSONL, flushed per line so a kill loses nothing):
-`tokens-<agent>.jsonl`, `beliefs.jsonl`, `violations.jsonl`, `wakes.jsonl`, plus `harness.log`
-and `summary.md`. Every line passes through the `Redactor` first, so a secret (an AgentBoard API
-key, `ANTHROPIC_API_KEY`) can never reach a file even by accident.
+Files in the run directory (JSONL files are append-only and flushed per line, so a kill loses
+nothing): `tokens-<agent>.jsonl`, `beliefs.jsonl`, `violations.jsonl`, `wakes.jsonl`,
+`tool-calls.jsonl`, `queue-samples.jsonl`, plus `harness.log`, `run.json`, `preflight.json`,
+`status-history-<slug>.json`, `whoami-<agent>-end.json` and `summary.md` (LT-2).
+
+Every line passes through the `Redactor` first, so a secret (an AgentBoard API key,
+`ANTHROPIC_API_KEY`) can never reach a file even by accident: exact matches of the known secrets
+plus patterns for keys the harness does not know (truncated or echoed by an upstream error).
+Everything is created private: the run directory 0700, every file 0600.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -16,11 +23,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Any
 
-from .config import MODEL_ID, PRICING, AgentSpec, Pricing
+from .config import MODEL_ID, PRICING, AgentSpec, Mode, Pricing
 from .llm import Usage
 
 #: Secrets shorter than this are not redacted (replacing 3-letter strings would shred the logs).
 MIN_SECRET_LENGTH = 8
+
+#: Keys the harness may not know exactly (a truncated copy echoed in an error body, ...).
+_SECRET_PATTERNS = (
+    re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),
+    re.compile(r"Bearer\s+\S+", re.IGNORECASE),
+    re.compile(r"\bab_[A-Za-z0-9_\-]{16,}"),  # AgentBoard `ab_<prefix>_<secret>`
+)
 
 
 class Redactor:
@@ -32,7 +46,19 @@ class Redactor:
     def __call__(self, text: str) -> str:
         for secret in self._secrets:
             text = text.replace(secret, "[REDACTED]")
+        for pattern in _SECRET_PATTERNS:
+            text = pattern.sub("[REDACTED]", text)
         return text
+
+
+def one_line(text: str) -> str:
+    """Escape CR/LF so an upstream error body cannot forge log lines."""
+    return text.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+
+
+def safe_exc(exc: BaseException, limit: int = 500) -> str:
+    """`repr` of an exception (escapes control characters), truncated; for log lines."""
+    return repr(exc)[:limit]
 
 
 def cost_usd(usage: Usage, pricing: Pricing = PRICING) -> float:
@@ -44,10 +70,36 @@ def cost_usd(usage: Usage, pricing: Pricing = PRICING) -> float:
     ) / 1_000_000
 
 
+def estimate_call_cost(input_tokens: int, output_tokens: int, pricing: Pricing = PRICING) -> float:
+    """Conservative price of one call from an input estimate: every input token at the cache-write
+    price (the dearest way to bill it), output at the output price."""
+    return (
+        input_tokens * pricing.cache_write_per_mtok + output_tokens * pricing.output_per_mtok
+    ) / 1_000_000
+
+
+@dataclass(slots=True)
+class KindStats:
+    """Totals of one wake kind (one row of the by-kind table)."""
+
+    turns: int = 0
+    llm_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost: float = 0.0
+    wall_ms: int = 0
+
+    @property
+    def total_input(self) -> int:
+        return self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
+
+
 @dataclass(slots=True)
 class AgentStats:
     spec: AgentSpec
-    wakes: int = 0
+    turns: int = 0
     timeouts: int = 0
     skipped: int = 0
     llm_calls: int = 0
@@ -56,11 +108,39 @@ class AgentStats:
     publishes: int = 0
     beliefs: int = 0
     violations: int = 0
+    mismatches: int = 0
     llm_ms: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
+    max_tokens_stops: int = 0
+    refusals: int = 0
+    truncated_tool_calls: int = 0
+    aborted_turns: int = 0
+    aborted_cost: float = 0.0
+    capped: bool = False
+    #: Transient API failures retried / turns that ended `transient` (CR-LT-26).
+    retries: int = 0
+    transient_turns: int = 0
+    #: MCP tool calls refused at dispatch (SEC-LT-11), recorded `flag_status` calls, MCP results
+    #: cut at the size budget, publishes carrying free text (SEC-LT-12/13).
+    blocked_calls: int = 0
+    flag_calls: int = 0
+    truncated_results: int = 0
+    free_text_publishes: int = 0
+    #: Longest run of failed probes in a row, and whether the agent went deaf (CR-LT-27).
+    probe_fail_streak_max: int = 0
+    deaf: bool = False
+    mcp_reopens: int = 0
+    #: Code probes (no tokens): `whoami` polls, latest-status reads, REST lease checks.
+    probes: int = 0
+    probe_status_reads: int = 0
+    probe_errors: int = 0
+    probes_skipped: int = 0
+    lease_checks: int = 0
+    tool_result_chars: dict[str, int] = field(default_factory=dict)
+    by_kind: dict[str, KindStats] = field(default_factory=dict)
 
     @property
     def usage(self) -> Usage:
@@ -72,31 +152,89 @@ class AgentStats:
         )
 
     @property
+    def total_input(self) -> int:
+        """input + cache write + cache read: every token the model processed as input."""
+        return self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
+
+    @property
     def cost(self) -> float:
-        return cost_usd(self.usage)
+        return cost_usd(self.usage) + self.aborted_cost
+
+    def kind(self, name: str) -> KindStats:
+        return self.by_kind.setdefault(name, KindStats())
 
 
 @dataclass(slots=True)
 class CostTracker:
-    """Running dollar estimate over every agent; `reached` is the cost-cap stop condition."""
+    """Running dollar estimate per agent and in total; enforces the caps *before* a call.
+
+    `try_reserve` is the pre-call check: it refuses when `total + in-flight reserves + this
+    reserve` would pass the global cap (everyone stops, `on_cap`) or when the agent's own spend
+    plus reserves would pass its sub-cap (that agent stops, `on_agent_cap`). Counting the reserves
+    of calls already in flight is what keeps N concurrent agents from overshooting together.
+    """
 
     cap_usd: float
+    agent_cap_usd: float = float("inf")
     total_usd: float = 0.0
-    #: Called once, the moment the running estimate first reaches the cap.
-    on_reached: Callable[[], None] | None = None
-    _fired: bool = False
+    per_agent: dict[str, float] = field(default_factory=dict)
+    on_cap: Callable[[], None] | None = None
+    on_agent_cap: Callable[[str], None] | None = None
+    capped: bool = False
+    _reserved: dict[int, tuple[str, float]] = field(default_factory=dict)
+    _next_token: int = 0
 
-    def add(self, usage: Usage) -> float:
-        self.total_usd += cost_usd(usage)
-        if self.reached and not self._fired:
-            self._fired = True
-            if self.on_reached is not None:
-                self.on_reached()
+    def try_reserve(
+        self, label: str, usd: float, usd_agent: float | None = None
+    ) -> tuple[int | None, str | None]:
+        """Pre-call check. `usd` is the worst case of the call (reserved against the global cap),
+        `usd_agent` a realistic estimate (checked against the agent's sub-cap).
+
+        Returns (token, None) when the call may start, else (None, reason): "global" - even alone
+        the call does not fit under the cap (the run stops, `on_cap`); "agent" - the agent's
+        sub-cap (that agent stops, `on_agent_cap`); "wait" - it fits only once the calls already
+        in flight have finished (the caller waits and asks again)."""
+        if self.capped or self.total_usd + usd > self.cap_usd:
+            self._fire_cap()
+            return None, "global"
+        if self.per_agent.get(label, 0.0) + (usd if usd_agent is None else usd_agent) > (
+            self.agent_cap_usd
+        ):
+            if self.on_agent_cap is not None:
+                self.on_agent_cap(label)
+            return None, "agent"
+        if self.total_usd + self._reserved_total() + usd > self.cap_usd:
+            return None, "wait"
+        self._next_token += 1
+        self._reserved[self._next_token] = (label, usd)
+        return self._next_token, None
+
+    def release(self, token: int) -> None:
+        self._reserved.pop(token, None)
+
+    def _reserved_total(self) -> float:
+        return sum(v for _, v in self._reserved.values())
+
+    def _fire_cap(self) -> None:
+        if not self.capped:
+            self.capped = True
+            if self.on_cap is not None:
+                self.on_cap()
+
+    def charge(self, label: str, usd: float) -> float:
+        """Book real (or conservatively estimated) spend."""
+        self.total_usd += usd
+        self.per_agent[label] = self.per_agent.get(label, 0.0) + usd
+        if self.total_usd >= self.cap_usd:
+            self._fire_cap()
         return self.total_usd
+
+    def add(self, label: str, usage: Usage) -> float:
+        return self.charge(label, cost_usd(usage))
 
     @property
     def reached(self) -> bool:
-        return self.total_usd >= self.cap_usd
+        return self.capped
 
 
 @dataclass(slots=True)
@@ -105,19 +243,25 @@ class Recorder:
     redact: Redactor
     agents: list[AgentSpec]
     cost: CostTracker
+    mode: Mode = "fake"
     echo: bool = True
     stats: dict[str, AgentStats] = field(init=False)
     _files: dict[str, IO[str]] = field(init=False, default_factory=dict)
     _log: IO[str] = field(init=False)
 
     def __post_init__(self) -> None:
-        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.out_dir.chmod(0o700)
         self.stats = {a.label: AgentStats(a) for a in self.agents}
-        self._log = (self.out_dir / "harness.log").open("a", encoding="utf-8")
+        self._log = self._open("harness.log")
+
+    def _open(self, name: str) -> IO[str]:
+        fd = os.open(self.out_dir / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        return os.fdopen(fd, "a", encoding="utf-8")
 
     # -- harness.log
     def log(self, level: str, message: str, now: datetime) -> None:
-        line = self.redact(f"{now.isoformat()} {level:<5} {message}")
+        line = self.redact(f"{now.isoformat()} {level:<5} {one_line(message)}")
         self._log.write(line + "\n")
         self._log.flush()
         if self.echo:
@@ -127,12 +271,12 @@ class Recorder:
     def _write(self, name: str, record: dict[str, Any]) -> None:
         handle = self._files.get(name)
         if handle is None:
-            handle = self._files[name] = (self.out_dir / name).open("a", encoding="utf-8")
+            handle = self._files[name] = self._open(name)
         handle.write(self.redact(json.dumps(record, sort_keys=False, default=str)) + "\n")
         handle.flush()
 
     def token(self, agent: AgentSpec, record: dict[str, Any]) -> None:
-        self._write(f"tokens-{agent.label}.jsonl", record)
+        self._write(f"tokens-{agent.label}.jsonl", {**record, "mode": self.mode})
 
     def belief(self, record: dict[str, Any]) -> None:
         self._write("beliefs.jsonl", record)
@@ -143,6 +287,28 @@ class Recorder:
     def wake(self, record: dict[str, Any]) -> None:
         self._write("wakes.jsonl", record)
 
+    def tool_call(self, record: dict[str, Any]) -> None:
+        self._write("tool-calls.jsonl", record)
+
+    def queue_sample(self, record: dict[str, Any]) -> None:
+        self._write("queue-samples.jsonl", record)
+
+    # -- whole-file JSON
+    def write_json(self, name: str, value: Any) -> None:
+        self.write_text(name, json.dumps(value, indent=2, default=str, sort_keys=False) + "\n")
+
+    def write_text(self, name: str, text: str) -> None:
+        path = self.out_dir / name
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(self.redact(text))
+        path.chmod(0o600)
+
+    def flush(self) -> None:
+        for handle in (*self._files.values(), self._log):
+            if not handle.closed:
+                handle.flush()
+
     def close(self) -> None:
         for handle in (*self._files.values(), self._log):
             if not handle.closed:
@@ -151,69 +317,141 @@ class Recorder:
         self._files.clear()
 
     # -- summary.md
-    def write_summary(self, *, reason: str, started: datetime, ended: datetime, wakes: int) -> None:
+    @property
+    def watermark(self) -> str:
+        if self.mode == "fake":
+            return "FAKE MODEL (synthetic usage, not real tokens or dollars)"
+        return "REAL (Anthropic API usage)"
+
+    def write_summary(
+        self, *, reason: str, started: datetime, ended: datetime, turns: int, flags: list[str]
+    ) -> None:
         rows = [self._row(s) for s in self.stats.values()]
         header = (
-            "| agent | kind | wakes | LLM calls | tool calls | store fetches | publishes | "
-            "violations | timeouts | skipped wakes | input | output | cache write | "
-            "cache read | est. $ |"
+            "| agent | kind | turns | LLM calls | tool calls | store fetches | publishes | "
+            "violations | mismatches | timeouts | skipped | total input | input | cache write | "
+            "cache read | output | est. $ |"
         )
         lines = [
             "# Live-test summary",
             "",
+            f"- Mode: **{self.watermark}**",
             f"- Model: `{MODEL_ID}` (all agents)",
             f"- Stop reason: **{reason}**",
             f"- Started: {started.isoformat()}  Ended: {ended.isoformat()}  "
-            f"({(ended - started).total_seconds():.0f}s, {wakes} wake(s))",
-            f"- Estimated cost: **${self.cost.total_usd:.4f}** of cap ${self.cost.cap_usd:.2f}",
+            f"({(ended - started).total_seconds():.0f}s, {turns} model turn(s))",
+            f"- Estimated cost: **${self.cost.total_usd:.4f}** of cap ${self.cost.cap_usd:.2f} "
+            f"(per-agent sub-cap ${self.cost.agent_cap_usd:.2f})",
             f"- Prices (USD/MTok): input {PRICING.input_per_mtok}, "
             f"output {PRICING.output_per_mtok}, cache write {PRICING.cache_write_per_mtok}, "
             f"cache read {PRICING.cache_read_per_mtok}"
             f" - source: {PRICING.source}, as of {PRICING.as_of}",
+            *[f"- **{flag}**" for flag in flags],
             "",
             "## Per agent",
             "",
             header,
-            "|" + "---|" * 15,
+            "|" + "---|" * 17,
             *rows,
+            "",
+            "## By model-turn kind",
+            "",
+            *self._by_kind(),
             "",
             "## AgentBoard agents vs independent agents (mean per agent)",
             "",
             *self._comparison(),
             "",
+            "## Code probes (no tokens) and guards",
+            "",
+            *self._probes(),
+            "",
+            "## Tool result sizes (characters returned to the model, per tool)",
+            "",
+            *self._tool_sizes(),
+            "",
             "Token counts are the API `usage` fields summed over every LLM call; output includes "
-            "any thinking tokens. A wake aborted by the turn timeout loses the usage of its "
-            "in-flight call (not reported by the API), so those rows slightly under-count.",
+            "any thinking tokens; total input = input + cache write + cache read. A turn aborted "
+            "by the turn timeout or the kill switch loses the usage of its in-flight call (not "
+            "reported by the API): a conservative estimate (input estimate + max_tokens) is "
+            "charged instead, is included in est. $ and is flagged above. Sum agents, do not "
+            "compare single agents: the AgentBoard agents warm each other's prompt cache.",
             "",
         ]
-        (self.out_dir / "summary.md").write_text(self.redact("\n".join(lines)), encoding="utf-8")
+        self.write_text("summary.md", "\n".join(lines))
 
     @staticmethod
     def _row(s: AgentStats) -> str:
         return (
-            f"| {s.spec.label} | {s.spec.kind} | {s.wakes} | {s.llm_calls} | {s.tool_calls} | "
-            f"{s.store_fetches} | {s.publishes} | {s.violations} | {s.timeouts} | "
-            f"{s.skipped} | {s.input_tokens} | {s.output_tokens} | "
-            f"{s.cache_creation_input_tokens} | "
-            f"{s.cache_read_input_tokens} | ${s.cost:.4f} |"
+            f"| {s.spec.label} | {s.spec.kind} | {s.turns} | {s.llm_calls} | {s.tool_calls} | "
+            f"{s.store_fetches} | {s.publishes} | {s.violations} | {s.mismatches} | "
+            f"{s.timeouts} | {s.skipped} | {s.total_input} | {s.input_tokens} | "
+            f"{s.cache_creation_input_tokens} | {s.cache_read_input_tokens} | "
+            f"{s.output_tokens} | ${s.cost:.4f} |"
         )
+
+    def _by_kind(self) -> list[str]:
+        out = [
+            "| agent | wake kind | turns | calls | total input | output | mean wall s | est. $ |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for s in self.stats.values():
+            for name, k in sorted(s.by_kind.items()):
+                mean_wall = k.wall_ms / k.turns / 1000 if k.turns else 0.0
+                out.append(
+                    f"| {s.spec.label} | {name} | {k.turns} | {k.llm_calls} | {k.total_input} | "
+                    f"{k.output_tokens} | {mean_wall:.1f} | ${k.cost:.4f} |"
+                )
+        return out
 
     def _comparison(self) -> list[str]:
         out = [
-            "| kind | agents | mean input | mean output | mean cache read | mean store fetches "
+            "| kind | agents | mean total input | mean input | mean cache write | "
+            "mean cache read | cache read share | mean output | mean store fetches "
             "| mean est. $ |",
-            "|---|---|---|---|---|---|---|",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for kind in ("ab", "independent"):
             group = [s for s in self.stats.values() if s.spec.kind == kind]
             if not group:
                 continue
             n = len(group)
+            total_in = sum(s.total_input for s in group)
+            share = sum(s.cache_read_input_tokens for s in group) / total_in if total_in else 0.0
             out.append(
-                f"| {kind} | {n} | {sum(s.input_tokens for s in group) / n:.0f} | "
+                f"| {kind} | {n} | {total_in / n:.0f} | "
+                f"{sum(s.input_tokens for s in group) / n:.0f} | "
+                f"{sum(s.cache_creation_input_tokens for s in group) / n:.0f} | "
+                f"{sum(s.cache_read_input_tokens for s in group) / n:.0f} | {share:.0%} | "
                 f"{sum(s.output_tokens for s in group) / n:.0f} | "
-                f"{sum(s.cache_read_input_tokens for s in group) / n:.0f} | "
                 f"{sum(s.store_fetches for s in group) / n:.1f} | "
                 f"${sum(s.cost for s in group) / n:.4f} |"
             )
+        return out
+
+    def _probes(self) -> list[str]:
+        out = [
+            "| agent | whoami probes | status reads | probe errors | probes skipped | "
+            "REST lease checks | max_tokens stops | refusals | truncated tool calls | "
+            "aborted turns | agent cap |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for s in self.stats.values():
+            out.append(
+                f"| {s.spec.label} | {s.probes} | {s.probe_status_reads} | {s.probe_errors} | "
+                f"{s.probes_skipped} | {s.lease_checks} | {s.max_tokens_stops} | {s.refusals} | "
+                f"{s.truncated_tool_calls} | {s.aborted_turns} | "
+                f"{'REACHED' if s.capped else 'no'} |"
+            )
+        return out
+
+    def _tool_sizes(self) -> list[str]:
+        totals: dict[str, int] = {}
+        for s in self.stats.values():
+            for name, chars in s.tool_result_chars.items():
+                totals[name] = totals.get(name, 0) + chars
+        if not totals:
+            return ["(no tool calls)"]
+        out = ["| tool | characters |", "|---|---|"]
+        out.extend(f"| {name} | {chars} |" for name, chars in sorted(totals.items()))
         return out

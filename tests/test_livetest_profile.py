@@ -1,5 +1,5 @@
 # ruff: noqa: PLR2004  # asserting literal timing values is the point of these tests
-"""The live-test timing profile (T-197): `examples/live_test/livetest.env` + `profile.py`.
+"""The live-test timing profile (T-206, DESIGN.md 3.1): `livetest.env` + `profile.py`.
 
 Loads the env file into `Settings` (ambient env and `.env` ignored, via `settings_factory`),
 so the server's own startup validation runs on it, and checks the invariants that keep a slow
@@ -20,6 +20,7 @@ from agentboard.config import Settings
 from agentboard.policy import (
     PollInput,
     effective_params,
+    freshness_seconds,
     poll_after_seconds,
     quarantine_seconds,
 )
@@ -58,7 +59,8 @@ def test_every_key_is_a_real_setting(server_env: dict[str, str]) -> None:
 
 
 def test_profile_passes_startup_validation_without_timing_warnings(settings: Settings) -> None:
-    # Only the unrelated "API keys cannot be shown again" dev warning is expected.
+    # Only the unrelated "API keys cannot be shown again" dev warning is expected (the profile
+    # deliberately carries no encryption key); any other `config.warning` is a regression.
     assert [w for w in settings.config_warnings() if not w.startswith("API_KEY_ENC_KEY")] == []
 
 
@@ -69,50 +71,96 @@ def test_throwaway_database_never_the_repo_root_db(settings: Settings) -> None:
     assert settings.host == "127.0.0.1"
 
 
+def test_server_listens_on_8794_not_the_dev_port(settings: Settings) -> None:
+    """SEC-LT-1: a stray dev server on :8000 must never be the default target."""
+    assert settings.port == profile.SERVER_PORT == 8794
+
+
 def test_derived_interval_and_lease_match_the_policy_function(settings: Settings) -> None:
-    for votes in ([None], [None] * 4, [30, 86400, None, 600], [420]):
+    # 180 / 150 for any votes: the interval is pinned, so no member can move it.
+    for votes in ([None], [None] * 4, [30, 86400, None, 600], [180], [1, 1, 1], [10**6]):
+        assert effective_params(votes, settings) == (180, 150)
         assert effective_params(votes, settings) == (
             profile.CHECK_INTERVAL_SECONDS,
             profile.LEASE_SECONDS,
         )
-    assert settings.min_possible_lease_seconds == profile.LEASE_SECONDS
-    assert settings.rotation_tick_seconds == profile.ROTATION_TICK_SECONDS
+    assert settings.min_possible_lease_seconds == profile.LEASE_SECONDS == 150
+    assert settings.rotation_tick_seconds == profile.ROTATION_TICK_SECONDS == 3
 
 
-def test_lease_is_at_least_twice_the_p95_turn(settings: Settings) -> None:
-    assert profile.P95_TURN_SECONDS >= 120
+def test_profile_constants_equal_the_env_file(settings: Settings) -> None:
+    assert settings.default_check_interval_seconds == profile.CHECK_INTERVAL_SECONDS
+    assert settings.clock_skew_seconds == profile.CLOCK_SKEW_SECONDS == 60
+    assert settings.verification_recheck_seconds == profile.VERIFICATION_RECHECK_SECONDS == 60
+    assert settings.newcomer_max_misses == profile.NEWCOMER_MAX_MISSES == 2
+    assert settings.quarantine_base_seconds == profile.QUARANTINE_BASE_SECONDS == 180
+    assert settings.quarantine_max_seconds == profile.QUARANTINE_MAX_SECONDS == 360
+
+
+def test_lt2_constants() -> None:
+    """The shared contract (DESIGN.md 6.2): the harness and the analysis tool read these."""
+    assert profile.CHECK_INTERVAL_SECONDS == 180
+    assert profile.LEASE_SECONDS == 150
+    assert profile.ROTATION_TICK_SECONDS == 3
+    assert profile.AB_PROBE_SECONDS == 15
+    assert profile.IND_WAKE_SECONDS == 180
+    assert profile.TURN_TIMEOUT_SECONDS == 100
+    assert profile.RUN_MINUTES == 15
+    assert profile.SMOKE_MINUTES == 5
+    assert profile.P95_TURN_SECONDS == 60
+    assert not hasattr(profile, "WAKE_SECONDS")  # replaced by AB_PROBE_SECONDS / IND_WAKE_SECONDS
+
+
+def test_lease_is_within_the_interval() -> None:
+    assert profile.LEASE_SECONDS <= profile.CHECK_INTERVAL_SECONDS
+
+
+def test_lease_is_at_least_twice_the_p95_turn_ASSUMPTION() -> None:
+    """P95_TURN_SECONDS is an ASSUMPTION until the smoke run measures it (CR-LT-23)."""
     assert profile.LEASE_SECONDS >= 2 * profile.P95_TURN_SECONDS
 
 
-def test_lease_covers_notice_delay_plus_a_p95_turn(settings: Settings) -> None:
-    """Worst case: the agent's previous wake is still running (up to p95) when the lease starts,
-    its next wake comes a wake later, and the server needs up to one tick to assign."""
-    notice = profile.WAKE_SECONDS + profile.P95_TURN_SECONDS + settings.rotation_tick_seconds
-    assert notice + profile.P95_TURN_SECONDS < profile.LEASE_SECONDS
+def test_notice_budget_leaves_a_margin_ASSUMPTION(settings: Settings) -> None:
+    """Worst case: the agent's probe notices the assignment up to one probe interval late, the
+    server needs up to one tick to assign, then one p95 turn must fit inside the lease.
+    (p95 is an ASSUMPTION until measured.)"""
+    notice = profile.AB_PROBE_SECONDS + settings.rotation_tick_seconds
+    margin = profile.LEASE_SECONDS - (notice + profile.P95_TURN_SECONDS)
+    assert notice + profile.P95_TURN_SECONDS == 78
+    assert margin == 72
+    assert margin >= 60
 
 
-def test_turn_timeout_and_wake_are_below_the_lease() -> None:
+def test_turn_timeout_probe_and_wake_are_consistent() -> None:
     assert profile.TURN_TIMEOUT_SECONDS < profile.LEASE_SECONDS
-    assert profile.WAKE_SECONDS < profile.LEASE_SECONDS
     assert profile.TURN_TIMEOUT_SECONDS > profile.P95_TURN_SECONDS  # do not abort normal turns
-    assert profile.WAKE_SECONDS <= profile.LEASE_SECONDS // 3  # the server's own poll hint
+    assert profile.AB_PROBE_SECONDS < profile.LEASE_SECONDS
+    assert profile.IND_WAKE_SECONDS == profile.CHECK_INTERVAL_SECONDS  # iso-cadence (D-2)
+    assert profile.RUN_MINUTES * 60 > 4 * profile.IND_WAKE_SECONDS  # several wakes in the run
 
 
-def test_wake_is_no_slower_than_the_servers_poll_hint(settings: Settings) -> None:
+def test_probe_is_below_the_servers_poll_hint_by_design(settings: Settings) -> None:
+    """The server hints `lease // 3` = 50 s; the probe polls faster on purpose (a short lease)."""
     hint = poll_after_seconds([], now=datetime.now(UTC), settings=settings)
-    assert hint == 300  # no membership: the cap; the per-lease hint is lease // 3 = 120
+    assert hint == 300  # no membership: the cap
     member = PollInput(active=True, quarantined_until=None, lease_seconds=profile.LEASE_SECONDS)
     per_lease = poll_after_seconds([member], now=datetime.now(UTC), settings=settings)
-    assert per_lease == profile.LEASE_SECONDS // 3
-    assert per_lease >= profile.WAKE_SECONDS
+    assert per_lease == profile.LEASE_SECONDS // 3 == 50
+    assert per_lease >= profile.AB_PROBE_SECONDS
 
 
-def test_each_product_gets_several_checks_in_the_run(settings: Settings) -> None:
-    # A check cycle is at least the interval (next due = publish + interval) plus the wake that
-    # notices the turn; the run must hold several of them per product queue.
-    cycle = profile.CHECK_INTERVAL_SECONDS + profile.WAKE_SECONDS
-    assert profile.RUN_MINUTES * 60 // cycle >= 5
-    assert profile.RUN_MINUTES == 60
+def test_each_product_gets_about_four_regular_checks_in_the_run() -> None:
+    # A check cycle is the interval (next due = publish + interval) plus the probe that notices
+    # the turn and the turn itself: about 235 s (DESIGN.md 3.2).
+    cycle = profile.CHECK_INTERVAL_SECONDS + profile.AB_PROBE_SECONDS + 40
+    assert cycle == 235
+    assert (profile.RUN_MINUTES * 60 - 10) // cycle + 1 == 4  # checks at ~0:10, 4:05, 8:00, 11:55
+
+
+def test_quarantine_is_180_then_360(settings: Settings) -> None:
+    assert quarantine_seconds(1, profile.CHECK_INTERVAL_SECONDS, settings) == 180
+    assert quarantine_seconds(2, profile.CHECK_INTERVAL_SECONDS, settings) == 360
+    assert quarantine_seconds(3, profile.CHECK_INTERVAL_SECONDS, settings) == 360  # capped
 
 
 def test_one_missed_lease_does_not_bench_an_agent_for_the_whole_run(settings: Settings) -> None:
@@ -120,7 +168,7 @@ def test_one_missed_lease_does_not_bench_an_agent_for_the_whole_run(settings: Se
     assert settings.newcomer_max_misses >= 2  # the first-ever turn can be slow
     assert settings.newcomer_max_misses <= settings.max_consecutive_misses
     first = quarantine_seconds(1, profile.CHECK_INTERVAL_SECONDS, settings)
-    assert first < run_seconds // 4
+    assert first <= run_seconds // 4
     assert settings.rejoin_cooldown_seconds <= profile.CHECK_INTERVAL_SECONDS
 
 
@@ -133,5 +181,32 @@ def test_verification_timers_stay_inside_their_safety_margins(settings: Settings
     assert (
         profile.LEASE_SECONDS + settings.clock_skew_seconds < settings.max_observation_age_seconds
     )
+    # the startup check (config._trust_model_problems): window >= 60 + 3 + 2 x 150 + 2 x 60 = 483
+    needed = (
+        settings.clock_skew_seconds
+        + settings.rotation_tick_seconds
+        + 2 * settings.queue_max_lease_seconds
+        + 2 * settings.verification_recheck_seconds
+    )
+    assert needed == 483
+    assert settings.corroboration_window_seconds >= needed
     # corroboration spans the whole run, so consecutive checks can corroborate each other
     assert settings.corroboration_window_seconds >= profile.RUN_MINUTES * 60
+
+
+def test_freshness_outlives_one_check_cycle(settings: Settings) -> None:
+    """freshness = 2 x 180 + 150 = 510 s > one check cycle (~235 s): a corroborated state
+    survives until the next check."""
+    freshness = freshness_seconds(profile.CHECK_INTERVAL_SECONDS, profile.LEASE_SECONDS, settings)
+    assert freshness == 510
+    assert freshness > profile.CHECK_INTERVAL_SECONDS + profile.AB_PROBE_SECONDS + 40
+
+
+def test_skew_60_recheck_60_is_what_makes_the_profile_valid(
+    settings_factory: SettingsFactory, server_env: dict[str, str]
+) -> None:
+    """The startup cross-check rejects a recheck shorter than the skew: guards the pairing."""
+    kwargs: dict[str, Any] = {key.lower(): value for key, value in server_env.items()}
+    kwargs["verification_recheck_seconds"] = "30"  # < skew 60
+    with pytest.raises(ValueError, match="VERIFICATION_RECHECK_SECONDS"):
+        settings_factory(**kwargs)

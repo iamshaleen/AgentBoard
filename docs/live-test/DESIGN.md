@@ -98,7 +98,7 @@ about 0:10, 4:05, 8:00, 11:55 (**~4 per product, 8 in total**). Verification tur
 needs 2 validators, 60 s apart, ~55 s each): **~2 per goal onset, ~4 in total**. Hence **~12 AgentBoard queue turns, ~3 per
 AgentBoard agent**, i.e. ~12 page fetches for 4 users (versus 10 for **one** independent agent, which wakes at 0, 3, 6, 9,
 12 min and fetches both pages each wake). Per AgentBoard agent additionally: 1 first-wake model call, ~3 goal-change wakes
-(kettle onset confirmed, kettle loss, lamp onset confirmed) of ~2 calls each; `ab-4` adds 5 status-read wakes. About 9
+(kettle onset confirmed, kettle loss, lamp onset confirmed) of ~2 calls each; `ab-4` adds 4 status-read wakes (the first at t=180 s). About 9
 model calls per AgentBoard agent for turns plus ~8 for wakes; ~17 calls for the independent agent (5 wakes x 3-4).
 
 ### 3.3 Run procedure
