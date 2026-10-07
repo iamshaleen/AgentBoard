@@ -57,10 +57,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from examples.live_test import profile
+
 SCHEMA_VERSION: Final[int] = 1
 TOKENS_PER_MTOK: Final[int] = 1_000_000
 SECONDS_PER_HOUR: Final[int] = 3600
 #: Page-weight sensitivity points (tokens per fetched page, DESIGN.md 4e).
+#: Upper end of the consensus-scaled break-even scan (DESIGN 11.3).
+SCALED_MAX_N: Final[int] = 50
 SENSITIVITY_PAGE_TOKENS: Final[tuple[int, ...]] = (2_000, 10_000, 30_000)
 #: Assumed page weight when the run folder allows no measurement (DESIGN.md 4e).
 DEFAULT_PAGE_TOKENS: Final[int] = 10_000
@@ -322,6 +326,8 @@ class Turn:
     pacer_wait_ms: float | None = None
     #: Time the turn waited at its agent's turn gate (wake `gate_wait_ms`, T-216); absent = 0.
     gate_wait_ms: float | None = None
+    #: For `turn`-kind turns: `regular` or `verification` (wake `turn_kind`); absent = unknown.
+    turn_kind: str | None = None
 
     @property
     def has_model_call(self) -> bool:
@@ -662,6 +668,7 @@ def build_turns(data: RunData) -> tuple[list[Turn], int, int]:
             rows=[],
             ts=parse_ts(wake.get("ts")),
             attributed=True,
+            turn_kind=wake["turn_kind"] if isinstance(wake.get("turn_kind"), str) else None,
         )
         turns.append(turn)
         keyed[(agent, number, queue)].append(turn)
@@ -986,6 +993,19 @@ class ModelParams:
     agent_overhead: float | None
     idle_wake: float | None
     idle_wakes_per_control: float | None
+    #: Fleet fetch cost split into regular / verification `turn`s (consensus scaling, DESIGN 11.3).
+    fetch_regular: float | None = None
+    fetch_verification: float | None = None
+    verification_turns: int = 0
+    #: Agrees a round needs at the run's N (`profile.consensus_required_for(n_ab)`).
+    q_run: int = 0
+
+
+def _label_key(label: str) -> tuple[int, str, int, str]:
+    """Natural order of agent labels: `ab-2` before `ab-10`, AgentBoard before independent."""
+    match = re.fullmatch(r"(.*?)-(\d+)", label)
+    prefix, number = (match.group(1), int(match.group(2))) if match else (label, 0)
+    return ({"ab": 0, "ind": 1}.get(prefix, 2), prefix, number, label)
 
 
 def model_params(
@@ -1008,9 +1028,13 @@ def model_params(
         if turn.has_model_call:  # a turn that never reached the model costs and counts nothing
             by_agent[turn.agent].append(turn)
     independent_user = mean_or_none([sum(value(t) for t in by_agent[a]) for a in ind_agents])
-    fetch_fleet = (
-        sum(value(t) for a in ab_agents for t in by_agent[a] if t.kind == "turn")
-        if ab_agents
+    fleet_turns = [t for a in ab_agents for t in by_agent[a] if t.kind == "turn"]
+    fetch_fleet = sum(value(t) for t in fleet_turns) if ab_agents else None
+    verification = [t for t in fleet_turns if t.turn_kind == "verification"]
+    fetch_verification = sum(value(t) for t in verification) if ab_agents else None
+    fetch_regular = (
+        fetch_fleet - fetch_verification
+        if fetch_fleet is not None and fetch_verification is not None
         else None
     )
     overhead = mean_or_none(
@@ -1032,7 +1056,48 @@ def model_params(
         agent_overhead=overhead,
         idle_wake=idle_wake,
         idle_wakes_per_control=idle_per_control,
+        fetch_regular=fetch_regular,
+        fetch_verification=fetch_verification,
+        verification_turns=len(verification),
+        q_run=profile.consensus_required_for(len(ab_agents)),
     )
+
+
+def ab_user_cost_scaled(params: ModelParams, n: int, *, ungated: bool) -> float | None:
+    """Like `ab_user_cost`, but the verification part of the fleet fetch cost scales with the
+    agrees a round needs at N: T(N) = T_regular + T_verification x q(N) / q(run). None without
+    verification turns or a consensus round at the run's N (nothing to scale)."""
+    if params.fetch_regular is None or params.fetch_verification is None:
+        return None
+    if params.verification_turns <= 0 or params.q_run <= 0:
+        return None
+    if params.agent_overhead is None:
+        return None
+    fleet = params.fetch_regular + params.fetch_verification * (
+        profile.consensus_required_for(n) / params.q_run
+    )
+    cost = fleet / n + params.agent_overhead
+    if ungated:
+        if params.idle_wake is None or params.idle_wakes_per_control is None:
+            return None
+        cost += params.idle_wake * params.idle_wakes_per_control
+    return cost
+
+
+def scaled_break_even(
+    params: ModelParams, independent_user: float | None, *, ungated: bool
+) -> int | None:
+    """Smallest N in 1..SCALED_MAX_N whose consensus-scaled AgentBoard cost is at or below the
+    independent user's; None (`n/a`) when nothing can be scaled or no N gets there."""
+    if independent_user is None:
+        return None
+    for n in range(1, SCALED_MAX_N + 1):
+        cost = ab_user_cost_scaled(params, n, ungated=ungated)
+        if cost is None:
+            return None
+        if cost <= independent_user:
+            return n
+    return None
 
 
 def ab_user_cost(params: ModelParams, n: float, *, ungated: bool) -> float | None:
@@ -1099,6 +1164,8 @@ def render_table(table: Table) -> str:
         "AgentBoard fleet fetch",
         "per-agent overhead",
         "cost per idle",
+        "regular fetch cost",
+        "verification fetch cost",
     )
     for row in table.rows:
         usd_row = table.key == "break_even" and row[0] == "$"
@@ -1253,7 +1320,7 @@ def _prepare(data: RunData, targets: dict[str, int] | None, override: float | No
     mode = run_mode(data)
     turns, unattributed, ambiguous = build_turns(data)
     arms = _agent_arms(data)
-    agents = sorted({t.agent for t in turns} | {r.agent for r in data.token_rows})
+    agents = sorted({t.agent for t in turns} | {r.agent for r in data.token_rows}, key=_label_key)
     agents_by_arm: dict[str, list[str]] = {ARM_AB: [], ARM_IND: []}
     for agent in agents:
         agents_by_arm[arms.get(agent, _arm_from_label(agent))].append(agent)
@@ -1585,22 +1652,31 @@ def _table_tokens_by_kind(ctx: Ctx) -> Table:
             ]
             if not selected:
                 continue
-            total = _turn_tok(selected)
-            n = len(selected)
-            rows.append(
-                [
-                    arm, kind, n, total.calls, total.raw, total.fresh, total.usd,
-                    total.raw / n, total.fresh / n, total.usd / n,
-                    sum(t.fetched for t in selected), f"{WAKES}, {TOKENS}",
-                ]
-            )  # fmt: skip
+            groups = [(kind, selected)]
+            if kind == "turn":  # regular vs verification split (DESIGN 11.3), after the total
+                for part in ("regular", "verification", "unknown"):
+                    members = [t for t in selected if (t.turn_kind or "unknown") == part]
+                    if members:
+                        groups.append((f"turn: {part}", members))
+            for label, members in groups:
+                total = _turn_tok(members)
+                n = len(members)
+                rows.append(
+                    [
+                        arm, label, n, total.calls, total.raw, total.fresh, total.usd,
+                        total.raw / n, total.fresh / n, total.usd / n,
+                        sum(t.fetched for t in members), f"{WAKES}, {TOKENS}",
+                    ]
+                )  # fmt: skip
     columns = [
         "arm", "turn kind", "turns", "LLM calls", "raw", "fresh", "$", "raw per turn",
         "fresh per turn", "$ per turn", "pages fetched", "source",
     ]  # fmt: skip
     note = (
-        "Turn kinds: first (first probe), turn (queue turn, regular or verification), "
-        "state_change (goal-status change), status_read (ab-4 control), independent. Only turns "
+        "Turn kinds: first (first probe), turn (queue turn, regular or verification; the "
+        "`turn: regular` / `turn: verification` rows split it by the wake `turn_kind` and sum to "
+        "the `turn` row), "
+        "state_change (goal-status change), status_read (control agent), independent. Only turns "
         "that reached the model count here (a turn with no model call - superseded, preempted "
         "before a call, coalesced, skipped_backlog, lease_expired_waiting - is in the turn "
         "outcomes table)."
@@ -2027,7 +2103,8 @@ def _consensus_tables(ctx: Ctx) -> list[Table]:
                     slug, str(item.get("id", ""))[:8], _offset(created, ctx.t0),
                     publisher.get("display_name") or publisher.get("agent_id"),
                     item.get("price_minor"), item.get("in_stock"), item.get("verification"),
-                    consensus.get("state"), consensus.get("validators"), consensus.get("agree"),
+                    consensus.get("state"), consensus.get("validators"), consensus.get("required"),
+                    consensus.get("agree"),
                     (decided - created).total_seconds() if decided else None,
                     f"status-history-{slug}.json",
                 ]
@@ -2099,6 +2176,7 @@ def _consensus_tables(ctx: Ctx) -> list[Table]:
                 "verification",
                 "consensus state",
                 "validators",
+                "required",
                 "agree",
                 "created to decided s",
                 "source",
@@ -2198,7 +2276,7 @@ def _queue_tables(ctx: Ctx) -> list[Table]:
             sum(1 for s in data.queue_samples if s.get("assignee_agent_id") == agent_id),
             "queue-samples.jsonl, whoami-<agent>-end.json",
         ]
-        for agent_id, label in sorted(ids.items(), key=lambda kv: kv[1])
+        for agent_id, label in sorted(ids.items(), key=lambda kv: _label_key(kv[1]))
     ]  # fmt: skip
     tables.append(
         Table(
@@ -2216,7 +2294,7 @@ def _table_whoami(ctx: Ctx) -> Table | None:
     if not ctx.data.whoami:
         return None
     rows: list[list[Any]] = []
-    for label in sorted(ctx.data.whoami):
+    for label in sorted(ctx.data.whoami, key=_label_key):
         raw = ctx.data.whoami[label].get("memberships")
         members = [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
         misses = [_as_int(m.get("consecutive_misses")) for m in members]
@@ -2423,7 +2501,11 @@ def _table_break_even(ctx: Ctx) -> Table:
         rows.append(
             [
                 "$" if m == "usd" else m, p.independent_user, p.fetch_fleet, p.agent_overhead,
-                p.idle_wake, p.idle_wakes_per_control, n_g, c_g, n_u, c_u, f"{TOKENS}, {WAKES}",
+                p.idle_wake, p.idle_wakes_per_control, n_g, c_g, n_u, c_u,
+                p.fetch_regular, p.fetch_verification, p.q_run or None,
+                scaled_break_even(p, p.independent_user, ungated=False),
+                scaled_break_even(p, p.independent_user, ungated=True),
+                f"{TOKENS}, {WAKES}",
             ]
         )  # fmt: skip
     note = (
@@ -2432,7 +2514,15 @@ def _table_break_even(ctx: Ctx) -> Table:
         "already at least I (no N breaks even) or a parameter is missing from the run. T = all "
         "`turn`-kind turns of the fleet (fixed by the number of checks, not by N); O = mean of "
         "the first and state_change turns of the headline agents; R and W from the control agent. "
-        "Iso-cadence (180 s): the saving is the 1/N sharing of fetches only; N = 1 cannot win."
+        "Iso-cadence (180 s): the saving is the 1/N sharing of fetches only; N = 1 cannot win. "
+        "Consensus-scaled columns: T is split into regular and verification turns "
+        "(`T_regular`, `T_verification`) and T(N) = T_regular + T_verification x q(N) / q(run), "
+        f"q(N) = agrees a round needs at N agents (K = {profile.CONSENSUS_MAX_VALIDATORS} "
+        "validator seats, majority and the minimum of "
+        f"{profile.CONSENSUS_MIN_AGREE}); N* is the first N in 1..{SCALED_MAX_N} where the scaled "
+        "cost is at or below I. It assumes every validator agrees and every member's goal is "
+        "met; `n/a` when the run had no verification turns, no consensus round at its N, or no N "
+        f"up to {SCALED_MAX_N} gets there."
     )
     return Table(
         "break_even",
@@ -2448,6 +2538,11 @@ def _table_break_even(ctx: Ctx) -> Table:
             "N gated (continuous)",
             "N* ungated",
             "N ungated (continuous)",
+            "regular fetch cost (T_regular)",
+            "verification fetch cost (T_verification)",
+            "agrees per round at this N (q)",
+            "N* gated, consensus-scaled",
+            "N* ungated, consensus-scaled",
             "source",
         ],  # fmt: skip
         rows,

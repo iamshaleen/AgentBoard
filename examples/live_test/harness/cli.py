@@ -65,6 +65,11 @@ _PROFILE_NAMES = (
     "QUARANTINE_BASE_SECONDS",
     "QUARANTINE_MAX_SECONDS",
     "SERVER_PORT",
+    "MAX_AB_AGENTS",
+    "CONSENSUS_QUORUM_PCT",
+    "CONSENSUS_MAX_VALIDATORS",
+    "CONSENSUS_MIN_AGREE",
+    "CONSENSUS_STEP_SECONDS",
 )
 
 
@@ -93,6 +98,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--out", type=Path, help="run directory (default: runs/<UTC timestamp>/)")
     p.add_argument(
+        "--agents",
+        type=int,
+        help="expected number of AgentBoard agents: must equal the agents in the secrets file "
+        "(seed.py --agents N makes them; default: whatever the file holds, at most "
+        f"{profile.MAX_AB_AGENTS})",
+    )
+    p.add_argument(
+        "--control-agent",
+        default="last",
+        metavar="last|none|ab-K",
+        help="the AgentBoard agent that also runs a model status read every "
+        "--independent-wake-seconds (the always-LLM control): the highest-numbered one "
+        "(default; none when there is only one), none, or an explicit label",
+    )
+    p.add_argument(
         "--independent",
         type=int,
         default=1,
@@ -108,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--independent-wake-seconds",
         type=float,
         default=float(profile.IND_WAKE_SECONDS),
-        help="model-turn cadence of the independent agents and of the ab-4 status reads "
+        help="model-turn cadence of the independent agents and of the control agent's status reads "
         f"(default profile.IND_WAKE_SECONDS = {profile.IND_WAKE_SECONDS})",
     )
     p.add_argument(
@@ -251,6 +271,13 @@ def load_secrets(path: Path, *, allow_remote: bool = False) -> dict[str, Any]:
     for entry in data["agents"]:
         if not str(entry.get("agent_name", "")).startswith("ab-"):
             raise UsageError("every agent in the secrets file must be named ab-N")
+    max_agents = _profile().MAX_AB_AGENTS
+    labels = [str(entry.get("label", "")) for entry in data["agents"]]
+    if len(labels) > max_agents or labels != [f"ab-{i}" for i in range(1, len(labels) + 1)]:
+        raise UsageError(
+            f"the secrets file must hold agents ab-1..ab-M in order with M <= {max_agents} "
+            f"(found {labels}); re-seed with seed --agents N --reset"
+        )
     for key in ("base_url", "store_url"):
         if not allow_remote and not is_loopback(str(data.get(key, ""))):
             raise UsageError(f"{key} in the secrets file is not loopback (use --allow-remote)")
@@ -284,6 +311,30 @@ def _git(*args: str) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _control_agent(choice: str, labels: list[str]) -> str | None:
+    """`--control-agent last|none|ab-K` -> the label (D-224c); `last` of a single agent is none."""
+    if choice == "none":
+        return None
+    if choice == "last":
+        return labels[-1] if len(labels) > 1 else None
+    if choice not in labels:
+        raise UsageError(f"--control-agent {choice!r} is not one of {labels} (or last / none)")
+    return choice
+
+
+def _agent_count_and_control(
+    args: argparse.Namespace, entries: list[Any]
+) -> tuple[int, str | None]:
+    """The AgentBoard agents of the secrets file: checks `--agents`, derives the control agent."""
+    count = len(entries)
+    if args.agents is not None and args.agents != count:
+        raise UsageError(
+            f"agents.json has {count} agents, --agents says {args.agents}; "
+            f"re-seed with seed --agents {args.agents}"
+        )
+    return count, _control_agent(str(args.control_agent), [str(e["label"]) for e in entries])
 
 
 def _normal(url: str) -> str:
@@ -342,6 +393,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     if not args.allow_remote and not is_loopback(store_url):
         raise UsageError("--store-url is not loopback (use --allow-remote)")
 
+    n_ab, control = _agent_count_and_control(args, secrets_file["agents"])
     if not 0 <= args.independent <= MAX_INDEPENDENT_AGENTS:
         raise UsageError(f"--independent must be between 0 and {MAX_INDEPENDENT_AGENTS}")
     minutes = float(profile.RUN_MINUTES) if args.minutes is None else float(args.minutes)
@@ -405,6 +457,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         cost_cap_usd=cap,
         agent_cap_usd=agent_cap,
         mode=mode,
+        control_agent=control,
         mcp_tools=allow,
         declare_all_mcp_tools=bool(args.declare_all_mcp_tools),
         start_stagger_seconds=stagger,
@@ -420,6 +473,8 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
             "git_commit": _git("rev-parse", "HEAD"),
             "git_dirty": bool(_git("status", "--porcelain")),
             "profile": {n: getattr(profile, n) for n in _PROFILE_NAMES if hasattr(profile, n)},
+            "ab_agents": n_ab,
+            "control_agent": control,
             "allow_remote": bool(args.allow_remote),
             "allow_mutating_tools": bool(args.allow_mutating_tools),
             "declare_all_mcp_tools": bool(args.declare_all_mcp_tools),

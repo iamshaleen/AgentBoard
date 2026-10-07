@@ -592,6 +592,7 @@ def make_cfg(
     stagger: float = 0.0,
     max_calls: int = 100,
     spacing_ms: int = 0,
+    control_agent: str | None = "ab-4",
 ) -> HarnessConfig:
     agents = [
         AgentSpec(f"ab-{i}", "ab", api_key=f"key-secret-ab-{i}-xxxxxxxx", agent_name=f"ab-{i}")
@@ -611,6 +612,7 @@ def make_cfg(
         cost_cap_usd=cap,
         agent_cap_usd=agent_cap,
         mode="real" if mode == "real" else "fake",
+        control_agent=control_agent,
         operator_token=operator_token,
         start_stagger_seconds=stagger,
         max_concurrent_llm_calls=max_calls,

@@ -66,6 +66,14 @@ def test_stagger_offsets_spread_the_first_wakes_evenly_in_agent_order() -> None:
     assert stagger_offsets(["solo"], 30.0) == {"solo": 0.0}
 
 
+def test_stagger_offsets_eleven_agents_are_three_seconds_apart() -> None:
+    labels = [f"ab-{i}" for i in range(1, 11)] + ["ind-1"]
+    offsets = stagger_offsets(labels, 30.0)
+    assert [offsets[f"ab-{i}"] for i in range(1, 11)] == [3.0 * i for i in range(10)]
+    assert offsets["ab-1"] == 0.0 and offsets["ab-10"] == 27.0
+    assert offsets["ind-1"] == 30.0  # the independent agent keeps its 30 s phase
+
+
 async def test_first_model_wakes_are_staggered_for_both_arms(tmp_path: Path) -> None:
     cfg, _s, _a, clock = world(tmp_path, run_seconds=400.0, stagger=40.0)
     shared = FakeLLM(cfg.products)

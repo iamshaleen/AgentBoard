@@ -215,8 +215,9 @@ class HarnessConfig:
     agent_cap_usd: float = DEFAULT_AGENT_CAP_USD
     #: `real` (Gemini API) or `fake` (synthetic usage); watermarked into every output.
     mode: Mode = "fake"
-    #: The always-LLM control agent: also runs a status-read model turn every `ind_wake_seconds`.
-    control_agent: str | None = "ab-4"
+    #: The always-LLM control agent (the CLI derives `ab-N`, DESIGN 11.1): also runs a status-read
+    #: model turn every `ind_wake_seconds`. None = no control agent.
+    control_agent: str | None = None
     #: Let the model use the state-changing AgentBoard tools (sensitivity runs only, SEC-LT-11).
     allow_mutating_tools: bool = False
     #: Per-call timeout of the code-side MCP probes and calls (a dead stream never answers).

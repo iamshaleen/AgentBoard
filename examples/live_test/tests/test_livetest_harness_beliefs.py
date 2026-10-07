@@ -8,16 +8,24 @@ prompt text. Fake model / fake AgentBoard / fake store only; no API call."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from examples.live_test.harness import config
-from examples.live_test.harness.agent import AgentRunner, base_prompt, system_prompt, turn_message
+from examples.live_test.harness.agent import (
+    GOAL_RULE,
+    AgentRunner,
+    base_prompt,
+    system_prompt,
+    turn_message,
+)
 from examples.live_test.harness.llm import FakeLLM, ToolCall
 from examples.live_test.harness.loop import RunResult, run_harness
 from examples.live_test.harness.tools import TurnState
+from examples.live_test.store.catalog import PRODUCTS as CATALOG
 from examples.live_test.tests.support import (
     PRODUCTS,
     FakeAgentBoard,
@@ -483,6 +491,77 @@ def test_the_base_prompt_is_identical_for_both_arms_and_asks_for_batching(tmp_pa
     assert "publish and report in the same response" in ab_system
     assert "whoami's my_turn is never a reason to fetch" in ab_system
     assert "get_latest_status, get_queue, get_status_history" in ab_system
+
+
+def publish_whitelist(prompt: str) -> list[str]:
+    """The field names a rendered AgentBoard system prompt allows in `publish_status`."""
+    start = prompt.index("In publish_status send only ") + len("In publish_status send only ")
+    sentence = prompt[start : prompt.index("; leave every other field out", start)]
+    sentence = re.sub(r"\([^)]*\)", "", sentence).replace(" and ", ", ")
+    return [name.strip() for name in sentence.split(",") if name.strip()]
+
+
+def test_both_arms_get_the_identical_goal_rule_and_may_think(tmp_path: Path) -> None:
+    """T-223: the goal rule is one sentence in the shared base prompt (the harness never computes
+    goal_met for the model); thinking is not discouraged; the page id is not offered as a URL."""
+    cfg, _s, _a, _c = world(tmp_path)
+    ab_spec = next(a for a in cfg.agents if a.kind == "ab")
+    ind_spec = next(a for a in cfg.agents if a.kind == "independent")
+    ab_system = system_prompt(cfg, ab_spec, "SERVER INSTRUCTIONS")
+    ind_system = system_prompt(cfg, ind_spec)
+    # the rule is the same sentence in the rendered prompts of both arms, exactly once
+    assert ab_system.count(GOAL_RULE) == 1 and ind_system.count(GOAL_RULE) == 1
+    rule_line = next(ln for ln in ab_system.split("\n") if ln.startswith("goal_met is true only"))
+    assert rule_line == next(
+        ln for ln in ind_system.split("\n") if ln.startswith("goal_met is true only")
+    )
+    assert "price_minor <= the product's target price_minor AND it is in stock" in rule_line
+    # the example numbers are in no catalog row or schedule (CR-LT-50), with a true and a false case
+    schedules = Path(__file__).parents[1] / "schedules"
+    used = {
+        int(n)
+        for f in schedules.glob("*.json")
+        for n in re.findall(r"\d+", f.read_text(encoding="utf-8"))
+    }
+    used |= {p.target_price_minor for p in PRODUCTS} | {p.target_price_minor for p in cfg.products}
+    used |= {c.initial_price_minor for c in CATALOG} | {c.target_price_minor for c in CATALOG}
+    example_numbers = {int(n) for n in re.findall(r"\d{3,}", rule_line)}
+    assert example_numbers and not example_numbers & used
+    assert (
+        "is true;" in rule_line
+        and "is false;" in rule_line
+        and "out of stock is false" in rule_line
+    )
+    # the independent addendum no longer restates it: the arms differ only in coordination text
+    assert "goal_met =" not in ind_system and "at or below target" not in ind_system
+    assert "apply the goal rule above to the page you read" in ab_system
+    assert "instead of the rule above: goal_met is true only when AgentBoard's own" in ab_system
+    assert "Think briefly before acting" in ind_system and "no commentary" not in ind_system
+    assert "do not write commentary as text" in ab_system and "ONE response" in ab_system
+    assert "/products/" not in ab_system and "/products/" not in ind_system
+
+
+def test_the_agentboard_addendum_limits_publish_fields_and_explains_the_price_unit(
+    tmp_path: Path,
+) -> None:
+    cfg, _s, _a, _c = world(tmp_path)
+    ab_spec = next(a for a in cfg.agents if a.kind == "ab")
+    ind_spec = next(a for a in cfg.agents if a.kind == "independent")
+    ab_system = system_prompt(cfg, ab_spec, "SERVER INSTRUCTIONS")
+    assert publish_whitelist(ab_system) == [
+        "queue_id",
+        "platform",
+        "price",
+        "currency",
+        "in_stock",
+        "observed_at",
+        "idempotency_key",
+    ]
+    assert "leave every other field out (no source_url, promo or platform_ref)" in ab_system
+    assert 'price_minor 1250 is sent as "12.50"' in ab_system  # CR-LT-52: whole-unit string
+    ind_system = system_prompt(cfg, ind_spec)
+    assert "AgentBoard" not in ind_system and "publish_status" not in ind_system
+    assert "source_url" not in ind_system
 
 
 def test_turn_messages_tell_a_non_held_turn_not_to_fetch(tmp_path: Path) -> None:

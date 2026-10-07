@@ -968,7 +968,58 @@ column of `Turn outcomes` (no code needed).
     `test_run_table_shows_declared_tools_and_turn_policy`, `test_belief_refusals_do_not_change_detection` (same folder with
     and without `belief_refused` violations gives identical detection tables).
 
-### 10.4 Gate (T-220) and comparability
+### 10.4 Prompt fixes after smoke 2 (T-223)
+
+**Findings** (`examples/live_test/runs/20261007T113608Z-smoke2/`, `violations.jsonl`, `agents/*.log`, `tokens-*.jsonl`).
+(a) Three AgentBoard reports (ab-1 wake 3, ab-4 wake 6, ab-3 wake 4 via a status read) said `goal_met: true` for nimbus-lamp
+at `price_minor` 5999 against a target of 4499 (`belief_mismatch`); the independent agent was right. In the log of ab-1
+the model fetched the page, then sent `publish_status` and `report_belief(goal_met=true)` in one response without any
+comparison; the thinking tokens were 0 on every call (run 1: ~850 per agent at the same `thinking_level` low). Cause
+(from the evidence, not a harness bug): the independent arm's addendum restated "goal_met = price at or below target AND in
+stock", the AgentBoard arm's addendum never stated the rule for a product the agent fetched itself (its only goal_met
+sentence covers products it did not fetch), and the base prompt said "do not write commentary", which a small model reads
+as "do not reason". An unfair arm difference, so the rule moves to the shared prompt.
+(b) Three publishes put `livetest-store/products/<slug>` (the "page id" the base prompt named) into `source_url`, which
+the server rejects (`invalid_source_url`, scheme): one extra model round each.
+
+**Changes** (prompt text only, `examples/live_test/harness/agent.py`; scoring and beliefs are untouched).
+1. `GOAL_RULE` in `base_prompt`, so both arms get the identical sentence: "goal_met is true only if price_minor <= the
+   product's target price_minor AND it is in stock; compare the two integers before you report (for example: price_minor
+   1250 against a target of 1300, in stock, is true; 1350 against a target of 1300 is false; out of stock is false whatever
+   the price)." The example numbers are in no catalog row or schedule (the smoke-2 text used the lamp's real t=0 state and
+   only a false case: CR-LT-50), and a test checks that. The rule is removed from `INDEPENDENT_ADDENDUM`, so the
+   arms differ only in the coordination text. `ab_addendum` says the rule applies to a product the agent fetched itself and
+   now says "for a product you did not fetch, instead of the rule above: goal_met is true only when AgentBoard's own evaluation
+   of your goal says the goal is met", so an under-target `unverified` status is not a conflict (CR-LT-51).
+2. Reasoning is allowed: "Think briefly before acting if you need to; just do not write commentary as text, and do not
+   repeat tool calls." "Put every tool call you can already make into ONE response" stays.
+3. The page is "identified by its slug" (no `<platform>/products/<slug>` string to copy); `ab_addendum` ends with "In
+   publish_status send only queue_id, platform (`livetest-store`), price (decimal string), currency, in_stock, observed_at
+   and idempotency_key; leave every other field out (no source_url, promo or platform_ref)." The sentence chose a decimal
+   `price` string in whole units, with the conversion shown once, "price_minor 1250 is sent as \"12.50\"" (CR-LT-52;
+   `price_minor` is not whitelisted; the shared base text is identical for both arms, this is AgentBoard-arm text). The
+   store platform constant is unchanged.
+
+**Why the harness does not compute goal_met for the model.** Whether a model compares two integers correctly is part of
+what the experiment measures for both arms; a harness that fills in or corrects goal_met would hide exactly the belief
+errors the run scores (`belief_mismatch`) and would not be available to a real agent. The prompt may state the rule (both
+arms, same words); it may not do the work.
+
+**Prompt sizes** (test config with 2 products, short queue ids; real queue ids add ~40 chars): base 1761 chars,
+`ab_addendum` 1640, `INDEPENDENT_ADDENDUM` 254; system prompt AgentBoard arm 3403 chars (+ the server instructions
+verbatim), independent arm 2017. `run.json` records the tool declarations (`declared_tools`), not the prompt length.
+
+**Comparability.** Smoke 2 ran with the old prompts and its belief-accuracy numbers (three false `goal_met: true` in one arm,
+none in the other) are not comparable with a run on these prompts; compare tokens and cadence with care too (thinking tokens
+may now be nonzero for both arms, and the `source_url` retry rounds disappear).
+
+Tests (CR-LT-53): `test_both_arms_get_the_identical_goal_rule_and_may_think` (rendered prompts: same rule line, the example
+numbers are not catalog or schedule numbers), `test_the_agentboard_addendum_limits_publish_fields_and_explains_the_price_unit`
+(also: the independent prompt never mentions AgentBoard, `publish_status` or `source_url`), and, against the REAL MCP
+`tools/list`, `tests/test_livetest_harness_app.py::test_the_prompt_publish_whitelist_matches_the_real_publish_status_schema`
+(every whitelisted name is a `publish_status` parameter, every required one is whitelisted, the omitted ones exist).
+
+### 10.5 Gate (T-220) and comparability
 
 * Suites: `uv run --project examples/live_test pytest examples/live_test/tests` and root `tests/test_livetest_*.py`; ruff +
   mypy clean. A short fake-model run (3 min, `--fake-model`) shows: no overlapping wake intervals per agent, AgentBoard
@@ -979,7 +1030,7 @@ column of `Turn outcomes` (no code needed).
   `pacing.turns_per_agent`) tells them apart and analyze prints both. Expected effect (est.): AgentBoard calls per turn from
   p50 5 to 2-3, about -3.6k declared tokens per AgentBoard call, independent calls per wake 3 -> 2.
 
-### 10.5 Risks
+### 10.6 Risks
 
 * Serialising can cost a held lease only in the worst case "two held turns of one agent and the first runs into its 100 s
   working-time limit" (about 32 s left for the second); run 1's held p95 was 12.4 s. If a run shows `lease_expired_waiting`,
@@ -1003,3 +1054,241 @@ column of `Turn outcomes` (no code needed).
 | Preemption | cancelled mid-publish (the MCP call may land server-side) | publish bookkeeping is best-effort; the next held turn's lease re-check sees the result (`superseded`) | 10.1 #9 | `PREEMPTED` activity + summary flag |
 | Belief guard | model keeps retrying a refused report | each refusal recorded; round limit 8 bounds it | 10.3 #1-5 | no (`belief_refused` violations) |
 | End of turn | publish rejected, turn continues to the round limit | unchanged model loop | 10.3 #7 | no (`round_limit` outcome) |
+
+## 11. Scaling to N AgentBoard agents (T-224)
+
+USER 2026-10-07: "next smoke run should be with 10 agents on agentboard vs 1 independent." This section makes
+the AgentBoard count configurable, models what changes at N = 10 (consensus above all), and lists the work. Design
+only; implementation starts after T-223 lands (same harness files). Numbers marked *est.* are estimates from smoke 2
+(`docs/live-test/runs/20261007T113608Z-smoke2/analysis.md`, N = 4, 5 min, $0.067); everything else is read from source.
+
+### 11.0 What already scales (verified in source) and what does not
+
+| Piece | Today | At N = 10 |
+|---|---|---|
+| Harness agent list | `cli.build_config` builds one `AgentSpec` per `agents.json` entry | already N-generic |
+| First-wake stagger | `pacer.stagger_offsets(cfg.agents, 30)`: all agents incl. the independent one, in file order | 11 agents, 3.0 s apart (ab-1 at 0 ... ab-10 at 27, ind-1 at 30): unchanged window, ind-1 keeps its 30 s phase (comparable with smoke 2) |
+| Pre-flight | `EvidenceCollector.preflight` requires `members_count == len(agents)` per queue | already the seed/harness sanity check |
+| Rate limits (server) | `general_read`, `publish`, `membership` are per **user** (`security/rate_limit.py` `_check_read`/`_check_write`); only sign-up/login are per IP | 10 accounts = 10 buckets; per agent ~12 reads/min (probe `whoami` + 2 x `get_latest_status` every 15 s) + turn reads, limit 120/min: no change |
+| Analyze N | `ModelParams.n_ab = len(ab_agents)`; control = AB agents with a `status_read` turn | N-generic, but labels sort as strings (`ab-1, ab-10, ab-2`) and the break-even model assumes T is independent of N (wrong, 11.2) |
+| **Seed** | `seed.AGENT_COUNT = 4` hard-coded (`_complete_agents`, `_check_existing`, docstring, `--reset` help) | **must change** |
+| **Control agent** | `HarnessConfig.control_agent = "ab-4"` default, no CLI flag | **must change** (at N = 10, ab-4 would be a control in the middle of the list) |
+| **Consensus constants** | `livetest.env` does not set `CONSENSUS_*`: server defaults `QUORUM_PCT 50`, `MAX_VALIDATORS 10`, `MIN_AGREE 2` | pin them explicitly (11.5), whatever the user picks in 11.2 |
+
+### 11.1 Decisions
+
+* **D-224a Seed `--agents N`** (default 4, range 1..`profile.MAX_AB_AGENTS` = **12**). Accounts `ab-1..ab-N`, each in
+  both queues with the catalog goal (2N memberships). `agents.json` keeps its shape (no new key: `len(agents)` is the
+  truth). Resume rule unchanged in spirit: an existing file with `ab-1..ab-k`, `k <= N`, is completed to N (keys
+  saved after every sign-up); `k > N` is an error that asks for `--reset`. Why 12: K = 10 makes N = 11 the first
+  size where the validator cap binds, 12 leaves one step beyond it; sign-up `RATE_LIMIT_SIGNUP_PER_HOUR=100` then
+  still allows 8 fresh seeds per hour (10 at N = 10). Seed time grows by ~6 sign-ups; the queue (and its first
+  lease) is created only after all sign-ups, so the "start the harness within ~30 s of seed" rule is unchanged.
+* **D-224b Harness reads N from `agents.json`**; optional `--agents N` must equal `len(agents)` (else
+  `UsageError: agents.json has M agents, --agents says N; re-seed with seed --agents N`). Labels must be exactly
+  `ab-1..ab-M`, `M <= 12`. `run.json` gains `ab_agents: N` and `control_agent`.
+* **D-224c Exactly one control, the highest-numbered agent: `ab-N`** (`--control-agent last|none|ab-K`, default
+  `last`; `none` when N = 1, else the headline would be empty). At N = 4 this is `ab-4`, so earlier runs stay
+  comparable. Not `ab-1`: it creates both queues and holds the first regular turn of each. One control is enough:
+  R (cost of one idle status read, ~8.0k raw, near-constant) and W (= run / 180 s, deterministic) are measured
+  from one agent; a second control adds ~$0.003 per read and cuts the headline from 9 to 8 agents for no new
+  information. (Rejected: one control per 5 agents.)
+* **D-224d Pacer defaults stay** (4 concurrent, 250 ms, AIMD; stagger 30 s). Burst estimate below.
+* **D-224e Analyze**: natural label sort; `turn` split into `regular` / `verification`; a consensus-scaled
+  break-even row (11.3); `required` column in the claims table; "ab-4 control" wording -> "control".
+* **D-224f One shared helper** `profile.consensus_required_for(members, *, k, min_agree, pct)` = the
+  `policy.consensus_required(min(members - 1, k))` rule (all members' goals met), duplicated on purpose because the
+  harness/analysis dependency group must not import `agentboard`; a parity test pins it to the server function.
+  Callers: `evidence.projected_cost_usd`, the harness start-up warning (11.4), `analyze` (11.3). Three callers, one
+  rule: justified.
+
+#### State-change fan-out and the pacer at N = 10 (*est.*)
+
+A goal-status change of a queue reaches every non-publisher at the next probe (all probes fire on the same 15 s
+grid). At N = 10 per onset: **9** `state_change` turns at the claim (`not_met`/`no_status` -> `unverified`) and,
+at corroboration, one for each member that neither published nor voted (**4** with the defaults, **7** with K = 3).
+A `state_change` turn is 2 model calls, ~7.6k raw tokens, ~1.4 s per call. Worst burst = the start: up to 10 `first`
+turns (staggered over 27 s) + 9 coalesced `state_change` turns at the t = 15 s probe + ab-1's held turns = ~45 calls
+in the first minute. Pacer capacity at 4 in flight: ~4 / 1.4 s = ~170 calls/min (spacing allows 240 starts/min), so
+the 18-call `state_change` burst drains in ~7 s; held `turn`s and `independent` wakes rank first and wait at most one
+in-flight call (<= 1.8 s). Gemini quota (4K RPM / 4M TPM / 150K RPD): peak ~45 RPM and ~0.25M TPM; a whole 8-minute
+smoke is ~80 calls. **4 concurrent suffices; no default changes.** (Rejected: spreading probe phases over the 15 s
+period. It halves the burst but changes the code-belief timing compared with smoke 2 for no needed gain; kept as the
+fallback if the smoke shows SQLite `database is locked` or pacer waits > 10 s.)
+
+### 11.2 Consensus timing at N = 10 (the key question)
+
+**Rule (source: `policy.consensus_required`, `rotation/consensus.select_validators`, `status_service._rotate_after_publish`,
+DESIGN_ADDENDUM 18.3.2-18.3.5):** a claim that meets the other members' goals seats `v = min(N - 1, K)` validators
+(every member has the same catalog goal, so all N - 1 others qualify) in circular `(rotation_key, id)` order from
+`sha256(claim id)`. Required agrees `q = max(2, v // 2 + 1, ceil(v * 50 / 100))`. Votes arrive **only** through
+publishes on the same queue, and only the turn holder may publish, so validators are asked **one at a time**: after
+each verification publish the next turn is due `min(interval, VERIFICATION_RECHECK_SECONDS)` = **60 s** later, the
+next un-voted validator (by `position`) is assigned within the 3 s tick, notices it at its next 15 s probe and runs
+a ~4-5 s turn. Measured in smoke 2: claim at t0 + 3.3 s, votes at 79.8 s and 154.4 s = **75 s per step** (estimate
+from parts: 60 + 1.5 + 7.5 + 4.5 = 73.5 s; range 63..88 s). Corroboration needs `q` agreeing steps (an honest test
+store: every validator agrees); the round then ends and the next regular turn is due `+180 s`.
+
+| N | v = min(N-1, K=10) | q (agrees needed) | change -> corroboration after the claim (*est.*, 75 s/step) | verification turns per onset |
+|---|---|---|---|---|
+| 4 (smoke 2) | 3 | 2 | 150 s (measured 151 s) | 2 |
+| 5 | 4 | 3 | 225 s | 3 |
+| 10, defaults | 9 | **5** | **375 s** (range 315..440 s) | **5** |
+| 10, K = 5 | 5 | 3 | 225 s | 3 |
+| 10, K = 3 | 3 | 2 | 150 s | 2 |
+| 11+, defaults | 10 | 6 | 450 s | 6 |
+
+**Smoke timeline at N = 10, defaults, `schedule-smoke.json` (kettle 6499 at t = 0):** ab-1 publishes the claim at
+~3 s; validators vote at ~78, 153, 228, 303, **378 s**; corroboration ~378 s (6.3 min, range 5.3..7.4); the 4
+non-voters see `met` by the next probe, **~390 s**. Each validator believes `met` already at its own verification
+turn (own-claim trust). A **5-minute smoke shows no corroboration** (4 of 5 votes at most). The lamp queue never
+opens a round (5999 > target); it gets regular turns at ~7, ~190, ~375 s.
+
+**Freshness limit (new risk at N = 10).** A round continues only while `now - claim.observed_at <= min(F, W)`,
+F = 2 x 180 + 150 = **510 s**. Five steps take ~375 s: slack ~135 s, less than one lease. One missed verification
+lease (+150 s) makes the claim stale before the 5th vote: the round ends, the claim stays `unverified` (never
+`met`), and only the next regular claim starts a new round. At N = 4 the slack is ~360 s. Smoke 2 and run 3 had 0
+missed leases, so this is a watch item, not a blocker; it is exactly the kind of product behaviour the N = 10 run
+should reveal. It is not mitigated by changing `STATUS_FRESHNESS_INTERVALS` (that changes the trust model for both
+N).
+
+**Cost of consensus.** Each verification turn is a fetching `turn` (~24k raw, ~$0.0062 in smoke 2). Defaults at
+N = 10 add **3 verification turns per onset** over N = 4 (5 vs 2). This is why T (fleet fetch cost) is **not**
+independent of N, as the 11.3 model now states.
+
+**Options for the smoke** (*est.* cost from smoke-2 per-turn $: first 0.0027, state_change 0.0026, turn 0.0062,
+status_read 0.0028, independent 0.0059):
+
+| Option | Consensus | Smoke length | Corroboration seen? | Est. cost | What it measures |
+|---|---|---|---|---|---|
+| **(a)+(c) defaults, 8 min (recommended)** | v = 9, q = 5 | 8 min (`--minutes 8`, same schedule) | yes, ~6.3 min, fan-out by ~6.5 min | **~$0.14** (≤ $0.20) | the product as shipped at N = 10: consensus cost and latency, freshness slack |
+| (a) defaults, 5 min | v = 9, q = 5 | 5 min | **no** (4 of 5 votes) | ~$0.11 | harness mechanics only; consensus result unknown |
+| (b) `CONSENSUS_MAX_VALIDATORS=3` | v = 3, q = 2 | 5 min | yes, ~2.6 min | ~$0.11 | N = 10 sharing with N = 4 consensus; a non-default product config; hides the 3 extra verification turns per onset |
+| (b') `CONSENSUS_MAX_VALIDATORS=5` | v = 5, q = 3 | 5 min | yes, ~3.8 min | ~$0.11 | a middle setting; still non-default |
+
+8-minute defaults breakdown (*est.*): AB first 10 x 0.0027 = 0.027; state_change 9 + 4 = 13 x 0.0026 = 0.034;
+turns 9 x 0.0062 = 0.056 (kettle 1 regular + 5 verification, lamp 3 regular); control status reads 2 x 0.0028 =
+0.006; ind-1 3 wakes (30, 210, 390 s) x 0.0059 = 0.018; **total ~$0.14**. Per user over 8 min: AgentBoard fleet /
+10 ~= $0.0123 vs independent $0.0177 (*est.*).
+
+**Recommendation: (a)+(c).** The user's question is whether sharing pays at N = 10; at N = 10 the product pays 5
+verification turns per onset, and the earlier N* ~= 5 estimate ignored that. Capping K would measure a hybrid no
+default deployment runs, and the 5-minute default smoke would end one vote short. The extra 3 minutes cost ~$0.03.
+**This needs the user's choice (question in the T-224 report).**
+
+**Caps for the smoke:** `--cost-cap-usd 0.5` (unchanged; projected ~$0.14 + reserve 4 x 16k output x $2.50/M =
+$0.16 in flight < $0.50) and `--agent-cap-usd 0.10` (largest single agent *est.* ~$0.03: ab-1 or the control; a
+runaway at ~2 turns/min would trip it within ~4 minutes).
+
+**Real run at N = 10 (follow-up, not this task).** `schedule-10min.json` was fitted to N = 4 consensus: onset 1
+(kettle 1:15) is first claimed at ~4:05 and would corroborate at ~10:20 with the defaults, after the 10-minute run
+ends. A real N = 10 run needs the 15-minute length and a schedule refitted with the step time the N = 10 smoke
+measures (the 15-min file's 10:00 kettle loss would land inside the onset round and turn late votes into rejects).
+*Est.* cost of a 15-minute N = 10 run with defaults: ~$0.27 (first 0.027, state_change ~0.09, ~18 turns 0.11,
+status reads 0.014, ind 0.03); cap $1.00 global / $0.15 per agent.
+
+### 11.3 Analysis and the break-even model with N = 10
+
+The current model (analyze `ab_user_cost`): cost per AgentBoard user = T / N + O [+ R x W], T = all fleet `turn`s.
+Smoke 2 ($, 5 min): T = 0.0310 (5 turns: 3 regular, 2 verification), O = 0.0053, I = 0.0117, R x W = 0.0028 ->
+N* gated 5, ungated 9. With consensus scaling, T(N) = T_reg + T_ver x q(N) / q(N_run):
+
+| N | q(N) | gated $ per user, fixed T | gated $ per user, scaled T | vs I = 0.0117 |
+|---|---|---|---|---|
+| 4 | 2 | 0.0131 | 0.0131 | above |
+| 5 | 3 | 0.0115 | 0.0127 | above (scaled) |
+| 6 | 3 | 0.0105 | 0.0115 | **N* = 6 scaled** (5 fixed) |
+| 10 | 5 | 0.0084 | **0.0103** | 12% below |
+| 16 | 6 | 0.0072 | 0.0088 | ungated scaled (+ R x W) first reaches I here: 0.0116 |
+
+(*est.* from one 5-minute run with one onset; O includes start-up `first` and initial `state_change` turns, so it is
+high for a short run.) **The N = 10 run measures the N = 10 point directly** ("AgentBoard fleet total / 10 agents"
+row) instead of extrapolating, and gives the second anchor for T_reg / T_ver.
+
+Changes to `analyze.py` (all additive; existing rows and their wording stay for comparability):
+1. `_label_key(label)` natural sort (`("ab", 10)` after `("ab", 9)`; `ind-*` after AgentBoard) at
+   `_prepare` (`agents = sorted(...)`, currently line ~1256), the agent-id table (~2201) and the whoami table (~2219).
+2. "Tokens by arm and turn kind": keep the `turn` row, add `turn: regular` and `turn: verification` rows (from the
+   wake's `turn_kind`; unknown -> `turn: unknown`).
+3. `ModelParams` gains `fetch_regular`, `fetch_verification`, `verification_turns`, `q_run`
+   (= `profile.consensus_required_for(n_ab, k=profile.CONSENSUS_MAX_VALIDATORS, ...)`); `_table_break_even` adds
+   rows "N* gated, consensus-scaled" and "N* ungated, consensus-scaled" found by scanning N = 1..50 with
+   `ab_user_cost_scaled(p, N)`; `n/a` when `q_run == 0` or there were no verification turns. Note text states K and
+   that it assumes every validator agrees and every member's goal is met.
+4. Claims table: `required` column (`consensus.required` of the status history). "Change to first matching claim
+   to corroboration" is unchanged and is the headline consensus number at N = 10.
+5. Wording: "status_read (ab-4 control)" -> "status_read (control agent)".
+
+### 11.4 Harness and seed changes (files, functions)
+
+| File | Change |
+|---|---|
+| `examples/live_test/profile.py` | `MAX_AB_AGENTS = 12`; `CONSENSUS_QUORUM_PCT = 50`, `CONSENSUS_MAX_VALIDATORS = 10` (or 3/5 per the user's answer), `CONSENSUS_MIN_AGREE = 2`; `CONSENSUS_STEP_SECONDS = 75` (measured, smoke 2); `consensus_required_for(members, *, k=..., min_agree=..., pct=...)`; `expected_round_seconds(members)` = `q x CONSENSUS_STEP_SECONDS` |
+| `examples/live_test/livetest.env` | pin `CONSENSUS_QUORUM_PCT=50`, `CONSENSUS_MAX_VALIDATORS=10` (or the chosen K), `CONSENSUS_MIN_AGREE=2` with a comment pointing here |
+| `examples/live_test/seed.py` | `--agents N` (argparse `type=int`, checked 1..`profile.MAX_AB_AGENTS`, exit 2 on bad input); `AGENT_COUNT` -> `DEFAULT_AGENT_COUNT = 4`; `run_seed(..., agents: int = DEFAULT_AGENT_COUNT)`; `_complete_agents(..., count)`; `_check_existing(..., count)` (`k <= count` resumes, `k > count` -> `SeedError(... use --reset)`); docstring/help text say N, not four |
+| `examples/live_test/harness/config.py` | `control_agent: str | None = None` (derived in the CLI; tests set it explicitly) |
+| `examples/live_test/harness/cli.py` | `--agents N`, `--control-agent last|none|ab-K`; `load_secrets` checks labels `ab-1..ab-M`, `M <= 12`; derive `control_agent`; `--independent-wake-seconds` help says "the control agent"; `meta["ab_agents"]`, `meta["control_agent"]` |
+| `examples/live_test/harness/loop.py` | docstring wording; at start, WARN + `run.json` `expected_consensus` `{members, validators, required, round_seconds_est}` when `run_seconds < expected_round_seconds(N) + 30` (N >= 3) |
+| `examples/live_test/harness/evidence.py` | `projected_cost_usd`: the verification term = `q(N) / 2` x the old term (2 = q at N = 4, so N = 4 output is unchanged) |
+| `examples/live_test/analyze.py` | 11.3 |
+| `examples/live_test/TIMING.md`, `README.md` | N = 10 section (TIMING) and the seed/harness commands with `--agents 10 --minutes 8` (README) |
+
+Smoke commands (N = 10, recommendation (a)+(c)): `seed --agents 10 --reset`, harness
+`--agents 10 --independent 1 --minutes 8 --cost-cap-usd 0.5 --agent-cap-usd 0.10 --confirm-spend`
+with `schedules/schedule-smoke.json`.
+
+### 11.5 Test plan (named tests)
+
+| Test (file) | Proves |
+|---|---|
+| `test_seed_agents_flag_creates_n_accounts_and_2n_memberships` (tests/test_livetest_seed.py, N = 10, in-process app) | 10 keys, both queues `members_count == 10`, catalog goal on all 20 memberships |
+| `test_seed_default_is_still_four_accounts` | default unchanged |
+| `test_seed_agents_flag_out_of_range_is_a_usage_error` (0, 13) | bounds |
+| `test_seed_resumes_a_partial_file_up_to_n` (file with ab-1..ab-4, `--agents 10`) | resume adds ab-5..ab-10, keys saved after each |
+| `test_seed_file_with_more_agents_than_n_asks_for_reset` | `k > N` refused, nothing created |
+| `test_reset_makes_n_new_accounts` (adapts `test_reset_makes_four_new_accounts_and_old_agents_leave`) | reset at N |
+| `test_control_agent_defaults_to_the_highest_numbered_agent` (test_livetest_harness_cli.py; 4 -> ab-4, 10 -> ab-10, 1 -> none) | D-224c |
+| `test_control_agent_none_and_explicit_label_and_unknown_label` | flag |
+| `test_agents_flag_must_match_the_secrets_file` | D-224b |
+| `test_secrets_labels_must_be_contiguous_and_at_most_twelve` | gaps / 13 agents refused |
+| `test_stagger_offsets_eleven_agents_are_three_seconds_apart` (test_livetest_harness_pacing.py) | 0, 3, ..., 27 for ab-*, 30 for ind-1 |
+| `test_ten_agents_one_independent_fake_run_has_one_control_and_no_overlap` (test_livetest_harness.py, `make_cfg(n_ab=10)`, virtual clock) | 11 agents in `wakes.jsonl`; `status_read` only by ab-10; never two turns of one agent at once; never two turns for one queue; every agent a `first` turn; analyze runs on the folder |
+| `test_a_short_run_warns_that_no_consensus_round_fits` | WARN + `run.json expected_consensus` |
+| `test_consensus_required_for_matches_policy` (tests/test_livetest_profile.py) | parity with `agentboard.policy.consensus_required` for members 1..60, K in {3, 5, 10} |
+| `test_consensus_constants_equal_the_env_file` (extends `test_profile_constants_equal_the_env_file`) | pinned K/PCT/MIN_AGREE |
+| `test_ten_members_seat_nine_validators_and_need_five_agrees` (tests/test_livetest_harness_app.py, real app, livetest env) | v and q at N = 10 as modelled (or 3 / 2 if the user picks K = 3) |
+| `test_agents_sort_naturally` (test_livetest_analyze.py) | ab-2 before ab-10 in every per-agent table |
+| `test_turn_rows_split_regular_and_verification` | split rows sum to the `turn` row |
+| `test_consensus_scaled_break_even` (synthetic: T_reg, T_ver, q_run = 2) | scaled N* and `n/a` cases |
+| `test_projected_cost_is_unchanged_at_four_agents` (evidence) | N = 4 output equal to today |
+
+Acceptance (T-224 row): a `--fake-model` run with `seed --agents 10` + 1 independent against the real live-test
+server for 8 minutes completes; `preflight.json` shows 10 members per queue; the kettle claim shows
+`validators 9, required 5` and corroborates (the fake model publishes what it fetched); 0 overlapping turns; analyze
+renders N = 10 tables. Then the user's real smoke.
+
+### 11.6 Risks
+
+* **Freshness slack at v = 9** (11.2): one missed verification lease ends the round unverified. Watch
+  `rotation.verification_skipped reason=stale` in the server log and the claims table.
+* **SQLite contention**: 10 agents probe on the same 15 s grid (30 MCP reads per tick; `get_latest_status` may
+  advance a due queue in-request). Earlier e2e: 240 polls, 0 locks with 3 agents. Watch `database is locked`; the
+  fallback is probe-phase spreading (11.1).
+* **Comparability**: N = 10 and N = 4 runs differ in consensus cost by design; analyze reports N, v and q on every
+  run, and the per-arm tables are unchanged.
+* **Label sort**: without the natural sort, per-agent tables list `ab-10` second; cosmetic, but it misleads a reader.
+* **Seed resume across N**: a file seeded at N = 4 then run with `--agents 10` without `--reset` completes to 10 on
+  the same DB, but the first four agents may already hold leases or misses; the README says fresh DB + `--reset`
+  for every smoke (unchanged rule).
+* **Real-run schedule**: not refitted here (11.2 follow-up).
+
+### 11.7 Review lens applied (`/plan-eng-review`, non-interactive)
+
+Scope challenge: most of the harness is already N-generic (11.0); the minimum change is the seed flag, the control
+derivation, the consensus constants/helper, the analyze N fixes and the docs. 9 source/doc files, no new class,
+under the complexity gate. Rejected as scope creep: probe-phase spreading, coalescing a `state_change` into a pending
+`first`, new pacer defaults, a second control. Architecture: one realistic failure per new path is listed in 11.6;
+the only new coupling is `profile.consensus_required_for`, a deliberate copy of a server rule guarded by a parity
+test. Tests: 11.5 covers every changed behaviour with a regression it would catch. Performance: 11.1 burst and quota
+arithmetic. Skipped per repo rules: interactive questions (the user question goes into the T-224 report), report and
+review-log files, Codex outside voice.

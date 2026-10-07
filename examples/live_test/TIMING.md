@@ -19,7 +19,7 @@ labels every p95-derived inequality an assumption until then.
 | `QUEUE_LEASE_DIVISOR` / `QUEUE_MIN_` / `QUEUE_MAX_LEASE_SECONDS` | **1 / 150 / 150** | `lease = min(interval, clamp(interval // divisor, min, max))` = `min(180, clamp(180, 150, 150))` = **150 s**: at most the interval, at least 2 x p95 (120). `Settings.min_possible_lease_seconds` = 150 |
 | `ROTATION_TICK_SECONDS` | **3** | Worst-case delay between "due" and "assigned"; 3 < 150 and 4 x 3 <= 150 |
 | `AB_PROBE_SECONDS` (harness) | **15** | An AgentBoard agent polls `whoami(active_only=true)` over MCP in code: 0 tokens, 4 reads/min per key against the 120/min limit. Below the server's own hint (`poll_after_seconds` = lease // 3 = 50 s) because the lease is short; a production client may poll at the hint (notice <= 50 s, the margin below would drop from 72 s to 37 s) |
-| `IND_WAKE_SECONDS` (harness) | **180** | The independent agent (and the `ab-4` status-read control) runs one model turn per 180 s: iso-cadence with the queue interval |
+| `IND_WAKE_SECONDS` (harness) | **180** | The independent agent (and the status-read control, `ab-N`: `ab-4` at N = 4) runs one model turn per 180 s: iso-cadence with the queue interval |
 | `TURN_TIMEOUT_SECONDS` (harness) | **100** | 1.7 x p95, below the lease (150). An aborted turn is charged a conservative cost estimate and flagged |
 | `RUN_MINUTES` / `SMOKE_MINUTES` | **15 / 5** | D-3 |
 | `CLOCK_SKEW_SECONDS` / `VERIFICATION_RECHECK_SECONDS` | **60 / 60** | The next validator is due 60 s after a claim instead of 120 s (about 2 minutes less consensus delay). Recheck >= skew (validated). One host, so real skew ~0; the observation time is stamped by the harness fetch result (`fetched_at`), so the model cannot drift. **Fallback to 120 / 120** if the smoke shows `not_newer` / `before_turn` publish errors |
@@ -63,7 +63,7 @@ round: the next turn is a regular one, due `publish + interval` (180 s). So:
 * **Verification turns: ~2 per goal onset, ~4 in total** (two onsets), only for goal-met claims (consensus needs
   2 validators, each due 60 s after the previous claim, ~55 s each), run by other members with a
   full 150 s lease of their own.
-* `ab-4` (the LLM-polling control) adds **3 status-read turns** (its first at t = 180 s, then 360 and 540 s).
+* `ab-4` (the LLM-polling control at N = 4) adds **3 status-read turns** (its first at t = 180 s, then 360 and 540 s).
 * In total about **10 AgentBoard queue turns, ~2.5 per AgentBoard agent**, i.e. ~10 page fetches for 4
   users, against 8 for **one** independent agent (**4 wakes** at 0, 180, 360 and 540 s x 2 pages).
 
@@ -174,3 +174,31 @@ together (the test fails if they disagree).
 | <= 75 s | keep 180 / 150, timeout 100 |
 | 75-90 s | lease = interval = 180 s (no notice margin beyond that); timeout ~1.5 x p95 |
 | > 90 s | interval must rise; nearest workable: **interval 240 / lease 200** for p95 <= 100 s (timeout ~1.7 x p95); this changes the cadence of both arms and the schedule arithmetic |
+
+## N = 10 AgentBoard agents (T-224; built: `seed --agents N`, `--control-agent`, pinned `CONSENSUS_*`)
+
+Reasoning and options: [`docs/live-test/DESIGN.md`](../../docs/live-test/DESIGN.md) section 11. Server timing
+values above are unchanged; what changes with the member count is the consensus round.
+
+* **Pinned.** `livetest.env` sets `CONSENSUS_QUORUM_PCT=50`, `CONSENSUS_MAX_VALIDATORS=10`,
+  `CONSENSUS_MIN_AGREE=2` (the server defaults; tests pin them to `profile.CONSENSUS_*`).
+  `profile.consensus_required_for(members)` is the harness/analysis copy of the server rule (parity
+  test); `profile.CONSENSUS_STEP_SECONDS = 75` is the measured step.
+* **Seats and quorum.** Every member has the same catalog goal, so a goal-meeting claim seats
+  `v = min(N - 1, CONSENSUS_MAX_VALIDATORS)` validators and needs `q = max(2, v // 2 + 1)` agreeing votes.
+  N = 4: v 3, q 2. **N = 10 (defaults, K = 10): v 9, q 5.** With K = 3: v 3, q 2.
+* **One validator at a time.** Only the turn holder can publish (= vote), so a round is a chain of verification
+  turns, each due 60 s (`VERIFICATION_RECHECK_SECONDS`) after the previous publish. Measured in smoke 2: **75 s per
+  step** (60 recheck + tick + probe notice + a ~4.5 s turn).
+* **Change to corroboration after the claim:** N = 4 ~150 s (measured 151 s); **N = 10 ~375 s** (315-440 s).
+  `schedule-smoke.json` (kettle claim at ~3 s): corroborated at ~6.3 min, the remaining 4 members see `met` by
+  ~6.5 min. **A 5-minute smoke ends one vote short; run the N = 10 smoke for 8 minutes** (`--minutes 8`), unless
+  `CONSENSUS_MAX_VALIDATORS` is capped (user choice, DESIGN 11.2).
+* **Freshness slack.** A round must finish within F = 510 s of the claim's `observed_at`. N = 10: ~375 s used,
+  ~135 s left, less than one 150 s lease: one missed verification lease ends the round unverified. N = 4: ~360 s
+  left.
+* **10-minute schedule.** Fitted to N = 4: with N = 10 defaults onset 1 would corroborate at ~10:20, after the run.
+  A real N = 10 run needs the 15-minute length and a refitted schedule (follow-up).
+* **Fan-out.** Per onset 9 `state_change` turns at the claim and 4 at corroboration (7 with K = 3); the start
+  burst is ~45 model calls in the first minute. The pacer (4 in flight, 250 ms) drains it in seconds; the first-wake
+  stagger stays 30 s (11 agents, 3 s apart, ind-1 last at 30 s).

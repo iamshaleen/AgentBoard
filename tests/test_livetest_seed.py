@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agentboard.config import get_settings
 from agentboard.models import Agent, Membership, TaskQueue, User
 from tests.api_harness import build_app
 
@@ -67,8 +68,14 @@ def read(out: Path) -> dict[str, Any]:
     return data
 
 
-async def seed_once(http: httpx.AsyncClient, out: Path, *, reset: bool = False) -> seed.SeedReport:
-    return await seed.run_seed(http, store_url=STORE_URL, out=out, reset=reset)
+async def seed_once(
+    http: httpx.AsyncClient,
+    out: Path,
+    *,
+    reset: bool = False,
+    agents: int = seed.DEFAULT_AGENT_COUNT,
+) -> seed.SeedReport:
+    return await seed.run_seed(http, store_url=STORE_URL, out=out, reset=reset, agents=agents)
 
 
 async def test_fresh_database_creates_accounts_keys_queues_and_memberships(
@@ -647,3 +654,126 @@ async def test_the_seed_does_not_trust_proxy_environment(
     assert await seed.amain(argv, stdout=lambda _m: None) == 1  # nothing listens on port 1
     assert seen["trust_env"] is False
     assert "cannot reach AgentBoard" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------- --agents N (T-224)
+async def test_seed_agents_flag_creates_n_accounts_and_2n_memberships(
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    out: Path,
+) -> None:
+    report = await seed_once(http, out, agents=10)
+
+    assert (report.accounts_created, report.agents, report.memberships) == (10, 10, 20)
+    data = read(out)
+    assert [a["label"] for a in data["agents"]] == [f"ab-{i}" for i in range(1, 11)]
+    assert len({a["api_key"] for a in data["agents"]}) == 10
+    assert (await counts(db_sessionmaker))["active_memberships"] == 20
+    for slug, queue_id in data["queues"].items():
+        product = next(p for p in PRODUCTS if p.slug == slug)
+        first = data["agents"][0]
+        headers = {
+            "Authorization": f"Bearer {first['api_key']}",
+            "X-AgentBoard-Agent": first["agent_name"],
+        }
+        item = (await http.get(f"/v1/queues/{queue_id}", headers=headers)).json()
+        assert item["members_count"] == 10
+        for agent in data["agents"]:
+            me = await http.get(
+                "/v1/me",
+                headers={
+                    "Authorization": f"Bearer {agent['api_key']}",
+                    "X-AgentBoard-Agent": agent["agent_name"],
+                },
+            )
+            goals = {m["queue_id"]: m["goal"] for m in me.json()["memberships"] if m["active"]}
+            assert goals[queue_id]["goal_type"] == seed.GOAL_TYPE
+            assert goals[queue_id]["target"]["amount_minor"] == product.target_price_minor
+
+
+async def test_seed_default_is_still_four_accounts(http: httpx.AsyncClient, out: Path) -> None:
+    report = await seed.run_seed(http, store_url=STORE_URL, out=out)
+    assert (report.accounts_created, report.agents, report.memberships) == (4, 4, 8)
+    assert seed.DEFAULT_AGENT_COUNT == 4
+
+
+@pytest.mark.parametrize("bad", ["0", "13", "-1", "ten"])
+async def test_seed_agents_flag_out_of_range_is_a_usage_error(
+    http: httpx.AsyncClient, out: Path, bad: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["--base-url", BASE_URL, "--store-url", STORE_URL, "--out", str(out), "--agents", bad]
+    with pytest.raises(SystemExit) as raised:
+        await seed.amain(argv, client=http, stdout=lambda _line: None)
+    assert raised.value.code == 2
+    assert "--agents" in capsys.readouterr().err
+    assert not out.exists()  # nothing was created
+
+
+async def test_seed_run_seed_refuses_out_of_range_counts_too(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    for bad in (0, 13):
+        with pytest.raises(seed.SeedError, match="--agents"):
+            await seed_once(http, out, agents=bad)
+    assert not out.exists()
+
+
+async def test_seed_resumes_a_partial_file_up_to_n(
+    app: FastAPI, out: Path, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    sizes: list[int] = []
+
+    def watch(request: httpx.Request, _n: int) -> bool:
+        if request.url.path == "/v1/auth/signup" and out.exists():
+            sizes.append(len(read(out)["agents"]))
+        return False
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url=BASE_URL
+    ) as plain:
+        await seed_once(plain, out)  # ab-1..ab-4
+        before = read(out)
+        client, _ = client_with(app, fail=watch)
+        async with client:
+            report = await seed.run_seed(client, store_url=STORE_URL, out=out, agents=10)
+    after = read(out)
+    assert report.accounts_created == 6
+    assert [a["label"] for a in after["agents"]] == [f"ab-{i}" for i in range(1, 11)]
+    assert after["agents"][:4] == before["agents"]  # the old keys are kept
+    assert sizes == [4, 5, 6, 7, 8, 9]  # the file held every earlier key before each sign-up
+    assert (await counts(db_sessionmaker))["active_memberships"] == 20
+
+
+async def test_seed_file_with_more_agents_than_n_asks_for_reset(
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    out: Path,
+) -> None:
+    await seed_once(http, out, agents=6)
+    before = read(out)
+    state = await counts(db_sessionmaker)
+    with pytest.raises(seed.SeedError, match="--reset"):
+        await seed_once(http, out, agents=4)
+    assert read(out) == before
+    assert await counts(db_sessionmaker) == state  # nothing created
+
+
+async def test_reset_makes_n_new_accounts(
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    out: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # livetest.env raises the sign-up limit the same way (RATE_LIMIT_SIGNUP_PER_HOUR=100)
+    monkeypatch.setattr(get_settings(), "rate_limit_signup_per_hour", 100)
+    await seed_once(http, out, agents=4)
+    old = read(out)
+
+    report = await seed_once(http, out, reset=True, agents=10)
+
+    new = read(out)
+    assert report.accounts_created == 10
+    assert report.old_agents_left == 8  # the four old agents leave both queues
+    assert [a["label"] for a in new["agents"]] == [f"ab-{i}" for i in range(1, 11)]
+    assert {a["api_key"] for a in new["agents"]}.isdisjoint({a["api_key"] for a in old["agents"]})
+    assert (await counts(db_sessionmaker))["active_memberships"] == 20

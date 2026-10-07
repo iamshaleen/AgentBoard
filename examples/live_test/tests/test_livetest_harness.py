@@ -1037,3 +1037,102 @@ def test_the_provider_sdk_is_never_imported_at_module_level() -> None:
                 assert all(a.name.split(".")[0] != "google" for a in node.names), path.name
             if isinstance(node, ast.ImportFrom):
                 assert (node.module or "").split(".")[0] != "google", path.name
+
+
+# ------------------------------------------------------------------ N AgentBoard agents (T-224)
+async def test_ten_agents_one_independent_fake_run_has_one_control_and_no_overlap(
+    tmp_path: Path,
+) -> None:
+    from datetime import datetime, timedelta
+
+    from examples.live_test import analyze
+    from examples.live_test.tests.test_livetest_harness_gate import open_turns_never_overlap
+
+    cfg, _store, ab, clock = world(
+        tmp_path, n_ab=10, n_ind=1, run_seconds=400.0, stagger=30.0, control_agent="ab-10"
+    )
+    ab.assign(KETTLE, "agent-ab-3")  # a held regular turn at t0
+    result = await run_fake(cfg, clock)
+    assert result.reason == "completed"
+    rows = wakes(cfg)
+    assert {w["agent"] for w in rows} == {*(f"ab-{i}" for i in range(1, 11)), "ind-1"}
+    # every AgentBoard agent starts with a `first` turn, and only the control agent reads status
+    assert {w["agent"] for w in rows if w["kind"] == "first"} == {f"ab-{i}" for i in range(1, 11)}
+    assert {w["agent"] for w in rows if w["kind"] == "status_read"} == {"ab-10"}
+    assert Counter(w["agent"] for w in rows if w["kind"] == "independent") == {"ind-1": 3}
+    # never two turns of one agent at once ...
+    for i in range(1, 11):
+        open_turns_never_overlap(cfg, f"ab-{i}")
+    # ... and never two turns for one queue
+    spans: dict[str, list[tuple[datetime, datetime]]] = {}
+    for w in rows:
+        if w["queue"] and w["outcome"] == "ok":
+            end = datetime.fromisoformat(w["ts"])
+            start = end - timedelta(milliseconds=w["wall_ms"])
+            spans.setdefault(w["queue"], []).append((start, end))
+    assert spans and all(
+        later[0] >= earlier[1]
+        for queue_spans in spans.values()
+        for earlier, later in zip(sorted(queue_spans), sorted(queue_spans)[1:], strict=False)
+    )
+    run = json.loads((cfg.out_dir / "run.json").read_text())
+    assert run["arms"]["llm_polling_control"] == "ab-10" and len(run["arms"]["agentboard"]) == 10
+    assert run["expected_consensus"] == {
+        "members": 10,
+        "validators": 9,
+        "required": 5,
+        "round_seconds_est": 375,
+        "step_seconds_est": 75,
+        "fits_run": False,  # 400 s < 375 s + 30 s
+    }
+    # the analysis tool reads the folder (fake run: watermarked output)
+    out = tmp_path / "analysis"
+    assert analyze.main([str(cfg.out_dir), "--out-dir", str(out), "--allow-fake"]) == 0
+    md = (out / "analysis-FAKE.md").read_text(encoding="utf-8")
+    assert md.index("| ab-2 |") < md.index("| ab-10 |")  # natural order in the per-agent tables
+
+
+async def test_a_short_run_warns_that_no_consensus_round_fits(tmp_path: Path) -> None:
+    cfg, _s, _a, clock = world(tmp_path, n_ab=10, n_ind=0, run_seconds=300.0, control_agent="ab-10")
+    await run_fake(cfg, clock)
+    log = (cfg.out_dir / "harness.log").read_text()
+    assert "WARN" in log and "9 validators and need 5 agrees" in log
+    assert "375 s after a claim; this run lasts 300 s" in log
+    run = json.loads((cfg.out_dir / "run.json").read_text())
+    assert run["expected_consensus"]["fits_run"] is False
+    # 8 minutes fit one round (375 s + 30 s margin): no warning; 4 agents never warn at 5 minutes
+    ok_cfg, _s2, _a2, ok_clock = world(
+        tmp_path / "ok", n_ab=10, n_ind=0, run_seconds=480.0, control_agent="ab-10"
+    )
+    await run_fake(ok_cfg, ok_clock)
+    assert "no round is expected" not in (ok_cfg.out_dir / "harness.log").read_text()
+    assert (
+        json.loads((ok_cfg.out_dir / "run.json").read_text())["expected_consensus"]["fits_run"]
+        is True
+    )
+    four, _s3, _a3, c4 = world(tmp_path / "four", n_ab=4, n_ind=0, run_seconds=300.0)
+    await run_fake(four, c4)
+    assert "no round is expected" not in (four.out_dir / "harness.log").read_text()
+    solo, _s4, _a4, c1 = world(tmp_path / "solo", n_ab=1, n_ind=0, run_seconds=30.0)
+    await run_fake(solo, c1)
+    assert json.loads((solo.out_dir / "run.json").read_text())["expected_consensus"] is None
+
+
+def test_projected_cost_is_unchanged_at_four_agents(tmp_path: Path) -> None:
+    from examples.live_test.harness.evidence import projected_cost_usd
+
+    cfg, *_ = world(tmp_path, n_ab=4, n_ind=1, run_seconds=900.0)
+    run = 900.0
+    # the pre-T-224 formula, written out: 2 products x run/235 + run/225 fleet turns at $0.01,
+    # 4 agents x (1 + 3 x run/900) wakes at $0.006, the control's status reads, 5 independent wakes
+    turns = 2 * run / 235 + run / 225
+    expected = turns * 0.01 + 4 * (1 + 3 * run / 900) * 0.006 + (run // 180) * 0.006 + 5 * 0.016
+    assert projected_cost_usd(cfg) == pytest.approx(expected)
+    # more agents: the verification term follows q(N) / 2 (5 agrees at N = 10), the wakes follow N
+    ten, *_ = world(tmp_path / "ten", n_ab=10, n_ind=1, run_seconds=900.0, control_agent="ab-10")
+    verification = 2.5 * run / 225
+    expected10 = (
+        (2 * run / 235 + verification) * 0.01 + 10 * 4 * 0.006 + (run // 180) * 0.006 + 5 * 0.016
+    )
+    assert projected_cost_usd(ten) == pytest.approx(expected10)
+    assert projected_cost_usd(ten) > projected_cost_usd(cfg)

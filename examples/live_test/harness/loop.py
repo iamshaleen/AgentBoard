@@ -9,8 +9,8 @@ One scheduler wakes jobs on fixed cadences from t0 (the moment the store schedul
   turns of one agent at once, never two for one queue.
 * every independent agent: one model turn every `ind_wake_seconds` (180 s), skipped if its
   previous turn is still running.
-* the control agent (`ab-4`): additionally a `status_read` model turn every `ind_wake_seconds`
-  (the always-LLM policy, an upper bound outside the headline mean).
+* the control agent (`ab-N` by default, `--control-agent`): additionally a `status_read` model
+  turn every `ind_wake_seconds` (the always-LLM policy, an upper bound outside the headline mean).
 * the sampler: queue state every `sample_seconds` (10 s) into `queue-samples.jsonl`.
 
 Stop conditions: run time up; the global cost cap; the circuit breaker (a fatal API status, 5
@@ -53,7 +53,7 @@ from .config import (
     AgentSpec,
     HarnessConfig,
 )
-from .evidence import Evidence, PreflightError, projected_cost_usd
+from .evidence import Evidence, PreflightError, expected_consensus, projected_cost_usd
 from .gate import TurnGate
 from .llm import LLMClient
 from .pacer import PRIORITY_GROUPS, RAISE_AFTER_SECONDS, Pacer, stagger_offsets
@@ -765,6 +765,18 @@ class _Run:
         """`arm damaged` findings of the probes' tripwire, per agent (empty when none)."""
         return {label: dict(p.damage) for label, p in self.probes.items() if p.damage}
 
+    def _warn_if_no_consensus_round(self) -> None:
+        """DESIGN 11.2: with many agents a consensus round takes minutes; say so at the start."""
+        consensus = expected_consensus(self.cfg)
+        if consensus is not None and not consensus["fits_run"]:
+            self.log(
+                "WARN",
+                f"consensus: {consensus['members']} agents seat {consensus['validators']} "
+                f"validators and need {consensus['required']} agrees, about "
+                f"{consensus['round_seconds_est']} s after a claim; this run lasts "
+                f"{self.cfg.run_seconds:g} s, so no round is expected to finish",
+            )
+
     async def run(self, install_signal_handlers: bool) -> RunResult:
         cfg = self.cfg
         started = self.clock.utcnow()
@@ -785,6 +797,7 @@ class _Run:
                 f"cost_cap=${cfg.cost_cap_usd:.2f} agent_cap=${cfg.agent_cap_usd:.2f} "
                 f"projected=${projected_cost_usd(cfg):.2f}",
             )
+            self._warn_if_no_consensus_round()
             for toolbox in self.toolboxes.values():
                 await toolbox.setup()
             for runner in self.runners.values():

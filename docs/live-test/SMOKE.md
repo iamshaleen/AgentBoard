@@ -11,7 +11,7 @@ tokens, dollars or detection (D-4). It needs the owner's go-ahead for the spend 
 A one-call API check cannot show the things that go wrong in practice: lease hand-off between the
 agents, `observed_at` acceptance with clock skew 60, MCP publish arguments, a full consensus round,
 the real p95 turn time. So the smoke is the real thing, shortened: **5 minutes**, all five agents
-(`ab-1`..`ab-4`, `ind-1`), the real AgentBoard (port 8794) and the real store, on
+(`ab-1`..`ab-4`, `ind-1`; `ab-1`..`ab-N` with `seed --agents N`), the real AgentBoard (port 8794) and the real store, on
 `examples/live_test/schedules/schedule-smoke.json` (kettle price 6499 at t=0: the first claim meets
 the goal, so one full verification round fits in the five minutes). Global cap **$0.50**, per-agent cap **$0.25**; expected cost
 **$0.1-0.2** (estimate, to be replaced by the measured value).
@@ -33,6 +33,13 @@ uv run --project examples/live_test python -m examples.live_test.seed --base-url
   --out "$R" --minutes 5 --cost-cap-usd 0.50 --agent-cap-usd 0.25 --confirm-spend
 uv run --project examples/live_test python -m examples.live_test.analyze "$R"
 ```
+
+**N = 10 variant (T-224, recommended pending the owner's choice; DESIGN 11.2):** `seed --agents 10 --reset`,
+harness `--agents 10 --independent 1 --minutes 8 --cost-cap-usd 0.5 --agent-cap-usd 0.10
+--confirm-spend` (same store schedule). A claim then seats 9 validators and needs 5 agrees, about
+375 s after the claim, so a 5-minute run would end one vote short; the control agent is `ab-10`.
+Extra readings: the claims table (`validators`, `required`, vote times), `rotation.verification_skipped
+reason=stale` in the server log (freshness slack ~135 s), `database is locked`, pacer waits above 10 s.
 
 (A free fake-model rehearsal at the same timings, `--fake-model --minutes 3`, may precede it; it is
 followed by the same reset. Its output is watermarked FAKE and `analyze` refuses it without

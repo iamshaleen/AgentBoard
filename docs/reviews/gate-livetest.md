@@ -299,3 +299,62 @@ Run ended `completed`, est. $0.0397 (synthetic); `analysis-FAKE.md/json` written
 
 - **N-1 (ownership, info):** `graphify-out/cache/last_query_stamp` is modified (it was already modified before this gate; every read-only `graphify query` rewrites it). It is a tracked cache stamp, not graph data; whoever owns graphify-out may restore it before the commit. `graph.json` itself is unchanged and stale (2026-10-06, predates `examples/live_test`); the graph found nothing useful for this gate, so verification was done from source, logs and runs.
 - Item 8 was done at the service layer (SQLite file, same code path as the API) rather than over HTTP; the HTTP-level path was exercised by the fake run (seed, publish, goal reads through the real MCP server).
+
+---
+
+# Gate T-225 (T-223 prompt + T-224 N agents), 2026-10-07
+
+Verifier verifier-lt4 (claude-sonnet-5-5, /qa-only, report-only). HEAD `cb71f33` plus the uncommitted working tree. No source or test edit, no commit, no API call (`--fake-model`).
+
+## Verdict: PASS (items 1-9); item 10 has three doc wording findings (G-1..G-3), no code mismatch
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | `uv run pytest -q` | PASS | 3185 passed, 17 skipped, 4 warnings (178 s) |
+| 2 | `uv run --project examples/live_test pytest examples/live_test/tests -q` | PASS | 409 passed, 1 warning (14.5 s) |
+| 3 | `node --test tests/test_ui_js/*.test.mjs` | PASS | 235 pass, 0 fail |
+| 4 | Lint / types | PASS | root: `ruff check .` clean, `ruff format --check .` 219 files formatted, `mypy src tests` no issues in 174 files. Live-test project (own config, run in `examples/live_test`): `ruff check .` clean, `ruff format --check .` 40 files formatted; `mypy --config-file examples/live_test/pyproject.toml examples/live_test` (from the repo root, project env) no issues in 40 files |
+| 5 | Locks | PASS | `git diff --stat -- uv.lock examples/live_test/uv.lock pyproject.toml examples/live_test/pyproject.toml` empty |
+| 6 | Ownership | PASS | 31 changed paths (30 modified, 1 untracked `docs/live-test/runs/20261007T113608Z-smoke2/`), all under `examples/live_test/**`, `tests/test_livetest_*.py`, `docs/**`, `agent-logs/**` plus `graphify-out/cache/last_query_stamp`. 0 paths under `src/` |
+| 7 | CONSENSUS_* | PASS | `livetest.env`: QUORUM_PCT 50, MAX_VALIDATORS 10, MIN_AGREE 2 = `src/agentboard/config.py` defaults (50 / 10 / 2); `profile.py` constants equal them |
+| 8 | Prompts (T-223) | PASS | see below |
+| 9 | Acceptance fake run N=10+1 | PASS | see below |
+
+## 8. Rendered prompts (`system_prompt()` for an `ab` and an `independent` spec, real catalog, 2 products)
+
+- `GOAL_RULE` appears exactly once in each arm's prompt, character-identical (`count == 1` for both), in the shared base prompt.
+- Example numbers 1250 / 1300 / 1350 are in no catalog row (initial 8999 / 5999, targets 6999 / 4499) and no schedule file (3999 / 6499 / 8999); `grep -E "\b(1250|1300|1350)\b"` over `schedules/` and `store/` is empty. The example has a true, a false and an out-of-stock case.
+- The independent prompt contains none of `AgentBoard`, `publish_status`, `source_url` (all False); its addendum is the 254-char "You work alone..." text.
+- The AgentBoard addendum has the whitelist ("In publish_status send only queue_id, platform (`livetest-store`), price (a decimal string in whole units: price_minor 1250 is sent as "12.50"), currency, in_stock, observed_at and idempotency_key; leave every other field out (no source_url, promo or platform_ref)"), the conversion example, and "For a product you did not fetch, instead of the rule above: ...". Thinking is allowed ("Think briefly before acting ...").
+
+## 9. Acceptance fake run (8781 / 8181, fresh DB `/tmp/claude-gate-t225/gate.db`, `seed --agents 10 --reset`, `schedule-smoke.json`, harness `--agents 10 --independent 1 --minutes 8 --cost-cap-usd 0.5 --agent-cap-usd 0.10 --confirm-spend --fake-model`, then `analyze --allow-fake`)
+
+Run `3ceb730fdab1`, stop reason `completed`, 480 s, est. $0.1093 (synthetic), 37 model turns + 9 coalesced = 46 wake rows; `analysis-FAKE.md/json` written; `projected_cost_usd` banner 0.3102.
+
+- Pre-flight (`preflight.json`): `members_count` 10 on both queues, `problems: []`.
+- Overlap: 0 overlapping turns per agent, computed two ways (intervals `[ts - wall_ms, ts]` of the 46 `wakes.jsonl` rows over 11 agents; WAKE/OUTCOME pairs in `timeline.log`: max 1 open turn for every agent).
+- Violations: no `violations.jsonl` written; every wake row `violations: 0`, `mismatches: 0`, `belief_mismatches: 0`; analyze table "violations: none" for all 11 agents; 0 `store_fetch_without_lease`; 0 violations of any other kind. Server and store logs: 0 error / locked / traceback lines.
+- Kettle claim (`d3aecde6`, ab-1, t0 + 0.4 s): validators 9, required 5. Votes (verification claims by the validators) at t0 + 75.5 s (ab-7), 150.4 (ab-9), 225.4 (ab-6), 300.4 (ab-2), 375.5 (ab-3), i.e. 75.0 s per step; corroborated 375.1 s after the claim (375.5 s after the change), consensus state `corroborated`, agree 5. Lamp never opens a round (5999 > 4499): 3 regular turns, `no_validators`. Queue samples: kettle 6 assignments (1 regular, 5 verification), lamp 3 regular; 0 assignments without a publish.
+- Agent order: summary.md per-agent table, analysis "Tokens by agent", "Detection quality per agent", and the `/v1/me` tables all list ab-1..ab-10, ind-1 (natural sort). `run.json`: `ab_agents` 10, `control_agent` and `arms.llm_polling_control` = `ab-10`. (The control was not seated as a validator in this run; in the coder's run ab-10 was, which only changes its turn mix.)
+- Declared tools (`run.json`): AgentBoard 5 MCP (`whoami, get_queue, get_latest_status, get_status_history, publish_status`) + 2 harness (6494 chars); independent 0 MCP + 2 harness (1145 chars).
+- Model calls per turn (37 ok turns): mean 2.0, max 2 (AB mean 2.0 over 34, independent 2.0 over 3; the fake model, so this is not evidence about a real model).
+- Break-even table: 3 rows (raw / fresh / $) with the added columns T_regular, T_verification, q = 5, N* gated / ungated consensus-scaled (raw 2 / 3). Fake numbers, meaningless.
+- `run.json` `expected_consensus`: members 10, validators 9, required 5, round_seconds_est 375, step_seconds_est 75, fits_run true.
+- Secrets: 0 hits for `AIza[0-9A-Za-z_-]{10,}`; 0 hits for each of the 10 seeded AgentBoard keys (full value and 12-char prefix) and the operator token prefix, over the 51 files of the run dir plus the server, store, seed, harness and analyze logs.
+- Servers: AgentBoard PID 75217 (wrapper 75213), store PID 75216 (wrapper 75214); killed by PID; ports 8781 / 8181 verified free.
+
+## 10. Docs spot-check
+
+- README 3b command (and SMOKE.md N = 10 variant, DESIGN 11.4 smoke line) matches the user's choice: `--agents 10 --independent 1 --minutes 8 --cost-cap-usd 0.5 --agent-cap-usd 0.10 --confirm-spend`, store with `schedule-smoke.json`, consensus at the server defaults. PASS.
+- DESIGN 10.4 matches the prompt text (rule wording, whitelist, decimal conversion, "instead of the rule above", test names). PASS apart from G-3.
+- DESIGN 11 matches the code (`MAX_AB_AGENTS` 12, `CONSENSUS_*` 50/10/2, `CONSENSUS_STEP_SECONDS` 75, `consensus_required_for`, `--agents`, `--control-agent last|none|ab-K`, `ab_agents` / `control_agent` / `expected_consensus` in `run.json`, natural sort, scaled break-even, 8-min run measured 375.1 s vs modelled 375 s). PASS.
+
+### Findings (documentation only, no code impact)
+
+- **G-1:** README 3b heading ("recommended pending the owner's choice"), `docs/live-test/SMOKE.md` line 37 ("recommended pending the owner's choice") and the README 3b text still read as undecided; the user has chosen the defaults and the 8-minute smoke. Reword to "chosen by the owner, 2026-10-07".
+- **G-2:** DESIGN 11.2 ends with "This needs the user's choice (question in the T-224 report)" and the section intro says "Design only; implementation starts after T-223 lands". Both are stale (decided, implemented).
+- **G-3:** DESIGN 10.4 "Prompt sizes" (base 1761, `ab_addendum` 1640, independent addendum 254, AB system 3403, independent system 2017) predates CR-LT-51/52. With the same 2-product test config (`tests/support.PRODUCTS`, `QUEUES`) the code now renders base 1828, `ab_addendum` 1721, independent addendum 254, AB system 3551, independent system 2084. Update the numbers.
+
+### Observation (not a finding)
+
+- The start-up banner prints `projected~$0.31` for the 8-minute N = 10 run while DESIGN 11.2 and README 3b quote about $0.14 (fake estimate $0.109). The coder's log already notes the projection is the coarse, conservative estimate; both are far under the $0.50 cap.

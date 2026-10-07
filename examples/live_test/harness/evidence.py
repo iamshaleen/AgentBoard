@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from examples.live_test import profile
+
 from .clock import Clock
 from .config import (
     HTTP_TIMEOUT_SECONDS,
@@ -41,10 +43,33 @@ _EST_INDEPENDENT_WAKE_USD = 0.016
 _CHECK_CYCLE_SECONDS = 235.0
 _VERIFICATION_CYCLE_SECONDS = 225.0
 _GOAL_CHANGE_WAKES_PER_15_MIN = 3
+#: Agrees per round at 4 agents (v = 3, q = 2), where `_VERIFICATION_CYCLE_SECONDS` was fitted.
+_FITTED_AGREES = 2
+_MIN_CONSENSUS_MEMBERS = 3
+#: A claim lands a few seconds after the run starts and the others need a probe to notice `met`.
+_ROUND_MARGIN_SECONDS = 30.0
 
 
 class PreflightError(Exception):
     """The run must not start; the message lists every problem found."""
+
+
+def expected_consensus(cfg: HarnessConfig) -> dict[str, Any] | None:
+    """What one consensus round is expected to need with this many AgentBoard agents (DESIGN 11.2):
+    seats, agrees needed and the estimated seconds from claim to corroboration; None below 3 agents
+    (a lone validator never corroborates). `fits_run` is whether a round ends inside the run."""
+    members = len([a for a in cfg.agents if a.kind == "ab"])
+    if members < _MIN_CONSENSUS_MEMBERS:
+        return None
+    round_seconds = profile.expected_round_seconds(members)
+    return {
+        "members": members,
+        "validators": min(members - 1, profile.CONSENSUS_MAX_VALIDATORS),
+        "required": profile.consensus_required_for(members),
+        "round_seconds_est": round_seconds,
+        "step_seconds_est": profile.CONSENSUS_STEP_SECONDS,
+        "fits_run": cfg.run_seconds >= round_seconds + _ROUND_MARGIN_SECONDS,
+    }
 
 
 def projected_cost_usd(cfg: HarnessConfig) -> float:
@@ -56,7 +81,10 @@ def projected_cost_usd(cfg: HarnessConfig) -> float:
     run = cfg.run_seconds
     total = 0.0
     if ab:
-        turns = len(cfg.products) * run / _CHECK_CYCLE_SECONDS + run / _VERIFICATION_CYCLE_SECONDS
+        # the verification term was fitted at 4 agents (q = 2 agrees per round); it scales with q(N)
+        q = profile.consensus_required_for(len(ab))
+        verification = (q / _FITTED_AGREES) * run / _VERIFICATION_CYCLE_SECONDS
+        turns = len(cfg.products) * run / _CHECK_CYCLE_SECONDS + verification
         wakes = 1 + _GOAL_CHANGE_WAKES_PER_15_MIN * run / 900.0
         total += turns * _EST_AB_TURN_USD + len(ab) * wakes * _EST_AGENT_WAKE_USD
         if any(a.label == cfg.control_agent for a in ab):
@@ -283,6 +311,7 @@ class Evidence:
             },
             "caps": {"global_usd": cfg.cost_cap_usd, "per_agent_usd": cfg.agent_cap_usd},
             "projected_cost_usd": round(projected_cost_usd(cfg), 4),
+            "expected_consensus": expected_consensus(cfg),
             "mcp_tools_allowlist": None if cfg.mcp_tools is None else sorted(cfg.mcp_tools),
             "declare_all_mcp_tools": cfg.declare_all_mcp_tools,
             "declared_tools": self.declared_tools(),

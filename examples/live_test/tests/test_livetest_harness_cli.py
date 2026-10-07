@@ -21,7 +21,7 @@ from examples.live_test.tests.support import OPERATOR_TOKEN
 SECRET_KEY = "ab_ABCDEFGH_" + "s" * 40
 
 
-def write_secrets(path: Path, *, mode: int = 0o600, **overrides: Any) -> Path:
+def write_secrets(path: Path, *, mode: int = 0o600, n: int = 4, **overrides: Any) -> Path:
     products = cli.load_products()
     data: dict[str, Any] = {
         "base_url": "http://127.0.0.1:8794",
@@ -34,7 +34,7 @@ def write_secrets(path: Path, *, mode: int = 0o600, **overrides: Any) -> Path:
                 "api_key": f"{SECRET_KEY}{i}",
                 "user_id": f"u{i}",
             }
-            for i in range(1, 5)
+            for i in range(1, n + 1)
         ],
         "queues": {p.slug: f"queue-{p.slug}" for p in products},
     }
@@ -380,3 +380,65 @@ def test_an_unexpected_exception_prints_a_redacted_one_liner_not_a_traceback(
     err = capsys.readouterr().err
     assert "RuntimeError" in err and GEMINI_KEY not in err and "AIzaTruncated" not in err
     assert "Traceback" not in err and err.count("\n") == 1  # one line; the newline is escaped
+
+
+# ------------------------------------------------------------------ N AgentBoard agents (T-224)
+def build_n(tmp_path: Path, n: int, *extra: str) -> config.HarnessConfig:
+    return build(tmp_path, *extra, secrets=write_secrets(tmp_path / "agents.json", n=n))
+
+
+@pytest.mark.parametrize(("n", "control"), [(4, "ab-4"), (10, "ab-10"), (2, "ab-2"), (1, None)])
+def test_control_agent_defaults_to_the_highest_numbered_agent(
+    tmp_path: Path, n: int, control: str | None
+) -> None:
+    cfg = build_n(tmp_path, n)
+    assert cfg.control_agent == control
+    assert cfg.meta["control_agent"] == control and cfg.meta["ab_agents"] == n
+    assert len(cfg.ab_agents) == n
+
+
+def test_control_agent_none_and_explicit_label_and_unknown_label(tmp_path: Path) -> None:
+    assert build_n(tmp_path, 10, "--control-agent", "none").control_agent is None
+    (tmp_path / "b").mkdir()
+    explicit = build_n(tmp_path / "b", 10, "--control-agent", "ab-3")
+    assert explicit.control_agent == "ab-3" and explicit.meta["control_agent"] == "ab-3"
+    (tmp_path / "c").mkdir()
+    with pytest.raises(cli.UsageError, match="--control-agent 'ab-11'"):
+        build_n(tmp_path / "c", 10, "--control-agent", "ab-11")
+    with pytest.raises(cli.UsageError, match="--control-agent 'ind-1'"):
+        build_n(tmp_path / "c", 10, "--control-agent", "ind-1")  # not an AgentBoard agent
+    assert "--control-agent" in cli.build_parser().format_help()
+
+
+def test_agents_flag_must_match_the_secrets_file(tmp_path: Path) -> None:
+    assert len(build_n(tmp_path, 10, "--agents", "10").ab_agents) == 10
+    (tmp_path / "b").mkdir()
+    with pytest.raises(cli.UsageError, match=r"agents.json has 4 agents, --agents says 10.*seed"):
+        build(tmp_path / "b", "--agents", "10")
+    (tmp_path / "c").mkdir()
+    with pytest.raises(cli.UsageError, match="has 10 agents, --agents says 4"):
+        build_n(tmp_path / "c", 10, "--agents", "4")
+
+
+def test_secrets_labels_must_be_contiguous_and_at_most_twelve(tmp_path: Path) -> None:
+    assert len(build_n(tmp_path, 12).ab_agents) == profile.MAX_AB_AGENTS == 12
+    (tmp_path / "b").mkdir()
+    with pytest.raises(cli.UsageError, match=r"ab-1\.\.ab-M in order with M <= 12"):
+        build_n(tmp_path / "b", 13)
+    (tmp_path / "c").mkdir()
+    gap = write_secrets(tmp_path / "gap.json", n=4)
+    data = json.loads(gap.read_text())
+    del data["agents"][1]  # ab-1, ab-3, ab-4
+    gap.write_text(json.dumps(data))
+    with pytest.raises(cli.UsageError, match="in order"):
+        build(tmp_path / "c", secrets=gap)
+
+
+def test_run_json_meta_carries_the_consensus_profile(tmp_path: Path) -> None:
+    cfg = build_n(tmp_path, 10)
+    p = cfg.meta["profile"]
+    assert (p["CONSENSUS_MAX_VALIDATORS"], p["CONSENSUS_QUORUM_PCT"], p["MAX_AB_AGENTS"]) == (
+        10,
+        50,
+        12,
+    )

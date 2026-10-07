@@ -103,6 +103,7 @@ class Fixture:
         wall_ms: int = 30000,
         queue: str | None = None,
         outcome: str = "ok",
+        turn_kind: str | None = None,
     ) -> None:
         for number, (i, o, th, cr) in enumerate(rounds, start=1):
             self.tokens.setdefault(agent, []).append(
@@ -120,6 +121,7 @@ class Fixture:
                 "outcome": outcome,
                 "fetched": fetched or [],
                 "published": [],
+                **({"turn_kind": turn_kind} if turn_kind else {}),
             }
         )
 
@@ -1698,3 +1700,150 @@ def test_belief_mismatches_are_counted_in_the_harness_events_without_changing_de
     for t in plain.tables:
         if t.key.startswith("detection_"):
             assert table(noisy, t.key).rows == t.rows, t.key
+
+
+# ---- N AgentBoard agents (T-224, DESIGN 11.3) -----------------------------------------------
+
+
+def build_consensus_run(path: Path, n_ab: int = 4) -> Path:
+    """`n_ab` AgentBoard agents (no control), 1 independent wake. Fleet `turn`s: two regular and
+    two verification, each TURN_ROUNDS (raw 36010). Hand-worked at n_ab = 4: T_regular = 72020,
+    T_verification = 72020, q(run) = 2, O = one `first` turn (5350), I = 47050."""
+    fx = Fixture(path)
+    fx.turn("ind-1", 1, "independent", IND_ROUNDS, ts=5, fetched=["aurora-kettle"])
+    for n in range(1, n_ab + 1):
+        fx.turn(f"ab-{n}", 1, "first", FIRST_ROUNDS, ts=10, wall_ms=20000)
+    kettle = "aurora-kettle"
+    for number, (agent, kind) in enumerate(
+        [
+            ("ab-1", "regular"),
+            ("ab-1", "regular"),
+            ("ab-2", "verification"),
+            ("ab-3", "verification"),
+        ],
+        start=2,
+    ):
+        fx.turn(
+            agent, number, "turn", TURN_ROUNDS, ts=100 + 60 * number,
+            fetched=[kettle], queue=kettle, turn_kind=kind,
+        )  # fmt: skip
+    out = fx.write()
+    (out / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": "fx-n",
+                "mode": "real",
+                "t0": at(0),
+                "arms": {
+                    "agentboard": [f"ab-{n}" for n in range(1, n_ab + 1)],
+                    "independent": ["ind-1"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return out
+
+
+def test_agents_sort_naturally(tmp_path: Path) -> None:
+    run = build_consensus_run(tmp_path / "ten", n_ab=10)
+    for n in (10, 2, 1, 9):  # written in an order that a string sort would also get wrong
+        (run / f"whoami-ab-{n}-end.json").write_text(
+            json.dumps({"agent_id": f"id-ab-{n}", "memberships": []}), encoding="utf-8"
+        )
+    report = analyze.analyze_run(analyze.load_run(run))
+    expected = [f"ab-{n}" for n in range(1, 11)] + ["ind-1"]
+    assert [r[0] for r in table(report, "tokens_by_agent").rows] == expected
+    assert [r[0] for r in table(report, "outcomes_and_violations").rows] == expected
+    assert [r[0] for r in table(report, "whoami_end").rows] == ["ab-1", "ab-2", "ab-9", "ab-10"]
+    assert [r[0] for r in table(report, "pacing").rows][:-1] == expected
+    assert analyze._label_key("ab-2") < analyze._label_key("ab-10") < analyze._label_key("ind-1")
+    assert sorted(["ind-2", "ab-10", "ind-1", "ab-9"], key=analyze._label_key) == [
+        "ab-9", "ab-10", "ind-1", "ind-2"
+    ]  # fmt: skip
+
+
+def test_turn_rows_split_regular_and_verification(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(build_consensus_run(tmp_path / "run")))
+    tbl = table(report, "tokens_by_turn_kind")
+    rows = {(r[0], r[1]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    whole = rows[(analyze.ARM_AB, "turn")]
+    regular = rows[(analyze.ARM_AB, "turn: regular")]
+    verification = rows[(analyze.ARM_AB, "turn: verification")]
+    assert (analyze.ARM_AB, "turn: unknown") not in rows
+    assert (whole["turns"], regular["turns"], verification["turns"]) == (4, 2, 2)
+    assert whole["raw"] == regular["raw"] + verification["raw"] == 4 * 36010
+    assert whole["$"] == pytest.approx(regular["$"] + verification["$"])
+    assert whole["pages fetched"] == regular["pages fetched"] + verification["pages fetched"]
+    # turns without a turn_kind (older runs) appear as `turn: unknown`
+    old = analyze.analyze_run(analyze.load_run(build_run(tmp_path / "old")))
+    old_rows = {r[1] for r in table(old, "tokens_by_turn_kind").rows if r[0] == analyze.ARM_AB}
+    assert {"turn", "turn: unknown"} <= old_rows and "turn: regular" not in old_rows
+
+
+def test_the_claims_table_reports_the_required_agrees(report: analyze.Report) -> None:
+    claims = table(report, "consensus_claims")
+    assert claims.columns.index("required") == claims.columns.index("validators") + 1
+    assert len(claims.rows) == 4
+
+
+def _params(**overrides: Any) -> analyze.ModelParams:
+    base: dict[str, Any] = {
+        "n_ab": 4, "n_ind": 1, "independent_user": 40000.0, "fetch_fleet": 144040.0,
+        "agent_overhead": 5350.0, "idle_wake": None, "idle_wakes_per_control": None,
+        "fetch_regular": 72020.0, "fetch_verification": 72020.0, "verification_turns": 2,
+        "q_run": 2,
+    }  # fmt: skip
+    base.update(overrides)
+    return analyze.ModelParams(**base)
+
+
+def test_consensus_scaled_break_even() -> None:
+    p = _params()
+    # fixed T: 144040 / N + 5350 <= 40000 first holds at N = 5 (N = 4 gives 41360)
+    assert analyze.break_even(144040, 5350, 40000)[0] == 5
+    # scaled T(N) = 72020 + 72020 x q(N) / 2, q = 2 for N = 4, 3 for N = 5 and 6:
+    assert analyze.ab_user_cost_scaled(p, 4, ungated=False) == pytest.approx(41360)
+    assert analyze.ab_user_cost_scaled(p, 5, ungated=False) == pytest.approx(41360)
+    assert analyze.ab_user_cost_scaled(p, 6, ungated=False) == pytest.approx(35358.33, abs=0.01)
+    assert analyze.scaled_break_even(p, 40000.0, ungated=False) == 6  # vs 5 with a fixed T
+    # N = 1 has no validators (q = 0): no verification cost
+    assert analyze.ab_user_cost_scaled(p, 1, ungated=False) == pytest.approx(72020 + 5350)
+    # ungated adds R x W; without it the ungated value is not available
+    assert analyze.ab_user_cost_scaled(p, 6, ungated=True) is None
+    idle = _params(idle_wake=3000.0, idle_wakes_per_control=2.0)  # R x W = 6000
+    assert analyze.ab_user_cost_scaled(idle, 6, ungated=True) == pytest.approx(41358.33, abs=0.01)
+    assert analyze.scaled_break_even(idle, 40000.0, ungated=True) == 8  # q(8) = 4 for 7 validators
+    # n/a cases: no verification turns, no consensus round at the run's N, nothing to compare
+    assert analyze.scaled_break_even(_params(verification_turns=0), 40000.0, ungated=False) is None
+    assert analyze.scaled_break_even(_params(q_run=0), 40000.0, ungated=False) is None
+    assert analyze.scaled_break_even(_params(fetch_verification=None), 4e4, ungated=False) is None
+    assert analyze.scaled_break_even(p, None, ungated=False) is None
+    assert analyze.scaled_break_even(p, 100.0, ungated=False) is None  # no N up to 50 gets there
+
+
+def test_consensus_scaled_break_even_in_the_table(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(build_consensus_run(tmp_path / "run")))
+    tbl = table(report, "break_even")
+    raw = next(dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "raw")
+    assert raw["independent per user (I)"] == 47050
+    assert raw["regular fetch cost (T_regular)"] == 72020
+    assert raw["verification fetch cost (T_verification)"] == 72020
+    assert raw["agrees per round at this N (q)"] == 2
+    assert raw["N* gated"] == 4  # 144040 / N + 5350 <= 47050 first at N = 4 (fixed T)
+    # N = 4 costs 41360 <= 47050; N = 3 costs 53363 (q = 2 for N = 3 and 4): same answer
+    assert raw["N* gated, consensus-scaled"] == 4
+    assert raw["N* ungated, consensus-scaled"] is None  # no control agent: nothing to add
+    assert "n/a" in " ".join(tbl.notes)
+    # dollar rows keep four decimals in the new cost columns too (not "0.0")
+    usd_row = next(r for r in tbl.rows if r[0] == "$")
+    line = next(x for x in analyze.render_table(tbl).splitlines() if x.startswith("| $ |"))
+    cells = [c.strip() for c in line.strip("|").split("|")]
+    assert cells[tbl.columns.index("regular fetch cost (T_regular)")] == (
+        f"{usd_row[tbl.columns.index('regular fetch cost (T_regular)')]:.4f}"
+    )
+    # a run without verification turns (the base fixture has no turn_kind): not scaled
+    base = analyze.analyze_run(analyze.load_run(build_run(tmp_path / "base")))
+    tbl = table(base, "break_even")
+    row = next(dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "raw")
+    assert row["N* gated, consensus-scaled"] is None and row["N* ungated, consensus-scaled"] is None

@@ -484,3 +484,21 @@ Suite: `uv run --project examples/live_test pytest examples/live_test/tests -q`:
 | CR-LT-42 (`--mcp-tools`) | **HELD** | `cli.py:_parse_mcp_tools` and `tools.py:304-313` refuse names outside the declared set unless `--declare-all-mcp-tools`/`--allow-mutating-tools`; `_dispatch` still refuses the twelve (`_refused` before the `_declared` check), `allow_mutating_tools` stays separate and off by default. Env guards and file modes unchanged. |
 
 New findings: none.
+
+## T-224 N agents (code-reviewer-lt, /cso rubric applied manually, 2026-10-07)
+
+Scope: `seed.py --agents`, `agents.json`, harness secrets loading, `livetest.env`. No new network surface, no new secret sinks.
+
+| Check | Result |
+|---|---|
+| Account creation on a non-loopback server | `run_seed`: range check, then `_normalise_url` for `--base-url`/`--store-url` (loopback unless `--allow-remote`), before any request. At most one account is created before `_refuse_foreign_queues` (all branches, incl. resume); the other N-1 sign-ups come after it. Unchanged by N. |
+| Stale keys on resume / reset | resume `k <= N` keeps and re-verifies (`GET /v1/me`) old keys; `k > N` is refused before any call and the file is untouched (test). `--reset` replaces the file on the first new sign-up and old agents leave both queues; old accounts remain in the throwaway DB (documented, no delete API). |
+| `agents.json` | `_write_secret_file`: 0600 temp file, fsync, `os.replace`, 0700 dir; written after every sign-up (no orphaned key). Seed log prints only `account ab-N created`. Larger blast radius (up to 12 keys) but loopback-only, throwaway DB, gitignored `.secrets/`. |
+| Harness file check | `load_secrets` still requires mode 0600 and loopback URLs; new label check (`ab-1..ab-M`, M <= 12) is stricter. |
+| Pins | `livetest.env` only adds `CONSENSUS_*` at the server defaults; no secret or host setting changed. |
+
+### SEC-LT-23 (Info): a 429 mid-seed leaves a partial but valid `agents.json`
+- At N=10 against a server without `RATE_LIMIT_SIGNUP_PER_HOUR=100` (default 10/h) the seed stops with the `Retry-After`, leaving `ab-1..ab-k`, `k < N`, mode 0600, keys valid. Rerun with the same `--agents N` resumes (tested). The harness accepts any `M <= 12` without `--agents`, so a run on a partial file relies on the pre-flight `members_count == len(agents)` check (memberships are only created after all sign-ups). No secret exposure; keep `--agents N` in the run command (README 3b does).
+- Fix (optional): see CR-LT-54/58.
+
+New findings: SEC-LT-23 (Info) only. No Critical/High/Medium.

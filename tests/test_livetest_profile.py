@@ -19,6 +19,7 @@ from examples.live_test import profile
 from agentboard.config import Settings
 from agentboard.policy import (
     PollInput,
+    consensus_required,
     effective_params,
     freshness_seconds,
     poll_after_seconds,
@@ -95,6 +96,56 @@ def test_profile_constants_equal_the_env_file(settings: Settings) -> None:
     assert settings.newcomer_max_misses == profile.NEWCOMER_MAX_MISSES == 2
     assert settings.quarantine_base_seconds == profile.QUARANTINE_BASE_SECONDS == 180
     assert settings.quarantine_max_seconds == profile.QUARANTINE_MAX_SECONDS == 360
+
+
+def test_consensus_constants_equal_the_env_file(
+    settings: Settings, server_env: dict[str, str]
+) -> None:
+    """The consensus values are pinned explicitly in livetest.env, at the server defaults."""
+    assert {k: v for k, v in server_env.items() if k.startswith("CONSENSUS_")} == {
+        "CONSENSUS_QUORUM_PCT": "50",
+        "CONSENSUS_MAX_VALIDATORS": "10",
+        "CONSENSUS_MIN_AGREE": "2",
+    }
+    assert settings.consensus_quorum_pct == profile.CONSENSUS_QUORUM_PCT == 50
+    assert settings.consensus_max_validators == profile.CONSENSUS_MAX_VALIDATORS == 10
+    assert settings.consensus_min_agree == profile.CONSENSUS_MIN_AGREE == 2
+    defaults = Settings.model_fields
+    assert defaults["consensus_quorum_pct"].default == profile.CONSENSUS_QUORUM_PCT
+    assert defaults["consensus_max_validators"].default == profile.CONSENSUS_MAX_VALIDATORS
+    assert defaults["consensus_min_agree"].default == profile.CONSENSUS_MIN_AGREE
+    assert profile.MAX_AB_AGENTS == 12 > profile.CONSENSUS_MAX_VALIDATORS + 1
+
+
+@pytest.mark.parametrize("k", [3, 5, 10])
+def test_consensus_required_for_matches_policy(
+    settings_factory: SettingsFactory, server_env: dict[str, str], k: int
+) -> None:
+    """`profile.consensus_required_for` (the harness/analysis copy) equals the server's
+    `consensus_required(min(members - 1, K))` for 1..60 members, with non-default pins too."""
+    for pct, min_agree in ((50, 2), (51, 2), (67, 3), (100, 2)):
+        kwargs: dict[str, Any] = {key.lower(): value for key, value in server_env.items()}
+        kwargs.update(
+            consensus_max_validators=str(k),
+            consensus_quorum_pct=str(pct),
+            consensus_min_agree=str(min_agree),
+        )
+        custom = settings_factory(**kwargs)
+        for members in range(1, 61):
+            expected = consensus_required(min(members - 1, k), custom)
+            assert profile.consensus_required_for(members, k=k, min_agree=min_agree, pct=pct) == (
+                expected
+            ), (members, k, pct, min_agree)
+
+
+def test_consensus_required_for_the_documented_sizes() -> None:
+    assert [profile.consensus_required_for(n) for n in (1, 2, 3, 4, 5, 10, 11, 12)] == [
+        0, 2, 2, 2, 3, 5, 6, 6
+    ]  # fmt: skip
+    assert profile.consensus_required_for(10, k=3) == 2
+    assert profile.consensus_required_for(10, k=5) == 3
+    assert profile.expected_round_seconds(4) == 150
+    assert profile.expected_round_seconds(10) == 375
 
 
 def test_lt2_constants() -> None:

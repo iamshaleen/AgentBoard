@@ -330,3 +330,82 @@ New findings:
 - **CR-LT-49 (Nit)** `harness/tools.py` `_check_mismatch`: for an AgentBoard status observation `observed_goal_met` is `goal_status == "met"`, so a priceless/unverified status reads as "not met"; a model that follows the prompt reports the same, so no false flag is expected, but the field is not a measurement of the store. Fix: keep as is, document it next to `belief_mismatch` in the README.
 
 **Verdict: APPROVE.** CR-LT-41..47 CLOSED; 2 Nits open; DESIGN 10 needs the wording update above.
+
+## T-223 prompt fix
+
+Scope: uncommitted diff vs cb71f33 limited to T-223 (`harness/agent.py` GOAL_RULE / `ab_addendum` / `INDEPENDENT_ADDENDUM` / base prompt wording; 2 new tests in `test_livetest_harness_beliefs.py`; README line; DESIGN.md 10.4 and the 10.5/10.6 renumbering). Ignored: DESIGN section 11, TIMING.md. Ran: live-test suite 392 passed. Evidence read: smoke2 `violations.jsonl` (7 rows), catalog, schedules, MCP `publish_status` signature, `/llms.txt` text, MCP `_INSTRUCTIONS`. Report-only; no source/test edits.
+
+**Verified OK**
+- (1) Parity: `GOAL_RULE` is in `base_prompt`, used verbatim by both arms (`count == 1` each); the independent addendum no longer carries the rule, so the arms differ only in coordination text. The independent prompt has no "AgentBoard", `publish_status` or `source_url`.
+- (3) Whitelist vs schema: `publish_status(queue_id, platform, in_stock, observed_at, price | price_minor, currency, promo_*, platform_ref, source_url, idempotency_key)`; the whitelist covers every required field plus price+currency and idempotency_key and drops only optional ones. It does not collide with MCP `_INSTRUCTIONS` (nothing about optional fields). Leaving `source_url` out is right: the three smoke2 `published_free_text` rows were all `source_url="livetest-store/products/<slug>"`.
+- (4) Wording: "Think briefly before acting if you need to" keeps "do not write commentary as text" and "ONE response"; the fetch rule (only in a turn that holds the lease; non-held turn messages say "do not fetch") is untouched; "apply the goal rule above to the page you read" ties to a fetch the turn already holds. Nothing pushes toward skipping publish ("publish and report in the same response" is intact).
+- (6) Renumbering: no remaining reference to the old live-test 10.4 (Gate) or 10.5 (Risks) anywhere in docs/, examples/live_test/, agent-logs/ (the other "10.4/10.5/10.6" hits are UI_SPEC, unrelated). README points to 10.4 (Prompt fixes), correct.
+
+**Findings**
+
+### CR-LT-50 (Low) The worked example is the catalog's real lamp numbers and shows only the false case
+- `agent.py` `GOAL_RULE`: "price_minor 5999 against a target of 4499 ... goal_met is false"; `store/catalog.py` nimbus-lamp is exactly initial 5999 / target 4499; the schedules move the lamp to 3999 (< 4499) and the kettle to 6499 (< target 6999, so goal met).
+- Problem: the example is the live answer for the lamp at t=0 (the model can copy it instead of comparing) and, as the only example, is false-only: it may anchor "lamp / 5999 / 4499" to false after the price drops to 3999, and biases toward false. Smoke2 also had the opposite error (ab-1 wake 1, aurora-kettle 6499 reported `goal_met: false`, observed met), which a false-only example does not help.
+- Fix: use numbers that are in no catalog/schedule row (e.g. 1299 vs 999 false; 899 vs 999 true, or one out-of-stock case), ideally one true and one false; update the test's `"5999 > 4499"` assertion and add one that the example numbers are not catalog prices/targets.
+
+### CR-LT-51 (Low) Two goal rules for a product the AgentBoard agent did not fetch
+- Base now says goal_met is true iff price_minor <= target AND in stock (for every observed product); `ab_addendum` still says that for a product not fetched goal_met is true only when AgentBoard's own evaluation says met (not `unverified`).
+- Problem: for an AgentBoard status with price <= target but goal_status `unverified`, the base rule reads true and the addendum false. Smoke2 shows the same belief class (ab-3 wake 4 via status). The addendum comes later and is explicit, so probably wins, but it is not stated as an override.
+- Fix: say "instead of the rule above" in the not-fetched sentence (arm parity unaffected: it is coordination text).
+
+### CR-LT-52 (Low) Whitelist forces a decimal string, but the prompt, tool results and beliefs all use price_minor
+- `ab_addendum`: "price (decimal string)"; base prompt and `report_belief` use integer minor units ("100 = one whole unit"); the GOAL_RULE example also shows 5999.
+- Problem: a model that has been reading "5999" all turn must convert to `"59.99"` with no example; "5999" published as a price would be a x100 error accepted by the server (`price` is major units), poisoning every other agent's status. Not new to this diff, but the whitelist now removes the `price_minor` alternative that `/llms.txt` allows.
+- Fix: add "(price_minor 5999 is published as "59.99")" with non-catalog numbers, or allow `price_minor` instead of `price` in the whitelist. Also note, for the record, that `/llms.txt` says to send ASIN/SKU as `platform_ref`; the whitelist deliberately contradicts it for this store (harmless, no SKU exists).
+
+### CR-LT-53 (Nit) Test strength
+- `test_both_arms_get_the_identical_goal_rule_and_may_think` asserts a constant contains its own text (`"price_minor <= ..." in GOAL_RULE`, `"5999 > 4499" in GOAL_RULE`); the meaningful asserts are the count == 1 and absence ones. `test_the_agentboard_addendum_tells_the_model_to_omit_source_url` pins the whole sentence verbatim and nothing ties the whitelist to the real `publish_status` parameters.
+- Fix: derive the whitelisted names from the sentence and assert they are all parameters of the MCP `publish_status` and that the four required ones (`queue_id`, `platform`, `in_stock`, `observed_at`) are present; assert `source_url`, `promo_code`, `promo_description`, `platform_ref` are the ones omitted.
+
+**Verdict: APPROVE** (no High/Medium). Four Low/Nit items; CR-LT-50 and CR-LT-52 are worth fixing before the next live run since the example and the price format both affect belief accuracy, the thing this run measures.
+
+## T-224 N agents (code-reviewer-lt, 2026-10-07)
+
+Scope: uncommitted diff vs cb71f33 limited to T-224 (seed `--agents`, harness `--agents`/`--control-agent`, `profile.consensus_required_for`/`expected_round_seconds`/`CONSENSUS_*`/`MAX_AB_AGENTS`, `livetest.env` pins, `evidence.expected_consensus`/`projected_cost_usd`, `loop._warn_if_no_consensus_round`, analyze natural sort / regular-vs-verification split / scaled break-even / `required` column, README 3b, SMOKE, TIMING, DESIGN 11). `harness/agent.py` was not touched by T-224 (its diff is T-223, already reviewed). Ran: `pytest examples/live_test/tests` = 409 passed; root `test_livetest_seed/profile/harness_app` = 79 passed. No servers started, no keys read, no paid run.
+
+**Verified OK**
+- Seed N logic: `agents` range-checked first in `run_seed` (and by argparse `_agent_count`, exit 2); then `_normalise_url` (loopback unless `--allow-remote`), `_check_out`. Resume `k <= N` keeps the old keys, `_complete_agents` saves the file after each sign-up (test `sizes == [4..9]`); `k > N` raises before any network call (test: file and DB unchanged). In every branch `_refuse_foreign_queues` runs before the 2nd account is created, so at worst 1 account lands on a wrong server, unchanged. `--reset` leaves all old agents (`_leave_old_agents` over `old.agents`), then replaces the file; an email already taken from an earlier larger run falls back to the suffixed address (`_signup_one`), so resuming 4 -> 10 on a DB that once had ab-5..10 still works.
+- `agents.json`: `_write_secret_file` unchanged (0600 temp + fsync + replace, 0700 dir); N only changes the number of writes.
+- Parity helper: `consensus_required_for(members, k, min_agree, pct)` is the same expression as `policy.consensus_required(min(members-1, k))` (`max(min_agree, v//2+1, (v*pct+99)//100)`, 0 for v <= 0). Sizes N=1,2,3,4,10,11,12 -> 0,2,2,2,5,6,6 (as DESIGN 11.2). Test sweeps members 1..60 x K {3,5,10} x 4 pct/min_agree combos against the real function. Pinned `CONSENSUS_*` = 50/10/2 = `Settings` field defaults (asserted), and `real app: 10 members -> 9 validators, 5 agrees` passes.
+- Control agent: default `last` -> `ab-4` at N=4 (earlier runs comparable), `ab-N` at N, none at N=1; `none` and explicit `ab-K` validated against the file's labels; `HarnessConfig.control_agent` default is now None but the CLI always sets it; `cli.py` is the only constructor outside tests. `load_secrets` enforces contiguous `ab-1..ab-M`, M <= 12.
+- Stagger/pacer with 11 agents: unchanged defaults, 3 s apart, ind-1 at 30 s; fake 10+1 run shows no overlapping turns. `projected_cost_usd` is unchanged at N=4 (q/2 = 1).
+- Natural sort is applied at `_prepare` (so `agents_by_arm`, headline, control, every per-agent table), the agent-id table and the whoami table.
+
+**Findings**
+
+### CR-LT-54 (Low) A plain `seed` re-run against a 10-agent file fails and recommends `--reset`
+- `_check_existing(..., count)` with `agents` defaulting to 4: after `seed --agents 10` a later `seed ...` (verify-only, as README says "against an existing agents.json seed only verifies") raises "has agents [ab-1..ab-10], expected ab-1..ab-4; use --reset".
+- Problem: the suggested remedy creates 10 new accounts and burns sign-ups (and the old file) when the user only forgot `--agents 10`. Not a data-loss bug (the command in README 3b always passes both flags) but a trap in the one situation the flag was added for.
+- Fix: default `--agents` to None = "the file's count if the file exists, else 4" (explicit N still refuses `k > N`), or add "(or pass --agents K)" to the message.
+
+### CR-LT-55 (Low) Scaled break-even can report N* = 1 or 2
+- `scaled_break_even` scans from N=1; `consensus_required_for(1) = 0` drops the whole verification term, and `q(2) = 2` with one validator can never corroborate (but is priced as 2 verification turns). With `I = 250, T_reg = 200, T_ver = 100, O = 10, q_run = 2` it returns N* = 1 while the unscaled model returns 2; the table note still says "N = 1 cannot win". The test deliberately pins the N=1 value.
+- Fix: scan from N = 3 (first N where a round can finish; `expected_consensus` already uses 3) or state in the note that N* < 3 is not meaningful.
+
+### CR-LT-56 (Low) Scaling is by agrees (q), not by seats (v), and the assumption is not testable from the output
+- `T(N) = T_reg + T_ver x q(N)/q(run)`. At N=10 there are 9 seats and 5 agrees; if seats 6..9 also take a verification turn before the claim is closed (I could not verify from source whether leftover seats are skipped after corroboration), the real cost scales with v (3 -> 9 = x3), not q (x2.5). The note says "assumes every validator agrees" but not which count drives turns.
+- Fix: the N=10 smoke measures it; add `verification_turns` (already in `ModelParams`) and per-onset `verification_turns / q_run` to the break-even notes or table so the reader can see whether q-scaling held.
+
+### CR-LT-57 (Low) Two cost numbers for the same run
+- Harness prints `projected=$0.31` at N=10, 8 min (`turns = 4.1 + 5.3` x $0.01, 10 x 2.6 wakes x $0.006, control 2 x $0.006, ind 3 x $0.016); README/SMOKE/DESIGN say about $0.14 (smoke-2 per-turn dollars). The cap guidance is sound either way: $0.50 = 1.6x the printed projection and 3.5x the measured-rate estimate; per-agent $0.10 is about 3x the largest expected agent (the sum of per-agent caps, $1.00, exceeds the global cap, so the global cap binds). The mismatch is the old coarse coefficients (turn 0.010 vs measured 0.0062), unchanged by T-224.
+- Fix: one sentence in README 3b/SMOKE: "the start line prints a coarser projection (about $0.3); expect about $0.14".
+
+### CR-LT-58 (Low) Sign-up limit is documented only in `livetest.env`/TIMING
+- `seed.py` docstring "Limits" still says default 10 sign-ups/hour and "two resets in one hour exhaust it"; at N=10 one seed alone uses the default budget. README 3b / SMOKE N=10 variant do not say that the server must run with `livetest.env` (`RATE_LIMIT_SIGNUP_PER_HOUR=100`, 10 seeds/h at N=10, 8 at N=12). A 429 mid-seed is safe (keys saved per sign-up, resumable with the same `--agents`) but the user is not told so.
+- Fix: one line in README 3b and the docstring.
+
+### CR-LT-59 (Nit) `fits_run` assumes a claim at t = 0
+- `expected_consensus.fits_run = run_seconds >= q x 75 + 30` and the WARN fire only for a short run; with the 10-minute schedule (first claim ~4:05) no WARN appears although the round ends after the run (TIMING says so). Not a bug for the smoke schedule; the WARN text should say "if the claim comes at the start".
+
+### CR-LT-60 (Nit) Small items
+- `cli --agents` accepts 0/-1/99; the mismatch hint then reads "re-seed with seed --agents 0" (seed rejects it). Validate 1..`MAX_AB_AGENTS` in the harness too.
+- `analyze.py:710` `turns.sort(key=(t.agent, ...))` is a string sort (ab-10 before ab-2); not visible in any table today, but one `_label_key` away from consistent.
+- DESIGN 11.3 item 3 says break-even "rows"; built as five additive columns (acknowledged in the coder log); update the doc line.
+- Tests: the N=10 seed tests do not assert 0600 on `agents.json` after the N=10/resume paths (the generic mode test covers `_write_secret_file`).
+
+**Verdict: APPROVE** (no High/Medium). CR-LT-54 and CR-LT-57/58 are cheap doc/UX fixes worth doing before the user's smoke; CR-LT-55/56 only affect the interpretation of the scaled break-even columns.
