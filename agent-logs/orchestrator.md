@@ -1592,3 +1592,6 @@ failure → Sonnet 5.5.
 - 2026-10-07: USER chose 'Defaults, 8 min' for the N=10 smoke. fixer-lt-harness3 done (409/79/3185). Launched code-reviewer-lt (/review + /cso rubric) ∥ gate T-225 verifier-lt4 (/qa-only).
 - 2026-10-07: code-reviewer-lt T-224 APPROVE (CR-LT-54..60 Low/Nit, SEC-LT-23 Info) → T-226, scheduled after the N=10 smoke (non-blocking; avoids invalidating gate T-225 mid-run).
 - 2026-10-07: gate T-225 PASS (verifier-lt4). T-223/T-224/T-225 DONE; G-1..G-3 doc wording → T-226. Committing locally, then setting up N=10 smoke.
+- 2026-10-07 13:08Z: N=10 smoke set up: fresh DB + agents.json, run dir examples/live_test/runs/20261007T130809Z-smoke3-n10, AgentBoard :8794 tab c12, store :8100 schedule-smoke.json tab c13. USER runs seed --agents 10 + harness --agents 10 --minutes 8 caps $0.50/$0.10.
+- 2026-10-07: smoke 3 (N=10) analysed → T-227 DONE; tabs c12/c13 closed; reports archived. Next: T-226 follow-ups (incl. CR-LT-56 decision from this data), 15-min N=10 real-run schedule (to propose).
+- 2026-10-07: USER: push to claude/fervent-tesla-lpumyv + create PR. Ran gstack /ship: NO_VERSION (no VERSION/CHANGELOG → skipped), origin/main already in HEAD, test/review evidence reused from gates T-220/T-225 + docs/reviews (see PR body).
