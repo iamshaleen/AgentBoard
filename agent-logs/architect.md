@@ -463,3 +463,28 @@ Model (actually ran): claude-opus-5-5
 - User decisions recorded: EMAIL_FEATURES_ENABLED (default false; gate, email routes, mail, llms.txt email text off; §18.10/§18.11 email = when-on spec); console at / with /static/**, /ui → 404; agent HTML board at /api, /api/queues/{id}. Pointers: §18 status, §7.0, §18.10 banner, Amendment U, ARCHITECTURE HTML route lines, UI_SPEC §6.2/§10.1 + new §10.13, INDEX. Dev DB reset after landing. Docs only.
 - 2026-10-06: §18.12.1/UI_SPEC §10.13 aligned to built names `FEATURES.email` (`lib/features.js`) and `api.js` `EMAIL_POSTS`.
 - 2026-10-06: §10.13 test name → tests/test_ui_js/features-off.test.mjs.
+
+## Session 2026-10-07 — T-219 (architect-t219): goal_status monotonicity
+Model (actually ran): claude-opus-5-5
+- Input: `agent-logs/investigator-t219.md` (+ task brief summary), repro `/tmp/claude-inv-t219/test_repro_t219.py`,
+  live run `docs/live-test/runs/20261007T095108Z-real10/analysis.md`.
+- Graphify (CLI via `$(cat graphify-out/.graphify_python) -m graphify`): `explain "_classify"` (ambiguous, two nodes),
+  `affected "latest_by_platform"` and `affected src_agentboard_policy_classify` — useful, small blast radius
+  (only `evaluate_goal` + test_policy helpers + docs); `affected "evaluate_goal"` found no unique node, so callers
+  were confirmed by grep (status_service, api/operations L1055, webhooks/delivery_worker L260, test_policy). Graph
+  dated 2026-10-06; verified against source.
+- gstack `/plan-eng-review` run on the decision (preamble ran, SESSION_KIND interactive; repo rules overrode its
+  interactive questions, onboarding prompts, report-file/review-log persistence and Outside Voice — none run).
+  Applied: scope challenge (5 prod files, 0 new classes → no complexity gate), architecture (S2 bypass via unloaded
+  roots → explicit `disputed_roots |=` step), code quality (rule kept in pure `policy`, new required `settings`
+  keyword, one public predicate `needs_agreeing_run`), tests (coverage map below), performance (one window query +
+  one PK batch, only while a platform's newest row reads unverified).
+- Decision: new **§18.13** in `docs/DESIGN_ADDENDUM.md` — read-side "agreeing run": if the newest fresh row of a
+  platform reads `unverified`, the newest row of the contiguous, pairwise-agreeing, undisputed run that `_classify`
+  already trusts (own or corroborated, not on a disputed root) gives `met` and is the evidence. INV-12 (adding an
+  agreeing observation never lowers `met`). Generalises investigator option 1; option 2 rejected; option 3 deferred
+  (no goal effect, removes a liveness path); 5 rejected. Also covers the same-account re-publish of a corroborated
+  value. Scratch prototype (scratchpad `proto.py`, not in repo): ~1.5 M extensions, 0 monotonicity / trust violations.
+- In place: §18.3.6 note + last sentence, §18.3.7 note; `docs/UI_SPEC.md` §2.5 evidence-card sentence. `/llms.txt`
+  bullet text specified (+22 chars, 13476 ≤ 13500).
+- Docs only; no src/tests edits. Graph stale for docs (graphify-runner refresh later).

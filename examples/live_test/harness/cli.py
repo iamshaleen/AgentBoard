@@ -23,12 +23,18 @@ from urllib.parse import urlparse
 
 from .config import (
     AGENT_CAP_FRACTION,
+    ALLOWED_MCP_TOOLS,
     API_KEY_ENV,
     DEFAULT_AGENT_CAP_USD,
     DEFAULT_COST_CAP_USD,
+    DEFAULT_MAX_CONCURRENT_LLM_CALLS,
+    DEFAULT_MIN_LLM_CALL_SPACING_MS,
+    DEFAULT_START_STAGGER_SECONDS,
     LLM_TIMEOUT_FRACTION,
+    MAX_CONCURRENT_LLM_CALLS_LIMIT,
     MAX_COST_CAP_USD,
     MAX_INDEPENDENT_AGENTS,
+    MAX_START_STAGGER_SECONDS,
     MODEL_ID,
     AgentSpec,
     HarnessConfig,
@@ -42,6 +48,7 @@ from .recorder import Redactor, safe_exc
 
 RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
 MIN_OPERATOR_TOKEN_LENGTH = 32
+MAX_SPACING_MS = 60_000
 _PROFILE_NAMES = (
     "CHECK_INTERVAL_SECONDS",
     "LEASE_SECONDS",
@@ -58,6 +65,11 @@ _PROFILE_NAMES = (
     "QUARANTINE_BASE_SECONDS",
     "QUARANTINE_MAX_SECONDS",
     "SERVER_PORT",
+    "MAX_AB_AGENTS",
+    "CONSENSUS_QUORUM_PCT",
+    "CONSENSUS_MAX_VALIDATORS",
+    "CONSENSUS_MIN_AGREE",
+    "CONSENSUS_STEP_SECONDS",
 )
 
 
@@ -86,6 +98,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--out", type=Path, help="run directory (default: runs/<UTC timestamp>/)")
     p.add_argument(
+        "--agents",
+        type=int,
+        help="expected number of AgentBoard agents: must equal the agents in the secrets file "
+        "(seed.py --agents N makes them; default: whatever the file holds, at most "
+        f"{profile.MAX_AB_AGENTS})",
+    )
+    p.add_argument(
+        "--control-agent",
+        default="last",
+        metavar="last|none|ab-K",
+        help="the AgentBoard agent that also runs a model status read every "
+        "--independent-wake-seconds (the always-LLM control): the highest-numbered one "
+        "(default; none when there is only one), none, or an explicit label",
+    )
+    p.add_argument(
         "--independent",
         type=int,
         default=1,
@@ -101,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--independent-wake-seconds",
         type=float,
         default=float(profile.IND_WAKE_SECONDS),
-        help="model-turn cadence of the independent agents and of the ab-4 status reads "
+        help="model-turn cadence of the independent agents and of the control agent's status reads "
         f"(default profile.IND_WAKE_SECONDS = {profile.IND_WAKE_SECONDS})",
     )
     p.add_argument(
@@ -112,10 +139,34 @@ def build_parser() -> argparse.ArgumentParser:
         f"(default profile.AB_PROBE_SECONDS = {profile.AB_PROBE_SECONDS})",
     )
     p.add_argument(
+        "--start-stagger-seconds",
+        type=float,
+        default=DEFAULT_START_STAGGER_SECONDS,
+        help="spread the agents' FIRST model wakes evenly over this window (ab-1 at 0 ... the "
+        "independent agent last); held AgentBoard turns are never delayed by it "
+        f"(default {DEFAULT_START_STAGGER_SECONDS:g})",
+    )
+    p.add_argument(
+        "--max-concurrent-llm-calls",
+        type=int,
+        default=DEFAULT_MAX_CONCURRENT_LLM_CALLS,
+        help="at most this many model calls in flight, all agents together: the STARTING limit of "
+        "the adaptive pacing (halved on a 429, +1 per 60 s without one, up to this value) "
+        f"(default {DEFAULT_MAX_CONCURRENT_LLM_CALLS})",
+    )
+    p.add_argument(
+        "--min-llm-call-spacing-ms",
+        type=int,
+        default=DEFAULT_MIN_LLM_CALL_SPACING_MS,
+        help="minimum time between two model call starts, all agents together "
+        f"(default {DEFAULT_MIN_LLM_CALL_SPACING_MS})",
+    )
+    p.add_argument(
         "--turn-timeout-seconds",
         type=float,
         default=float(profile.TURN_TIMEOUT_SECONDS),
-        help=f"abort a model turn after this long (default {profile.TURN_TIMEOUT_SECONDS})",
+        help="abort a model turn after this much WORKING time: model + tool time, not the wait "
+        f"at the pacer (default {profile.TURN_TIMEOUT_SECONDS})",
     )
     p.add_argument(
         "--cost-cap-usd",
@@ -140,8 +191,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--mcp-tools",
-        help="comma-separated allowlist of AgentBoard MCP tools shown to the model "
-        "(a reported sensitivity only; default: the server's full list)",
+        help="comma-separated allowlist that NARROWS the AgentBoard MCP tools shown to the model "
+        "(a reported sensitivity only; default: the five allowed tools)",
+    )
+    p.add_argument(
+        "--declare-all-mcp-tools",
+        action="store_true",
+        help="show the model the server's whole MCP tool list (17 tools, the run-1 surface; a "
+        "reported sensitivity only). The tools outside the allowed five are still refused if "
+        "called; by default only the five allowed tools are declared",
     )
     p.add_argument(
         "--fake-model",
@@ -158,8 +216,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-mutating-tools",
         action="store_true",
         help="let the model use the state-changing AgentBoard tools (deactivate_agent, "
-        "leave_queue, set_webhook, ...); by default they are listed but refused (sensitivity "
-        "runs only)",
+        "leave_queue, set_webhook, ...) and declare them; by default they are neither declared "
+        "nor allowed (sensitivity runs only)",
     )
     p.add_argument(
         "--allow-high-cap", action="store_true", help=f"allow a cap above ${MAX_COST_CAP_USD:g}"
@@ -213,6 +271,13 @@ def load_secrets(path: Path, *, allow_remote: bool = False) -> dict[str, Any]:
     for entry in data["agents"]:
         if not str(entry.get("agent_name", "")).startswith("ab-"):
             raise UsageError("every agent in the secrets file must be named ab-N")
+    max_agents = _profile().MAX_AB_AGENTS
+    labels = [str(entry.get("label", "")) for entry in data["agents"]]
+    if len(labels) > max_agents or labels != [f"ab-{i}" for i in range(1, len(labels) + 1)]:
+        raise UsageError(
+            f"the secrets file must hold agents ab-1..ab-M in order with M <= {max_agents} "
+            f"(found {labels}); re-seed with seed --agents N --reset"
+        )
     for key in ("base_url", "store_url"):
         if not allow_remote and not is_loopback(str(data.get(key, ""))):
             raise UsageError(f"{key} in the secrets file is not loopback (use --allow-remote)")
@@ -248,8 +313,65 @@ def _git(*args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def _control_agent(choice: str, labels: list[str]) -> str | None:
+    """`--control-agent last|none|ab-K` -> the label (D-224c); `last` of a single agent is none."""
+    if choice == "none":
+        return None
+    if choice == "last":
+        return labels[-1] if len(labels) > 1 else None
+    if choice not in labels:
+        raise UsageError(f"--control-agent {choice!r} is not one of {labels} (or last / none)")
+    return choice
+
+
+def _agent_count_and_control(
+    args: argparse.Namespace, entries: list[Any]
+) -> tuple[int, str | None]:
+    """The AgentBoard agents of the secrets file: checks `--agents`, derives the control agent."""
+    count = len(entries)
+    if args.agents is not None and args.agents != count:
+        raise UsageError(
+            f"agents.json has {count} agents, --agents says {args.agents}; "
+            f"re-seed with seed --agents {args.agents}"
+        )
+    return count, _control_agent(str(args.control_agent), [str(e["label"]) for e in entries])
+
+
 def _normal(url: str) -> str:
     return url.rstrip("/")
+
+
+def _validate_pacing(args: argparse.Namespace) -> float:
+    """Checks the pacing flags (T-212); returns the start-stagger window."""
+    stagger = float(args.start_stagger_seconds)
+    if not math.isfinite(stagger) or not 0 <= stagger <= MAX_START_STAGGER_SECONDS:
+        raise UsageError(
+            f"--start-stagger-seconds must be between 0 and {MAX_START_STAGGER_SECONDS:g}"
+        )
+    if not 1 <= args.max_concurrent_llm_calls <= MAX_CONCURRENT_LLM_CALLS_LIMIT:
+        raise UsageError(
+            f"--max-concurrent-llm-calls must be between 1 and {MAX_CONCURRENT_LLM_CALLS_LIMIT}"
+        )
+    if not 0 <= args.min_llm_call_spacing_ms <= MAX_SPACING_MS:
+        raise UsageError(f"--min-llm-call-spacing-ms must be between 0 and {MAX_SPACING_MS}")
+    return stagger
+
+
+def _parse_mcp_tools(args: argparse.Namespace) -> frozenset[str] | None:
+    """`--mcp-tools`: only NARROWS the declared tools (CR-LT-42)."""
+    if not args.mcp_tools:
+        return None
+    allow = frozenset(n.strip() for n in args.mcp_tools.split(",") if n.strip())
+    widened = args.declare_all_mcp_tools or args.allow_mutating_tools
+    outside = sorted(allow - ALLOWED_MCP_TOOLS) if not widened else []
+    if outside:
+        raise UsageError(
+            f"--mcp-tools only narrows the five declared AgentBoard tools; {outside} would "
+            "not be declared (add --declare-all-mcp-tools to widen the set)"
+        )
+    if not allow:
+        raise UsageError("--mcp-tools names no AgentBoard tool, so none would be declared")
+    return allow
 
 
 def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
@@ -271,6 +393,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     if not args.allow_remote and not is_loopback(store_url):
         raise UsageError("--store-url is not loopback (use --allow-remote)")
 
+    n_ab, control = _agent_count_and_control(args, secrets_file["agents"])
     if not 0 <= args.independent <= MAX_INDEPENDENT_AGENTS:
         raise UsageError(f"--independent must be between 0 and {MAX_INDEPENDENT_AGENTS}")
     minutes = float(profile.RUN_MINUTES) if args.minutes is None else float(args.minutes)
@@ -283,6 +406,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         raise UsageError(
             f"--turn-timeout-seconds must stay below the lease ({profile.LEASE_SECONDS}s)"
         )
+    stagger = _validate_pacing(args)
     cap = _positive("--cost-cap-usd", args.cost_cap_usd)
     if cap > MAX_COST_CAP_USD and not args.allow_high_cap:
         raise UsageError(f"--cost-cap-usd above ${MAX_COST_CAP_USD:g} needs --allow-high-cap")
@@ -311,9 +435,7 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
     if args.store_operator_token_file is not None:
         token = load_operator_token(args.store_operator_token_file)
         secrets.append(token)
-    allow = None
-    if args.mcp_tools:
-        allow = frozenset(n.strip() for n in args.mcp_tools.split(",") if n.strip())
+    allow = _parse_mcp_tools(args)
     out = args.out or RUNS_DIR / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     if (out / "harness.log").exists():
         raise UsageError(f"{out} already holds a run; pass a fresh --out directory")
@@ -335,7 +457,12 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
         cost_cap_usd=cap,
         agent_cap_usd=agent_cap,
         mode=mode,
+        control_agent=control,
         mcp_tools=allow,
+        declare_all_mcp_tools=bool(args.declare_all_mcp_tools),
+        start_stagger_seconds=stagger,
+        max_concurrent_llm_calls=int(args.max_concurrent_llm_calls),
+        min_llm_call_spacing_ms=int(args.min_llm_call_spacing_ms),
         schema_fallback=bool(args.schema_fallback),
         allow_mutating_tools=bool(args.allow_mutating_tools),
         deaf_after_seconds=float(profile.LEASE_SECONDS),
@@ -346,8 +473,11 @@ def build_config(args: argparse.Namespace) -> tuple[HarnessConfig, list[str]]:
             "git_commit": _git("rev-parse", "HEAD"),
             "git_dirty": bool(_git("status", "--porcelain")),
             "profile": {n: getattr(profile, n) for n in _PROFILE_NAMES if hasattr(profile, n)},
+            "ab_agents": n_ab,
+            "control_agent": control,
             "allow_remote": bool(args.allow_remote),
             "allow_mutating_tools": bool(args.allow_mutating_tools),
+            "declare_all_mcp_tools": bool(args.declare_all_mcp_tools),
         },
     )
     return cfg, secrets

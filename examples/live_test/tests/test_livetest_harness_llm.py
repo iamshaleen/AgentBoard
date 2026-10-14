@@ -278,6 +278,51 @@ async def test_the_schema_fallback_is_applied_to_every_declaration_when_asked(
     assert simplify_schema({"type": "object"}) == {"type": "object"}
 
 
+async def test_schema_fallback_applies_to_the_declared_tools(
+    stub_sdk: type[StubClient], tmp_path: Path
+) -> None:
+    """T-217: the fallback transforms whatever list the toolbox declares: the five allowed MCP
+    tools and the two harness tools, each simplified."""
+    from examples.live_test.harness.recorder import CostTracker, Recorder, Redactor
+    from examples.live_test.harness.tools import Toolbox
+
+    clock = VirtualClock()
+    ab = FakeAgentBoard(clock, ab_keys(1))
+    ab.tools = [  # every server tool carries a `title` and a `$defs` entry the API may reject
+        {
+            **t,
+            "inputSchema": {
+                **t["inputSchema"],
+                "title": f"{t['name']}Args",
+                "$defs": {"D": {"type": "string", "title": "D"}},
+            },
+        }
+        for t in ab.tools
+    ]
+    cfg = make_cfg(tmp_path / "run", FakeStore(), ab, n_ab=1, n_ind=0)
+    recorder = Recorder(cfg.out_dir, Redactor([]), cfg.agents, CostTracker(100.0), echo=False)
+    box = Toolbox(cfg.agents[0], cfg, recorder, clock)
+    try:
+        await box.setup()
+        llm, client = make_llm(schema_fallback=True)
+        canned(client, [part(text="x")])
+        await llm.create(system="s", messages=[{"role": "user", "content": "x"}], tools=box.schemas)
+    finally:
+        await box.aclose()
+        recorder.close()
+    tool = client.models.calls[0]["config"].kwargs["tools"][0]
+    declarations = tool.kwargs["function_declarations"]
+    assert len(declarations) == 7
+    assert {d.kwargs["name"] for d in declarations} == {
+        *config.ALLOWED_MCP_TOOLS,
+        "fetch_store_page",
+        "report_belief",
+    }
+    for declaration in declarations:
+        schema = declaration.kwargs["parameters_json_schema"]
+        assert "title" not in schema and "$defs" not in schema, declaration.kwargs["name"]
+
+
 # ------------------------------------------------------------------ responses
 async def test_parallel_function_calls_thought_signatures_and_ordered_responses(
     stub_sdk: type[StubClient],

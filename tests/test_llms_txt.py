@@ -513,3 +513,12 @@ async def test_guide_tells_agents_about_email_verification(client: AsyncClient) 
     assert "403\nemail_not_verified" in text or "403 email_not_verified" in text
     assert "reads work" in text
     assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004
+
+
+async def test_met_keeps_evidence_under_agreeing_updates(client: AsyncClient) -> None:
+    """§18.13.4 (T-219): the `met` bullet says newer agreeing updates keep it as the evidence id;
+    the old wording is gone; the cap is unchanged."""
+    text = (await client.get("/llms.txt")).text
+    assert "newer agreeing updates keep it as goal_evidence_status_id" in text
+    assert "published by your account. The ONLY status" not in text
+    assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004

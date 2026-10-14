@@ -102,6 +102,8 @@ class LLMResponse:
     assistant_content: list[Any] = field(default_factory=list)
     #: The provider's own finish reason (`STOP`, `MAX_TOKENS`, `SAFETY`, ...).
     finish_reason: str = ""
+    #: Thought-summary text, when the API returns any (for the activity log only).
+    thoughts: str = ""
 
 
 class LLMClient(Protocol):
@@ -371,6 +373,7 @@ class GeminiLLM:
         )
         content = getattr(candidate, "content", None)
         text_parts: list[str] = []
+        thought_parts: list[str] = []
         calls: list[ToolCall] = []
         for part in getattr(content, "parts", None) or []:
             call = getattr(part, "function_call", None)
@@ -384,6 +387,8 @@ class GeminiLLM:
                 )
             elif getattr(part, "text", None) and not getattr(part, "thought", None):
                 text_parts.append(str(part.text))
+            elif getattr(part, "text", None):
+                thought_parts.append(str(part.text))
         if finish == "MAX_TOKENS":
             stop = "max_tokens"
         elif finish == "MALFORMED_FUNCTION_CALL":
@@ -400,6 +405,7 @@ class GeminiLLM:
             # the model's own Content, appended unchanged (thought signatures)
             assistant_content=[content] if content is not None else [],
             finish_reason=finish,
+            thoughts=" ".join(thought_parts),
         )
 
 

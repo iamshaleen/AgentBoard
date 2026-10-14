@@ -353,7 +353,10 @@ retailer." (`met` and `unverified` only) and, when a D-goal type is known, "Your
 label}{, target {money} when R-1 exposes it}". `{platform}`/`{price}` come from the status whose
 id equals `goal_evidence_status_id` (looked up in `latest_by_platform`, then `status_update`, then
 loaded history); if not found, the body omits the platform sentence. That platform card gets the
-tag "★ Evidence for your goal" and `aria-describedby` pointing at the goal panel.
+tag "★ Evidence for your goal" and `aria-describedby` pointing at the goal panel. Since DESIGN_ADDENDUM
+§18.13 (T-219) the evidence can be an **earlier** update of a platform whose newest update only agrees with it;
+then the fresh card **of the evidence's platform** gets the tag (`model.js` `evidenceCardId(fresh, evidence)`),
+while that card's own trust badge keeps showing the newest update's state.
 The goal panel is an `aria-live="polite"` region **only for its title**: when `goal_status`
 changes between refreshes the new title is announced once ("Your goal: Goal met").
 

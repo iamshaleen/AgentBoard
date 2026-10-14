@@ -573,6 +573,125 @@ async def test_set_goal_to_a_met_goal_leaves(
     assert (await world.membership("t")).left_reason == LeftReason.GOAL_MET
 
 
+async def _older_standing_row(
+    sm: async_sessionmaker[AsyncSession],
+) -> tuple[str, str, str, str]:
+    """The §18.13 standing case (review P2): an older corroborated 151.00 row, then a newer
+    agreeing 154.00 row that is unverified (foreign, 1.99 % apart). B targets 152.00: the newest
+    row misses it (`not_met`), the older row meets it. Returns (queue, B, older row, newer row)."""
+    async with sm() as session:
+        queue = await make_queue(
+            session,
+            now=T0 - timedelta(hours=3),
+            check_interval_seconds=INTERVAL,
+            lease_seconds=LEASE,
+        )
+        pub_old_agent = await make_agent(session, display_name="publisher-old")
+        pub_old = await make_membership(session, queue=queue, agent=pub_old_agent, joined_at=T0)
+        pub_new_agent = await make_agent(session, display_name="publisher-new")
+        pub_new = await make_membership(session, queue=queue, agent=pub_new_agent, joined_at=T0)
+        b_agent = await make_agent(session, display_name="bystander")
+        b = await make_membership(
+            session,
+            queue=queue,
+            agent=b_agent,
+            joined_at=T0,
+            **{**PRICE_200, "target_price_minor": 15200},
+        )
+        older = await make_status_update(
+            session,
+            queue=queue,
+            membership=pub_old,
+            agent=pub_old_agent,
+            price_minor=15100,
+            currency="USD",
+            observed_at=T0 + timedelta(seconds=5),
+            created_at=T0 + timedelta(seconds=10),
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.QUORUM,
+        )
+        newer = await make_status_update(
+            session,
+            queue=queue,
+            membership=pub_new,
+            agent=pub_new_agent,
+            price_minor=15400,
+            currency="USD",
+            observed_at=T0 + timedelta(seconds=10),
+            created_at=T0 + timedelta(seconds=12),
+        )
+        await session.commit()
+        return queue.id, b.id, older.id, newer.id
+
+
+async def test_join_exit_leaves_only_the_joining_member_on_an_older_standing_row(
+    file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """Review P2: the join's evidence is the older corroborated row of the agreeing run. The
+    exit must remove only the joining member A (target 200.00); bystander B (target 152.00) reads
+    `not_met` on the newest row and stays active."""
+    queue_id, b_id, older_id, _newer_id = await _older_standing_row(file_sessionmaker)
+    join_at = T0 + 2 * STEP + timedelta(seconds=10)
+    async with file_sessionmaker() as session:
+        queue = await session.get(TaskQueue, queue_id)
+        assert queue is not None
+        agent = await make_agent(session, display_name="late")
+        member, _joined = await membership_service.join(
+            session,
+            queue=queue,
+            agent=agent,
+            goal=GoalInput(
+                goal_type=GoalType.PRICE_AT_OR_BELOW,
+                target_price_minor=20000,
+                target_currency="USD",
+            ),
+            now=join_at,
+        )
+        left = await status_service.exit_member_if_goal_met(
+            session, queue=queue, membership=member, now=join_at
+        )
+        a_id = member.id
+    assert left is True
+
+    a_row = await _row(file_sessionmaker, a_id)
+    assert (a_row.active, a_row.left_reason, a_row.goal_met_status_id) == (
+        False,
+        LeftReason.GOAL_MET,
+        older_id,
+    )
+    b_row = await _row(file_sessionmaker, b_id)
+    assert b_row.active is True
+    assert (b_row.left_reason, b_row.goal_met_status_id) == (None, None)
+
+
+async def test_publish_path_exit_still_takes_every_member_the_update_meets(
+    file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """Control for the join fix: the publish path (no `membership_ids`) keeps the set-based exit,
+    so with the same rows both A (200.00) and B (152.00) leave on the corroborated 151.00 row."""
+    queue_id, b_id, older_id, _newer_id = await _older_standing_row(file_sessionmaker)
+    async with file_sessionmaker() as session:
+        queue = await session.get(TaskQueue, queue_id)
+        assert queue is not None
+        older = await session.get(StatusUpdate, older_id)
+        assert older is not None
+        a_agent = await make_agent(session, display_name="resident")
+        a = await make_membership(session, queue=queue, agent=a_agent, joined_at=T0, **PRICE_200)
+        left = await membership_service.exit_goal_met(
+            session,
+            queue_id=queue_id,
+            update=older,
+            root_disputed=False,
+            now=T0 + 2 * STEP,
+            settings=settings,
+        )
+        await session.commit()
+        a_id = a.id
+    assert sorted(left) == sorted([a_id, b_id])
+    assert (await _row(file_sessionmaker, b_id)).left_reason == LeftReason.GOAL_MET
+    assert (await _row(file_sessionmaker, a_id)).goal_met_status_id == older_id
+
+
 # --- webhook notice (`goal_met`), fan-out and worker-side exemption ----------------------------
 
 

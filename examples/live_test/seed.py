@@ -5,7 +5,8 @@
 
 What it makes (all through `/v1/**`, exactly like `examples/demo_agent`):
 
-* **4 accounts** `ab-1`..`ab-4` (`POST /v1/auth/signup` with `create_api_key`), each with its own
+* **N accounts** `ab-1`..`ab-N` (`--agents N`, default 4, at most `profile.MAX_AB_AGENTS` = 12;
+  `POST /v1/auth/signup` with `create_api_key`), each with its own
   API key and its own agent (the `X-AgentBoard-Agent` name equals the label). Email features are
   off by default (`EMAIL_FEATURES_ENABLED=false`), so there is no verification step. The
   passwords are random, used once to sign up and then dropped (never stored, never printed).
@@ -14,7 +15,7 @@ What it makes (all through `/v1/**`, exactly like `examples/demo_agent`):
   the product is `brand=LiveTest`, `mpn=<slug>` and the title names the store page
   `{store_url}/products/{slug}`. The first agent creates it (or finds it: create is an idempotent
   get-or-create), the others find it by the same identifiers (`GET /v1/queues/search`) and join.
-* **8 memberships** (4 agents x 2 queues), every one with the catalog goal
+* **2N memberships** (N agents x 2 queues), every one with the catalog goal
   `price_at_or_below <= target_price_minor`. Being in stock is part of the *server's* goal check:
   `goal_reached` / the verification rounds treat a status that is not `in_stock` as not meeting
   any goal (`policy.goal_met_filter`), so a cheap price while out of stock (the schedule's decoy)
@@ -43,16 +44,19 @@ server no longer knows (the database was replaced) is an error that asks for `--
 
 **`--reset`** ignores the old file's accounts: they stay in the database (AgentBoard has no
 account-deletion API), but each old agent best-effort *leaves* both queues first so a stale member
-never holds a lease and stalls the new agents, then four brand-new accounts replace the file.
+never holds a lease and stalls the new agents, then N brand-new accounts replace the file.
+An existing file with `ab-1..ab-k`, `k <= N` is completed to N; `k > N` is an error that asks for
+`--reset`.
 Old emails are taken, so new ones get a random suffix (`ab-1-3f9a2c@livetest.example.test`).
 
-**Limits** (defaults, per client IP, all four accounts share the loopback IP): sign-up
+**Limits** (defaults, per client IP, all N accounts share the loopback IP): sign-up
 `RATE_LIMIT_SIGNUP_PER_HOUR=10`, so two resets in one hour exhaust it; the run then stops with the
 `Retry-After` and the setting to raise (the T-197 profile does) instead of waiting an hour.
 
 **Layouts (DESIGN.md 10.1 S-10.2, S-10.3, S-10.12).** Without `--ab-per-product` (the legacy
-*shared* layout) the seed makes 4 agents, each a member of both queues, and every agent's
-`products` is both slugs. With `--ab-per-product N` (1..50, the *split* layout) it makes
+*shared* layout) the seed makes `--agents N` agents (N defaults to 4), each a member of both
+queues, and every agent's `products` is both slugs. With `--ab-per-product N` (1..50, the *split*
+layout) it makes
 `N * 2` agents: `ab-1..ab-N` watch the first product, `ab-N+1..ab-2N` the second (catalog order).
 T-225: `group_sizes` (one count per product, uneven allowed; `run.py --ab-agents` uses it) makes
 `k1 + k2` agents with the same contiguous labelling. Each agent is a member of its own group's
@@ -94,8 +98,9 @@ from examples.live_test.store.operator_auth import is_loopback_host
 
 __all__ = ["SeedError", "SeedReport", "amain", "main", "run_seed"]
 
-#: Agents in the legacy (shared) layout: each one in both queues.
-AGENT_COUNT = 4
+#: Default number of AgentBoard accounts in the shared layout (`--agents`); the maximum is
+#: `profile.MAX_AB_AGENTS`.
+DEFAULT_AGENT_COUNT = 4
 LAYOUT_SHARED = "shared"
 LAYOUT_SPLIT = "split"
 #: Split layout: AgentBoard agents per product (T-225: 1..50; the harness warns below 3, the least
@@ -311,9 +316,10 @@ def _cohort_for(index: int, group_sizes: Sequence[int] | None, cohorts: bool) ->
     return "A" if within < (size + 1) // 2 else "B"
 
 
-def _expected_count(group_sizes: Sequence[int] | None) -> int:
-    """How many agents a complete seed holds."""
-    return AGENT_COUNT if group_sizes is None else sum(group_sizes)
+def _expected_count(group_sizes: Sequence[int] | None, agents: int = DEFAULT_AGENT_COUNT) -> int:
+    """How many agents a complete seed holds: `agents` in the shared layout, the group total in
+    the split one."""
+    return agents if group_sizes is None else sum(group_sizes)
 
 
 def check_group_sizes(group_sizes: Sequence[int], *, cohorts: bool = False) -> list[int]:
@@ -730,12 +736,11 @@ async def _leave_old_agents(
 
 
 async def _complete_agents(
-    api: _Api, state: _State, out: Path, report: SeedReport, *, fresh_suffix: bool
+    api: _Api, state: _State, out: Path, report: SeedReport, *, fresh_suffix: bool, count: int
 ) -> None:
-    """Sign up the missing agents `ab-<n+1>`..`ab-<expected>`, saving the file after each one so a
+    """Sign up the missing agents `ab-<n+1>`..`ab-<count>`, saving the file after each one so a
     failure never orphans an issued key (CR-LT-11)."""
-    expected = _expected_count(state.group_sizes)
-    for index in range(len(state.agents) + 1, expected + 1):
+    for index in range(len(state.agents) + 1, count + 1):
         agent = await _signup_one(
             api,
             report,
@@ -757,6 +762,7 @@ def _check_existing(
     *,
     group_sizes: list[int] | None,
     cohorts: bool = False,
+    count: int,
 ) -> None:
     if existing.base_url != base_url or existing.store_url != store_url:
         raise SeedError(
@@ -773,13 +779,10 @@ def _check_existing(
         raise SeedError(
             f"{out} was written with cohorts={existing.cohorts}; use --reset to change the goals"
         )
-    expected_count = _expected_count(group_sizes)
     labels = [agent.label for agent in existing.agents]
     expected = [f"{LABEL_PREFIX}{index}" for index in range(1, len(labels) + 1)]
-    if not 1 <= len(labels) <= expected_count or labels != expected:
-        raise SeedError(
-            f"{out} has agents {labels}, expected ab-1..ab-{expected_count}; use --reset"
-        )
+    if not 1 <= len(labels) <= count or labels != expected:
+        raise SeedError(f"{out} has agents {labels}, expected ab-1..ab-{count}; use --reset")
 
 
 def _resolve_sizes(
@@ -806,6 +809,24 @@ def _resolve_sizes(
     return sizes
 
 
+def _resolve_layout(
+    agents: int | None,
+    ab_per_product: int | None,
+    group_sizes: Sequence[int] | None,
+    *,
+    cohorts: bool,
+) -> tuple[list[int] | None, int]:
+    """The split layout's per-product counts (None: shared) and the complete agent count.
+    `agents` (the shared count, default 4) and the split-layout arguments are exclusive."""
+    sizes = _resolve_sizes(ab_per_product, group_sizes, cohorts=cohorts)
+    if agents is not None and sizes is not None:
+        raise SeedError("--agents and --ab-per-product are exclusive (shared vs split layout)")
+    count = _expected_count(sizes, DEFAULT_AGENT_COUNT if agents is None else agents)
+    if sizes is None and not 1 <= count <= profile.MAX_AB_AGENTS:
+        raise SeedError(f"--agents must be 1..{profile.MAX_AB_AGENTS}, not {count}")
+    return sizes, count
+
+
 async def run_seed(
     client: httpx.AsyncClient,
     *,
@@ -814,16 +835,18 @@ async def run_seed(
     reset: bool = False,
     allow_remote: bool = False,
     allow_any_out: bool = False,
+    agents: int | None = None,
     ab_per_product: int | None = None,
     cohorts: bool = False,
     log: Log | None = None,
     group_sizes: Sequence[int] | None = None,
 ) -> SeedReport:
     """Create or verify the live-test accounts/queues/memberships; see the module docstring.
-    `client.base_url` is the AgentBoard server. `ab_per_product` (uniform) or `group_sizes` (one
-    count per product, uneven allowed, T-225) selects the split layout; neither is the shared one.
+    `client.base_url` is the AgentBoard server. `agents` (the shared layout's count, default 4)
+    and `ab_per_product` (uniform) or `group_sizes` (one count per product, uneven allowed, T-225)
+    select the layout; `agents` and the split-layout arguments are exclusive.
     """
-    sizes = _resolve_sizes(ab_per_product, group_sizes, cohorts=cohorts)
+    sizes, count = _resolve_layout(agents, ab_per_product, group_sizes, cohorts=cohorts)
     uniform = sizes[0] if sizes is not None and len(set(sizes)) == 1 else None
     say: Log = log if log is not None else (lambda _message: None)
     api = _Api(client, say)
@@ -840,12 +863,16 @@ async def run_seed(
         existing = None
 
     if existing is not None and not reset:
-        _check_existing(existing, base_url, store_url, out, group_sizes=sizes, cohorts=cohorts)
+        _check_existing(
+            existing, base_url, store_url, out, group_sizes=sizes, cohorts=cohorts, count=count
+        )
         state = existing
         for agent in state.agents:  # fail early, before anything is created
             await _verify_key(api, agent)
         await _refuse_foreign_queues(api, state)
-        await _complete_agents(api, state, out, report, fresh_suffix=False)  # resume a partial run
+        await _complete_agents(
+            api, state, out, report, fresh_suffix=False, count=count
+        )  # resume a partial run
     else:
         if reset:
             await _leave_old_agents(api, existing, base_url, report)
@@ -867,7 +894,7 @@ async def run_seed(
         _write_secret_file(out, state.as_json())
         report.wrote_file = True
         await _refuse_foreign_queues(api, state)  # before any further account, queue or join
-        await _complete_agents(api, state, out, report, fresh_suffix=reset)
+        await _complete_agents(api, state, out, report, fresh_suffix=reset, count=count)
 
     for product in PRODUCTS:
         queue_id = await _resolve_queue(api, state, product, report)
@@ -891,6 +918,16 @@ async def run_seed(
 
 
 # --------------------------------------------------------------------------- CLI
+def _agent_count(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= profile.MAX_AB_AGENTS:
+        raise argparse.ArgumentTypeError(f"must be an integer 1..{profile.MAX_AB_AGENTS}")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m examples.live_test.seed",
@@ -923,7 +960,17 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--reset",
         action="store_true",
-        help="create fresh accounts (old ones stay in the DB but leave the queues)",
+        help="create N fresh accounts (old ones stay in the DB but leave the queues)",
+    )
+    parser.add_argument(
+        "--agents",
+        type=_agent_count,
+        default=None,
+        metavar="N",
+        help=(
+            f"shared layout: number of AgentBoard accounts ab-1..ab-N, 1..{profile.MAX_AB_AGENTS} "
+            f"(default {DEFAULT_AGENT_COUNT}); not with --ab-per-product"
+        ),
     )
     parser.add_argument(
         "--ab-per-product",
@@ -932,7 +979,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="N",
         help=(
             f"split layout: N agents per product ({MIN_AB_PER_PRODUCT}..{MAX_AB_PER_PRODUCT}), "
-            "ab-1..ab-N watch the first product and so on; absent = 4 agents in both queues"
+            "ab-1..ab-N watch the first product and so on; absent = the shared layout"
         ),
     )
     parser.add_argument(
@@ -955,6 +1002,8 @@ async def amain(
     """The CLI body. `client` (tests): an already-built client for the AgentBoard server."""
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.agents is not None and args.ab_per_product is not None:
+        parser.error("--agents and --ab-per-product are exclusive (shared vs split layout)")
     if args.ab_per_product is not None and not (
         MIN_AB_PER_PRODUCT <= args.ab_per_product <= MAX_AB_PER_PRODUCT
     ):
@@ -974,6 +1023,7 @@ async def amain(
             reset=args.reset,
             allow_remote=args.allow_remote,
             allow_any_out=args.allow_any_out,
+            agents=args.agents,
             ab_per_product=args.ab_per_product,
             cohorts=args.cohorts,
             log=stdout,

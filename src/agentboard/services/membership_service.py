@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -469,10 +470,14 @@ async def exit_goal_met(
     root_disputed: bool,
     now: datetime,
     settings: Settings,
+    membership_ids: Collection[str] | None = None,
 ) -> list[str]:
     """Goal-met exit (DESIGN_ADDENDUM §19.2, §19.3): every active member of `queue_id` whose goal
     the **corroborated** `update` meets leaves now. Set-based (no per-member loop); the caller owns
     the transaction, so this never commits and nothing is written unless the update qualifies.
+    `membership_ids` restricts the set to those members (the join / set-goal path passes only the
+    caller: its evidence may be an older row of the agreeing run that other members' own
+    evaluations do not read as met, §18.13, §19.3); None is the publish path's whole set.
 
     Returns the membership ids that left (`[]` when nothing qualifies). Qualifies only when the
     feature is on, `update` is `corroborated`, neither the update nor the root it rests on is
@@ -489,13 +494,14 @@ async def exit_goal_met(
     ):
         return []
     update_id = update.id
-    rows = await session.execute(
-        sa.select(Membership.id).where(
-            Membership.queue_id == queue_id,
-            Membership.active.is_(True),
-            policy.goal_met_filter(update),
-        )
-    )
+    criteria = [
+        Membership.queue_id == queue_id,
+        Membership.active.is_(True),
+        policy.goal_met_filter(update),
+    ]
+    if membership_ids is not None:
+        criteria.append(Membership.id.in_(list(membership_ids)))
+    rows = await session.execute(sa.select(Membership.id).where(*criteria))
     member_ids = [row[0] for row in rows.all()]
     if not member_ids:
         return []

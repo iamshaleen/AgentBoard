@@ -1171,10 +1171,48 @@ async def _latest_per_platform_rows(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def _agreeing_run_rows(
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    platforms: Sequence[str],
+    since: datetime,
+    per_platform: int,
+) -> list[StatusUpdate]:
+    """The newest `per_platform` updates (observed at or after `since`) of each of `platforms`
+    (§18.13.3): one window-function query over `ix_status_updates_queue_id_platform_observed_at`.
+    Read-only; rows beyond the bound are simply not considered (the safe, `unverified` side)."""
+    ranked = (
+        sa.select(
+            StatusUpdate.id.label("id"),
+            sa.func.row_number()
+            .over(
+                partition_by=StatusUpdate.platform,
+                order_by=(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(
+            StatusUpdate.queue_id == queue_id,
+            StatusUpdate.platform.in_(list(platforms)),
+            StatusUpdate.observed_at >= since,
+        )
+        .subquery()
+    )
+    stmt = (
+        sa.select(StatusUpdate)
+        .join(ranked, ranked.c.id == StatusUpdate.id)
+        .where(ranked.c.rn <= per_platform)
+        .order_by(StatusUpdate.platform, StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
 async def disputed_root_ids(session: AsyncSession, updates: Iterable[StatusUpdate]) -> set[str]:
     """The quorum roots (S2) that `updates` rest on (attestation / inheritance) and that have
-    been disputed since: one batched primary-key lookup, at most `LATEST_BY_PLATFORM_MAX`
-    ids. An update resting on such a root reads `root_disputed` and is `unverified` for goals."""
+    been disputed since: one batched primary-key lookup over the roots of `updates` (bounded by
+    the caller: the newest rows, plus the agreeing-run rows of `evaluate_goal`, §18.13). An
+    update resting on such a root reads `root_disputed` and is `unverified` for goals."""
     roots = {
         u.consensus_root_status_id
         for u in updates
@@ -1220,10 +1258,12 @@ async def evaluate_goal(
     count_own_claims: bool = True,
     include_goal_met_left: bool = False,
 ) -> GoalEvaluation:
-    """Per-reader goal evaluation over the queue's latest-per-platform updates (§3.6).
+    """Per-reader goal evaluation over the queue's latest-per-platform updates (§3.6, §18.13).
 
     All rules live in `policy.evaluate_goal`; this only loads the evidence
-    (at most `LATEST_BY_PLATFORM_MAX` platforms) and the freshness bound
+    (at most `LATEST_BY_PLATFORM_MAX` platforms, plus, for a platform whose newest update reads
+    `unverified` for this reader, its newest `CORROBORATION_SCAN_LIMIT + 1` fresh updates so the
+    agreeing run can keep an earlier trusted row as the evidence, INV-12) and the freshness bound
     (`STATUS_FRESHNESS_INTERVALS * interval + lease` of the queue's *effective*
     parameters). `membership=None` (or an inactive membership) is a non-member reader:
     `not_a_member`, `reached=None`. `reached` is `True` only for a fresh, undisputed,
@@ -1250,12 +1290,39 @@ async def evaluate_goal(
         if (moment - to_aware_utc(u.observed_at)).total_seconds() <= freshness
     ]
     disputed_roots = await disputed_root_ids(session, fresh)
+    evidence_rows: list[StatusUpdate] = list(rows)
+    if reader is not None:
+        # §18.13: a platform whose newest row reads `unverified` for this reader may still be
+        # `met` through an older row of its agreeing run, so load those rows (one query) and the
+        # disputed roots they rest on (S2: the pure function only knows the ids it is given).
+        run_platforms = [
+            u.platform
+            for u in fresh
+            if policy.needs_agreeing_run(
+                reader,
+                u,
+                reader_user_id=reader_user_id,
+                disputed_root_ids=disputed_roots,
+                count_own_claims=count_own_claims,
+            )
+        ]
+        if run_platforms:
+            extra = await _agreeing_run_rows(
+                session,
+                queue_id=queue.id,
+                platforms=run_platforms,
+                since=moment - timedelta(seconds=freshness),
+                per_platform=settings.corroboration_scan_limit + 1,
+            )
+            disputed_roots |= await disputed_root_ids(session, extra)
+            evidence_rows.extend(extra)
     result = policy.evaluate_goal(
         reader,
-        rows,
+        evidence_rows,
         reader_user_id=reader_user_id,
         now=moment,
         freshness_seconds=freshness,
+        settings=settings,
         disputed_root_ids=disputed_roots,
         count_own_claims=count_own_claims,
     )
@@ -1332,6 +1399,7 @@ async def exit_member_if_goal_met(
         root_disputed=False,  # MET is never reached through a disputed root
         now=moment,
         settings=settings,
+        membership_ids=[membership_id],  # only the caller: other members read their own goal
     )
     if membership_id not in left:  # pragma: no cover - the filter matches what evaluate_goal met
         await session.rollback()

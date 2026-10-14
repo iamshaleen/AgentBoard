@@ -13,8 +13,9 @@ The result decides when a *model* turn is worth paying for. A model turn starts 
 At every other moment the belief is recorded by code from the shared status (`beliefs.jsonl`
 `source: code`: on change plus a 180 s heartbeat). One model turn per held assignment (an
 assignment already given a turn is not given a second one; the loop re-runs a failed turn once),
-never two for one queue at a time. A held turn outranks a running `state_change` turn of the same
-queue (the loop cancels that read-only turn, CR-LT-29).
+never two for one queue at a time. A held turn outranks a `state_change` turn of the same queue and
+every other non-held turn of the agent: the agent runs ONE model turn at a time (`gate.py`, T-216),
+held turns first.
 
 Two health signals come out of the same reads (no extra calls): consecutive `whoami` failures (an
 agent that cannot be reached for one lease is *deaf*, CR-LT-27) and a tripwire on the agent's
@@ -122,6 +123,28 @@ class AbProbe:
             if goal != base:
                 self._damaged(f"goal:{slug}", f"the goal on {slug} changed from {base} to {goal}")
 
+    def claim(
+        self, queue_id: str, worker: dict[str, Any], busy: Callable[[str], str | None]
+    ) -> Dispatch | None:
+        """The held turn to start for this assignment, or None. Check-and-add on `handled` with
+        no await in between: the probe and an admission check (`loop._held_found`) that see the
+        same lease never dispatch it twice, and an assignment is not marked handled while a held
+        turn of that queue is still running (it would then be lost). A held turn outranks a
+        running `state_change` (it waits for it at the turn gate, or cancels it, T-216)."""
+        slug = self.cfg.queue_slug.get(queue_id)
+        if slug is None or worker.get("is_my_turn") is not True:
+            return None
+        key = (queue_id, str(worker.get("assigned_at") or worker.get("lease_expires_at")))
+        if key in self.handled or busy(slug) == "turn":
+            return None
+        self.handled.add(key)
+        return Dispatch(
+            kind="turn",
+            slug=slug,
+            turn_kind=worker.get("turn_kind"),
+            lease_expires_at=worker.get("lease_expires_at"),
+        )
+
     async def poll(self, busy: Callable[[str], str | None]) -> list[Dispatch]:
         """One probe. `busy(slug)` returns the kind of the model turn running for that queue
         (`turn` / `state_change`), or None."""
@@ -152,20 +175,11 @@ class AbProbe:
             # A held turn comes first: that turn reads the state anyway, and its end refreshes
             # the goal baseline (so it is not also reported as a change).
             worker = (by_queue.get(queue_id) or {}).get("worker")
-            if isinstance(worker, dict) and worker.get("is_my_turn") is True:
-                key = (queue_id, str(worker.get("assigned_at") or worker.get("lease_expires_at")))
-                # outranks a running state_change (the loop preempts it); not another turn
-                if key not in self.handled and running != "turn":
-                    self.handled.add(key)
+            if isinstance(worker, dict):
+                dispatch = self.claim(queue_id, worker, busy)
+                if dispatch is not None:
                     running = "turn"
-                    dispatches.append(
-                        Dispatch(
-                            kind="turn",
-                            slug=slug,
-                            turn_kind=worker.get("turn_kind"),
-                            lease_expires_at=worker.get("lease_expires_at"),
-                        )
-                    )
+                    dispatches.append(dispatch)
             if latest is None:
                 continue
             sig = _goal_sig(latest)
@@ -213,6 +227,13 @@ class AbProbe:
         if last is not None and last[0] == signature and now - last[1] < BELIEF_HEARTBEAT_SECONDS:
             return
         self._last_belief[slug] = (signature, now)
+        self.recorder.activity(
+            self.label,
+            "CODE",
+            f"belief from the shared status (no model) {slug}: goal_status={goal_status} "
+            f"price_minor={update.get('price_minor')} in_stock={update.get('in_stock')}",
+            self.clock.utcnow(),
+        )
         self.recorder.belief(
             {
                 "ts": self.clock.utcnow().isoformat(),

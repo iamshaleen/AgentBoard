@@ -57,10 +57,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from examples.live_test import profile
+
 SCHEMA_VERSION: Final[int] = 1
 TOKENS_PER_MTOK: Final[int] = 1_000_000
 SECONDS_PER_HOUR: Final[int] = 3600
 #: Page-weight sensitivity points (tokens per fetched page, DESIGN.md 4e).
+#: Upper end of the consensus-scaled break-even scan (DESIGN 11.3).
+SCALED_MAX_N: Final[int] = 50
 SENSITIVITY_PAGE_TOKENS: Final[tuple[int, ...]] = (2_000, 10_000, 30_000)
 #: Assumed page weight when the run folder allows no measurement (DESIGN.md 4e).
 DEFAULT_PAGE_TOKENS: Final[int] = 10_000
@@ -299,6 +303,8 @@ class TokenRow:
     wake_kind: str | None = None
     finish_reason: str | None = None
     attempt: int = 1
+    duration_ms: float | None = None
+    pacer_wait_ms: float = 0.0
 
 
 @dataclass(slots=True)
@@ -316,6 +322,31 @@ class Turn:
     rows: list[TokenRow]
     ts: datetime | None
     attributed: bool
+    #: Time the turn waited at the harness's shared pacer (wake `pacer_wait_ms`).
+    pacer_wait_ms: float | None = None
+    #: Time the turn waited at its agent's turn gate (wake `gate_wait_ms`, T-216); absent = 0.
+    gate_wait_ms: float | None = None
+    #: For `turn`-kind turns: `regular` or `verification` (wake `turn_kind`); absent = unknown.
+    turn_kind: str | None = None
+
+    @property
+    def has_model_call(self) -> bool:
+        """The turn reached the model. Turns that did not (`superseded`, `preempted` before a call,
+        `coalesced`, `skipped_backlog`, `lease_expired_waiting`) stay in the outcomes table but
+        are left out of every per-turn table: a zero would drag the means down."""
+        return bool(self.rows)
+
+    @property
+    def pacer_ms(self) -> float:
+        """Pacer wait of the turn: the wake line's total, else the sum over its token rows."""
+        if self.pacer_wait_ms is not None:
+            return self.pacer_wait_ms
+        return float(sum(r.pacer_wait_ms for r in self.rows))
+
+    @property
+    def model_time_ms(self) -> float | None:
+        """Turn time without the pacer wait (what the lease budget and the p95 are about)."""
+        return None if self.wall_ms is None else max(self.wall_ms - self.pacer_ms, 0.0)
 
     @property
     def tok(self) -> Tok:
@@ -370,6 +401,7 @@ class RunData:
     whoami: dict[str, dict[str, Any]]
     inputs: list[Path]
     incomplete_history: list[str]
+    rate_limits: list[dict[str, Any]]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -431,6 +463,10 @@ def _load_token_rows(path: Path) -> list[TokenRow]:
                     else None
                 ),
                 attempt=_as_int(record.get("attempt")) or 1,
+                duration_ms=(
+                    float(record["duration_ms"]) if _is_number(record.get("duration_ms")) else None
+                ),
+                pacer_wait_ms=float(_as_int(record.get("pacer_wait_ms"))),
                 source=path.name,
             )
         )
@@ -482,6 +518,7 @@ def load_run(path: Path, *, change_log: Path | None = None) -> RunData:
     violations = optional_jsonl("violations.jsonl") or []
     queue_samples = optional_jsonl("queue-samples.jsonl")
     tool_calls = optional_jsonl("tool-calls.jsonl") or []
+    rate_limits = optional_jsonl("rate-limits.jsonl") or []
     summary_file = path / "summary.md"
     if summary_file.is_file():
         mark(summary_file)
@@ -524,6 +561,7 @@ def load_run(path: Path, *, change_log: Path | None = None) -> RunData:
         whoami=whoami,
         inputs=inputs,
         incomplete_history=incomplete_history,
+        rate_limits=rate_limits,
     )
 
 
@@ -620,10 +658,17 @@ def build_turns(data: RunData) -> tuple[list[Turn], int, int]:
             queue=queue,
             outcome=outcome,
             wall_ms=float(wall) if isinstance(wall, int | float) else None,
+            pacer_wait_ms=(
+                float(wake["pacer_wait_ms"]) if _is_number(wake.get("pacer_wait_ms")) else None
+            ),
+            gate_wait_ms=(
+                float(wake["gate_wait_ms"]) if _is_number(wake.get("gate_wait_ms")) else None
+            ),
             fetched=fetched,
             rows=[],
             ts=parse_ts(wake.get("ts")),
             attributed=True,
+            turn_kind=wake["turn_kind"] if isinstance(wake.get("turn_kind"), str) else None,
         )
         turns.append(turn)
         keyed[(agent, number, queue)].append(turn)
@@ -948,6 +993,19 @@ class ModelParams:
     agent_overhead: float | None
     idle_wake: float | None
     idle_wakes_per_control: float | None
+    #: Fleet fetch cost split into regular / verification `turn`s (consensus scaling, DESIGN 11.3).
+    fetch_regular: float | None = None
+    fetch_verification: float | None = None
+    verification_turns: int = 0
+    #: Agrees a round needs at the run's N (`profile.consensus_required_for(n_ab)`).
+    q_run: int = 0
+
+
+def _label_key(label: str) -> tuple[int, str, int, str]:
+    """Natural order of agent labels: `ab-2` before `ab-10`, AgentBoard before independent."""
+    match = re.fullmatch(r"(.*?)-(\d+)", label)
+    prefix, number = (match.group(1), int(match.group(2))) if match else (label, 0)
+    return ({"ab": 0, "ind": 1}.get(prefix, 2), prefix, number, label)
 
 
 def model_params(
@@ -967,11 +1025,16 @@ def model_params(
     ind_agents = agents_by_arm.get(ARM_IND, [])
     by_agent: dict[str, list[Turn]] = defaultdict(list)
     for turn in turns:
-        by_agent[turn.agent].append(turn)
+        if turn.has_model_call:  # a turn that never reached the model costs and counts nothing
+            by_agent[turn.agent].append(turn)
     independent_user = mean_or_none([sum(value(t) for t in by_agent[a]) for a in ind_agents])
-    fetch_fleet = (
-        sum(value(t) for a in ab_agents for t in by_agent[a] if t.kind == "turn")
-        if ab_agents
+    fleet_turns = [t for a in ab_agents for t in by_agent[a] if t.kind == "turn"]
+    fetch_fleet = sum(value(t) for t in fleet_turns) if ab_agents else None
+    verification = [t for t in fleet_turns if t.turn_kind == "verification"]
+    fetch_verification = sum(value(t) for t in verification) if ab_agents else None
+    fetch_regular = (
+        fetch_fleet - fetch_verification
+        if fetch_fleet is not None and fetch_verification is not None
         else None
     )
     overhead = mean_or_none(
@@ -993,7 +1056,48 @@ def model_params(
         agent_overhead=overhead,
         idle_wake=idle_wake,
         idle_wakes_per_control=idle_per_control,
+        fetch_regular=fetch_regular,
+        fetch_verification=fetch_verification,
+        verification_turns=len(verification),
+        q_run=profile.consensus_required_for(len(ab_agents)),
     )
+
+
+def ab_user_cost_scaled(params: ModelParams, n: int, *, ungated: bool) -> float | None:
+    """Like `ab_user_cost`, but the verification part of the fleet fetch cost scales with the
+    agrees a round needs at N: T(N) = T_regular + T_verification x q(N) / q(run). None without
+    verification turns or a consensus round at the run's N (nothing to scale)."""
+    if params.fetch_regular is None or params.fetch_verification is None:
+        return None
+    if params.verification_turns <= 0 or params.q_run <= 0:
+        return None
+    if params.agent_overhead is None:
+        return None
+    fleet = params.fetch_regular + params.fetch_verification * (
+        profile.consensus_required_for(n) / params.q_run
+    )
+    cost = fleet / n + params.agent_overhead
+    if ungated:
+        if params.idle_wake is None or params.idle_wakes_per_control is None:
+            return None
+        cost += params.idle_wake * params.idle_wakes_per_control
+    return cost
+
+
+def scaled_break_even(
+    params: ModelParams, independent_user: float | None, *, ungated: bool
+) -> int | None:
+    """Smallest N in 1..SCALED_MAX_N whose consensus-scaled AgentBoard cost is at or below the
+    independent user's; None (`n/a`) when nothing can be scaled or no N gets there."""
+    if independent_user is None:
+        return None
+    for n in range(1, SCALED_MAX_N + 1):
+        cost = ab_user_cost_scaled(params, n, ungated=ungated)
+        if cost is None:
+            return None
+        if cost <= independent_user:
+            return n
+    return None
 
 
 def ab_user_cost(params: ModelParams, n: float, *, ungated: bool) -> float | None:
@@ -1060,6 +1164,8 @@ def render_table(table: Table) -> str:
         "AgentBoard fleet fetch",
         "per-agent overhead",
         "cost per idle",
+        "regular fetch cost",
+        "verification fetch cost",
     )
     for row in table.rows:
         usd_row = table.key == "break_even" and row[0] == "$"
@@ -1214,7 +1320,7 @@ def _prepare(data: RunData, targets: dict[str, int] | None, override: float | No
     mode = run_mode(data)
     turns, unattributed, ambiguous = build_turns(data)
     arms = _agent_arms(data)
-    agents = sorted({t.agent for t in turns} | {r.agent for r in data.token_rows})
+    agents = sorted({t.agent for t in turns} | {r.agent for r in data.token_rows}, key=_label_key)
     agents_by_arm: dict[str, list[str]] = {ARM_AB: [], ARM_IND: []}
     for agent in agents:
         agents_by_arm[arms.get(agent, _arm_from_label(agent))].append(agent)
@@ -1395,6 +1501,34 @@ def _provider_rows(ctx: Ctx) -> list[list[Any]]:
     return rows
 
 
+NOT_RECORDED = "n/a (before T-216/T-217)"
+
+
+def _declared_tools(run_json: Any) -> str:
+    """What each arm's model was shown (`run.json` `declared_tools`, T-217)."""
+    declared = find_key(run_json, ["declared_tools"])
+    if not isinstance(declared, dict) or not declared:
+        return NOT_RECORDED
+    parts = []
+    for arm, info in declared.items():
+        if not isinstance(info, dict):
+            continue
+        mcp: list[Any] = info["mcp"] if isinstance(info.get("mcp"), list) else []
+        local: list[Any] = info["local"] if isinstance(info.get("local"), list) else []
+        parts.append(
+            f"{arm}: {len(mcp)} MCP + {len(local)} harness tools, {info.get('chars')} chars "
+            f"({', '.join(str(n) for n in [*mcp, *local])})"
+        )
+    return "; ".join(parts) or NOT_RECORDED
+
+
+def _turn_policy(run_json: Any) -> str:
+    """How many model turns an agent runs at once (`run.json` pacing, T-216)."""
+    pacing = find_key(run_json, ["pacing"])
+    policy = pacing.get("turns_per_agent") if isinstance(pacing, dict) else None
+    return str(policy) if policy else NOT_RECORDED
+
+
 def _table_run(ctx: Ctx) -> Table:
     data = ctx.data
     extra: list[list[Any]] = []
@@ -1408,6 +1542,8 @@ def _table_run(ctx: Ctx) -> Table:
                 "run.json",
             ],
             ["caps", json.dumps(find_key(data.run_json, ["caps"]), sort_keys=True), "run.json"],
+            ["declared tools", _declared_tools(data.run_json), "run.json"],
+            ["turn policy", _turn_policy(data.run_json), "run.json"],
         ]
     p = PRICES
     agents = ", ".join(f"{a} ({ctx.role.get(a, '?')})" for a in ctx.agents)
@@ -1498,9 +1634,10 @@ def _table_tokens_by_arm(ctx: Ctx) -> Table:
     ]  # fmt: skip
     note = (
         "Compare sums, not single agents. Implicit caching is not controlled (documented minimum "
-        "4,096 tokens, hits not guaranteed): the AgentBoard agents share a ~6k-token prefix "
-        "and can "
-        "hit, the independent agent's ~1.4k-token prefix cannot. A dollar difference that depends "
+        "4,096 tokens, hits not guaranteed): the AgentBoard agents share one prefix (system "
+        "prompt, server instructions, the five declared tools; ~6.4k characters of declarations "
+        "since T-217, so it may now be below the minimum) and can hit if it is long enough, the "
+        "independent agent's shorter prefix cannot. A dollar difference that depends "
         "on cached input must be read together with the cached columns (DESIGN.md 9.5)."
     )
     return Table("tokens_by_arm", "Tokens by arm", columns, rows, [note])
@@ -1510,25 +1647,39 @@ def _table_tokens_by_kind(ctx: Ctx) -> Table:
     rows: list[list[Any]] = []
     for arm in (ARM_AB, ARM_IND):
         for kind in ctx.kinds_seen:
-            selected = [t for t in ctx.turns if t.arm == arm and t.kind == kind]
+            selected = [
+                t for t in ctx.turns if t.arm == arm and t.kind == kind and t.has_model_call
+            ]
             if not selected:
                 continue
-            total = _turn_tok(selected)
-            n = len(selected)
-            rows.append(
-                [
-                    arm, kind, n, total.calls, total.raw, total.fresh, total.usd,
-                    total.raw / n, total.fresh / n, total.usd / n,
-                    sum(t.fetched for t in selected), f"{WAKES}, {TOKENS}",
-                ]
-            )  # fmt: skip
+            groups = [(kind, selected)]
+            if kind == "turn":  # regular vs verification split (DESIGN 11.3), after the total
+                for part in ("regular", "verification", "unknown"):
+                    members = [t for t in selected if (t.turn_kind or "unknown") == part]
+                    if members:
+                        groups.append((f"turn: {part}", members))
+            for label, members in groups:
+                total = _turn_tok(members)
+                n = len(members)
+                rows.append(
+                    [
+                        arm, label, n, total.calls, total.raw, total.fresh, total.usd,
+                        total.raw / n, total.fresh / n, total.usd / n,
+                        sum(t.fetched for t in members), f"{WAKES}, {TOKENS}",
+                    ]
+                )  # fmt: skip
     columns = [
         "arm", "turn kind", "turns", "LLM calls", "raw", "fresh", "$", "raw per turn",
         "fresh per turn", "$ per turn", "pages fetched", "source",
     ]  # fmt: skip
     note = (
-        "Turn kinds: first (first probe), turn (queue turn, regular or verification), "
-        "state_change (goal-status change), status_read (ab-4 control), independent."
+        "Turn kinds: first (first probe), turn (queue turn, regular or verification; the "
+        "`turn: regular` / `turn: verification` rows split it by the wake `turn_kind` and sum to "
+        "the `turn` row), "
+        "state_change (goal-status change), status_read (control agent), independent. Only turns "
+        "that reached the model count here (a turn with no model call - superseded, preempted "
+        "before a call, coalesced, skipped_backlog, lease_expired_waiting - is in the turn "
+        "outcomes table)."
     )
     return Table("tokens_by_turn_kind", "Tokens by arm and turn kind", columns, rows, [note])
 
@@ -1537,11 +1688,26 @@ def _table_percentiles(ctx: Ctx) -> Table:
     rows: list[list[Any]] = []
     for arm in (ARM_AB, ARM_IND):
         for kind in ctx.kinds_seen:
-            selected = [t for t in ctx.turns if t.arm == arm and t.kind == kind]
+            selected = [
+                t for t in ctx.turns if t.arm == arm and t.kind == kind and t.has_model_call
+            ]
             if not selected:
                 continue
             series = {
-                "wall s": [t.wall_ms / 1000 for t in selected if t.wall_ms is not None],
+                "turn s (excl. pacer wait)": [
+                    t.model_time_ms / 1000 for t in selected if t.model_time_ms is not None
+                ],
+                "pacer wait s": [t.pacer_ms / 1000 for t in selected],
+                "gate wait s": [(t.gate_wait_ms or 0.0) / 1000 for t in selected],
+                "wall s (incl. pacer wait)": [
+                    t.wall_ms / 1000 for t in selected if t.wall_ms is not None
+                ],
+                "model call s": [
+                    r.duration_ms / 1000
+                    for t in selected
+                    for r in t.rows
+                    if r.duration_ms is not None
+                ],
                 "raw tokens": [float(t.tok.raw) for t in selected],
                 "LLM calls": [float(t.rounds) for t in selected],
             }
@@ -1556,9 +1722,54 @@ def _table_percentiles(ctx: Ctx) -> Table:
     columns = ["arm", "turn kind", "metric", "n", "p50", "p90", "p95", "max", "source"]
     note = (
         f"Nearest-rank percentiles; n < {MIN_PERCENTILE_N} means p90 and p95 sit at or near the "
-        "maximum. Wall time is the wake `wall_ms` (compare with P95_TURN_SECONDS in profile.py)."
+        "maximum. `turn s (excl. pacer wait)` = wake `wall_ms` minus the turn's `pacer_wait_ms`: "
+        "the "
+        "figure to compare with P95_TURN_SECONDS in profile.py (time spent waiting at the shared "
+        "pacer is not model time and is reported on its own rows). `model call s` is the per-call "
+        "`duration_ms` of the token rows. `gate wait s` = time a turn waited for its agent's "
+        "previous turn (one model turn per agent at a time, T-216; `gate_wait_ms`, 0 when the "
+        "run predates it). Only turns that reached the model are counted."
     )
     return Table("turn_percentiles", "Per-turn percentiles", columns, rows, [note])
+
+
+def _table_pacing(ctx: Ctx) -> Table:
+    """The shared pacer's effect (calls delayed, waits) and the 429 evidence."""
+    limits = ctx.data.rate_limits
+    rows: list[list[Any]] = []
+    scopes = [*ctx.agents, "all agents"]
+    for scope in scopes:
+        everyone = scope == "all agents"
+        calls = [r for r in ctx.data.token_rows if everyone or r.agent == scope]
+        waits = [r.pacer_wait_ms for r in calls if r.pacer_wait_ms > 0]
+        events = [e for e in limits if everyone or e.get("agent") == scope]
+        cooldowns = [
+            float(e["cooldown_seconds"])
+            for e in events
+            if _is_number(e.get("cooldown_seconds")) and float(e["cooldown_seconds"]) > 0
+        ]
+        rows.append(
+            [
+                scope, len(calls), len(waits), sum(waits) / 1000, max(waits, default=0.0) / 1000,
+                len(events), len(cooldowns), sum(cooldowns),
+                _sources(TOKENS, "rate-limits.jsonl" if limits else None),
+            ]
+        )  # fmt: skip
+    columns = [
+        "agent", "model calls", "calls delayed by the pacer", "total pacer wait s",
+        "max pacer wait s", "429 responses", "cool-downs", "total cool-down s", "source",
+    ]  # fmt: skip
+    notes = [
+        "All agents of both arms go through one shared pacer (concurrency cap, spacing between "
+        "call "
+        "starts, priority, a global cool-down after a 429); it only decides who waits, never who "
+        "is served. Waiting is not model time: turn percentiles exclude it. A 429 starts a "
+        "cool-down for every agent; each row of `rate-limits.jsonl` is one 429."
+    ]
+    pacing = find_key(ctx.data.run_json, ["pacing"]) if ctx.data.run_json else None
+    if pacing:
+        notes.append("run.json pacing: " + json.dumps(pacing, sort_keys=True))
+    return Table("pacing", "Pacing and rate limits", columns, rows, notes)
 
 
 def _table_per_user_hour(ctx: Ctx) -> Table:
@@ -1892,7 +2103,8 @@ def _consensus_tables(ctx: Ctx) -> list[Table]:
                     slug, str(item.get("id", ""))[:8], _offset(created, ctx.t0),
                     publisher.get("display_name") or publisher.get("agent_id"),
                     item.get("price_minor"), item.get("in_stock"), item.get("verification"),
-                    consensus.get("state"), consensus.get("validators"), consensus.get("agree"),
+                    consensus.get("state"), consensus.get("validators"), consensus.get("required"),
+                    consensus.get("agree"),
                     (decided - created).total_seconds() if decided else None,
                     f"status-history-{slug}.json",
                 ]
@@ -1964,6 +2176,7 @@ def _consensus_tables(ctx: Ctx) -> list[Table]:
                 "verification",
                 "consensus state",
                 "validators",
+                "required",
                 "agree",
                 "created to decided s",
                 "source",
@@ -2063,7 +2276,7 @@ def _queue_tables(ctx: Ctx) -> list[Table]:
             sum(1 for s in data.queue_samples if s.get("assignee_agent_id") == agent_id),
             "queue-samples.jsonl, whoami-<agent>-end.json",
         ]
-        for agent_id, label in sorted(ids.items(), key=lambda kv: kv[1])
+        for agent_id, label in sorted(ids.items(), key=lambda kv: _label_key(kv[1]))
     ]  # fmt: skip
     tables.append(
         Table(
@@ -2081,7 +2294,7 @@ def _table_whoami(ctx: Ctx) -> Table | None:
     if not ctx.data.whoami:
         return None
     rows: list[list[Any]] = []
-    for label in sorted(ctx.data.whoami):
+    for label in sorted(ctx.data.whoami, key=_label_key):
         raw = ctx.data.whoami[label].get("memberships")
         members = [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
         misses = [_as_int(m.get("consecutive_misses")) for m in members]
@@ -2229,6 +2442,7 @@ def _table_harness_events(ctx: Ctx) -> Table:
                 _count_event(ctx, a, ("flag_status_call",), None),
                 _count_event(ctx, a, ("published_free_text",), None),
                 _count_event(ctx, a, ("arm_damaged",), None),
+                _count_event(ctx, a, ("belief_mismatch",), None),
                 sum(1 for c in mine if c.get("truncated") is True),
                 cut_calls,
                 _finish_reasons(ctx, a),
@@ -2245,7 +2459,8 @@ def _table_harness_events(ctx: Ctx) -> Table:
         "agent", "turns ok", "turns lost to transient errors", "transient API errors retried",
         "timeouts", "fatal API errors", "other turn outcomes", "turns re-run (retry)",
         "tool-call errors", "blocked tool calls", "flag_status calls", "published free text",
-        "arm_damaged records", "MCP results truncated", "tool calls cut by a max_tokens stop",
+        "arm_damaged records", "belief mismatches", "MCP results truncated",
+        "tool calls cut by a max_tokens stop",
         "finish reasons other than STOP", "API attempts beyond the first", "source",
     ]  # fmt: skip
     note = (
@@ -2253,10 +2468,12 @@ def _table_harness_events(ctx: Ctx) -> Table:
         "(`error`, `transient`, `timeout`, `fatal`, ...) and fields (`transient_errors`, "
         "`fatal_errors`, `retry`, `truncated_tool_calls` = tool calls cut by a max_tokens stop); "
         "violation types `blocked_tool_call`, `flag_status_call`, `published_free_text`, "
-        "`arm_damaged`; tool-call rows flagged `blocked` or `truncated` (a truncated MCP result, "
-        "`original_chars` on the row). Zeros may mean the harness does not record that event in "
-        "this run. Fatal API errors (400/401/403/404) stop the run; 429, 529 and 5xx and "
-        "connection errors are transient and retried. Finish reasons (MAX_TOKENS, SAFETY, "
+        "`arm_damaged`, `belief_mismatch` (an accepted report that contradicts what the agent "
+        "observed; it does not change detection scoring); tool-call rows flagged `blocked` or "
+        "`truncated` (a truncated MCP result, `original_chars` on the row). Zeros may mean the "
+        "harness does not record that event in this run. Fatal API errors (400/401/403/404) stop "
+        "the run; 429, 529 and 5xx and connection errors are transient and retried. Finish reasons "
+        "(MAX_TOKENS, SAFETY, "
         "MALFORMED_FUNCTION_CALL, ...) and `attempt` come from the token rows."
     )
     return Table("harness_events", "Harness events", columns, rows, [note])
@@ -2284,7 +2501,11 @@ def _table_break_even(ctx: Ctx) -> Table:
         rows.append(
             [
                 "$" if m == "usd" else m, p.independent_user, p.fetch_fleet, p.agent_overhead,
-                p.idle_wake, p.idle_wakes_per_control, n_g, c_g, n_u, c_u, f"{TOKENS}, {WAKES}",
+                p.idle_wake, p.idle_wakes_per_control, n_g, c_g, n_u, c_u,
+                p.fetch_regular, p.fetch_verification, p.q_run or None,
+                scaled_break_even(p, p.independent_user, ungated=False),
+                scaled_break_even(p, p.independent_user, ungated=True),
+                f"{TOKENS}, {WAKES}",
             ]
         )  # fmt: skip
     note = (
@@ -2293,7 +2514,15 @@ def _table_break_even(ctx: Ctx) -> Table:
         "already at least I (no N breaks even) or a parameter is missing from the run. T = all "
         "`turn`-kind turns of the fleet (fixed by the number of checks, not by N); O = mean of "
         "the first and state_change turns of the headline agents; R and W from the control agent. "
-        "Iso-cadence (180 s): the saving is the 1/N sharing of fetches only; N = 1 cannot win."
+        "Iso-cadence (180 s): the saving is the 1/N sharing of fetches only; N = 1 cannot win. "
+        "Consensus-scaled columns: T is split into regular and verification turns "
+        "(`T_regular`, `T_verification`) and T(N) = T_regular + T_verification x q(N) / q(run), "
+        f"q(N) = agrees a round needs at N agents (K = {profile.CONSENSUS_MAX_VALIDATORS} "
+        "validator seats, majority and the minimum of "
+        f"{profile.CONSENSUS_MIN_AGREE}); N* is the first N in 1..{SCALED_MAX_N} where the scaled "
+        "cost is at or below I. It assumes every validator agrees and every member's goal is "
+        "met; `n/a` when the run had no verification turns, no consensus round at its N, or no N "
+        f"up to {SCALED_MAX_N} gets there."
     )
     return Table(
         "break_even",
@@ -2309,6 +2538,11 @@ def _table_break_even(ctx: Ctx) -> Table:
             "N gated (continuous)",
             "N* ungated",
             "N ungated (continuous)",
+            "regular fetch cost (T_regular)",
+            "verification fetch cost (T_verification)",
+            "agrees per round at this N (q)",
+            "N* gated, consensus-scaled",
+            "N* ungated, consensus-scaled",
             "source",
         ],  # fmt: skip
         rows,
@@ -2420,6 +2654,7 @@ def analyze_run(
         _table_tokens_by_arm(ctx),
         _table_tokens_by_kind(ctx),
         _table_percentiles(ctx),
+        _table_pacing(ctx),
         _table_per_user_hour(ctx),
         *_detection_tables(ctx),
         _table_per_check(ctx),

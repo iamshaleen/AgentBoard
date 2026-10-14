@@ -591,12 +591,20 @@ class TestDisputeThreshold:
 
 PRICE_GOAL = G(GoalType.PRICE_AT_OR_BELOW, 5000, "USD")
 FRESHNESS = 2100
+POLICY_SETTINGS = Settings(_env_file=None, corroboration_tolerance_pct=2)
 
 
 def _eval(
     goal: G | None, updates: list[U], reader: str = "reader", freshness: int = FRESHNESS
 ) -> GoalEvaluation:
-    return evaluate_goal(goal, updates, reader_user_id=reader, now=NOW, freshness_seconds=freshness)
+    return evaluate_goal(
+        goal,
+        updates,
+        reader_user_id=reader,
+        now=NOW,
+        freshness_seconds=freshness,
+        settings=POLICY_SETTINGS,
+    )
 
 
 def _cheap(uid: str = "u1", **kw: object) -> U:
@@ -1195,7 +1203,12 @@ class TestGoalStatusRejected:
 
     def _eval(self, update: U, goal: G | None = None) -> GoalEvaluation:
         return evaluate_goal(
-            goal or self.GOAL, [update], reader_user_id="reader", now=NOW, freshness_seconds=3600
+            goal or self.GOAL,
+            [update],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
         )
 
     def test_a_rejected_candidate_met_update_is_rejected_and_null(self) -> None:
@@ -1239,7 +1252,12 @@ class TestGoalStatusRejected:
 
     def _eval_many(self, updates: list[U]) -> GoalEvaluation:
         return evaluate_goal(
-            self.GOAL, updates, reader_user_id="reader", now=NOW, freshness_seconds=3600
+            self.GOAL,
+            updates,
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
         )
 
     def test_attestation_on_a_disputed_root_is_unverified_for_goals(self) -> None:
@@ -1251,7 +1269,12 @@ class TestGoalStatusRejected:
             consensus_root_status_id="root",
         )
         ok = evaluate_goal(
-            self.GOAL, [update], reader_user_id="reader", now=NOW, freshness_seconds=3600
+            self.GOAL,
+            [update],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
         )
         stale_root = evaluate_goal(
             self.GOAL,
@@ -1259,6 +1282,7 @@ class TestGoalStatusRejected:
             reader_user_id="reader",
             now=NOW,
             freshness_seconds=3600,
+            settings=POLICY_SETTINGS,
             disputed_root_ids={"root"},
         )
         assert (ok.status, stale_root.status) == (GoalStatus.MET, GoalStatus.UNVERIFIED)
@@ -1270,10 +1294,516 @@ class TestGoalStatusRejected:
                 reader_user_id="reader",
                 now=NOW,
                 freshness_seconds=3600,
+                settings=POLICY_SETTINGS,
                 disputed_root_ids={"root"},
             ).status
             == GoalStatus.MET
         )
+
+
+class TestAgreeingRun:
+    """§18.13 (T-219, INV-12): an agreeing newer update keeps the evidence a reader's `met` rests
+    on. Pure: rows are plain dataclasses; times are minutes before `NOW`."""
+
+    @staticmethod
+    def _row(uid: str, minutes: float, **kw: object) -> U:
+        defaults: dict[str, object] = {"price_minor": 4000, "user_id": "foreign"}
+        defaults.update(kw)
+        return U(id=uid, observed_at=NOW - timedelta(minutes=minutes), **defaults)  # type: ignore[arg-type]
+
+    def test_own_row_stands_under_a_newer_agreeing_foreign_claim(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("v1", 3)
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            True,
+            GoalStatus.MET,
+            "own",
+        )
+
+    def test_corroborated_row_stands_under_a_same_account_reconfirmation(self) -> None:
+        corroborated = self._row("c", 6, user_id="p", verification=Verification.CORROBORATED)
+        again = self._row("again", 3, user_id="p")
+        result = _eval(PRICE_GOAL, [corroborated, again])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.MET, "c")
+
+    def test_foreign_unconfirmed_rows_never_stand(self) -> None:
+        older = self._row("old", 6, verification=Verification.DEBATED)
+        mid = self._row("mid", 4)
+        newest = self._row("new", 2, user_id="other")
+        result = _eval(PRICE_GOAL, [older, mid, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "new",
+        )
+
+    def test_a_disagreeing_row_ends_the_run(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        other_price = self._row("wide", 4, price_minor=4500)  # outside 2 %
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, other_price, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_a_disputed_row_ends_the_run(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        disputed = self._row("dis", 4, disputed_at=NOW)
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, disputed, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_disputed_newest_row_stays_disputed(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("new", 2, disputed_at=NOW)
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            None,
+            GoalStatus.DISPUTED,
+            "new",
+        )
+
+    def test_newest_shortfall_wins(self) -> None:
+        own = self._row("own", 6, user_id="reader", price_minor=4950)
+        newest = self._row("new", 2, price_minor=5010)  # agrees within 2 %, over the target
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            False,
+            GoalStatus.NOT_MET,
+            "new",
+        )
+
+    def test_standing_row_must_itself_be_fresh(self) -> None:
+        own = U(
+            id="own",
+            user_id="reader",
+            price_minor=4000,
+            observed_at=NOW - timedelta(seconds=FRESHNESS + 1),
+        )
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_run_is_pairwise_no_drift(self) -> None:
+        own = self._row("own", 6, user_id="reader", price_minor=4000)
+        mid = self._row("mid", 4, price_minor=4080)
+        newest = self._row("new", 2, price_minor=4160)  # 4000 <-> 4160 is outside 2 %
+        assert corroborates(own, mid, POLICY_SETTINGS) and corroborates(
+            mid, newest, POLICY_SETTINGS
+        )
+        assert not corroborates(own, newest, POLICY_SETTINGS)
+        result = _eval(PRICE_GOAL, [own, mid, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_promo_change_ends_the_run(self) -> None:
+        goal = G(GoalType.ANY_PROMO)
+        own = self._row("own", 6, user_id="reader", promo_code="SAVE")
+        newest = self._row("new", 2, promo_code="SAVE10")
+        result = _eval(goal, [own, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+        same = self._row("same", 2, promo_code="save")  # case-insensitive agreement
+        assert _eval(goal, [own, same]).status == GoalStatus.MET
+
+    def test_standing_attestation_on_a_disputed_root(self) -> None:
+        attestation = self._row(
+            "att",
+            6,
+            user_id="p",
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        newest = self._row("new", 2)
+        rows = [attestation, newest]
+
+        def read(reader: str, roots: set[str]) -> GoalEvaluation:
+            return evaluate_goal(
+                PRICE_GOAL,
+                rows,
+                reader_user_id=reader,
+                now=NOW,
+                freshness_seconds=FRESHNESS,
+                settings=POLICY_SETTINGS,
+                disputed_root_ids=roots,
+            )
+
+        assert read("reader", set()).status == GoalStatus.MET
+        assert read("reader", {"R"}).status == GoalStatus.UNVERIFIED
+        own = read("p", {"R"})  # the attestation's publisher keeps its own-claim trust
+        assert (own.status, own.evidence_status_id) == (GoalStatus.MET, "att")
+
+    def test_evidence_rank_uses_the_standing_row(self) -> None:
+        own = self._row("own-a", 6, user_id="reader", price_minor=3000, platform="a")
+        newest = self._row("new-a", 2, price_minor=3000, platform="a")
+        other = self._row(
+            "c-b", 3, price_minor=4000, platform="b", verification=Verification.CORROBORATED
+        )
+        result = _eval(PRICE_GOAL, [own, newest, other])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.MET, "own-a")
+
+    def test_duplicate_rows_are_ignored(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("new", 2)
+        once = _eval(PRICE_GOAL, [own, newest])
+        twice = _eval(PRICE_GOAL, [own, newest, own, newest, newest])
+        assert once == twice == GoalEvaluation(True, GoalStatus.MET, "own")
+
+    def test_needs_agreeing_run_matches_unverified(self) -> None:
+        for name, (goal, updates, _reached, _status, _evidence) in GOAL_MATRIX.items():
+            if goal is None or not updates or name == "stale":
+                continue  # the service only asks about fresh rows of a member's goal
+            newest = latest_by_platform(updates)[0]
+            expected = (
+                goal.goal_type != GoalType.WATCH_ONLY
+                and _eval(goal, [newest]).status is GoalStatus.UNVERIFIED
+            )
+            assert (
+                policy.needs_agreeing_run(goal, newest, reader_user_id="reader") is expected
+            ), name
+
+    def test_needs_agreeing_run_is_true_only_for_unverified(self) -> None:
+        assert policy.needs_agreeing_run(PRICE_GOAL, self._row("a", 1), reader_user_id="reader")
+        assert not policy.needs_agreeing_run(
+            PRICE_GOAL, self._row("a", 1, user_id="reader"), reader_user_id="reader"
+        )
+        assert not policy.needs_agreeing_run(
+            G(GoalType.WATCH_ONLY), self._row("a", 1), reader_user_id="reader"
+        )
+
+    def test_an_intermediate_shortfall_row_ends_the_run(self) -> None:
+        """SEC-T219-1: R=5000 corroborated, honest D=5100 (not met, inside the 2 % tolerance), then
+        an attacker's 5000: the shortfall row D stops the run, so R never stands across it."""
+        corroborated = self._row("r", 8, user_id="p", verification=Verification.CORROBORATED)
+        shortfall = self._row("d", 5, price_minor=5100)
+        newest = self._row("n0", 2, user_id="attacker", price_minor=5000)
+        corroborated = replace(corroborated, price_minor=5000)
+        assert corroborates(corroborated, shortfall, POLICY_SETTINGS)
+        assert _eval(PRICE_GOAL, [corroborated, shortfall]).status == GoalStatus.NOT_MET
+        result = _eval(PRICE_GOAL, [corroborated, shortfall, newest])
+        assert (result.reached, result.status, result.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "n0",
+        )
+        own = replace(corroborated, user_id="reader")  # the reader's own row is no different
+        assert _eval(PRICE_GOAL, [own, shortfall, newest]).status == GoalStatus.UNVERIFIED
+
+    @pytest.mark.parametrize(
+        "shortfall_kw",
+        [{"price_minor": 5500}, {"in_stock": False}, {"currency": "EUR"}],
+        ids=["over_target", "out_of_stock", "currency"],
+    )
+    def test_a_shortfall_row_ends_the_run_at_a_large_tolerance(
+        self, shortfall_kw: dict[str, object]
+    ) -> None:
+        settings = Settings(_env_file=None, corroboration_tolerance_pct=50)
+        corroborated = self._row("r", 8, user_id="p", verification=Verification.CORROBORATED)
+        shortfall = self._row("d", 5, **{"price_minor": 4500, **shortfall_kw})
+        newest = self._row("n0", 2, user_id="attacker")
+        result = evaluate_goal(
+            PRICE_GOAL,
+            [corroborated, shortfall, newest],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=FRESHNESS,
+            settings=settings,
+        )
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "n0")
+
+    def test_a_rejected_row_ends_the_run(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        rejected = self._row("rej", 4, verification=Verification.REJECTED)
+        newest = self._row("new", 2)
+        result = _eval(PRICE_GOAL, [own, rejected, newest])
+        assert (result.status, result.evidence_status_id) == (GoalStatus.UNVERIFIED, "new")
+
+    def test_a_row_on_a_disputed_root_ends_the_run(self) -> None:
+        """SEC-T219-2: an independently corroborated `S` does not stand under a row whose quorum
+        root was disputed; without the dispute that row itself is the standing evidence."""
+        older = self._row("s", 8, user_id="p", verification=Verification.CORROBORATED)
+        attestation = self._row(
+            "att",
+            5,
+            user_id="q",
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        newest = self._row("new", 2)
+
+        def read(roots: set[str]) -> GoalEvaluation:
+            return evaluate_goal(
+                PRICE_GOAL,
+                [older, attestation, newest],
+                reader_user_id="reader",
+                now=NOW,
+                freshness_seconds=FRESHNESS,
+                settings=POLICY_SETTINGS,
+                disputed_root_ids=roots,
+            )
+
+        assert (read(set()).status, read(set()).evidence_status_id) == (GoalStatus.MET, "att")
+        assert read({"R"}).status == GoalStatus.UNVERIFIED
+        # the newest row itself resting on a disputed root: run is just that row
+        on_root = replace(
+            newest,
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        result = evaluate_goal(
+            PRICE_GOAL,
+            [older, on_root],
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=FRESHNESS,
+            settings=POLICY_SETTINGS,
+            disputed_root_ids={"R"},
+        )
+        assert result.status == GoalStatus.UNVERIFIED
+
+    def test_agreeing_observation_never_lowers_met(self) -> None:
+        """INV-12, brute force: appending an undisputed, goal-meeting update (not on a disputed
+        root) that agrees with the evidence row and every newer row never lowers `met`; and `met`
+        always rests on a trusted row (the reader's own, or corroborated and not on a disputed
+        root)."""
+        users = ("reader", "x", "y")
+        prices = (4000, 4050, 4600)
+
+        def shape(user: str, kind: str, price: int, uid: str, minutes: float) -> U:
+            extra: dict[str, Any] = {}
+            if kind == "corroborated":
+                extra["verification"] = Verification.CORROBORATED
+            elif kind == "debated":
+                extra["verification"] = Verification.DEBATED
+            elif kind == "attestation":
+                extra.update(
+                    verification=Verification.CORROBORATED,
+                    consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+                    consensus_root_status_id="R",
+                )
+            return U(
+                id=uid,
+                user_id=user,
+                price_minor=price,
+                observed_at=NOW - timedelta(minutes=minutes),
+                **extra,
+            )
+
+        kinds = ("unverified", "corroborated", "debated", "attestation")
+        pool = [(u, k, p) for u in users for k in kinds for p in prices]
+        small = [
+            (u, k, p) for u in users for k in ("unverified", "attestation") for p in prices[:2]
+        ]
+
+        def histories() -> Any:
+            for first in pool:
+                yield [first]
+                for second in pool:
+                    yield [first, second]
+            for first in small:
+                for second in small:
+                    for third in small:
+                        yield [first, second, third]
+
+        checked = 0
+        for hist in histories():
+            rows = [shape(u, k, p, f"h{i}", 20 - i * 3) for i, (u, k, p) in enumerate(hist)]
+            for disputed in (set(), {"R"}):
+                before = evaluate_goal(
+                    PRICE_GOAL,
+                    rows,
+                    reader_user_id="reader",
+                    now=NOW,
+                    freshness_seconds=FRESHNESS,
+                    settings=POLICY_SETTINGS,
+                    disputed_root_ids=disputed,
+                )
+                if before.status != GoalStatus.MET:
+                    continue
+                evidence = next(r for r in rows if r.id == before.evidence_status_id)
+                assert evidence.user_id == "reader" or (
+                    evidence.verification == Verification.CORROBORATED
+                    and not policy.rests_on_disputed_root(evidence, disputed)
+                )
+                newer = [r for r in rows if r.observed_at >= evidence.observed_at]
+                for u, k, p in pool:
+                    new = shape(u, k, p, "new", 1)
+                    if policy.rests_on_disputed_root(new, disputed):
+                        continue  # a row on a disputed root ends the run (SEC-T219-2)
+                    if not all(corroborates(r, new, POLICY_SETTINGS) for r in newer):
+                        continue
+                    after = evaluate_goal(
+                        PRICE_GOAL,
+                        [*rows, new],
+                        reader_user_id="reader",
+                        now=NOW,
+                        freshness_seconds=FRESHNESS,
+                        settings=POLICY_SETTINGS,
+                        disputed_root_ids=disputed,
+                    )
+                    checked += 1
+                    # `new` may itself be trusted (then it is the newest evidence) or not
+                    # (then an older trusted row stands); either way `met` holds.
+                    assert after.status == GoalStatus.MET, (hist, (u, k, p), disputed)
+                    ev = next(r for r in [*rows, new] if r.id == after.evidence_status_id)
+                    assert ev.user_id == "reader" or (
+                        ev.verification == Verification.CORROBORATED
+                        and not policy.rests_on_disputed_root(ev, disputed)
+                    )
+        assert checked > 10_000
+
+
+class TestCountOwnClaims:
+    """§19.1 (T-220): the goal-met exit evaluates with `count_own_claims=False`, so the reader's own
+    unconfirmed claim never reads `met`; the default keeps main's own-claim trust (§18.13)."""
+
+    @staticmethod
+    def _row(uid: str, minutes: float, **kw: object) -> U:
+        defaults: dict[str, object] = {"price_minor": 4000, "user_id": "foreign"}
+        defaults.update(kw)
+        return U(id=uid, observed_at=NOW - timedelta(minutes=minutes), **defaults)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _read(
+        rows: list[U], *, count_own_claims: bool, roots: set[str] | None = None
+    ) -> GoalEvaluation:
+        return evaluate_goal(
+            PRICE_GOAL,
+            rows,
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=FRESHNESS,
+            settings=POLICY_SETTINGS,
+            disputed_root_ids=roots or set(),
+            count_own_claims=count_own_claims,
+        )
+
+    def test_an_older_own_unverified_claim_stands_only_when_own_claims_count(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("v1", 3)  # a newer agreeing foreign claim, unverified
+        counted = self._read([own, newest], count_own_claims=True)
+        excluded = self._read([own, newest], count_own_claims=False)
+        assert (counted.status, counted.evidence_status_id) == (GoalStatus.MET, "own")
+        assert (excluded.reached, excluded.status, excluded.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "v1",
+        )
+
+    def test_a_newest_own_unverified_claim_is_not_met_without_own_claims(self) -> None:
+        own = self._row("own", 2, user_id="reader")
+        assert self._read([own], count_own_claims=True).status == GoalStatus.MET
+        assert self._read([own], count_own_claims=False).status == GoalStatus.UNVERIFIED
+
+    def test_needs_agreeing_run_follows_the_flag(self) -> None:
+        own = self._row("own", 2, user_id="reader")
+        assert not policy.needs_agreeing_run(PRICE_GOAL, own, reader_user_id="reader")
+        assert policy.needs_agreeing_run(
+            PRICE_GOAL, own, reader_user_id="reader", count_own_claims=False
+        )
+
+    def test_an_own_corroborated_row_is_not_carried_across_a_disputed_root(self) -> None:
+        own = self._row("own", 6, user_id="reader", verification=Verification.CORROBORATED)
+        newest = self._row(
+            "new",
+            2,
+            user_id="p",
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        rows = [own, newest]
+        carried = self._read(rows, count_own_claims=True, roots={"R"})
+        assert (carried.status, carried.evidence_status_id) == (GoalStatus.MET, "own")
+        not_carried = self._read(rows, count_own_claims=False, roots={"R"})
+        assert (not_carried.reached, not_carried.status, not_carried.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "new",
+        )
+        # Without a disputed root the own corroborated row still stands: corroboration, not the
+        # own-claim rule, makes it `met`.
+        plain = self._row("plain", 2, user_id="p")
+        assert self._read([own, plain], count_own_claims=False).status == GoalStatus.MET
+
+
+class TestNoMetAcrossAShortfall:
+    """SEC-T219-1/-2 brute force: a reader never reads `met` through a row that has a newer
+    shortfall / rejected / disputed row on the same platform, nor through a corroborated row
+    under a newer row on a disputed quorum root (only the reader's own claim may stand there)."""
+
+    GOAL = G(GoalType.PRICE_AT_OR_BELOW, 4000, "USD")
+
+    @pytest.mark.parametrize(
+        ("tolerance", "prices"), [(2, (3990, 4000, 4050, 4600)), (50, (3000, 4000, 4600, 5900))]
+    )
+    @pytest.mark.parametrize("count_own_claims", [True, False])
+    def test_never_met_across_a_newer_non_meeting_row(
+        self, tolerance: int, prices: tuple[int, ...], count_own_claims: bool
+    ) -> None:
+        settings = Settings(_env_file=None, corroboration_tolerance_pct=tolerance)
+        users = ("reader", "x")
+        kinds = ("unverified", "corroborated", "rejected", "attestation")
+
+        def make(spec: tuple[str, str, int, bool], uid: str, minutes: float) -> U:
+            user, kind, price, disputed = spec
+            extra: dict[str, Any] = {}
+            if kind == "corroborated":
+                extra["verification"] = Verification.CORROBORATED
+            elif kind == "rejected":
+                extra["verification"] = Verification.REJECTED
+            elif kind == "attestation":
+                extra.update(
+                    verification=Verification.CORROBORATED,
+                    consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+                    consensus_root_status_id="R",
+                )
+            return U(
+                id=uid,
+                user_id=user,
+                price_minor=price,
+                in_stock=price != 4600,  # one out-of-stock shape
+                disputed_at=NOW if disputed else None,
+                observed_at=NOW - timedelta(minutes=minutes),
+                **extra,
+            )
+
+        pool = [(u, k, p, d) for u in users for k in kinds for p in prices for d in (False, True)]
+        small = [(u, k, p, False) for u in users for k in kinds for p in prices]
+        histories = [[a] for a in pool] + [[a, b] for a in pool for b in pool]
+        histories += [[a, b, c] for a in small for b in small for c in small]
+        met_seen = 0
+        for hist in histories:
+            rows = [make(spec, f"h{i}", 20 - 3 * i) for i, spec in enumerate(hist)]
+            for roots in (set(), {"R"}):
+                result = evaluate_goal(
+                    self.GOAL,
+                    rows,
+                    reader_user_id="reader",
+                    now=NOW,
+                    freshness_seconds=FRESHNESS,
+                    settings=settings,
+                    disputed_root_ids=roots,
+                    count_own_claims=count_own_claims,
+                )
+                if result.status != GoalStatus.MET:
+                    continue
+                met_seen += 1
+                evidence = next(r for r in rows if r.id == result.evidence_status_id)
+                for newer in (r for r in rows if r.observed_at > evidence.observed_at):
+                    assert newer.disputed_at is None, (hist, roots)
+                    assert newer.verification != Verification.REJECTED, (hist, roots)
+                    assert newer.in_stock
+                    assert newer.price_minor is not None
+                    assert newer.price_minor <= self.GOAL.target_price_minor  # type: ignore[operator]
+                    if policy.rests_on_disputed_root(newer, roots):
+                        # own trust only, and only when own claims count (§19.1)
+                        assert count_own_claims and evidence.user_id == "reader", (hist, roots)
+                assert (count_own_claims and evidence.user_id == "reader") or (
+                    evidence.verification == Verification.CORROBORATED
+                    and not policy.rests_on_disputed_root(evidence, roots)
+                )
+        assert met_seen > (1000 if count_own_claims else 100)  # no own-claim MET when excluded
 
 
 class TestConsensusView:

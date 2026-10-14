@@ -5,11 +5,12 @@ One scheduler wakes jobs on fixed cadences from t0 (the moment the store schedul
 * every AgentBoard agent: a **probe** every `probe_seconds` (15 s). The probe is code, no tokens
   (`probe.py`): it reads `whoami(active_only=true)` over MCP and decides whether a model turn
   starts - on the first probe, per held queue turn (regular or verification), or on a goal-status
-  change. Turns for different queues run concurrently; never two for one queue.
+  change. One model turn per agent at a time (`gate.py`, T-216): held turns first, never two
+  turns of one agent at once, never two for one queue.
 * every independent agent: one model turn every `ind_wake_seconds` (180 s), skipped if its
   previous turn is still running.
-* the control agent (`ab-4`): additionally a `status_read` model turn every `ind_wake_seconds`
-  (the always-LLM policy, an upper bound outside the headline mean).
+* the control agent (`ab-N` by default, `--control-agent`): additionally a `status_read` model
+  turn every `ind_wake_seconds` (the always-LLM policy, an upper bound outside the headline mean).
 * the sampler: queue state every `sample_seconds` (10 s) into `queue-samples.jsonl`.
 
 Stop conditions: run time up; the global cost cap; the circuit breaker (a fatal API status, 5
@@ -38,15 +39,24 @@ from .config import (
     CONSECUTIVE_FAILURE_LIMIT,
     DEAF_AGENTS_STOP,
     EMPTY_TURN_LIMIT,
+    HELD_PREEMPT_LEASE_SECONDS,
+    LEASE_ABANDON_MARGIN_SECONDS,
+    MAX_ADMISSION_DEFERRALS,
     MODEL_ID,
+    QUEUE_WAIT_CAP_SECONDS,
+    RATE_LIMIT_BACKOFF_SECONDS,
+    RATE_LIMIT_COOLDOWN_SECONDS,
+    RATE_LIMIT_RETRIES,
     TRANSIENT_STREAK_FAILURES,
     TRANSIENT_STREAK_SECONDS,
     TURN_RETRY_MIN_LEASE_SECONDS,
     AgentSpec,
     HarnessConfig,
 )
-from .evidence import Evidence, PreflightError, projected_cost_usd
+from .evidence import Evidence, PreflightError, expected_consensus, projected_cost_usd
+from .gate import TurnGate
 from .llm import LLMClient
+from .pacer import PRIORITY_GROUPS, RAISE_AFTER_SECONDS, Pacer, stagger_offsets
 from .probe import AbProbe
 from .recorder import CostTracker, Recorder, Redactor, safe_exc
 from .tools import Toolbox, TurnState
@@ -54,6 +64,21 @@ from .tools import Toolbox, TurnState
 LlmFactory = Callable[[AgentSpec], LLMClient]
 KILLED_EXIT_CODE = 130
 #: Outcomes of a held turn that are worth one more try inside the lease (CR-LT-28).
+NEUTRAL_OUTCOMES = frozenset(
+    {
+        "stopped",
+        "killed",
+        "agent_cap",
+        # local queue waits and merges are never API failures (T-215)
+        "skipped_backlog",
+        "lease_expired_waiting",
+        "coalesced",
+        "skipped",
+        # a turn gate outcome is no API failure either (T-216)
+        "superseded",
+        "preempted",
+    }
+)
 RERUN_OUTCOMES = frozenset({"error", "timeout", "transient", "refusal", "max_tokens"})
 FINALIZE_TIMEOUT_SECONDS = 30.0
 
@@ -131,6 +156,18 @@ class _Run:
             echo=echo,
         )
         self.toolboxes = {a.label: Toolbox(a, cfg, self.recorder, clock) for a in cfg.agents}
+        # ONE pacer for every agent of both arms (fairness), and one stagger plan.
+        self.pacer = Pacer(
+            clock,
+            max_concurrent=cfg.max_concurrent_llm_calls,
+            min_spacing_seconds=cfg.min_llm_call_spacing_ms / 1000.0,
+            on_adjust=self._pacing_adjusted,
+        )
+        #: label -> (turn, task) of the newest state_change turn (coalescing, T-215)
+        self.pending_state: dict[str, tuple[TurnState, asyncio.Task[object]]] = {}
+        #: ONE model turn per agent at a time (T-216): every turn of an agent passes its gate.
+        self.gates = {a.label: TurnGate(clock) for a in cfg.agents}
+        self.offsets = stagger_offsets([a.label for a in cfg.agents], cfg.start_stagger_seconds)
         self.runners = {
             a.label: AgentRunner(
                 a,
@@ -141,6 +178,9 @@ class _Run:
                 self.cost,
                 clock,
                 self._on_fatal,
+                self.pacer,
+                self.gates[a.label],
+                self._held_found,
             )
             for a in cfg.agents
         }
@@ -161,6 +201,8 @@ class _Run:
         self.transient_since: float | None = None
         #: (agent, slot) -> kind of the turn in that slot (a held `turn` outranks `state_change`).
         self.slot_kind: dict[tuple[str, str], str] = {}
+        #: (agent, slot) -> the turn in that slot (to see whether a state_change has begun)
+        self.slot_turn: dict[tuple[str, str], TurnState] = {}
         self.t0 = 0.0
         self.setup_done = False
         self.started = False
@@ -225,7 +267,7 @@ class _Run:
             if self.consecutive_failures >= CONSECUTIVE_FAILURE_LIMIT:
                 self.log("ERROR", f"{self.consecutive_failures} consecutive failed turns: stopping")
                 self.stop("errors")
-        elif outcome not in {"stopped", "killed", "agent_cap"}:
+        elif outcome not in NEUTRAL_OUTCOMES:
             self.consecutive_failures = 0
             self.transient_failures = 0
             self.transient_since = None
@@ -242,8 +284,19 @@ class _Run:
         task = self.slots.get((label, slot))
         return task is not None and not task.done()
 
+    @staticmethod
+    def _slot(kind: str, slug: str | None) -> str:
+        """Slots: a held `turn` has its own per queue (`h:<slug>`), so starting it never displaces
+        the state_change that is still running on that queue (`q:<slug>`); `first` and
+        `status_read` share `all` and may run beside a queue turn (they only read)."""
+        if not slug:
+            return "all"
+        return f"h:{slug}" if kind == "turn" else f"q:{slug}"
+
     def _running_kind(self, label: str, slug: str) -> str | None:
         """Kind of the model turn running for this queue (`turn` / `state_change`), or None."""
+        if self._running(label, f"h:{slug}"):
+            return "turn"
         slot = f"q:{slug}"
         return self.slot_kind.get((label, slot)) if self._running(label, slot) else None
 
@@ -259,17 +312,26 @@ class _Run:
     ) -> None:
         if self.stopping.is_set() or self.kill.is_set() or label in self.flags.capped:
             return
-        # Slots: one model turn per queue (`turn` and `state_change` share `q:<slug>`); `first`
-        # and `status_read` share `all` and may run beside a queue turn (they only read).
-        slot = f"q:{slug}" if slug else "all"
+        slot = self._slot(kind, slug)
         stats = self.recorder.stats[label]
-        if kind == "turn" and self._running_kind(label, slug or "") == "state_change":
-            # a held turn must not wait behind a read-only state_change turn: preempt it
-            self.log("WARN", f"[{label}] state_change on {slug} preempted by a held turn")
-            self.slots[(label, slot)].cancel()
-        elif self._running(label, slot):
+        blockers = [slot]
+        if kind == "turn":
+            queue_slot = f"q:{slug}"
+            if self._running(label, queue_slot) and self.slot_kind.get((label, queue_slot)) == (
+                "state_change"
+            ):
+                self._preempt_state_change(label, queue_slot, slug or "")
+        elif kind == "state_change" and slug:
+            blockers.append(f"h:{slug}")  # not beside a held turn of the same queue
+        if any(self._running(label, b) for b in blockers):
             stats.skipped += 1
             self.log("WARN", f"[{label}] {kind} turn skipped: previous turn still running")
+            self.recorder.activity(
+                label,
+                "WAKE",
+                f"{kind} wake skipped: the previous turn is still running",
+                self.clock.utcnow(),
+            )
             self.recorder.wake(
                 {
                     "ts": self.clock.utcnow().isoformat(),
@@ -282,13 +344,115 @@ class _Run:
             )
             return
         runner = self.runners[label]
+        merged = False
+        if kind == "state_change":
+            # At most ONE pending state_change per agent: a newer one replaces an older one that
+            # has not made its first model call yet; the survivor then covers every product.
+            previous = self.pending_state.get(label)
+            if previous is not None and not previous[1].done() and not previous[0].began:
+                previous[0].coalesced = True
+                self.recorder.stats[label].coalesced += 1
+                previous[1].cancel()
+                merged = True
+                self.log(
+                    "WARN",
+                    f"[{label}] coalesced: the pending state_change turn #{previous[0].number} "
+                    f"is replaced by a newer one (it now covers every product)",
+                )
+                self.recorder.activity(
+                    label,
+                    "WAKE",
+                    f"coalesced: pending state_change turn #{previous[0].number} replaced by a "
+                    "newer goal change; one turn reads every product",
+                    self.clock.utcnow(),
+                )
         turn = runner.new_turn(
-            kind, queue=slug, turn_kind=turn_kind, lease_expires_at=lease_expires_at
+            kind,
+            queue=None if merged else slug,
+            turn_kind=turn_kind,
+            lease_expires_at=lease_expires_at,
         )
+        # Join the agent's turn gate BEFORE the task exists: a held turn started by an admission
+        # check outranks the turn that is deferring and re-enqueues behind it.
+        gate = self.gates[label]
+        gate.enqueue(turn)
+        holder = gate.holder
+        if holder is not None and holder is not turn:
+            self.recorder.activity(
+                label,
+                "QUEUED",
+                f"turn #{turn.number} [{kind}] waits: turn #{holder.number} [{holder.kind}] is "
+                "running (one model turn per agent)",
+                self.clock.utcnow(),
+            )
         self.slot_kind[(label, slot)] = kind
-        self.slots[(label, slot)] = self._spawn(
-            self._turn_task(label, runner, turn, change), f"turn-{label}-{kind}-{slug}"
+        self.slot_turn[(label, slot)] = turn
+        coro = self._turn_task(label, runner, turn, None if merged else change)
+        try:
+            task = self._spawn(coro, f"turn-{label}-{kind}-{slug}")
+        except BaseException:
+            coro.close()
+            gate.discard(turn)  # the entry must not hold the gate of an agent that has no task
+            raise
+        gate.bind(turn, task)
+        # a task cancelled before its first step runs no `finally`: this callback always runs
+        task.add_done_callback(partial(self._turn_done, gate, runner, turn))
+        self.slots[(label, slot)] = task
+        if kind == "state_change":
+            self.pending_state[label] = (turn, task)
+
+    def _preempt_state_change(self, label: str, queue_slot: str, slug: str) -> None:
+        """A held turn does not wait behind a read-only state_change that has not made its model
+        call yet: that one is cancelled (outcome `preempted`). One that is already running is left
+        alone; the held turn waits for it at the turn gate (and cancels it there if the lease runs
+        short). A state_change that is itself deferring - it started this held turn from its own
+        admission check - is never cancelled by itself: it just waits behind it."""
+        running = self.slot_turn.get((label, queue_slot))
+        task = self.slots.get((label, queue_slot))
+        if running is None or task is None or running.began or task is asyncio.current_task():
+            return
+        running.preempted = True
+        self.log("WARN", f"[{label}] state_change on {slug} preempted by a held turn")
+        self.recorder.activity(
+            label,
+            "WAKE",
+            f"state_change turn on {slug} cancelled: a held turn outranks it",
+            self.clock.utcnow(),
         )
+        task.cancel()
+
+    def _turn_done(
+        self, gate: TurnGate, runner: AgentRunner, turn: TurnState, task: asyncio.Task[object]
+    ) -> None:
+        """Always runs when a turn task ends: free the gate, and give a task that was cancelled
+        before its first step (so `run` never wrote anything) its wake row."""
+        gate.discard(turn)
+        if task.cancelled():
+            with contextlib.suppress(Exception):  # the recorder may already be closed
+                runner.record_unstarted(turn)
+
+    def _held_found(self, label: str, me: dict[str, Any]) -> None:
+        """An admission check (`AgentRunner._admit`) saw a lease: start the held turn(s) the probe
+        has not started yet. `claim` is the same check-and-add the probe uses, so a lease is
+        never dispatched twice."""
+        probe = self.probes.get(label)
+        if probe is None:
+            return
+        for membership in me.get("memberships", []):
+            worker = membership.get("worker") if isinstance(membership, dict) else None
+            if not isinstance(worker, dict) or worker.get("is_my_turn") is not True:
+                continue
+            dispatch = probe.claim(
+                str(membership.get("queue_id")), worker, lambda s: self._running_kind(label, s)
+            )
+            if dispatch is not None:
+                self._start_turn(
+                    label,
+                    "turn",
+                    slug=dispatch.slug,
+                    turn_kind=dispatch.turn_kind,
+                    lease_expires_at=dispatch.lease_expires_at,
+                )
 
     async def _turn_task(
         self,
@@ -346,6 +510,22 @@ class _Run:
                 await probe.refresh_baseline(turn.queue)
         return True
 
+    def _pacing_adjusted(self, old: int, new: int, reason: str) -> None:
+        """AIMD change of the concurrency limit: log it everywhere (T-215)."""
+        now = self.clock.utcnow()
+        text = f"pacing_adjusted: concurrency limit {old} -> {new} ({reason})"
+        self.log("WARN" if new < old else "INFO", text)
+        self.recorder.activity("pacer", "PACING", text, now)
+        self.recorder.rate_limit(
+            {
+                "ts": now.isoformat(),
+                "type": "pacing_adjusted",
+                "from": old,
+                "to": new,
+                "reason": reason,
+            }
+        )
+
     def _probe_job(self, label: str) -> None:
         running = self.aux.get(f"probe-{label}")
         if running is not None and not running.done():
@@ -371,6 +551,8 @@ class _Run:
                 self.log("ERROR", f"agents deaf for more than one lease: {sorted(self.flags.deaf)}")
                 self.stop("agents_deaf")
         for d in dispatches:
+            if d.kind == "first":
+                continue  # the first model wake is scheduled at the agent's stagger offset
             self._start_turn(
                 label,
                 d.kind,
@@ -391,7 +573,19 @@ class _Run:
         jobs: list[_Job] = []
         for spec in cfg.agents:
             label = spec.label
+            offset = self.offsets[label]
             if spec.kind == "ab":
+                # Stagger: only the FIRST model wake is offset; the code probe starts at once and a
+                # held turn (or a goal change) is started by the probe whenever it is seen, so a
+                # lease is never delayed by the stagger (only by the pacer's short waits).
+                jobs.append(
+                    _Job(
+                        f"first-{label}",
+                        float("inf"),
+                        offset,
+                        partial(self._start_turn, label, "first"),
+                    )
+                )
                 jobs.append(
                     _Job(
                         f"probe-{label}",
@@ -414,7 +608,7 @@ class _Run:
                     _Job(
                         f"wake-{label}",
                         cfg.ind_wake_seconds,
-                        0.0,
+                        offset,
                         partial(self._start_turn, label, "independent"),
                     )
                 )
@@ -510,10 +704,15 @@ class _Run:
         if total["blocked_calls"]:
             flags.append(
                 f"blocked_tool_call: {total['blocked_calls']} call(s) to AgentBoard tools outside "
-                "the allowed five were refused (they stay listed to the model)"
+                "the allowed five (not declared to the model; refused at dispatch)"
             )
         if self.cfg.allow_mutating_tools:
             flags.append("--allow-mutating-tools: the state-changing AgentBoard tools were usable")
+        if self.cfg.declare_all_mcp_tools:
+            flags.append(
+                "all 17 MCP tools declared (sensitivity: the run-1 surface; the twelve outside "
+                "the five are still refused)"
+            )
         if total["free_text_publishes"]:
             flags.append(
                 f"published_free_text: {total['free_text_publishes']} publish(es) carried free text"
@@ -525,6 +724,34 @@ class _Run:
             )
         if total["truncated_results"]:
             flags.append(f"MCP results truncated at the size budget: {total['truncated_results']}")
+        queue = {
+            name: sum(getattr(s, name) for s in stats)
+            for name in ("dropped_backlog", "lease_missed_waiting", "coalesced")
+        }
+        if any(queue.values()):
+            flags.append(
+                f"queue waits: {queue['lease_missed_waiting']} held lease turn(s) abandoned "
+                f"while waiting (lease_expired_waiting), {queue['dropped_backlog']} wake(s) "
+                f"dropped after queuing too long (skipped_backlog), {queue['coalesced']} "
+                "state_change turn(s) merged (coalesced); none counts toward the breaker"
+            )
+        gate = {
+            name: sum(getattr(s, name) for s in stats)
+            for name in ("superseded", "preempted", "admission_deferrals", "admission_checks")
+        }
+        if any(gate.values()):
+            flags.append(
+                f"turn gate: {gate['superseded']} held turn(s) superseded (lease already used), "
+                f"{gate['preempted']} non-held turn(s) preempted for a held turn, "
+                f"{gate['admission_deferrals']} admission deferral(s) behind a lease over "
+                f"{gate['admission_checks']} admission check(s); none counts toward the breaker"
+            )
+        refused = sum(s.beliefs_refused for s in stats)
+        if refused:
+            flags.append(
+                f"belief_refused: {refused} report_belief call(s) refused (not observed in the "
+                "turn / duplicate / null price); none reached beliefs.jsonl"
+            )
         over = self.cost.total_usd - self.cost.cap_usd
         if over > 0:
             flags.append(f"cap overshoot: ${over:.4f} above the global cap")
@@ -537,6 +764,18 @@ class _Run:
     def damage(self) -> dict[str, dict[str, str]]:
         """`arm damaged` findings of the probes' tripwire, per agent (empty when none)."""
         return {label: dict(p.damage) for label, p in self.probes.items() if p.damage}
+
+    def _warn_if_no_consensus_round(self) -> None:
+        """DESIGN 11.2: with many agents a consensus round takes minutes; say so at the start."""
+        consensus = expected_consensus(self.cfg)
+        if consensus is not None and not consensus["fits_run"]:
+            self.log(
+                "WARN",
+                f"consensus: {consensus['members']} agents seat {consensus['validators']} "
+                f"validators and need {consensus['required']} agrees, about "
+                f"{consensus['round_seconds_est']} s after a claim; this run lasts "
+                f"{self.cfg.run_seconds:g} s, so no round is expected to finish",
+            )
 
     async def run(self, install_signal_handlers: bool) -> RunResult:
         cfg = self.cfg
@@ -558,6 +797,7 @@ class _Run:
                 f"cost_cap=${cfg.cost_cap_usd:.2f} agent_cap=${cfg.agent_cap_usd:.2f} "
                 f"projected=${projected_cost_usd(cfg):.2f}",
             )
+            self._warn_if_no_consensus_round()
             for toolbox in self.toolboxes.values():
                 await toolbox.setup()
             for runner in self.runners.values():
@@ -573,7 +813,34 @@ class _Run:
             if not self.stopping.is_set():
                 self.started = True
                 self.t0 = self.clock.monotonic()
-                self.evidence.write_run_json(self.clock.utcnow())
+                self.recorder.activity_log.t0 = self.clock.utcnow()
+                self.evidence.write_run_json(
+                    self.clock.utcnow(),
+                    pacing={
+                        "start_stagger_seconds": cfg.start_stagger_seconds,
+                        "stagger_offsets_seconds": self.offsets,
+                        "max_concurrent_llm_calls": cfg.max_concurrent_llm_calls,
+                        "min_llm_call_spacing_ms": cfg.min_llm_call_spacing_ms,
+                        # equal priorities share a group (FIFO between them), best group first
+                        "priority_order": [list(group) for group in PRIORITY_GROUPS],
+                        "adaptive_pacing": {
+                            "start_limit": cfg.max_concurrent_llm_calls,
+                            "on_429": "halve (min 1), once per burst",
+                            "raise_after_seconds": RAISE_AFTER_SECONDS,
+                            "raise_step": 1,
+                        },
+                        "turns_per_agent": "one at a time (T-216)",
+                        "held_preempt_lease_seconds": HELD_PREEMPT_LEASE_SECONDS,
+                        "max_admission_deferrals": MAX_ADMISSION_DEFERRALS,
+                        "turn_timeout_counts": "working time only (model + tools + backoffs)",
+                        "queue_wait_cap_seconds": QUEUE_WAIT_CAP_SECONDS,
+                        "lease_abandon_margin_seconds": LEASE_ABANDON_MARGIN_SECONDS,
+                        "rate_limit_retries": RATE_LIMIT_RETRIES,
+                        "rate_limit_backoff_seconds": list(RATE_LIMIT_BACKOFF_SECONDS),
+                        "rate_limit_cooldown_seconds": RATE_LIMIT_COOLDOWN_SECONDS,
+                    },
+                )
+                self.recorder.declared = self.evidence.declared_line()
                 await self._schedule_loop()
                 await self._drain()
             calls = sum(s.llm_calls for s in self.recorder.stats.values())
@@ -602,6 +869,7 @@ class _Run:
                 f"stop: reason={final} est_cost=${self.cost.total_usd:.4f}",
             )
             self.evidence.finish_run_json(final, ended, damaged=self.damage())
+            self.recorder.pacing = self.pacer.stats.line()
             self.recorder.write_summary(
                 reason=final,
                 started=started,

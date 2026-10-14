@@ -19,3 +19,8 @@ Rules:
 - Query with identifiers/filenames (matching is case-folded substring on node labels, no synonyms), e.g. `graphify query "status_service publish webhook delivery" --budget 3000`. `graphify path` is directed: add `--undirected` if it finds none.
 - One rule: do NOT edit or write into `graphify-out/`, and do NOT run `graphify update .` yourself (an unlogged AST-only rebuild replaces the graph and leaves no cost.json entry, T-142). Only a graphify-runner agent refreshes it via `/graphify . --update`; if your task changes code or docs, note in your log that the graph is stale.
 - CLI not on PATH? Use `$(cat graphify-out/.graphify_python) -m graphify <args>`. Never block on the graph; fall back to Read/Grep.
+
+## gstack — every process (USER DIRECTIVE 2026-10-07, binding)
+- The orchestrator AND every sub-agent use gstack skills for each stage of work they cover; the process-to-skill table is in the global `~/.claude/CLAUDE.md` ("Use gstack for every process"). In this repo the usual mapping is: planning/architect `/autoplan` or `/plan-eng-review`; investigator `/investigate`; reviewer `/review` (+ `/codex` second opinion); security `/cso`; verifier/QA `/qa-only` or `/qa`, `/test-audit`; perf `/benchmark`; docs `/document-release`, `/diagram`; browsing `/browse` only; push/PR `/ship` only when the user asked.
+- The orchestrator names the gstack skill to use in every sub-agent prompt. Each agent says in its log which gstack skill it ran, or why none fit.
+- gstack and graphify work together: graphify for codebase orientation, gstack for the workflow. Repo rules (no new branches, no push/PR/merge unless asked, graphify-out only via a graphify-runner, never `pkill -f`) override any skill step.

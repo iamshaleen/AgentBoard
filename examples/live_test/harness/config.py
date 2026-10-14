@@ -26,7 +26,7 @@ THINKING_LEVEL: Final[str] = "low"
 #: Shared by thinking and the visible answer; the model limit is 65,536 (design S-6, CR-LT-4).
 #: Cost is only incurred for tokens actually generated.
 MAX_OUTPUT_TOKENS: Final[int] = 16000
-#: Safety bound on LLM round trips inside one turn (a normal AgentBoard turn is 3-4).
+#: Safety bound on LLM round trips inside one turn (a normal turn is 2-3, T-218).
 MAX_ROUNDS_PER_TURN: Final[int] = 8
 #: At most this many tool calls of ONE model response are executed (SEC-LT-2); the rest get an
 #: error result so the conversation stays valid.
@@ -77,6 +77,28 @@ CONSECUTIVE_FAILURE_LIMIT: Final[int] = 5
 #: the turn timeout still bounds everything. 500/504 and other 5xx fail the turn without a retry
 #: but count as transient for the breaker.
 TRANSIENT_RETRIES: Final[int] = 1
+#: A 429 (rate limit) is retried up to 3 times (T-212): after `retry-after` when the API sends it,
+#: else 2 / 4 / 8 s plus up to 1 s of jitter, always inside the turn timeout. Each 429 also puts
+#: the shared pacer into a cool-down (`retry-after`, else 5 s) so no agent starts a new call.
+RATE_LIMIT_RETRIES: Final[int] = 3
+RATE_LIMIT_BACKOFF_SECONDS: Final[tuple[float, ...]] = (2.0, 4.0, 8.0)
+RATE_LIMIT_JITTER_SECONDS: Final[float] = 1.0
+RATE_LIMIT_COOLDOWN_SECONDS: Final[float] = 5.0
+#: Pacing defaults (T-212, T-215), identical for both arms: first wakes spread over 30 s, at most 4
+#: model calls in flight (adaptive: halved on a 429, +1 per 60 s without one), at least 250 ms
+#: between two call starts.
+DEFAULT_START_STAGGER_SECONDS: Final[float] = 30.0
+MAX_START_STAGGER_SECONDS: Final[float] = 120.0
+DEFAULT_MAX_CONCURRENT_LLM_CALLS: Final[int] = 4
+MAX_CONCURRENT_LLM_CALLS_LIMIT: Final[int] = 20
+DEFAULT_MIN_LLM_CALL_SPACING_MS: Final[int] = 250
+#: Queue-wait guards (T-215). A turn's time limit counts WORKING time only (model + tool time and
+#: retry backoffs), never the wait at the pacer. Waiting is bounded separately: a held lease turn
+#: that cannot be served any more (less than this margin of lease left) is abandoned with outcome
+#: `lease_expired_waiting`; any other wake that has queued for longer than the cap is dropped with
+#: outcome `skipped_backlog`. Neither counts toward the circuit breaker.
+LEASE_ABANDON_MARGIN_SECONDS: Final[float] = 10.0
+QUEUE_WAIT_CAP_SECONDS: Final[float] = 120.0
 RETRYABLE_HTTP_STATUSES: Final[frozenset[int]] = frozenset({429, 503})
 RETRY_BACKOFF_RANGE_SECONDS: Final[tuple[float, float]] = (2.0, 5.0)
 RETRY_AFTER_MAX_SECONDS: Final[float] = 30.0
@@ -92,13 +114,21 @@ DEAF_AFTER_SECONDS: Final[float] = 150.0
 DEAF_AGENTS_STOP: Final[int] = 2
 #: MCP tool result text handed to the model is cut at this size (SEC-LT-13).
 MAX_MCP_RESULT_CHARS: Final[int] = 40_000
-#: The only AgentBoard tools an agent may call (DESIGN 9.3). The whole server list stays SHOWN to
-#: the model (the token cost of the real surface is the measurement); every other tool is refused
-#: at dispatch with an error result unless `--allow-mutating-tools` (SEC-LT-11): they would end or
-#: change an agent's participation, dispute another agent's status or open an outbound channel.
+#: The only AgentBoard tools an agent may call, and - since T-217 (DESIGN 10.2, D-217) - the only
+#: ones DECLARED to the model, in the server's own `tools/list` order and verbatim (the measurement
+#: describes an MCP host that exposes just the tools a watcher needs). Every other server tool is
+#: still refused at dispatch with an error result unless `--allow-mutating-tools` (SEC-LT-11): they
+#: would end or change an agent's participation, dispute another agent's status or open an
+#: outbound channel. `--declare-all-mcp-tools` shows the whole server list again (the run-1
+#: surface), as a reported sensitivity only; the refusal stays.
 ALLOWED_MCP_TOOLS: Final[frozenset[str]] = frozenset(
     {"whoami", "get_queue", "get_latest_status", "get_status_history", "publish_status"}
 )
+#: T-216 (DESIGN 10.1): a waiting held turn whose lease has less than this many seconds left
+#: cancels the non-held turn of the same agent that holds the turn gate; a non-held turn that finds
+#: a lease at admission defers behind it at most this many times, then runs anyway.
+HELD_PREEMPT_LEASE_SECONDS: Final[float] = 60.0
+MAX_ADMISSION_DEFERRALS: Final[int] = 2
 #: An API response with one of these HTTP statuses is a systematic failure: stop at once.
 FATAL_HTTP_STATUSES: Final[frozenset[int]] = frozenset({400, 401, 403, 404})
 #: The SDK request timeout is this fraction of the turn timeout (it must stay below it).
@@ -185,19 +215,29 @@ class HarnessConfig:
     agent_cap_usd: float = DEFAULT_AGENT_CAP_USD
     #: `real` (Gemini API) or `fake` (synthetic usage); watermarked into every output.
     mode: Mode = "fake"
-    #: The always-LLM control agent: also runs a status-read model turn every `ind_wake_seconds`.
-    control_agent: str | None = "ab-4"
+    #: The always-LLM control agent (the CLI derives `ab-N`, DESIGN 11.1): also runs a status-read
+    #: model turn every `ind_wake_seconds`. None = no control agent.
+    control_agent: str | None = None
     #: Let the model use the state-changing AgentBoard tools (sensitivity runs only, SEC-LT-11).
     allow_mutating_tools: bool = False
     #: Per-call timeout of the code-side MCP probes and calls (a dead stream never answers).
     mcp_timeout_seconds: float = MCP_TIMEOUT_SECONDS
     #: Probe failures lasting this long make an agent "deaf" (CR-LT-27).
     deaf_after_seconds: float = DEAF_AFTER_SECONDS
+    #: Pacing (T-212), the same for every agent: first model wakes are spread over this window,
+    #: at most `max_concurrent_llm_calls` calls are in flight and `min_llm_call_spacing_ms` lies
+    #: between two call starts. A held AgentBoard turn is never delayed by the stagger.
+    start_stagger_seconds: float = DEFAULT_START_STAGGER_SECONDS
+    max_concurrent_llm_calls: int = DEFAULT_MAX_CONCURRENT_LLM_CALLS
+    min_llm_call_spacing_ms: int = DEFAULT_MIN_LLM_CALL_SPACING_MS
     #: Apply the documented schema transformation (inline `$defs`, drop `title`/`default`) to every
     #: function declaration if the API rejects the verbatim MCP `inputSchema`s (DESIGN 9.3).
     schema_fallback: bool = False
     #: Optional allowlist of MCP tool names shown to the model (a reported sensitivity only).
     mcp_tools: frozenset[str] | None = None
+    #: Declare every server tool to the model (the run-1 surface; a reported sensitivity only,
+    #: T-217). The tools outside the allowed five are still refused at dispatch.
+    declare_all_mcp_tools: bool = False
     #: Store operator token (arms the schedule via `POST /operator/run/start`); None = no schedule.
     operator_token: str | None = None
     sample_seconds: float = SAMPLE_SECONDS

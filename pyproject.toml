@@ -65,7 +65,9 @@ disallow_untyped_defs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["mcp.*", "aiosqlite.*"]
+# `google.*`: google-genai is deliberately NOT in this lock; the live-test project
+# (examples/live_test/pyproject.toml, T-211) carries it in its own lock.
+module = ["mcp.*", "aiosqlite.*", "google.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]

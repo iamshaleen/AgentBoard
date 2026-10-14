@@ -1088,6 +1088,7 @@ async def get_latest_status(
         queue=queue,
         membership=membership,
         reader_user_id=principal.user_id,
+        settings=get_settings(),
         include_goal_met_left=True,  # §19.4: a goal-met-left caller still learns its outcome
     )
     latest = await status_service.latest(session, queue_id=queue.id)

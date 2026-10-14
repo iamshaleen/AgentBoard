@@ -19,6 +19,7 @@ from examples.live_test import profile
 from agentboard.config import Settings
 from agentboard.policy import (
     PollInput,
+    consensus_required,
     effective_params,
     freshness_seconds,
     poll_after_seconds,
@@ -97,6 +98,56 @@ def test_profile_constants_equal_the_env_file(settings: Settings) -> None:
     assert settings.quarantine_max_seconds == profile.QUARANTINE_MAX_SECONDS == 360
 
 
+def test_consensus_constants_equal_the_env_file(
+    settings: Settings, server_env: dict[str, str]
+) -> None:
+    """The consensus values are pinned explicitly in livetest.env, at the server defaults."""
+    assert {k: v for k, v in server_env.items() if k.startswith("CONSENSUS_")} == {
+        "CONSENSUS_QUORUM_PCT": "50",
+        "CONSENSUS_MAX_VALIDATORS": "10",
+        "CONSENSUS_MIN_AGREE": "2",
+    }
+    assert settings.consensus_quorum_pct == profile.CONSENSUS_QUORUM_PCT == 50
+    assert settings.consensus_max_validators == profile.CONSENSUS_MAX_VALIDATORS == 10
+    assert settings.consensus_min_agree == profile.CONSENSUS_MIN_AGREE == 2
+    defaults = Settings.model_fields
+    assert defaults["consensus_quorum_pct"].default == profile.CONSENSUS_QUORUM_PCT
+    assert defaults["consensus_max_validators"].default == profile.CONSENSUS_MAX_VALIDATORS
+    assert defaults["consensus_min_agree"].default == profile.CONSENSUS_MIN_AGREE
+    assert profile.MAX_AB_AGENTS == 12 > profile.CONSENSUS_MAX_VALIDATORS + 1
+
+
+@pytest.mark.parametrize("k", [3, 5, 10])
+def test_consensus_required_for_matches_policy(
+    settings_factory: SettingsFactory, server_env: dict[str, str], k: int
+) -> None:
+    """`profile.consensus_required_for` (the harness/analysis copy) equals the server's
+    `consensus_required(min(members - 1, K))` for 1..60 members, with non-default pins too."""
+    for pct, min_agree in ((50, 2), (51, 2), (67, 3), (100, 2)):
+        kwargs: dict[str, Any] = {key.lower(): value for key, value in server_env.items()}
+        kwargs.update(
+            consensus_max_validators=str(k),
+            consensus_quorum_pct=str(pct),
+            consensus_min_agree=str(min_agree),
+        )
+        custom = settings_factory(**kwargs)
+        for members in range(1, 61):
+            expected = consensus_required(min(members - 1, k), custom)
+            assert profile.consensus_required_for(members, k=k, min_agree=min_agree, pct=pct) == (
+                expected
+            ), (members, k, pct, min_agree)
+
+
+def test_consensus_required_for_the_documented_sizes() -> None:
+    assert [profile.consensus_required_for(n) for n in (1, 2, 3, 4, 5, 10, 11, 12)] == [
+        0, 2, 2, 2, 3, 5, 6, 6
+    ]  # fmt: skip
+    assert profile.consensus_required_for(10, k=3) == 2
+    assert profile.consensus_required_for(10, k=5) == 3
+    assert profile.expected_round_seconds(4) == 150
+    assert profile.expected_round_seconds(10) == 375
+
+
 def test_lt2_constants() -> None:
     """The shared contract (DESIGN.md 6.2): the harness and the analysis tool read these."""
     assert profile.CHECK_INTERVAL_SECONDS == 180
@@ -105,7 +156,7 @@ def test_lt2_constants() -> None:
     assert profile.AB_PROBE_SECONDS == 15
     assert profile.IND_WAKE_SECONDS == 180
     assert profile.TURN_TIMEOUT_SECONDS == 100
-    assert profile.RUN_MINUTES == 15
+    assert profile.RUN_MINUTES == 10  # shortened from 15 by the user (T-213)
     assert profile.SMOKE_MINUTES == 5
     assert profile.P95_TURN_SECONDS == 60
     assert not hasattr(profile, "WAKE_SECONDS")  # replaced by AB_PROBE_SECONDS / IND_WAKE_SECONDS
@@ -136,7 +187,8 @@ def test_turn_timeout_probe_and_wake_are_consistent() -> None:
     assert profile.TURN_TIMEOUT_SECONDS > profile.P95_TURN_SECONDS  # do not abort normal turns
     assert profile.AB_PROBE_SECONDS < profile.LEASE_SECONDS
     assert profile.IND_WAKE_SECONDS == profile.CHECK_INTERVAL_SECONDS  # iso-cadence (D-2)
-    assert profile.RUN_MINUTES * 60 > 4 * profile.IND_WAKE_SECONDS  # several wakes in the run
+    # independent wakes at 0, 3, 6, 9 min: four in the run
+    assert (profile.RUN_MINUTES * 60 - 1) // profile.IND_WAKE_SECONDS + 1 == 4
 
 
 def test_probe_is_below_the_servers_poll_hint_by_design(settings: Settings) -> None:
@@ -149,12 +201,12 @@ def test_probe_is_below_the_servers_poll_hint_by_design(settings: Settings) -> N
     assert per_lease >= profile.AB_PROBE_SECONDS
 
 
-def test_each_product_gets_about_four_regular_checks_in_the_run() -> None:
+def test_each_product_gets_about_three_regular_checks_in_the_run() -> None:
     # A check cycle is the interval (next due = publish + interval) plus the probe that notices
     # the turn and the turn itself: about 235 s (DESIGN.md 3.2).
     cycle = profile.CHECK_INTERVAL_SECONDS + profile.AB_PROBE_SECONDS + 40
     assert cycle == 235
-    assert (profile.RUN_MINUTES * 60 - 10) // cycle + 1 == 4  # checks at ~0:10, 4:05, 8:00, 11:55
+    assert (profile.RUN_MINUTES * 60 - 10) // cycle + 1 == 3  # checks at ~0:10, 4:05, 8:00
 
 
 def test_quarantine_is_180_then_360(settings: Settings) -> None:
@@ -168,7 +220,7 @@ def test_one_missed_lease_does_not_bench_an_agent_for_the_whole_run(settings: Se
     assert settings.newcomer_max_misses >= 2  # the first-ever turn can be slow
     assert settings.newcomer_max_misses <= settings.max_consecutive_misses
     first = quarantine_seconds(1, profile.CHECK_INTERVAL_SECONDS, settings)
-    assert first <= run_seconds // 4
+    assert first < run_seconds // 2  # 180 s of a 600 s run, not the rest of it
     assert settings.rejoin_cooldown_seconds <= profile.CHECK_INTERVAL_SECONDS
 
 

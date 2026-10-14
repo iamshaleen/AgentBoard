@@ -268,3 +268,70 @@ async def test_a_claim_that_meets_nobody_is_no_validators(
         detail["worker"]["next_assignee"] is None
         or detail["worker"]["next_assignee"]["turn_kind"] == "regular"
     )
+
+
+async def test_latest_keeps_the_proposers_evidence_after_a_non_deciding_vote(
+    client: AsyncClient,
+    mcp: Mcp,
+    alice: Actor,
+    bob: Actor,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """§18.13 (T-219): after a non-deciding agreeing vote the proposer still reads `met`, with its
+    own (older) update as the evidence, identically over REST and MCP; a seat holder that has not
+    voted reads `unverified`."""
+    queue_id = await _two_users(client, alice, bob)
+    carol = await make_actor(db_sessionmaker, "carol")
+    joined = await client.post(
+        f"/v1/queues/{queue_id}/join",
+        json={"goal": {"goal_type": "in_stock"}},
+        headers=carol.headers,
+    )
+    assert joined.status_code == HTTPStatus.CREATED, joined.text
+    goal = await client.put(
+        f"/v1/queues/{queue_id}/goal", json={"goal_type": "in_stock"}, headers=alice.headers
+    )
+    assert goal.status_code == HTTPStatus.OK, goal.text
+    published = await client.post(
+        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers
+    )
+    assert published.status_code == HTTPStatus.CREATED, published.text
+    alice_status = published.json()["status_update"]["id"]
+    round_ = (await client.get(f"/v1/queues/{queue_id}", headers=bob.headers)).json()[
+        "consensus_round"
+    ]
+    by_id = {bob.agent_id: bob, carol.agent_id: carol}
+    order = [by_id[v["agent_id"]] for v in round_["votes"]]
+
+    await force_due(db_sessionmaker, queue_id)
+    await client.get(f"/v1/queues/{queue_id}", headers=order[0].headers)
+    vote = await client.post(
+        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=order[0].headers
+    )
+    assert vote.status_code == HTTPStatus.CREATED, vote.text
+    vote_status = vote.json()["status_update"]
+    assert vote_status["consensus"]["decided_by"] is None  # 1 of 2: not deciding
+
+    latest_rest = (
+        await client.get(f"/v1/queues/{queue_id}/status/latest", headers=alice.headers)
+    ).json()
+    latest_mcp = await mcp.ok("get_latest_status", {"queue_id": queue_id}, alice)
+    # REST answers JSON booleans; the MCP agent view answers Y/N (T-222)
+    for latest, reached in ((latest_rest, True), (latest_mcp, "Y")):
+        assert latest["goal_status"] == "met"
+        assert latest["goal_reached"] == reached
+        assert latest["goal_evidence_status_id"] == alice_status
+    assert alice_status not in [s["id"] for s in latest_rest["latest_by_platform"]]
+    # the MCP agent view (T-222) lists other platforms' evidence only when there are some
+    assert alice_status not in [s["id"] for s in latest_mcp.get("latest_by_platform", [])]
+    assert latest_mcp["goal_evidence_status_id"] == latest_rest["goal_evidence_status_id"]
+    assert latest_mcp["goal_status"] == latest_rest["goal_status"]
+
+    other = (
+        await client.get(f"/v1/queues/{queue_id}/status/latest", headers=order[1].headers)
+    ).json()
+    assert other["goal_status"] == "unverified"
+    voter = (
+        await client.get(f"/v1/queues/{queue_id}/status/latest", headers=order[0].headers)
+    ).json()
+    assert (voter["goal_status"], voter["goal_evidence_status_id"]) == ("met", vote_status["id"])

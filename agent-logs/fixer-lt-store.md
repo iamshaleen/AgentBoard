@@ -25,3 +25,12 @@ Ran one `graphify query` on Settings/config_warnings (returned a broad subgraph;
 - SEC-LT-15 (d): the seed never takes or sends the operator token (only the harness does, not mine). The store has no cadence inputs, so no minimum to add.
 - CR-LT-36/SEC-LT-15 (a): no key-less detection exists (`/healthz` has component health only, no counts; `/api` and `/v1` need a key). Accepted; documented in the seed docstring.
 - 135 tests pass (store 77, seed 39, profile 19); ruff, format, mypy clean. No servers started this round, no kill commands used.
+
+## T-213 (run shortened to 10 min)
+- `profile.RUN_MINUTES = 10` (SMOKE 5); profile tests updated (4 independent wakes, ~3 regular checks, quarantine < half the run).
+- New `schedules/schedule-10min.json` (15-min and smoke files kept). Tests in `examples/live_test/tests/test_livetest_store.py` (store tests moved there by T-211; run with `uv run --project examples/live_test pytest`).
+- Arithmetic (seconds from run/start; interval 180, lease 150, claim->corroboration ~150 s from the smoke, belief +25 s):
+  - AB fetches per product: C1 ~15 s (worst 45); next >= 180 + 25 (publish after fetch) + 3 + 0..15 + 10 = 220..250 s later: C2 233..250 s (slow turns ~270), C3 455..510 s (slow ~530). Three checks per product.
+  - Non-publisher belief of an onset first seen at C2: publish 4:18..4:55 + 150 + 25 = 6:55..7:50. Independent wakes 0/180/360/540.
+  - 0: lamp 3999 + stock 0 (decoy; seen by C1 and the 0 s and 180 s wakes). 75: kettle 6499 (onset 1; after C1, seen by C2). 200: lamp stock 5 (onset 2; after the 180 s wake, 33 s before the earliest C2; belief 6:55..7:50, run ends 10:00). 450: kettle 8999 (loss; after onset-1 belief nominal 7:20, before the earliest C3 7:35; worst case overlaps onset-1 belief by < 30 s).
+  - Not fitted: a lamp loss (would need to follow the lamp-onset belief up to 7:50 and precede C3 7:35: no room) and a second decoy seen by AgentBoard (no check between C1 and C2).

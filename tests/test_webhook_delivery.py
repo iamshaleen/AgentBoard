@@ -1428,6 +1428,55 @@ class TestRecipientGoalInPayload:
         await run(db_sessionmaker, settings, recorder, now=world.now)
         assert recorder.bodies()[0]["status_update"]["observed_age_seconds"] == 37  # noqa: PLR2004
 
+    async def test_recipient_goal_holds_through_a_non_deciding_agree_vote(
+        self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """§18.13 (T-219): the proposer's `status.published` for another account's agreeing,
+        non-deciding update still says `met`, with the proposer's own update as the evidence."""
+        world = await build_goal_world(
+            db_sessionmaker,
+            settings,
+            [(GoalType.PRICE_AT_OR_BELOW, 2500), (GoalType.PRICE_AT_OR_BELOW, 2500)],
+            publisher_index=0,
+        )
+        proposer, voter = world.members
+        proposal_id = world.status_update_id
+        async with db_sessionmaker() as session:
+            queue = await session.get(TaskQueue, world.queue_id)
+            membership = await session.get(Membership, voter.membership_id)
+            agent = await session.get(Agent, voter.agent_id)
+            assert queue is not None
+            assert membership is not None
+            assert agent is not None
+            vote = await make_status_update(
+                session,
+                queue=queue,
+                membership=membership,
+                agent=agent,
+                created_at=world.now + timedelta(seconds=2),
+                observed_at=world.now - timedelta(seconds=20),
+            )
+            await session.commit()
+            world.status_update_id = vote.id
+        await enqueue(db_sessionmaker, settings, world)
+        recorder = Recorder()
+        await run(db_sessionmaker, settings, recorder, now=world.now + timedelta(seconds=3))
+        bodies = [
+            body
+            for request, body in zip(recorder.requests, recorder.bodies(), strict=True)
+            if body["status_update"]["id"] == world.status_update_id
+            and verify(
+                proposer.secret,
+                request.content,
+                request.headers["X-AgentBoard-Signature"],
+                now=world.now.timestamp() + 3,
+            )
+        ]
+        assert len(bodies) == 1
+        assert bodies[0]["recipient"]["goal_status"] == "met"
+        assert bodies[0]["recipient"]["goal_reached"] == "Y"  # webhook booleans are Y/N (G.6)
+        assert bodies[0]["recipient"]["goal_evidence_status_id"] == proposal_id
+
     async def test_a_retry_after_a_dispute_reports_disputed(
         self, db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
     ) -> None:

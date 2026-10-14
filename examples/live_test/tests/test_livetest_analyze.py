@@ -103,6 +103,7 @@ class Fixture:
         wall_ms: int = 30000,
         queue: str | None = None,
         outcome: str = "ok",
+        turn_kind: str | None = None,
     ) -> None:
         for number, (i, o, th, cr) in enumerate(rounds, start=1):
             self.tokens.setdefault(agent, []).append(
@@ -120,6 +121,7 @@ class Fixture:
                 "outcome": outcome,
                 "fetched": fetched or [],
                 "published": [],
+                **({"turn_kind": turn_kind} if turn_kind else {}),
             }
         )
 
@@ -176,7 +178,7 @@ def build_run(path: Path, mode: str = "real") -> Path:
                 },
                 "arms": {"agentboard": ["ab-1", "ab-2", "ab-3", "ab-4"], "independent": ["ind-1"]},
                 "git_commit": "abc1234",
-                "profile": {"RUN_MINUTES": 15},
+                "profile": {"RUN_MINUTES": 10},
                 "caps": {"global_usd": 5.0, "per_agent_usd": 1.5},
             }
         ),
@@ -611,7 +613,7 @@ def test_tokens_by_turn_kind_attribute_rows_to_wake_kinds(report: analyze.Report
 def test_turn_percentiles_use_nearest_rank(report: analyze.Report) -> None:
     tbl = table(report, "turn_percentiles")
     rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
-    wall = rows[("ab", "turn", "wall s")]
+    wall = rows[("ab", "turn", "turn s (excl. pacer wait)")]
     # wall times 40, 38, 55 s: nearest-rank p50 = 2nd smallest = 40, p90 = p95 = max = 55
     assert (wall["n"], wall["p50"], wall["p90"], wall["p95"], wall["max"]) == (
         3,
@@ -639,7 +641,7 @@ def test_per_user_hour_extrapolates_the_planned_run_length(report: analyze.Repor
     rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
     ind = rows["independent, per user (mean of 1)"]
     assert ind["raw per run"] == 5 * 47050
-    assert ind["raw per user-hour"] == pytest.approx(5 * 47050 * 4)  # 15 min planned -> x4
+    assert ind["raw per user-hour"] == pytest.approx(5 * 47050 * 6)  # 10 min planned -> x6
     fleet = rows["AgentBoard fleet total / 4 agents"]
     assert fleet["raw per run"] == pytest.approx((53810 + 53810 + 17800 + 105860) / 4)
     gated = next(v for k, v in rows.items() if k.startswith("model: AgentBoard gated"))
@@ -709,8 +711,8 @@ def test_page_weight_sensitivity_reprices_fetching_turns(report: analyze.Report)
     rows = {r[0]: dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
     assert {2000, 10000, 30000} <= set(rows)
     # independent turn: 2 pages, 3 rounds -> each page exposed twice (47050 raw per wake at f_m).
-    # At f = 30000: + (30000 - 10025) * 2 pages * 2 exposures per wake, x5 wakes, x4 for the hour
-    expected = (5 * 47050 + 5 * (30000 - 10025) * 2 * 2) * 4
+    # At f = 30000: + (30000 - 10025) * 2 pages * 2 exposures per wake, x5 wakes, x6 for the hour
+    expected = (5 * 47050 + 5 * (30000 - 10025) * 2 * 2) * 6  # x6: 10 minutes planned
     assert rows[30000]["raw independent per user-hour"] == pytest.approx(expected)
     lighter = rows[2000]["raw independent per user-hour"]
     assert (
@@ -1391,7 +1393,7 @@ def test_docs_name_gemini_and_no_anthropic() -> None:
     assert "livetest.db-wal" in readme and "livetest.db-shm" in readme
     assert "only when there is at least one violation" in readme  # gate finding L4
     smoke = (_LIVE_TEST.parents[1] / "docs/live-test/SMOKE.md").read_text(encoding="utf-8")
-    assert "$0.50" in smoke and "$0.25" in smoke and "min($2.00, 6 x S)" in smoke
+    assert "$0.50" in smoke and "$0.25" in smoke and "min($2.00, 4 x S)" in smoke
     assert "usage mismatches" in smoke and "parallel function calls" in smoke
 
 
@@ -1407,5 +1409,441 @@ def test_readme_lists_the_harness_guards() -> None:
         "--schema-fallback",
         "--allow-mutating-tools",
         "--allow-high-cap",
+        "--start-stagger-seconds",
+        "--max-concurrent-llm-calls",
+        "--min-llm-call-spacing-ms",
+        "--declare-all-mcp-tools",
     ):
         assert flag in readme and flag in help_text, flag
+
+
+# ---- pacing and rate limits (T-212) ------------------------------------------------------------
+
+
+def _pacing_run(tmp_path: Path) -> Path:
+    run = build_run(tmp_path / "pace")
+    rows = [json.loads(line) for line in (run / "tokens-ab-1.jsonl").read_text().splitlines()]
+    for r in rows:
+        r["duration_ms"] = 2000
+    rows[0]["pacer_wait_ms"] = 3000  # first call of ab-1 waited 3 s at the pacer
+    rows[4]["pacer_wait_ms"] = 1000
+    write_jsonl(run / "tokens-ab-1.jsonl", rows)
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        if w["agent"] == "ab-1" and w["kind"] == "turn":
+            w["wall_ms"] = 50000
+            w["pacer_wait_ms"] = 10000  # 40 s of model time
+    write_jsonl(run / "wakes.jsonl", wakes)
+    write_jsonl(
+        run / "rate-limits.jsonl",
+        [
+            {
+                "ts": at(5),
+                "agent": "ab-2",
+                "wake": 1,
+                "attempt": 1,
+                "retry_after": 4.0,
+                "cooldown_seconds": 4.0,
+            },
+            {
+                "ts": at(9),
+                "agent": "ab-2",
+                "wake": 1,
+                "attempt": 2,
+                "retry_after": None,
+                "cooldown_seconds": 5.0,
+            },
+            {
+                "ts": at(50),
+                "agent": "ind-1",
+                "wake": 1,
+                "attempt": 1,
+                "retry_after": None,
+                "cooldown_seconds": 0,
+            },
+        ],
+    )
+    meta = json.loads((run / "run.json").read_text())
+    meta["pacing"] = {"stagger_seconds": 30, "max_concurrent_llm_calls": 2}
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    return run
+
+
+def test_pacing_table_counts_delays_and_429s(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_pacing_run(tmp_path)))
+    tbl = table(report, "pacing")
+    rows = rows_by(tbl, "agent")
+    assert rows["ab-1"]["calls delayed by the pacer"] == 2
+    assert rows["ab-1"]["total pacer wait s"] == pytest.approx(4.0)
+    assert rows["ab-1"]["max pacer wait s"] == pytest.approx(3.0)
+    assert rows["ab-2"]["429 responses"] == 2
+    assert rows["ab-2"]["cool-downs"] == 2
+    assert rows["ab-2"]["total cool-down s"] == pytest.approx(9.0)
+    assert rows["ind-1"]["429 responses"] == 1 and rows["ind-1"]["cool-downs"] == 0
+    total = rows["all agents"]
+    assert total["429 responses"] == 3 and total["calls delayed by the pacer"] == 2
+    assert total["model calls"] == sum(
+        r["model calls"] for k, r in rows.items() if k != "all agents"
+    )
+    assert any(n.startswith("run.json pacing:") for n in tbl.notes)
+    assert "rate-limits.jsonl" in tbl.rows[0][-1]
+
+
+def test_turn_percentiles_exclude_the_pacer_wait(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_pacing_run(tmp_path)))
+    tbl = table(report, "turn_percentiles")
+    rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    # ab turn wall times: ab-1 50 s (10 s pacer wait), ab-2 38 s, ab-4 55 s -> model time 40, 38, 55
+    model = rows[("ab", "turn", "turn s (excl. pacer wait)")]
+    assert (model["p50"], model["max"]) == (40.0, 55.0)
+    wall = rows[("ab", "turn", "wall s (incl. pacer wait)")]
+    assert wall["p50"] == 50.0
+    assert rows[("ab", "turn", "pacer wait s")]["max"] == 10.0
+    assert rows[("ab", "turn", "model call s")]["p50"] == 2.0
+
+
+def test_pacer_wait_falls_back_to_the_token_rows(tmp_path: Path) -> None:
+    run = _pacing_run(tmp_path)
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        w.pop("pacer_wait_ms", None)
+    write_jsonl(run / "wakes.jsonl", wakes)
+    report = analyze.analyze_run(analyze.load_run(run))
+    turn = next(
+        t
+        for t in analyze.build_turns(analyze.load_run(run))[0]
+        if t.agent == "ab-1" and t.kind == "first"
+    )
+    assert turn.pacer_ms == 3000  # sum of its token rows
+    assert table(report, "pacing").rows  # still builds
+
+
+def test_pacing_table_tolerates_a_run_without_pacer_data(report: analyze.Report) -> None:
+    rows = rows_by(table(report, "pacing"), "agent")
+    assert rows["all agents"]["calls delayed by the pacer"] == 0
+    assert rows["all agents"]["429 responses"] == 0
+
+
+def test_docs_describe_the_ten_minute_run() -> None:
+    from examples.live_test import profile
+
+    assert profile.RUN_MINUTES == 10
+    readme = (_LIVE_TEST / "README.md").read_text(encoding="utf-8")
+    timing = (_LIVE_TEST / "TIMING.md").read_text(encoding="utf-8")
+    smoke = (_LIVE_TEST.parents[1] / "docs/live-test/SMOKE.md").read_text(encoding="utf-8")
+    assert "schedule-10min.json" in readme and "--minutes 10" in readme
+    assert "rate-limits.jsonl" in readme and "Pacing:" in readme
+    assert "schedule-10min.json" in timing and "4 wakes" in timing
+    assert "min($2.00, 4 x S)" in smoke
+    for text in (readme, timing, smoke):
+        assert "--minutes 15" not in text and "min($2.00, 6 x S)" not in text
+    assert (_LIVE_TEST / "schedules" / "schedule-10min.json").is_file()
+
+
+# ---- run-1 fixes: turn gate, declared tools, belief guard (T-216..T-218) ----------------------
+
+
+def _with_gate_data(tmp_path: Path) -> Path:
+    """The fixture run plus what T-216/T-217 write: zero-call turns, gate waits, declared tools."""
+    run = build_run(tmp_path / "gate")
+    wakes = [json.loads(line) for line in (run / "wakes.jsonl").read_text().splitlines()]
+    for w in wakes:
+        if w["agent"] == "ab-1" and w["kind"] == "turn":
+            w["gate_wait_ms"] = 12000
+    for n, (kind, outcome) in enumerate(
+        [("turn", "superseded"), ("state_change", "preempted"), ("first", "skipped_backlog")], 90
+    ):
+        wakes.append(
+            {
+                "ts": at(300 + n),
+                "agent": "ab-1",
+                "kind": kind,
+                "wake": n,
+                "queue": None,
+                "llm_calls": 0,
+                "wall_ms": 0,
+                "outcome": outcome,
+                "fetched": [],
+                "published": [],
+            }
+        )
+    write_jsonl(run / "wakes.jsonl", wakes)
+    meta = json.loads((run / "run.json").read_text())
+    meta["declared_tools"] = {
+        "agentboard": {
+            "mcp": ["whoami", "get_queue"],
+            "local": ["fetch_store_page"],
+            "chars": 6437,
+        },
+        "independent": {"mcp": [], "local": ["fetch_store_page"], "chars": 1145},
+    }
+    meta["pacing"] = {"turns_per_agent": "one at a time (T-216)"}
+    (run / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    return run
+
+
+def test_turns_without_a_model_call_are_left_out_of_per_turn_tables(
+    report: analyze.Report, tmp_path: Path
+) -> None:
+    changed = analyze.analyze_run(analyze.load_run(_with_gate_data(tmp_path)))
+
+    def kind_rows(r: analyze.Report) -> dict[Any, list[Any]]:
+        tbl = table(r, "tokens_by_turn_kind")
+        return {(row[0], row[1]): row[2:] for row in tbl.rows}
+
+    assert kind_rows(changed) == kind_rows(report)  # no new turn, no diluted mean
+    base_pct, new_pct = table(report, "turn_percentiles"), table(changed, "turn_percentiles")
+
+    def without_gate_wait(tbl: analyze.Table) -> list[list[Any]]:
+        return [r for r in tbl.rows if r[2] != "gate wait s"]
+
+    assert without_gate_wait(new_pct) == without_gate_wait(base_pct)
+    # ... while the turn-outcomes table keeps them
+    outcomes = rows_by(table(changed, "outcomes_and_violations"), "agent")["ab-1"]["turn outcomes"]
+    assert "superseded=1" in outcomes and "preempted=1" in outcomes
+    assert "skipped_backlog=1" in outcomes
+    # the per-user model inputs do not move either
+    assert table(changed, "break_even").rows == table(report, "break_even").rows
+
+
+def test_turn_percentiles_report_the_gate_wait(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_with_gate_data(tmp_path)))
+    tbl = table(report, "turn_percentiles")
+    rows = {(r[0], r[1], r[2]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    assert rows[("ab", "turn", "gate wait s")]["max"] == 12.0
+    assert rows[("independent", "independent", "gate wait s")]["max"] == 0.0  # absent -> 0
+
+
+def test_run_table_shows_declared_tools_and_turn_policy(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(_with_gate_data(tmp_path)))
+    run = rows_by(table(report, "run"), "item")
+    assert "agentboard: 2 MCP + 1 harness tools, 6437 chars (whoami, get_queue" in str(
+        run["declared tools"]["value"]
+    )
+    assert "independent: 0 MCP + 1 harness tools, 1145 chars" in str(run["declared tools"]["value"])
+    assert run["turn policy"]["value"] == "one at a time (T-216)"
+    # a run from before T-216/T-217 says so instead of staying silent
+    old = build_run(tmp_path / "old")
+    meta = json.loads((old / "run.json").read_text())
+    meta.pop("declared_tools", None)
+    (old / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    old_run = rows_by(table(analyze.analyze_run(analyze.load_run(old)), "run"), "item")
+    assert old_run["declared tools"]["value"] == "n/a (before T-216/T-217)"
+    assert old_run["turn policy"]["value"] == "n/a (before T-216/T-217)"
+
+
+def test_belief_refusals_do_not_change_detection(run_dir: Path, tmp_path: Path) -> None:
+    """Refused reports never reach beliefs.jsonl; the violations recording them are only counted."""
+    plain = analyze.analyze_run(analyze.load_run(run_dir))
+    noisy_dir = build_run(tmp_path / "noisy")
+    existing = [
+        json.loads(line)
+        for line in (noisy_dir / "violations.jsonl").read_text().splitlines()
+        if line
+    ]
+    refusals = [
+        {
+            "ts": at(100 + n),
+            "agent": agent,
+            "wake": 1,
+            "wake_kind": "first",
+            "type": "belief_refused",
+            "reason": reason,
+            "slug": "aurora-kettle",
+        }
+        for n, (agent, reason) in enumerate(
+            [("ab-1", "not_observed"), ("ab-2", "duplicate"), ("ind-1", "null_price")]
+        )
+    ]
+    write_jsonl(noisy_dir / "violations.jsonl", [*existing, *refusals])
+    noisy = analyze.analyze_run(analyze.load_run(noisy_dir))
+    detection = [t.key for t in plain.tables if t.key.startswith("detection_")]
+    assert detection, "the fixture must have detection tables"
+    for key in detection:
+        assert table(noisy, key).rows == table(plain, key).rows, key
+    outcomes = rows_by(table(noisy, "outcomes_and_violations"), "agent")
+    assert "belief_refused=1" in outcomes["ab-1"]["violations"]
+
+
+def test_belief_mismatches_are_counted_in_the_harness_events_without_changing_detection(
+    run_dir: Path, tmp_path: Path
+) -> None:
+    """SEC-LT-20: an accepted report that contradicts the observation is a `belief_mismatch`
+    violation: counted per agent, never part of the detection scoring."""
+    plain = analyze.analyze_run(analyze.load_run(run_dir))
+    noisy_dir = build_run(tmp_path / "mismatch")
+    existing = [
+        json.loads(line)
+        for line in (noisy_dir / "violations.jsonl").read_text().splitlines()
+        if line
+    ]
+    mismatches = [
+        {
+            "ts": at(100 + n),
+            "agent": "ab-2",
+            "wake": 1,
+            "wake_kind": "first",
+            "type": "belief_mismatch",
+            "slug": "aurora-kettle",
+            "fields": ["price_minor"],
+        }
+        for n in range(2)
+    ]
+    write_jsonl(noisy_dir / "violations.jsonl", [*existing, *mismatches])
+    noisy = analyze.analyze_run(analyze.load_run(noisy_dir))
+    rows = rows_by(table(noisy, "harness_events"), "agent")
+    assert rows["ab-2"]["belief mismatches"] == 2 and rows["ab-1"]["belief mismatches"] == 0
+    assert all(
+        r["belief mismatches"] == 0
+        for r in rows_by(table(plain, "harness_events"), "agent").values()
+    )
+    for t in plain.tables:
+        if t.key.startswith("detection_"):
+            assert table(noisy, t.key).rows == t.rows, t.key
+
+
+# ---- N AgentBoard agents (T-224, DESIGN 11.3) -----------------------------------------------
+
+
+def build_consensus_run(path: Path, n_ab: int = 4) -> Path:
+    """`n_ab` AgentBoard agents (no control), 1 independent wake. Fleet `turn`s: two regular and
+    two verification, each TURN_ROUNDS (raw 36010). Hand-worked at n_ab = 4: T_regular = 72020,
+    T_verification = 72020, q(run) = 2, O = one `first` turn (5350), I = 47050."""
+    fx = Fixture(path)
+    fx.turn("ind-1", 1, "independent", IND_ROUNDS, ts=5, fetched=["aurora-kettle"])
+    for n in range(1, n_ab + 1):
+        fx.turn(f"ab-{n}", 1, "first", FIRST_ROUNDS, ts=10, wall_ms=20000)
+    kettle = "aurora-kettle"
+    for number, (agent, kind) in enumerate(
+        [
+            ("ab-1", "regular"),
+            ("ab-1", "regular"),
+            ("ab-2", "verification"),
+            ("ab-3", "verification"),
+        ],
+        start=2,
+    ):
+        fx.turn(
+            agent, number, "turn", TURN_ROUNDS, ts=100 + 60 * number,
+            fetched=[kettle], queue=kettle, turn_kind=kind,
+        )  # fmt: skip
+    out = fx.write()
+    (out / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": "fx-n",
+                "mode": "real",
+                "t0": at(0),
+                "arms": {
+                    "agentboard": [f"ab-{n}" for n in range(1, n_ab + 1)],
+                    "independent": ["ind-1"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return out
+
+
+def test_agents_sort_naturally(tmp_path: Path) -> None:
+    run = build_consensus_run(tmp_path / "ten", n_ab=10)
+    for n in (10, 2, 1, 9):  # written in an order that a string sort would also get wrong
+        (run / f"whoami-ab-{n}-end.json").write_text(
+            json.dumps({"agent_id": f"id-ab-{n}", "memberships": []}), encoding="utf-8"
+        )
+    report = analyze.analyze_run(analyze.load_run(run))
+    expected = [f"ab-{n}" for n in range(1, 11)] + ["ind-1"]
+    assert [r[0] for r in table(report, "tokens_by_agent").rows] == expected
+    assert [r[0] for r in table(report, "outcomes_and_violations").rows] == expected
+    assert [r[0] for r in table(report, "whoami_end").rows] == ["ab-1", "ab-2", "ab-9", "ab-10"]
+    assert [r[0] for r in table(report, "pacing").rows][:-1] == expected
+    assert analyze._label_key("ab-2") < analyze._label_key("ab-10") < analyze._label_key("ind-1")
+    assert sorted(["ind-2", "ab-10", "ind-1", "ab-9"], key=analyze._label_key) == [
+        "ab-9", "ab-10", "ind-1", "ind-2"
+    ]  # fmt: skip
+
+
+def test_turn_rows_split_regular_and_verification(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(build_consensus_run(tmp_path / "run")))
+    tbl = table(report, "tokens_by_turn_kind")
+    rows = {(r[0], r[1]): dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows}
+    whole = rows[(analyze.ARM_AB, "turn")]
+    regular = rows[(analyze.ARM_AB, "turn: regular")]
+    verification = rows[(analyze.ARM_AB, "turn: verification")]
+    assert (analyze.ARM_AB, "turn: unknown") not in rows
+    assert (whole["turns"], regular["turns"], verification["turns"]) == (4, 2, 2)
+    assert whole["raw"] == regular["raw"] + verification["raw"] == 4 * 36010
+    assert whole["$"] == pytest.approx(regular["$"] + verification["$"])
+    assert whole["pages fetched"] == regular["pages fetched"] + verification["pages fetched"]
+    # turns without a turn_kind (older runs) appear as `turn: unknown`
+    old = analyze.analyze_run(analyze.load_run(build_run(tmp_path / "old")))
+    old_rows = {r[1] for r in table(old, "tokens_by_turn_kind").rows if r[0] == analyze.ARM_AB}
+    assert {"turn", "turn: unknown"} <= old_rows and "turn: regular" not in old_rows
+
+
+def test_the_claims_table_reports_the_required_agrees(report: analyze.Report) -> None:
+    claims = table(report, "consensus_claims")
+    assert claims.columns.index("required") == claims.columns.index("validators") + 1
+    assert len(claims.rows) == 4
+
+
+def _params(**overrides: Any) -> analyze.ModelParams:
+    base: dict[str, Any] = {
+        "n_ab": 4, "n_ind": 1, "independent_user": 40000.0, "fetch_fleet": 144040.0,
+        "agent_overhead": 5350.0, "idle_wake": None, "idle_wakes_per_control": None,
+        "fetch_regular": 72020.0, "fetch_verification": 72020.0, "verification_turns": 2,
+        "q_run": 2,
+    }  # fmt: skip
+    base.update(overrides)
+    return analyze.ModelParams(**base)
+
+
+def test_consensus_scaled_break_even() -> None:
+    p = _params()
+    # fixed T: 144040 / N + 5350 <= 40000 first holds at N = 5 (N = 4 gives 41360)
+    assert analyze.break_even(144040, 5350, 40000)[0] == 5
+    # scaled T(N) = 72020 + 72020 x q(N) / 2, q = 2 for N = 4, 3 for N = 5 and 6:
+    assert analyze.ab_user_cost_scaled(p, 4, ungated=False) == pytest.approx(41360)
+    assert analyze.ab_user_cost_scaled(p, 5, ungated=False) == pytest.approx(41360)
+    assert analyze.ab_user_cost_scaled(p, 6, ungated=False) == pytest.approx(35358.33, abs=0.01)
+    assert analyze.scaled_break_even(p, 40000.0, ungated=False) == 6  # vs 5 with a fixed T
+    # N = 1 has no validators (q = 0): no verification cost
+    assert analyze.ab_user_cost_scaled(p, 1, ungated=False) == pytest.approx(72020 + 5350)
+    # ungated adds R x W; without it the ungated value is not available
+    assert analyze.ab_user_cost_scaled(p, 6, ungated=True) is None
+    idle = _params(idle_wake=3000.0, idle_wakes_per_control=2.0)  # R x W = 6000
+    assert analyze.ab_user_cost_scaled(idle, 6, ungated=True) == pytest.approx(41358.33, abs=0.01)
+    assert analyze.scaled_break_even(idle, 40000.0, ungated=True) == 8  # q(8) = 4 for 7 validators
+    # n/a cases: no verification turns, no consensus round at the run's N, nothing to compare
+    assert analyze.scaled_break_even(_params(verification_turns=0), 40000.0, ungated=False) is None
+    assert analyze.scaled_break_even(_params(q_run=0), 40000.0, ungated=False) is None
+    assert analyze.scaled_break_even(_params(fetch_verification=None), 4e4, ungated=False) is None
+    assert analyze.scaled_break_even(p, None, ungated=False) is None
+    assert analyze.scaled_break_even(p, 100.0, ungated=False) is None  # no N up to 50 gets there
+
+
+def test_consensus_scaled_break_even_in_the_table(tmp_path: Path) -> None:
+    report = analyze.analyze_run(analyze.load_run(build_consensus_run(tmp_path / "run")))
+    tbl = table(report, "break_even")
+    raw = next(dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "raw")
+    assert raw["independent per user (I)"] == 47050
+    assert raw["regular fetch cost (T_regular)"] == 72020
+    assert raw["verification fetch cost (T_verification)"] == 72020
+    assert raw["agrees per round at this N (q)"] == 2
+    assert raw["N* gated"] == 4  # 144040 / N + 5350 <= 47050 first at N = 4 (fixed T)
+    # N = 4 costs 41360 <= 47050; N = 3 costs 53363 (q = 2 for N = 3 and 4): same answer
+    assert raw["N* gated, consensus-scaled"] == 4
+    assert raw["N* ungated, consensus-scaled"] is None  # no control agent: nothing to add
+    assert "n/a" in " ".join(tbl.notes)
+    # dollar rows keep four decimals in the new cost columns too (not "0.0")
+    usd_row = next(r for r in tbl.rows if r[0] == "$")
+    line = next(x for x in analyze.render_table(tbl).splitlines() if x.startswith("| $ |"))
+    cells = [c.strip() for c in line.strip("|").split("|")]
+    assert cells[tbl.columns.index("regular fetch cost (T_regular)")] == (
+        f"{usd_row[tbl.columns.index('regular fetch cost (T_regular)')]:.4f}"
+    )
+    # a run without verification turns (the base fixture has no turn_kind): not scaled
+    base = analyze.analyze_run(analyze.load_run(build_run(tmp_path / "base")))
+    tbl = table(base, "break_even")
+    row = next(dict(zip(tbl.columns, r, strict=True)) for r in tbl.rows if r[0] == "raw")
+    assert row["N* gated, consensus-scaled"] is None and row["N* ungated, consensus-scaled"] is None

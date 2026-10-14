@@ -1,4 +1,4 @@
-"""Timing profile of the 15-minute AgentBoard live test (T-206, recalibrated to DESIGN.md 3.1).
+"""Timing profile of the 10-minute AgentBoard live test (T-206, recalibrated to DESIGN.md 3.1).
 
 The server half lives in `livetest.env` (read by `agentboard.config.Settings`); this module
 exports the harness half (probe and wake cadence, turn timeout, run length) and the *effective*
@@ -22,13 +22,14 @@ SERVER_ENV_FILE: Final[Path] = Path(__file__).resolve().parent / "livetest.env"
 P95_TURN_SECONDS: Final[int] = 60
 #: An AgentBoard agent polls `whoami(active_only=true)` in code at this cadence (0 tokens).
 AB_PROBE_SECONDS: Final[int] = 15
-#: The independent agent (and the `ab-4` status-read control) runs one model turn this often:
-#: iso-cadence with the queue interval (user decision D-2).
+#: The independent agent (and the status-read control agent, `ab-N` by default) runs one model
+#: turn this often: iso-cadence with the queue interval (user decision D-2).
 IND_WAKE_SECONDS: Final[int] = 180
 #: The harness aborts a model turn after this long (about 1.7 x p95). Must stay below the lease.
 TURN_TIMEOUT_SECONDS: Final[int] = 100
-#: Length of the real run (user decision D-3); the smoke test runs `SMOKE_MINUTES`.
-RUN_MINUTES: Final[int] = 15
+#: Length of the real run: 15 (D-3), shortened to 10 by the user on 2026-10-07 (T-213); the smoke
+#: test runs `SMOKE_MINUTES`. The matching schedule is `schedules/schedule-10min.json`.
+RUN_MINUTES: Final[int] = 10
 SMOKE_MINUTES: Final[int] = 5
 
 #: Effective queue parameters the server derives from `livetest.env` (policy.effective_params).
@@ -44,6 +45,19 @@ VERIFICATION_RECHECK_SECONDS: Final[int] = 60
 NEWCOMER_MAX_MISSES: Final[int] = 2
 QUARANTINE_BASE_SECONDS: Final[int] = 180
 QUARANTINE_MAX_SECONDS: Final[int] = 360
+#: Most AgentBoard accounts a run can have (`seed --agents N`, DESIGN.md 11.1: N = K + 1 = 11 is the
+#: first size where the validator cap binds, 12 leaves one step beyond it).
+MAX_AB_AGENTS: Final[int] = 12
+
+#: Consensus settings pinned explicitly in `livetest.env` at the server defaults (DESIGN.md 11.4),
+#: so a change of the defaults on the server can never silently change what a run measures.
+CONSENSUS_QUORUM_PCT: Final[int] = 50
+CONSENSUS_MAX_VALIDATORS: Final[int] = 10
+CONSENSUS_MIN_AGREE: Final[int] = 2
+#: Measured in smoke 2 (DESIGN.md 11.2): one verification step = recheck 60 s + tick + probe notice
+#: + a ~4.5 s turn. Votes arrive one validator at a time, so a round takes `q x` this.
+CONSENSUS_STEP_SECONDS: Final[int] = 75
+
 #: The live-test AgentBoard listens here, not on the dev-server port 8000 (SEC-LT-1).
 SERVER_PORT: Final[int] = 8794
 
@@ -64,3 +78,28 @@ def load_server_env(path: Path | None = None) -> dict[str, str]:
             raise ValueError(msg)
         values[key.strip()] = value.strip()
     return values
+
+
+def consensus_required_for(
+    members: int,
+    *,
+    k: int = CONSENSUS_MAX_VALIDATORS,
+    min_agree: int = CONSENSUS_MIN_AGREE,
+    pct: int = CONSENSUS_QUORUM_PCT,
+) -> int:
+    """Agreeing votes a claim needs when `members` agents share the same goal.
+
+    A goal-meeting claim seats `v = min(members - 1, k)` validators (every other member qualifies)
+    and needs `max(min_agree, v // 2 + 1, ceil(v * pct / 100))` agrees; `0` when nobody can
+    validate. A deliberate copy of `agentboard.policy.consensus_required` (this module must not
+    import `agentboard`); `tests/test_livetest_profile.py` pins the two together.
+    """
+    validators = min(members - 1, k)
+    if validators <= 0:
+        return 0
+    return max(min_agree, validators // 2 + 1, (validators * pct + 99) // 100)
+
+
+def expected_round_seconds(members: int) -> int:
+    """Estimated seconds from a claim to its corroboration: `q x CONSENSUS_STEP_SECONDS`."""
+    return consensus_required_for(members) * CONSENSUS_STEP_SECONDS
