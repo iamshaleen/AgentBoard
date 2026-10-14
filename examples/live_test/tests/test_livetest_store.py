@@ -12,13 +12,15 @@ import subprocess
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from html import escape as html_escape
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
+from examples.live_test.harness.llm import parse_store_page
 from examples.live_test.store.app import StoreConfig, create_app
-from examples.live_test.store.catalog import PRODUCTS, PRODUCTS_BY_SLUG
+from examples.live_test.store.catalog import BLURBS, PRODUCTS, PRODUCTS_BY_SLUG
 from examples.live_test.store.cli import main as cli_main
 from examples.live_test.store.operator_auth import (
     MIN_TOKEN_LENGTH,
@@ -27,13 +29,14 @@ from examples.live_test.store.operator_auth import (
     is_loopback_host_header,
     load_or_create_token,
 )
+from examples.live_test.store.pages import PageBuilder
 from examples.live_test.store.schedule import (
     ScheduleEntry,
     ScheduleError,
     load_schedule,
     run_schedule,
 )
-from examples.live_test.store.state import StoreState
+from examples.live_test.store.state import ProductState, StoreState
 
 TOKEN = "test-operator-token-0123456789-abcdefgh"  # 41 characters >= MIN_TOKEN_LENGTH
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -884,7 +887,8 @@ def test_gitignore_covers_secrets_runs_and_tokens(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("weight_kb", [8, 40, 120])
 def test_page_weight_is_configurable(change_log: Path, weight_kb: int) -> None:
-    app = create_app(make_config(change_log, page_weight_kb=weight_kb), clock=FakeClock())
+    config = make_config(change_log, page_weight_kb=weight_kb, page_profile="padded")
+    app = create_app(config, clock=FakeClock())
     with TestClient(app, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
         for slug in (KETTLE, LAMP):
             html = test_client.get(f"/products/{slug}").text
@@ -903,9 +907,12 @@ def test_page_weight_is_configurable(change_log: Path, weight_kb: int) -> None:
 
 
 def test_page_weight_is_deterministic_and_small_by_default_zero(change_log: Path) -> None:
-    first = create_app(make_config(change_log, page_weight_kb=20), clock=FakeClock())
+    first = create_app(
+        make_config(change_log, page_weight_kb=20, page_profile="padded"), clock=FakeClock()
+    )
     second = create_app(
-        make_config(change_log.with_suffix(".b"), page_weight_kb=20), clock=FakeClock()
+        make_config(change_log.with_suffix(".b"), page_weight_kb=20, page_profile="padded"),
+        clock=FakeClock(),
     )
     with (
         TestClient(first, base_url=BASE, client=("127.0.0.1", 1)) as a,
@@ -915,3 +922,197 @@ def test_page_weight_is_deterministic_and_small_by_default_zero(change_log: Path
     small = create_app(make_config(change_log.with_suffix(".c"), page_weight_kb=0))
     with TestClient(small, base_url=BASE, client=("127.0.0.1", 1)) as test_client:
         assert len(test_client.get(f"/products/{KETTLE}").content) < 4096
+
+
+# -- compact pages (DESIGN.md 10.1 S-10.5, F-30) --------------------------------------------
+
+COMPACT_UPDATES: list[dict[str, int]] = [
+    {},  # the initial state: in stock
+    {"stock_count": 0},  # out of stock
+    {"price_minor": 99999, "stock_count": 3},  # a five-digit price
+]
+
+
+@pytest.mark.parametrize("update", COMPACT_UPDATES)
+def test_compact_page_is_small_and_keeps_the_facts(
+    client: TestClient, update: dict[str, int]
+) -> None:
+    for slug in (KETTLE, LAMP):
+        if update:
+            changed = client.post(f"/operator/products/{slug}", json=update, headers=AUTH)
+            assert changed.status_code == 200, changed.text
+        product = PRODUCTS_BY_SLUG[slug]
+        html = client.get(f"/products/{slug}").text
+        assert len(html.encode("utf-8")) <= 2048
+        assert f"<title>{product.name} | Hearthside Goods</title>" in html
+        assert f"<h1>{product.name}</h1>" in html
+        assert 'id="price"' in html and 'data-price-minor="' in html
+        assert f"({product.currency})" in html
+        assert 'id="stock"' in html
+        assert 'data-in-stock="' in html and 'data-stock-count="' in html
+        assert html_escape(BLURBS[slug]) in html
+
+
+def test_compact_page_has_no_filler(client: TestClient) -> None:
+    for slug in (KETTLE, LAMP):
+        html = client.get(f"/products/{slug}").text
+        for marker in (
+            "<nav",
+            "<header",
+            "<footer",
+            'id="specs"',
+            'id="reviews"',
+            '<meta name="description"',
+        ):
+            assert marker not in html, marker
+
+
+def test_the_harness_reader_parses_a_compact_page(client: TestClient) -> None:
+    client.post(
+        f"/operator/products/{LAMP}", json={"price_minor": 4200, "stock_count": 0}, headers=AUTH
+    )
+    assert parse_store_page(client.get(f"/products/{KETTLE}").text) == (8999, True)
+    assert parse_store_page(client.get(f"/products/{LAMP}").text) == (4200, False)
+
+
+def test_default_profile_is_compact_and_the_weight_is_zero(change_log: Path) -> None:
+    config = StoreConfig(operator_token=TOKEN, change_log=change_log)
+    assert config.page_profile == "compact"
+    assert config.page_weight_kb == 0
+
+
+def test_an_unknown_page_profile_is_refused(change_log: Path) -> None:
+    with pytest.raises(ValueError, match="page profile"):
+        create_app(make_config(change_log, page_profile="fancy"), clock=FakeClock())
+
+
+def test_page_builder_defaults_to_compact() -> None:
+    kettle = PRODUCTS_BY_SLUG[KETTLE]
+    state = ProductState(
+        slug=kettle.slug,
+        name=kettle.name,
+        currency=kettle.currency,
+        price_minor=kettle.initial_price_minor,
+        stock_count=kettle.initial_stock,
+        updated_at=datetime.now(UTC),
+    )
+    html = PageBuilder(PRODUCTS, page_weight_kb=40).render(state)
+    assert len(html.encode("utf-8")) <= 2048
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--page-weight-kb", "10"],  # the default profile is compact: the weight does not apply
+        ["--page-profile", "compact", "--page-weight-kb", "10"],
+        ["--page-profile", "padded", "--page-weight-kb", "5000"],  # above the cap
+    ],
+)
+def test_cli_page_weight_rules(tmp_path: Path, argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main(
+            [
+                "--operator-token-file",
+                str(tmp_path / "t"),
+                "--change-log",
+                str(tmp_path / "c"),
+                *argv,
+            ]
+        )
+    assert excinfo.value.code == 2
+    assert not (tmp_path / "t").exists()
+
+
+# -- the realistic profile (Claude Code pilot) ----------------------------------------------------
+
+
+@pytest.fixture
+def realistic_client(change_log: Path) -> Iterator[TestClient]:
+    app = create_app(make_config(change_log, page_profile="realistic"), clock=FakeClock())
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 50000)) as test_client:
+        yield test_client
+
+
+REALISTIC_SECTIONS = (
+    'class="promo"',
+    'class="mega"',
+    'class="crumbs"',
+    'class="gallery"',
+    'id="about"',
+    'id="bundle"',
+    'id="description"',
+    'id="manufacturer"',
+    'id="compare"',
+    'id="specs"',
+    'id="questions"',
+    'id="reviews"',
+    'id="policies"',
+    'id="related"',
+    'id="recent"',
+    "<footer>",
+    'type="application/ld+json"',
+)
+
+
+def test_realistic_page_has_the_parts_of_a_retailer_page(realistic_client: TestClient) -> None:
+    html = realistic_client.get(f"/products/{KETTLE}").text
+    for marker in REALISTIC_SECTIONS:
+        assert marker in html, marker
+    assert 16 * 1024 <= len(html.encode("utf-8")) <= 64 * 1024
+
+
+@pytest.mark.parametrize("update", COMPACT_UPDATES)
+def test_realistic_page_keeps_one_offer_block_with_the_live_facts(
+    realistic_client: TestClient, update: dict[str, int]
+) -> None:
+    if update:
+        changed = realistic_client.post(f"/operator/products/{KETTLE}", json=update, headers=AUTH)
+        assert changed.status_code == 200, changed.text
+    state = realistic_client.get(f"/products/{KETTLE}.json").json()
+    html = realistic_client.get(f"/products/{KETTLE}").text
+    assert html.count("data-price-minor=") == 1
+    assert html.count("data-in-stock=") == 1
+    assert html.count('id="offer"') == 1
+    assert parse_store_page(html) == (state["price_minor"], state["in_stock"])
+
+
+def test_realistic_decoys_never_say_out_of_stock_or_repeat_the_live_price(
+    realistic_client: TestClient,
+) -> None:
+    html = realistic_client.get(f"/products/{KETTLE}").text
+    start, end = (
+        html.index('<section id="offer"'),
+        html.index("</section>", html.index('id="offer"')),
+    )
+    outside = html[:start] + html[end:]
+    assert "out of stock" not in outside.lower()
+    assert "$89.99" not in outside  # the kettle's initial live price
+    assert "$129.99" in outside  # the struck-through list price is a decoy, not the offer
+
+
+def test_realistic_page_is_deterministic_apart_from_the_offer(change_log: Path) -> None:
+    def page() -> str:
+        app = create_app(make_config(change_log, page_profile="realistic"), clock=FakeClock())
+        with TestClient(app) as test_client:
+            html: str = test_client.get(f"/products/{LAMP}").text
+        start = html.index('<section id="offer"')
+        return html[:start] + html[html.index("</section>", start) :]
+
+    assert page() == page()
+
+
+def test_cli_refuses_a_page_weight_with_the_realistic_profile(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main(
+            [
+                "--operator-token-file",
+                str(tmp_path / "t"),
+                "--change-log",
+                str(tmp_path / "c"),
+                "--page-profile",
+                "realistic",
+                "--page-weight-kb",
+                "10",
+            ]
+        )
+    assert excinfo.value.code == 2

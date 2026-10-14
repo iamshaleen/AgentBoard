@@ -37,6 +37,8 @@ from .state import Clock, ProductState, StoreState, UnknownProductError, utc_now
 
 logger = logging.getLogger("livetest.store")
 
+DEFAULT_PAGE_PROFILE = "compact"
+#: The padded profile's default weight (sensitivity runs); `compact` ignores the weight.
 DEFAULT_PAGE_WEIGHT_KB = 40
 MAX_OPERATOR_BODY_BYTES = 4096
 NO_STORE = {"Cache-Control": "no-store"}
@@ -58,7 +60,9 @@ class StoreConfig:
     operator_token: str = field(repr=False)
     change_log: Path
     schedule: Sequence[ScheduleEntry] = ()
-    page_weight_kb: int = DEFAULT_PAGE_WEIGHT_KB
+    page_profile: str = DEFAULT_PAGE_PROFILE
+    #: Read only by the `padded` profile (KiB of HTML); 0 keeps a padded page minimal.
+    page_weight_kb: int = 0
 
 
 class OperatorUpdate(BaseModel):
@@ -137,7 +141,7 @@ def create_app(
 ) -> Starlette:
     """Build the store app. `clock` stamps changes; the schedule_* hooks drive the replay."""
     state = StoreState(PRODUCTS, config.change_log, clock=clock)
-    pages = PageBuilder(PRODUCTS, page_weight_kb=config.page_weight_kb)
+    pages = PageBuilder(PRODUCTS, page_weight_kb=config.page_weight_kb, profile=config.page_profile)
     runner = _ScheduleRunner(state, config.schedule, schedule_clock, schedule_sleep)
 
     @contextlib.asynccontextmanager

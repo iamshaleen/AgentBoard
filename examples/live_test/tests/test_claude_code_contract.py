@@ -1,0 +1,496 @@
+# ruff: noqa: PLR2004  # the expected numbers are the point of these tests
+"""T-226 WP-C contract tests: the producers against the consumer, and the generated programs.
+
+Producer: `examples.waiter.waiter.Waiter` writes the lines that `report.py` reads. Driving
+the real code (against a stub transport) makes a renamed field fail here, not in the
+pilot. The consumer side is `report.py`.
+
+Generated programs: `claude_code/lib.sh` (sourced by `run_pilot.sh`) writes the key file and the
+turn program. They run in a scratch folder with the constants that `run_pilot.sh` defines (read from
+that file, so the test uses the real values): the key file's mode and type, the program's mode, the
+key text in no program, the turn program's stream and allowlist, the platform sentence, and the
+schedule check that `run_pilot.sh` runs in its pre-flight.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import httpx
+
+from examples.live_test.store.schedule import load_schedule
+from examples.waiter import waiter
+
+HERE = Path(__file__).resolve().parents[1] / "claude_code"
+REPO = Path(__file__).resolve().parents[3]
+RUN_PILOT = HERE / "run_pilot.sh"
+LIB = HERE / "lib.sh"
+T0 = datetime(2026, 10, 14, 1, 0, 0, tzinfo=UTC)
+BASE = "http://127.0.0.1:8794"
+KEY = "sk-agentboard-test-" + "0123456789abcdef" * 2
+#: The constants of run_pilot.sh that the generated programs use, copied by line from that file.
+CONSTANTS = (
+    "B", "BASE", "STORE", "SLUG", "PLATFORM", "CURRENCY", "MODEL",
+    "STORE_RULE", "TURN_ALLOW", "DENY",
+)  # fmt: skip
+BASE_META: dict[str, Any] = {
+    "model": "claude-haiku-5-5",
+    "t0": int(T0.timestamp()),
+    "end": int(T0.timestamp()) + 600,
+    "every": 30,
+    "target_minor": 6999,
+    "initial_price_minor": 8999,
+    "initial_stock": 12,
+    "schedule": [
+        {"at_seconds": 240, "price_minor": 5999, "stock_count": 0},
+        {"at_seconds": 300, "price_minor": 8999, "stock_count": 12},
+        {"at_seconds": 480, "price_minor": 6499, "stock_count": 12},
+    ],
+}
+
+
+def iso(offset: float) -> str:
+    return (T0 + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_report() -> ModuleType:
+    """report.py is a script in `claude_code/`, not a package: load it by its path."""
+    spec = importlib.util.spec_from_file_location("claude_code_report", HERE / "report.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["claude_code_report"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+report = load_report()
+
+
+def run_folder(root: Path, ab: int, solo: int, mode: str, logs: dict[str, list[Any]]) -> Path:
+    run = root / "run"
+    run.mkdir()
+    meta = {**BASE_META, "ab": ab, "solo": solo, "ab_mode": mode}
+    (run / "meta.json").write_text(json.dumps(meta))
+    for name, events in logs.items():
+        (run / name).write_text("".join(json.dumps(event) + "\n" for event in events))
+    return run
+
+
+def shell_constants() -> str:
+    """The constant lines of run_pilot.sh, unchanged, in order (STORE_RULE before TURN_ALLOW)."""
+    text = RUN_PILOT.read_text()
+    lines = []
+    for name in CONSTANTS:
+        match = re.search(rf"^{name}=.*$", text, re.MULTILINE)
+        assert match is not None, name
+        lines.append(match.group(0))
+    return "\n".join(lines)
+
+
+def run_bash(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - a fixed script in a scratch folder, no user input
+        ["/bin/bash", "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def scratch_env(root: Path, claude: Path | None = None) -> dict[str, str]:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(root / "home"),
+        "REPO": str(REPO),
+        "LIB": str(LIB),
+        "W": str(root / "w"),
+        "S": str(root / "secrets"),
+        "RUN": str(root / "w" / "runs" / "R1"),
+        "END": "1900000000",
+        "CLAUDE_PATH": str(claude or "/usr/bin/false"),
+    }
+    return env
+
+
+def write_secrets(root: Path, key: str) -> None:
+    (root / "secrets").mkdir(parents=True, exist_ok=True)
+    doc = {
+        "agents": [
+            {"label": "ab-1", "agent_name": "ab-1", "api_key": key, "products": ["aurora-kettle"]}
+        ],
+        "queues": {"aurora-kettle": "q-1"},
+    }
+    (root / "secrets" / "agents.json").write_text(json.dumps(doc))
+
+
+def generate(root: Path, key: str = KEY, extra: str = "") -> subprocess.CompletedProcess[str]:
+    """Run lib.sh's generators as run_pilot.sh does (key file, turn program)."""
+    write_secrets(root, key)
+    script = f"""set -euo pipefail
+{shell_constants()}
+mkdir -p "$W" "$RUN" "$W/hooks" "$W/abt" "$W/browse/ab-1/.gstack"
+. "$LIB"
+END=1900000000
+key_file ab-1
+turn_wrapper ab-1
+{extra}
+"""
+    return run_bash(script, scratch_env(root))
+
+
+def test_the_real_waiter_lines_feed_the_report(tmp_path: Path) -> None:
+    replies = [
+        # 1. state: my turn with a 30 s lease: the hook runs
+        {
+            "event": "state",
+            "since": "c1",
+            "server_time": iso(0),
+            "events": [member("your_turn", lease=iso(30), mine=True)],
+        },  # fmt: skip
+        # 2. a turn with 3 s of lease left: skipped (below the 8 s minimum)
+        {
+            "event": "your_turn",
+            "since": "c2",
+            "server_time": iso(100),
+            "events": [member("your_turn", lease=iso(103), mine=True)],
+        },  # fmt: skip
+        # 3. the goal: the membership leaves; the goal text carries the server time
+        {
+            "event": "goal_met",
+            "since": "c3",
+            "server_time": iso(500),
+            "events": [
+                member(
+                    "goal_met",
+                    lease=None,
+                    mine=False,
+                    active=False,
+                    status={
+                        "price": "64.99",
+                        "currency": "USD",
+                        "in_stock": True,
+                        "observed_at": iso(495),
+                    },
+                )
+            ],
+        },  # fmt: skip
+        # 4. a state read with no active membership: the waiter exits
+        {"event": "state", "since": "c4", "server_time": iso(501), "events": []},
+    ]
+    seen: list[httpx.Request] = []
+    hooks: list[list[str]] = []
+    captured: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=replies.pop(0))
+
+    async def run_hook(argv: Any, env: Any, kill_after: float) -> int:
+        hooks.append(list(argv))
+        return 0
+
+    async def drive() -> int:
+        client = httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(handler))
+        try:
+            config = waiter.WaiterConfig(
+                base_url=BASE,
+                agent="ab-1",
+                on_turn="/bin/true",
+                min_lease_seconds=8.0,
+                kill_grace_seconds=5.0,
+            )
+            machine = waiter.Waiter(
+                config=config,
+                client=client,
+                api_key=KEY,
+                run_hook=run_hook,
+                environ={},
+                log=lambda line: captured.append(dict(line)),
+            )
+            return await machine.run()
+        finally:
+            await client.aclose()
+
+    code = asyncio.run(drive())
+
+    assert code == 0
+    assert [line["event"] for line in captured] == ["your_turn", "warning", "goal_met", "exit"]
+    assert captured[0]["hook_exit"] == 0
+    assert hooks == [["/bin/true"]]
+    assert str(captured[1]["text"]).startswith("lease_too_short")
+    assert captured[2]["text"] == f"GOAL_MET q1 64.99 {iso(500)}"
+    assert captured[3]["text"] == "no active membership left"
+    # the key goes in the header of each request, and in no log line
+    assert all(request.headers["X-AgentBoard-Agent"] == "ab-1" for request in seen)
+    assert all(request.headers["Authorization"] == f"Bearer {KEY}" for request in seen)
+    assert KEY not in json.dumps(captured)
+
+    run = run_folder(tmp_path, ab=1, solo=0, mode="waiter-llm",
+                     logs={"ab-1.jsonl": captured})  # fmt: skip
+    agent = report.load(run / "ab-1.jsonl")
+    assert agent.wakes == 1  # the skipped turn is not a wake
+    assert agent.skipped_turns == 1
+    assert agent.waiter_events == {"your_turn": 1, "warning": 1, "goal_met": 1, "exit": 1}
+    assert report.first_goal(agent) == float(BASE_META["t0"] + 500)
+    text = report.report(run).splitlines()
+    assert "| ab-1 | 1 | 0 | 0 | 1 | 0 | 1 | 0 |" in text
+    assert "| ab-1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 | 0.000 | 0 | 0 | 0 (0) | 0 | t+500 s |" in text
+
+
+def member(
+    kind: str,
+    *,
+    lease: str | None,
+    mine: bool,
+    active: bool = True,
+    status: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One entry of a wait reply, as the server sends it."""
+    return {
+        "kind": kind,
+        "queue_id": "q1",
+        "membership_id": "m1",
+        "active": active,
+        "is_my_turn": mine,
+        "turn_kind": "regular" if mine else None,
+        "lease_expires_at": lease,
+        "verify_platform": None,
+        "status": status,
+    }
+
+
+# --- the generated programs ----------------------------------------------------------------------
+
+
+def test_key_file_is_a_private_regular_file_and_no_program_holds_the_key(tmp_path: Path) -> None:
+    done = generate(tmp_path)
+    assert done.returncode == 0, done.stderr
+
+    key_file = tmp_path / "w" / "key-ab-1"
+    assert stat.S_IMODE(key_file.lstat().st_mode) == 0o600
+    assert stat.S_ISREG(key_file.lstat().st_mode)
+    assert key_file.read_text() == KEY
+    path = tmp_path / "w" / "hooks" / "ab-1-llm.sh"
+    assert stat.S_IMODE(path.lstat().st_mode) == 0o700
+    assert KEY not in path.read_text()
+
+
+def test_a_short_key_is_refused_without_printing_it(tmp_path: Path) -> None:
+    done = generate(tmp_path, key="zzkeyzz")
+    assert done.returncode != 0
+    assert "shorter than 16 characters" in done.stderr
+    assert "zzkeyzz" not in done.stderr
+
+
+def test_a_leftover_symlink_is_replaced_and_its_target_is_untouched(tmp_path: Path) -> None:
+    (tmp_path / "w").mkdir()
+    victim = tmp_path / "victim"
+    victim.write_text("untouched")
+    (tmp_path / "w" / "key-ab-1").symlink_to(victim)
+
+    done = generate(tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    assert not (tmp_path / "w" / "key-ab-1").is_symlink()
+    assert victim.read_text() == "untouched"
+
+
+def write_fake_claude(tmp_path: Path) -> Path:
+    fake = tmp_path / "fake-claude"
+    fake.write_text(
+        "#!/bin/bash\n"
+        '{ pwd -P; printf "%s\\n" "$@"; printf "BROWSE=%s\\n" "${BROWSE_STATE_FILE:-}"; } '
+        '> "$FAKE_LOG"\n'
+        'echo \'{"type":"system","subtype":"init"}\'\n'
+        'echo \'{"type":"result","subtype":"success","num_turns":1,'
+        '"total_cost_usd":0,"result":"PUBLISHED 89.99 Y"}\'\n'
+    )
+    fake.chmod(0o755)
+    return fake
+
+
+def regenerate_turn_program(tmp_path: Path, claude: Path) -> None:
+    """generate() wrote the turn program with a fallback CLAUDE_PATH; write it again."""
+    script = f"""set -euo pipefail
+{shell_constants()}
+mkdir -p "$W" "$RUN" "$W/hooks" "$W/abt" "$W/browse/ab-1/.gstack"
+. "$LIB"
+CLAUDE_PATH={claude}
+turn_wrapper ab-1
+"""
+    done = run_bash(script, scratch_env(tmp_path))
+    assert done.returncode == 0, done.stderr
+
+
+def run_turn(tmp_path: Path, *, verify: str, kind: str) -> subprocess.CompletedProcess[str]:
+    """Run the generated turn program as the waiter would, with its AGENTBOARD_* variables."""
+    env = {
+        **scratch_env(tmp_path),
+        "FAKE_LOG": str(tmp_path / "argv.txt"),
+        "AGENTBOARD_QUEUE_ID": "q-1",
+        "AGENTBOARD_TURN_KIND": kind,
+        "AGENTBOARD_LEASE_EXPIRES_AT": iso(30),
+        "AGENTBOARD_LEASE_SECONDS_LEFT": "29",
+        "AGENTBOARD_SERVER_TIME": iso(1),
+        "AGENTBOARD_VERIFY_PLATFORM": verify,
+    }
+    return subprocess.run(  # noqa: S603 - the generated program, in a scratch folder
+        ["/bin/bash", str(tmp_path / "w" / "hooks" / "ab-1-llm.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_turn_program_streams_after_a_blank_line_and_gets_one_tool(tmp_path: Path) -> None:
+    fake = write_fake_claude(tmp_path)
+    done = generate(tmp_path)
+    assert done.returncode == 0, done.stderr
+    regenerate_turn_program(tmp_path, fake)
+
+    turn = run_turn(tmp_path, verify="", kind="regular")
+    assert turn.returncode == 0, turn.stderr
+
+    stream = (tmp_path / "w" / "runs" / "R1" / "ab-1.jsonl").read_text()
+    assert stream.startswith("\n")  # the blank line first
+    assert '"type":"system"' in stream
+    assert '"type":"result"' in stream
+
+    argv = (tmp_path / "argv.txt").read_text().splitlines()
+    assert argv[0] == str((tmp_path / "w" / "abt").resolve())  # the work dir of the turn
+    prompt = argv[argv.index("-p") + 1]
+    assert prompt.startswith("/price-turn You are ab-1.")
+    assert 'queue "q-1"' in prompt
+    assert (
+        'Publish with platform exactly "hearthside-goods" (copy it character for character).'
+        in prompt
+    )
+    assert "Verify platform" not in prompt
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--disallowedTools")]
+    assert "mcp__agentboard__publish_status" in allowed
+    assert "mcp__agentboard" not in allowed  # the whole server is not allowed to a turn
+    assert len(allowed) == 4
+    assert any(rule.endswith("/products/aurora-kettle)") for rule in allowed)
+    disallowed = argv[argv.index("--disallowedTools") + 1 :]
+    assert disallowed[:3] == ["WebFetch", "WebSearch", "Bash(curl:*)"]
+    assert f"BROWSE={tmp_path / 'w' / 'browse' / 'ab-1' / '.gstack' / 'browse.json'}" in argv
+    assert KEY not in (tmp_path / "argv.txt").read_text()
+
+
+def test_a_verification_turn_publishes_on_the_server_verify_platform(tmp_path: Path) -> None:
+    fake = write_fake_claude(tmp_path)
+    assert generate(tmp_path).returncode == 0
+    regenerate_turn_program(tmp_path, fake)
+
+    turn = run_turn(tmp_path, verify="hearthside-recheck", kind="verification")
+
+    assert turn.returncode == 0, turn.stderr
+    argv = (tmp_path / "argv.txt").read_text().splitlines()
+    prompt = argv[argv.index("-p") + 1]
+    assert (
+        'Publish with platform exactly "hearthside-recheck" (copy it character for character).'
+        in prompt
+    )
+    assert "hearthside-goods" not in prompt  # the configured platform is not offered on this turn
+
+
+def test_a_verify_platform_outside_the_rule_is_refused_before_claude_runs(tmp_path: Path) -> None:
+    fake = write_fake_claude(tmp_path)
+    assert generate(tmp_path).returncode == 0
+    regenerate_turn_program(tmp_path, fake)
+
+    turn = run_turn(tmp_path, verify="Hearthside Verify", kind="verification")
+
+    assert turn.returncode == 2
+    assert "outside the platform rule" in turn.stderr
+    assert not (tmp_path / "argv.txt").exists()  # claude was never started
+
+
+def test_install_skill_fills_the_placeholders(tmp_path: Path) -> None:
+    source = HERE / "skills" / "ab_turn" / "SKILL.md"
+    target = tmp_path / "skill"
+    script = f"""set -euo pipefail
+{shell_constants()}
+. "$LIB"
+install_skill "{source}" "{target}"
+"""
+    done = run_bash(script, scratch_env(tmp_path))
+    assert done.returncode == 0, done.stderr
+    text = (target / "SKILL.md").read_text()
+    for placeholder in ("@BROWSE@", "@CURRENCY@"):
+        assert placeholder not in text
+    assert "hearthside-goods" not in text  # the platform comes from the message, not the skill
+    assert "Publish with platform exactly" in text
+    assert "currency: USD" in text
+    assert '"12.34"' in text
+
+
+def test_the_waiter_accepts_the_flags_the_pilot_passes() -> None:
+    done = subprocess.run(  # noqa: S603 - the project's own module, its help text
+        [sys.executable, "-m", "examples.waiter", "--help"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "--min-lease-seconds" in done.stdout
+    assert "--kill-grace-seconds" in done.stdout
+
+
+def test_the_7min_goal_schedule_loads_in_the_store_and_puts_the_goal_at_420_seconds() -> None:
+    path = REPO / "examples" / "live_test" / "schedules" / "schedule-pilot-7min-goal.json"
+    entries = load_schedule(path, {"aurora-kettle"})  # the store's own validation
+    assert [(entry.at_seconds, entry.price_minor, entry.stock_count) for entry in entries] == [
+        (180, 5999, 0),
+        (240, 8999, 12),
+        (420, 6499, 12),
+    ]
+    # the report reads the same file (run_pilot.sh puts it in meta.json as the schedule)
+    meta = {**BASE_META, "schedule": json.loads(path.read_text())}
+    assert report.goal_met_at(meta) == float(BASE_META["t0"] + 420)
+    assert report.store_state(meta, BASE_META["t0"] + 180) == (5999, False)  # the decoy
+
+
+def test_the_schedule_check_in_pre_flight_refuses_what_is_not_a_schedule(tmp_path: Path) -> None:
+    """The jq line of run_pilot.sh's pre-flight, run on its own against four files."""
+    line = next(
+        text
+        for text in RUN_PILOT.read_text().splitlines()
+        if text.startswith('jq -e \'type=="array"')
+    )
+    script = f"""set -euo pipefail
+. "$LIB"
+{line}
+echo accepted
+"""
+    cases = {
+        "good": ('[{"at_seconds": 180, "slug": "aurora-kettle", "price_minor": 5999}]', True),
+        "object": ('{"at_seconds": 180, "slug": "aurora-kettle"}', False),
+        "empty": ("[]", False),
+        "no slug": ('[{"at_seconds": 180, "price_minor": 5999}]', False),
+    }
+    for name, (text, accepted) in cases.items():
+        path = tmp_path / f"{name.replace(' ', '-')}.json"
+        path.write_text(text)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "LIB": str(LIB),
+            "SCHEDULE": str(path),
+        }
+        done = run_bash(script, env)
+        if accepted:
+            assert done.returncode == 0, (name, done.stderr)
+            assert done.stdout.strip() == "accepted"
+        else:
+            assert done.returncode == 1, name
+            assert "is not a JSON list of schedule entries" in done.stderr, name

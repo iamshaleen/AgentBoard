@@ -8,6 +8,7 @@ import json
 import os
 import stat
 from collections.abc import AsyncGenerator, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.models import Agent, Membership, TaskQueue, User
 from tests.api_harness import build_app
+
+AGENT_HEADER = seed.AGENT_HEADER
 
 pytestmark = pytest.mark.asyncio
 
@@ -647,3 +650,327 @@ async def test_the_seed_does_not_trust_proxy_environment(
     assert await seed.amain(argv, stdout=lambda _m: None) == 1  # nothing listens on port 1
     assert seen["trust_env"] is False
     assert "cannot reach AgentBoard" in capsys.readouterr().err
+
+
+# -- split layout: N agents per product (DESIGN 10.1 S-10.2, S-10.3, S-10.12; F-31) ----------
+
+KETTLE, LAMP = PRODUCTS[0].slug, PRODUCTS[1].slug
+
+
+async def active_members(sessionmaker: async_sessionmaker[AsyncSession]) -> dict[str, set[str]]:
+    """queue id -> the user ids with an active membership in it."""
+    async with sessionmaker() as session:
+        rows = await session.execute(
+            select(Membership.queue_id, Membership.user_id).where(Membership.active.is_(True))
+        )
+    members: dict[str, set[str]] = {}
+    for queue_id, user_id in rows.all():
+        members.setdefault(queue_id, set()).add(user_id)
+    return members
+
+
+async def test_split_layout_gives_each_group_its_own_queue_and_agents(
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    out: Path,
+) -> None:
+    report = await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+
+    assert (report.accounts_created, report.queues_created) == (6, 2)
+    assert (report.agents, report.queues, report.memberships) == (6, 2, 6)
+    data = read(out)
+    assert data["layout"] == "split"
+    assert data["ab_per_product"] == 3
+    assert [a["label"] for a in data["agents"]] == [f"ab-{i}" for i in range(1, 7)]
+    assert [a["products"] for a in data["agents"]] == [[KETTLE]] * 3 + [[LAMP]] * 3
+
+    members = await active_members(db_sessionmaker)
+    kettle_users = {a["user_id"] for a in data["agents"][:3]}
+    lamp_users = {a["user_id"] for a in data["agents"][3:]}
+    assert members[data["queues"][KETTLE]] == kettle_users
+    assert members[data["queues"][LAMP]] == lamp_users
+    assert kettle_users.isdisjoint(lamp_users)
+
+    async with db_sessionmaker() as session:
+        creators = {
+            queue.id: queue.created_by_user_id
+            for queue in (await session.execute(select(TaskQueue))).scalars()
+        }
+    assert creators[data["queues"][KETTLE]] == data["agents"][0]["user_id"]  # ab-1 creates
+    assert creators[data["queues"][LAMP]] == data["agents"][3]["user_id"]  # ab-4 creates
+
+
+async def test_split_rerun_verifies_and_changes_nothing(http: httpx.AsyncClient, out: Path) -> None:
+    await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+    before = out.read_bytes()
+
+    report = await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+
+    assert report.unchanged
+    assert not report.wrote_file
+    assert out.read_bytes() == before
+
+
+async def test_split_resume_after_a_failure_keeps_the_saved_keys_and_completes(
+    app: FastAPI,
+    out: Path,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    def fail_fifth_signup(request: httpx.Request, _n: int) -> bool:
+        if request.url.path != "/v1/auth/signup":
+            return False
+        fail_fifth_signup.calls += 1  # type: ignore[attr-defined]
+        return fail_fifth_signup.calls == 5  # type: ignore[attr-defined,no-any-return]
+
+    fail_fifth_signup.calls = 0  # type: ignore[attr-defined]
+    client, _ = client_with(app, fail=fail_fifth_signup)
+    async with client:
+        with pytest.raises(seed.SeedError, match="500"):
+            await seed.run_seed(client, store_url=STORE_URL, out=out, ab_per_product=3)
+    saved = read(out)
+    assert [a["label"] for a in saved["agents"]] == ["ab-1", "ab-2", "ab-3", "ab-4"]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url=BASE_URL
+    ) as healthy:
+        report = await seed.run_seed(healthy, store_url=STORE_URL, out=out, ab_per_product=3)
+    assert report.accounts_created == 2  # ab-5 and ab-6 only
+    final = read(out)
+    assert [a["label"] for a in final["agents"]] == [f"ab-{i}" for i in range(1, 7)]
+    assert final["agents"][:4] == saved["agents"]
+    assert await counts(db_sessionmaker) == {
+        "users": 6,
+        "agents": 12,
+        "queues": 2,
+        "active_memberships": 6,
+    }
+
+
+async def test_a_layout_change_on_an_existing_file_asks_for_reset(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    await seed_once(http, out)  # legacy file
+    with pytest.raises(seed.SeedError, match="--reset"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+
+    await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3, reset=True)
+    with pytest.raises(seed.SeedError, match="--reset"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out)  # split file, legacy request
+
+
+@pytest.mark.parametrize("bad", [0, 51])
+async def test_ab_per_product_bounds_are_enforced(
+    http: httpx.AsyncClient, out: Path, bad: int
+) -> None:
+    with pytest.raises(seed.SeedError, match="between 1 and 50"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=bad)
+    assert not out.exists()
+
+    with pytest.raises(SystemExit) as excinfo:
+        await seed.amain(
+            [
+                "--base-url",
+                BASE_URL,
+                "--store-url",
+                STORE_URL,
+                "--out",
+                str(out),
+                "--ab-per-product",
+                str(bad),
+            ],
+            client=http,
+            stdout=lambda _m: None,
+        )
+    assert excinfo.value.code == 2
+
+
+async def test_split_refuses_a_membership_outside_the_group(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+    data = read(out)
+    intruder = data["agents"][0]  # ab-1 belongs to the kettle group
+    joined = await http.post(
+        f"/v1/queues/{data['queues'][LAMP]}/join",
+        headers={
+            "Authorization": f"Bearer {intruder['api_key']}",
+            AGENT_HEADER: intruder["agent_name"],
+        },
+        json={"goal": seed._goal(PRODUCTS[1])},
+    )
+    assert joined.status_code in (200, 201), joined.text
+
+    with pytest.raises(seed.SeedError, match=f"ab-1 is a member of {LAMP} outside its group"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+
+
+async def test_a_shared_file_without_the_new_keys_is_accepted_as_the_legacy_layout(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    await seed_once(http, out)
+    legacy = read(out)
+    for key in ("layout", "ab_per_product", "seeded_at"):
+        del legacy[key]
+    for agent in legacy["agents"]:
+        del agent["products"]
+    out.write_text(json.dumps(legacy), encoding="utf-8")
+
+    report = await seed_once(http, out)
+
+    assert report.unchanged
+    assert seed._products_for(1, None) == [KETTLE, LAMP]
+    data = read(out)
+    assert data["layout"] == "shared"
+    assert data["ab_per_product"] is None
+    assert all(a["products"] == [KETTLE, LAMP] for a in data["agents"])
+
+
+@pytest.mark.parametrize(("index", "expected"), [(1, KETTLE), (3, KETTLE), (4, LAMP), (6, LAMP)])
+async def test_products_for_maps_each_agent_to_its_group(index: int, expected: str) -> None:
+    assert seed._products_for(index, [3, 3]) == [expected]
+
+
+async def test_seeded_at_is_written_and_parseable_in_both_layouts(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+    stamp = read(out)["seeded_at"]
+    assert datetime.fromisoformat(stamp).tzinfo is not None
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+# ---- DESIGN 11.1 (D15): two goal cohorts per product, seeded on the in-process app
+async def test_cohorts_give_each_half_of_a_group_its_own_goal(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    report = await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=4, cohorts=True)
+    assert report.agents == 8 and report.queues == 2
+    data = read(out)
+    assert data["cohorts"] is True
+    expected = {
+        "ab-1": "A",
+        "ab-2": "A",
+        "ab-3": "B",
+        "ab-4": "B",
+        "ab-5": "A",
+        "ab-6": "A",
+        "ab-7": "B",
+        "ab-8": "B",
+    }
+    assert {a["label"]: a["cohort"] for a in data["agents"]} == expected
+    targets = {p.slug: {"A": p.target_price_minor, "B": p.target_b_price_minor} for p in PRODUCTS}
+    for agent in data["agents"]:
+        response = await http.get(
+            "/v1/me",
+            headers={
+                "Authorization": f"Bearer {agent['api_key']}",
+                "X-AgentBoard-Agent": agent["agent_name"],
+            },
+        )
+        active = {m["queue_id"]: m for m in response.json()["memberships"] if m["active"]}
+        for slug in agent["products"]:
+            goal = active[data["queues"][slug]]["goal"]
+            assert goal["target"]["amount_minor"] == targets[slug][agent["cohort"]], agent["label"]
+
+    before = out.read_bytes()
+    again = await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=4, cohorts=True)
+    assert again.unchanged and out.read_bytes() == before
+
+
+async def test_a_cohort_change_on_an_existing_file_asks_for_reset(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=4, cohorts=True)
+    with pytest.raises(seed.SeedError, match="use --reset"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=4)
+
+
+async def test_a_legacy_split_run_has_no_cohorts(http: httpx.AsyncClient, out: Path) -> None:
+    await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=4)
+    data = read(out)
+    assert data["cohorts"] is False
+    assert all(agent["cohort"] is None for agent in data["agents"])
+
+
+# ---------------------------------------------------------------- T-225: uneven product groups
+async def test_uneven_groups_label_each_group_contiguously_and_join_its_own_queue(
+    http: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    out: Path,
+) -> None:
+    """`run.py --ab-agents 7` makes 4 + 3: ab-1..ab-4 watch the first product, ab-5..ab-7 the
+    second; the file records the per-product counts and no uniform `ab_per_product`."""
+    report = await seed.run_seed(http, store_url=STORE_URL, out=out, group_sizes=[4, 3])
+
+    assert (report.accounts_created, report.queues_created) == (7, 2)
+    assert (report.agents, report.queues, report.memberships) == (7, 2, 7)
+    data = read(out)
+    assert data["layout"] == "split"
+    assert data["group_sizes"] == [4, 3]
+    assert data["ab_per_product"] is None
+    assert [a["label"] for a in data["agents"]] == [f"ab-{i}" for i in range(1, 8)]
+    assert [a["products"] for a in data["agents"]] == [[KETTLE]] * 4 + [[LAMP]] * 3
+
+    members = await active_members(db_sessionmaker)
+    assert members[data["queues"][KETTLE]] == {a["user_id"] for a in data["agents"][:4]}
+    assert members[data["queues"][LAMP]] == {a["user_id"] for a in data["agents"][4:]}
+
+
+async def test_uneven_cohorts_split_each_group_in_halves_rounded_up(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    """Cohorts per group of 4 (A A B B) and of 3 (A A B): every group keeps both cohorts."""
+    await seed.run_seed(http, store_url=STORE_URL, out=out, group_sizes=[4, 3], cohorts=True)
+
+    cohorts = [a["cohort"] for a in read(out)["agents"]]
+    assert cohorts == ["A", "A", "B", "B", "A", "A", "B"]
+
+
+async def test_uneven_rerun_verifies_and_a_different_split_asks_for_reset(
+    http: httpx.AsyncClient, out: Path
+) -> None:
+    await seed.run_seed(http, store_url=STORE_URL, out=out, group_sizes=[4, 3])
+    report = await seed.run_seed(http, store_url=STORE_URL, out=out, group_sizes=[4, 3])
+    assert report.unchanged
+    with pytest.raises(seed.SeedError, match="--reset"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, group_sizes=[3, 4])
+    with pytest.raises(seed.SeedError, match="--reset"):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, ab_per_product=3)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "cohorts", "message"),
+    [
+        ([0, 3], False, "between 1 and 50"),
+        ([51, 3], False, "between 1 and 50"),
+        ([1, 3], True, "--cohorts needs"),  # two goal cohorts need 2 per product
+        ([3], False, "one count per product"),
+    ],
+)
+async def test_group_sizes_are_checked_before_anything_is_created(
+    http: httpx.AsyncClient, out: Path, sizes: list[int], cohorts: bool, message: str
+) -> None:
+    with pytest.raises(seed.SeedError, match=message):
+        await seed.run_seed(http, store_url=STORE_URL, out=out, group_sizes=sizes, cohorts=cohorts)
+    assert not out.exists()
+
+
+async def test_group_sizes_of_a_file_from_before_t225_is_the_uniform_count() -> None:
+    """A split file without `group_sizes` (the seed of T-198..T-224) applies `ab_per_product` to
+    every product; a shared file has no groups."""
+    assert seed._group_sizes_of({}, "split", 3) == [3, 3]
+    assert seed._group_sizes_of({"group_sizes": [4, 3]}, "split", None) == [4, 3]
+    assert seed._group_sizes_of({}, "shared", None) is None
+    with pytest.raises(ValueError):
+        seed._group_sizes_of({}, "split", None)  # neither a count nor the groups
+    with pytest.raises(ValueError):
+        seed._group_sizes_of({"group_sizes": [4]}, "split", None)  # one count for two products
+
+
+async def test_index_to_group_follows_the_sizes() -> None:
+    assert [seed._group_index(i, [4, 3]) for i in range(1, 8)] == [0, 0, 0, 0, 1, 1, 1]
+    assert [seed._cohort_for(i, [4, 3], True) for i in range(1, 8)] == list("AABBAAB")
+    assert seed._cohort_for(1, [4, 3], False) is None
+    assert seed._expected_count([4, 3]) == 7 and seed._expected_count(None) == 4
+    with pytest.raises(seed.SeedError, match="outside"):
+        seed._group_index(8, [4, 3])

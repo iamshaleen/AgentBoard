@@ -1,11 +1,21 @@
-"""Product page HTML, padded to a configurable weight so a fetch costs realistic tokens.
+"""Product page HTML: two profiles (DESIGN.md 10.1 S-10.5).
 
-Price and availability are in one clearly marked block near the top. The rest of the page
-(navigation, long description, specification table, customer reviews, footer links) is
-deterministic filler text, seeded from the slug so the same configuration always yields the
-same page. `page_weight_kb` is the *target* size of the HTML in KiB; the page lands within
-about one review (~0.5 KiB) above it. Filler is built from a word list, not repeated
-characters, so it tokenises like ordinary prose.
+`compact` (the default for the T-215 run): title, name, the offer block (price, currency, stock,
+last updated) and the one-sentence catalog blurb. About 1 KiB, no filler, so a fetch costs a few
+hundred tokens and the page carries only the facts the agents need.
+
+`realistic` (the Claude Code pilot, `store/realistic.py`): a full retailer-style page around the
+same offer block, with decoy prices in plain text. Fixed size; `page_weight_kb` is ignored.
+
+`padded` (sensitivity runs only): the same offer block inside deterministic filler (navigation,
+long description, specification table, customer reviews, footer links), seeded from the slug so
+the same configuration always yields the same page. `page_weight_kb` is the *target* size of that
+HTML in KiB; the page lands within about one review (~0.5 KiB) above it. Filler is built from a
+word list, not repeated characters, so it tokenises like ordinary prose. `page_weight_kb` is
+ignored by `compact`.
+
+In both profiles price and availability sit in one clearly marked block near the top, so
+`parse_store_page` and the published-value checks read them the same way.
 """
 
 from __future__ import annotations
@@ -15,6 +25,7 @@ from datetime import UTC, datetime
 from html import escape
 
 from .catalog import BLURBS, Product
+from .realistic import build_realistic_frame
 from .state import ProductState
 
 STORE_NAME = "Hearthside Goods"
@@ -49,6 +60,8 @@ _NAV = (
 #: pull the page below the configured weight.
 _SIZE_MARGIN = 128
 
+PAGE_PROFILES: tuple[str, ...] = ("compact", "padded", "realistic")
+
 
 def _sentence(rng: random.Random, words: int) -> str:
     text = " ".join(rng.choice(_WORDS) for _ in range(words))
@@ -66,12 +79,26 @@ def format_price(price_minor: int, currency: str) -> str:
 
 
 class PageBuilder:
-    """Builds the product pages; the static (padded) parts are generated once per product."""
+    """Builds the product pages; the static parts of each profile are generated once per product."""
 
-    def __init__(self, products: tuple[Product, ...], *, page_weight_kb: int) -> None:
+    def __init__(
+        self,
+        products: tuple[Product, ...],
+        *,
+        page_weight_kb: int,
+        profile: str = "compact",
+    ) -> None:
+        if profile not in PAGE_PROFILES:
+            msg = f"unknown page profile {profile!r}; use one of {', '.join(PAGE_PROFILES)}"
+            raise ValueError(msg)
         self._target_bytes = max(0, page_weight_kb) * 1024
+        build = {
+            "compact": self._build_compact_frame,
+            "padded": self._build_frame,
+            "realistic": build_realistic_frame,
+        }[profile]
         self._frames: dict[str, tuple[str, str]] = {
-            product.slug: self._build_frame(product) for product in products
+            product.slug: build(product) for product in products
         }
 
     def render(self, state: ProductState) -> str:
@@ -80,6 +107,20 @@ class PageBuilder:
         return prefix + _offer_block(state) + suffix
 
     # -- static parts ---------------------------------------------------------------------
+
+    @staticmethod
+    def _build_compact_frame(product: Product) -> tuple[str, str]:
+        """Title and name (prefix), then the offer block, then the blurb (suffix)."""
+        name = escape(product.name)
+        blurb = escape(BLURBS.get(product.slug, ""))
+        prefix = (
+            '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+            f"<title>{name} | {STORE_NAME}</title>\n"
+            "</head>\n<body>\n<main>\n"
+            f"<h1>{name}</h1>\n"
+        )
+        suffix = f'<p class="description">{blurb}</p>\n</main>\n</body>\n</html>\n'
+        return prefix, suffix
 
     def _build_frame(self, product: Product) -> tuple[str, str]:
         rng = random.Random(f"livetest-store:{product.slug}")  # noqa: S311 - filler text, not security

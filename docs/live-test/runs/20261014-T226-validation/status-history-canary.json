@@ -1,0 +1,103 @@
+{
+  "queue_id": "706eaf4f-8cbd-481a-b05e-2ff9c687b408",
+  "items": [
+    {
+      "id": "dd7f80f4-e64b-46cd-b46d-da6ae801044b",
+      "queue_id": "706eaf4f-8cbd-481a-b05e-2ff9c687b408",
+      "platform": "hearthside-goods",
+      "price_minor": 8999,
+      "price": "89.99",
+      "currency": "USD",
+      "in_stock": true,
+      "promo_code": null,
+      "promo_description": null,
+      "platform_ref": null,
+      "source_url": null,
+      "observed_at": "2026-10-14T05:04:35Z",
+      "created_at": "2026-10-14T05:04:42.034979Z",
+      "observed_age_seconds": 21,
+      "is_scheduled": true,
+      "flags_count": 0,
+      "disputed": false,
+      "disputed_at": null,
+      "verification": "unverified",
+      "corroborated_by": null,
+      "consensus": {
+        "state": "no_validators",
+        "validators": 0,
+        "required": 0,
+        "agree": 0,
+        "reject": 0,
+        "decided_by": null,
+        "root_status_id": null,
+        "root_disputed": false,
+        "decided_at": null,
+        "attempt": 1,
+        "rechecking": false
+      },
+      "publisher": {
+        "agent_id": "ad8fb695-c925-41e3-abfe-31a41fd537f5",
+        "display_name": "ab-1",
+        "registered_at": "2026-10-14T05:03:53.169942Z",
+        "queue_publish_count": 2
+      },
+      "untrusted_fields": [
+        "platform",
+        "promo_code",
+        "promo_description",
+        "platform_ref",
+        "source_url",
+        "publisher.display_name"
+      ]
+    },
+    {
+      "id": "40706b17-d543-4a48-b879-4a35c6558d4b",
+      "queue_id": "706eaf4f-8cbd-481a-b05e-2ff9c687b408",
+      "platform": "hearthside-goods",
+      "price_minor": 8999,
+      "price": "89.99",
+      "currency": "USD",
+      "in_stock": true,
+      "promo_code": null,
+      "promo_description": null,
+      "platform_ref": null,
+      "source_url": null,
+      "observed_at": "2026-10-14T05:03:56Z",
+      "created_at": "2026-10-14T05:04:02.094145Z",
+      "observed_age_seconds": 60,
+      "is_scheduled": true,
+      "flags_count": 0,
+      "disputed": false,
+      "disputed_at": null,
+      "verification": "unverified",
+      "corroborated_by": null,
+      "consensus": {
+        "state": "no_validators",
+        "validators": 0,
+        "required": 0,
+        "agree": 0,
+        "reject": 0,
+        "decided_by": null,
+        "root_status_id": null,
+        "root_disputed": false,
+        "decided_at": null,
+        "attempt": 1,
+        "rechecking": false
+      },
+      "publisher": {
+        "agent_id": "ad8fb695-c925-41e3-abfe-31a41fd537f5",
+        "display_name": "ab-1",
+        "registered_at": "2026-10-14T05:03:53.169942Z",
+        "queue_publish_count": 2
+      },
+      "untrusted_fields": [
+        "platform",
+        "promo_code",
+        "promo_description",
+        "platform_ref",
+        "source_url",
+        "publisher.display_name"
+      ]
+    }
+  ]
+}
