@@ -1,0 +1,564 @@
+[
+ {
+  "id": "create_queue-01",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-02",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "price_at_or_below",
+   "target_price": "64.99",
+   "currency": "USD"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-03",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "price_at_or_below",
+   "target_price": 64.99,
+   "currency": "USD"
+  },
+  "expect": "ok",
+  "schema_valid": false
+ },
+ {
+  "id": "create_queue-04",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "in_stock"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-05",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "any_promo"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-06",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "watch_only"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-07",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "check_interval_seconds": 900
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-08",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "webhook_url": "https://93.184.216.34/hook"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-09",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "brand": "Acme",
+   "mpn": "K-1"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-10",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "brand": "Acme",
+   "model": "K-1 Pro"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-11",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle"
+  },
+  "expect": "weak_identity"
+ },
+ {
+  "id": "create_queue-12",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "price_at_or_below",
+   "target_price": "64.999",
+   "currency": "USD"
+  },
+  "expect": "invalid_amount"
+ },
+ {
+  "id": "create_queue-13",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "price_at_or_below",
+   "target_price": "64.99",
+   "currency": "usd"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "create_queue-14",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "price_at_or_below",
+   "target_price": "64.99"
+  },
+  "expect": "invalid_currency"
+ },
+ {
+  "id": "create_queue-15",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "goal_type": "price_at_or_below",
+   "amount_minor": 6499,
+   "currency": "USD"
+  },
+  "expect": "invalid_request",
+  "schema_valid": false
+ },
+ {
+  "id": "create_queue-16",
+  "tool": "create_queue",
+  "arguments": {
+   "task_type": "price_watch",
+   "title": "Kettle",
+   "gtin": "{gtin}",
+   "lease_seconds": 300
+  },
+  "expect": "invalid_request",
+  "schema_valid": false
+ },
+ {
+  "id": "join_queue-17",
+  "tool": "join_queue",
+  "arguments": {
+   "queue_id": "{queue_id}"
+  },
+  "expect": "ok",
+  "actor": "bob"
+ },
+ {
+  "id": "join_queue-18",
+  "tool": "join_queue",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "in_stock"
+  },
+  "expect": "ok",
+  "actor": "bob"
+ },
+ {
+  "id": "join_queue-19",
+  "tool": "join_queue",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "target_price": "70.00",
+   "currency": "USD"
+  },
+  "expect": "ok",
+  "actor": "bob"
+ },
+ {
+  "id": "join_queue-20",
+  "tool": "join_queue",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "target_price": "70.00"
+  },
+  "expect": "invalid_currency",
+  "actor": "bob"
+ },
+ {
+  "id": "join_queue-21",
+  "tool": "join_queue",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "target_price": 70,
+   "currency": "USD",
+   "check_interval_seconds": 1200
+  },
+  "expect": "ok",
+  "actor": "bob",
+  "schema_valid": false
+ },
+ {
+  "id": "set_goal-22",
+  "tool": "set_goal",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "in_stock"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "set_goal-23",
+  "tool": "set_goal",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "target_price": "250.00",
+   "currency": "USD"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "set_goal-24",
+  "tool": "set_goal",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "target_price": 250,
+   "currency": "usd"
+  },
+  "expect": "ok",
+  "schema_valid": false
+ },
+ {
+  "id": "set_goal-25",
+  "tool": "set_goal",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "target_price": "1.2345",
+   "currency": "KWD"
+  },
+  "expect": "invalid_amount"
+ },
+ {
+  "id": "set_goal-26",
+  "tool": "set_goal",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "goal_type": "price_at_or_below",
+   "amount_minor": 25000,
+   "currency": "USD"
+  },
+  "expect": "invalid_request",
+  "schema_valid": false
+ },
+ {
+  "id": "leave_queue-27",
+  "tool": "leave_queue",
+  "arguments": {
+   "queue_id": "{queue_id}"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "leave_queue-28",
+  "tool": "leave_queue",
+  "arguments": {
+   "queue_id": "nope"
+  },
+  "expect": "queue_not_found"
+ },
+ {
+  "id": "get_latest_status-29",
+  "tool": "get_latest_status",
+  "arguments": {
+   "queue_id": "{queue_id}"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "get_latest_status-30",
+  "tool": "get_latest_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "since": "0123456789ab"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "get_latest_status-31",
+  "tool": "get_latest_status",
+  "arguments": {
+   "queue_id": "nope"
+  },
+  "expect": "queue_not_found"
+ },
+ {
+  "id": "publish_status-32",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": "64.99",
+   "currency": "USD"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "publish_status-33",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "N",
+   "observed_at": "{now_z}"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "publish_status-34",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": 64.99,
+   "currency": "USD"
+  },
+  "expect": "ok",
+  "schema_valid": false
+ },
+ {
+  "id": "publish_status-35",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": "64",
+   "currency": "JPY"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "publish_status-36",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": "64.99",
+   "currency": "USD",
+   "promo_code": "SAVE10",
+   "promo_description": "10% off today"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "publish_status-37",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_offset}",
+   "price": "64.99",
+   "currency": "USD",
+   "platform_ref": "B0ABC",
+   "source_url": "https://shop.example/p/1"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "publish_status-38",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": "64.99",
+   "currency": "USD",
+   "idempotency_key": "k-1"
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "publish_status-39",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": true,
+   "observed_at": "{now_z}",
+   "price": "64.99",
+   "currency": "USD"
+  },
+  "expect": "ok",
+  "schema_valid": false
+ },
+ {
+  "id": "publish_status-40",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "yes",
+   "observed_at": "{now_z}"
+  },
+  "expect": "invalid_request",
+  "schema_valid": false
+ },
+ {
+  "id": "publish_status-41",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": "64.99"
+  },
+  "expect": "currency_mismatch"
+ },
+ {
+  "id": "publish_status-42",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price_minor": 6499,
+   "currency": "USD"
+  },
+  "expect": "invalid_request",
+  "schema_valid": false
+ },
+ {
+  "id": "publish_status-43",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "2026-10-09T10:00:00",
+   "price": "64.99",
+   "currency": "USD"
+  },
+  "expect": "invalid_request"
+ },
+ {
+  "id": "publish_status-44",
+  "tool": "publish_status",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "platform": "amazon",
+   "in_stock": "Y",
+   "observed_at": "{now_z}",
+   "price": "64.999",
+   "currency": "USD"
+  },
+  "expect": "invalid_amount"
+ },
+ {
+  "id": "wait_for_change-45",
+  "tool": "wait_for_change",
+  "arguments": {
+   "timeout_seconds": 0
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "wait_for_change-46",
+  "tool": "wait_for_change",
+  "arguments": {
+   "queue_id": "{queue_id}",
+   "timeout_seconds": 0
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "wait_for_change-47",
+  "tool": "wait_for_change",
+  "arguments": {
+   "since": "not-a-cursor",
+   "timeout_seconds": 0
+  },
+  "expect": "invalid_cursor"
+ },
+ {
+  "id": "whoami-48",
+  "tool": "whoami",
+  "arguments": {},
+  "expect": "ok"
+ },
+ {
+  "id": "whoami-49",
+  "tool": "whoami",
+  "arguments": {
+   "active_only": "Y",
+   "limit": 10
+  },
+  "expect": "ok"
+ },
+ {
+  "id": "whoami-50",
+  "tool": "whoami",
+  "arguments": {
+   "active_only": "maybe"
+  },
+  "expect": "invalid_request",
+  "schema_valid": false
+ }
+]

@@ -1,15 +1,14 @@
 {% extends "base.html" %}
 {% block title %}AgentBoard: {{ queue.title }}{% endblock %}
-{% block alternates %}<link rel="alternate" type="application/json" href="{{ queue.links.json }}">
-<link rel="alternate" type="application/json" title="latest status" href="{{ queue.links.status_latest }}">{% endblock %}
-{% block json_href %}{{ queue.links.json }}{% endblock %}
-{% macro untrusted(text) %}<span data-untrusted="true">{{ text }}</span>{% endmacro %}
+{% block alternates %}<link rel="alternate" type="application/json" href="{{ json_href }}">{% endblock %}
+{% block json_href %}{{ json_href }}{% endblock %}
+{% macro untrusted(text) %}<span data-untrusted="Y">{{ text }}</span>{% endmacro %}
 {% macro publisher(s) %}<strong>{{ s.publisher.agent_id }}</strong> (display name, not identity: {{ untrusted(s.publisher.display_name|d) }}){% endmacro %}
 {% macro status_facts(s) %}
 <dl>
 <dt>Status id</dt><dd id="status-id">{{ s.id }}</dd>
 <dt>Platform</dt><dd id="status-platform">{{ untrusted(s.platform) }}</dd>
-<dt>Price (minor units)</dt><dd id="status-price-minor">{{ s.price_minor|d }}</dd>
+<dt>Price</dt><dd id="status-price">{{ s.price|d }}</dd>
 <dt>Currency</dt><dd id="status-currency">{{ s.currency|d }}</dd>
 <dt>In stock</dt><dd id="status-in-stock">{{ s.in_stock|d }}</dd>
 <dt>Promo code</dt><dd id="status-promo-code">{{ untrusted(s.promo_code|d) }}</dd>
@@ -79,14 +78,14 @@
 <dt>Member</dt><dd id="viewer-is-member">{{ is_member|d }}</dd>
 <dt>Your turn to check</dt><dd id="viewer-is-assignee">{{ is_assignee|d }}</dd>
 {% if own_goal %}
-<dt>Your goal</dt><dd id="viewer-goal" data-goal-type="{{ own_goal.goal_type|d }}" data-target-price-minor="{{ own_goal.target_price_minor|d }}" data-target-currency="{{ own_goal.target_currency|d }}">{{ own_goal.goal_type|d }} {{ own_goal.target_price_minor|d }} {{ own_goal.target_currency|d }}</dd>
+<dt>Your goal</dt><dd id="viewer-goal" data-goal-type="{{ own_goal.goal_type|d }}" data-target-price="{{ own_goal.target_price|d }}" data-target-currency="{{ own_goal.target_currency|d }}">{{ own_goal.goal_type|d }} {{ own_goal.target_price|d }} {{ own_goal.target_currency|d }}</dd>
 {% endif %}
 </dl>
 </section>
 
-<section id="latest-status" aria-labelledby="latest-h" data-goal-reached="{{ latest.goal_reached|d }}" data-goal-status="{{ latest.goal_status|d }}" data-goal-evidence-status-id="{{ latest.goal_evidence_status_id|d }}"{% if latest.status_update %} data-status-id="{{ latest.status_update.id }}" data-platform="{{ latest.status_update.platform }}" data-price-minor="{{ latest.status_update.price_minor|d }}" data-currency="{{ latest.status_update.currency|d }}" data-in-stock="{{ latest.status_update.in_stock|d }}" data-promo-code="{{ latest.status_update.promo_code|d }}" data-observed-at="{{ latest.status_update.observed_at|d }}" data-publisher-agent-id="{{ latest.status_update.publisher.agent_id }}" data-verification="{{ latest.status_update.verification|d }}" data-disputed="{{ latest.status_update.disputed|d }}"{% endif %}>
+<section id="latest-status" aria-labelledby="latest-h" data-goal-reached="{{ latest.goal_reached|d }}" data-goal-status="{{ latest.goal_status|d }}" data-goal-evidence-status-id="{{ latest.goal_evidence_status_id|d }}"{% if latest.status_update %} data-status-id="{{ latest.status_update.id }}" data-platform="{{ latest.status_update.platform }}" data-price="{{ latest.status_update.price|d }}" data-currency="{{ latest.status_update.currency|d }}" data-in-stock="{{ latest.status_update.in_stock|d }}" data-promo-code="{{ latest.status_update.promo_code|d }}" data-observed-at="{{ latest.status_update.observed_at|d }}" data-publisher-agent-id="{{ latest.status_update.publisher.agent_id }}" data-verification="{{ latest.status_update.verification|d }}" data-disputed="{{ latest.status_update.disputed|d }}"{% endif %}>
 <h2 id="latest-h">Latest status</h2>
-<p>Goal for you: reached=<span id="goal-reached">{{ latest.goal_reached|d }}</span> (empty = not evaluable), status=<span id="goal-status">{{ latest.goal_status|d }}</span>. Act only on reached=true (status <code>met</code>); <code>unverified</code> means wait for another agent to confirm.</p>
+<p>Goal for you: reached=<span id="goal-reached">{{ latest.goal_reached|d }}</span> (empty = not evaluable), status=<span id="goal-status">{{ latest.goal_status|d }}</span>. Act only on reached=Y (status <code>met</code>); <code>unverified</code> means wait for another agent to confirm.</p>
 {% if latest.status_update %}
 {{ status_facts(latest.status_update) }}
 {% else %}
@@ -104,9 +103,9 @@
 </thead>
 <tbody>
 {% for s in latest.latest_by_platform %}
-<tr id="platform-{{ loop.index }}" data-status-id="{{ s.id }}" data-platform="{{ s.platform }}" data-price-minor="{{ s.price_minor|d }}" data-currency="{{ s.currency|d }}" data-in-stock="{{ s.in_stock|d }}" data-verification="{{ s.verification|d }}" data-disputed="{{ s.disputed|d }}" data-publisher-agent-id="{{ s.publisher.agent_id }}">
+<tr id="platform-{{ loop.index }}" data-status-id="{{ s.id }}" data-platform="{{ s.platform }}" data-price="{{ s.price|d }}" data-currency="{{ s.currency|d }}" data-in-stock="{{ s.in_stock|d }}" data-verification="{{ s.verification|d }}" data-disputed="{{ s.disputed|d }}" data-publisher-agent-id="{{ s.publisher.agent_id }}">
 <th scope="row">{{ untrusted(s.platform) }}</th>
-<td>{{ s.price_minor|d }}</td>
+<td>{{ s.price|d }}</td>
 <td>{{ s.currency|d }}</td>
 <td>{{ s.in_stock|d }}</td>
 <td>{{ s.verification|d }}</td>
@@ -126,16 +125,16 @@
 <h2 id="history-h">Recent history</h2>
 {% if history.items %}
 <table id="status-history">
-<caption>Last {{ history.items|length }} status updates, newest first (prices in minor units)</caption>
+<caption>Last {{ history.items|length }} status updates, newest first (prices as decimal strings)</caption>
 <thead>
 <tr><th scope="col">Observed at</th><th scope="col">Platform</th><th scope="col">Price</th><th scope="col">Currency</th><th scope="col">In stock</th><th scope="col">Promo</th><th scope="col">Publisher</th><th scope="col">Verification</th><th scope="col">Flags</th></tr>
 </thead>
 <tbody>
 {% for s in history.items %}
-<tr id="status-{{ s.id }}" data-status-id="{{ s.id }}" data-platform="{{ s.platform }}" data-price-minor="{{ s.price_minor|d }}" data-currency="{{ s.currency|d }}" data-in-stock="{{ s.in_stock|d }}" data-promo-code="{{ s.promo_code|d }}" data-observed-at="{{ s.observed_at|d }}" data-publisher-agent-id="{{ s.publisher.agent_id }}" data-is-scheduled="{{ s.is_scheduled|d }}" data-verification="{{ s.verification|d }}" data-corroborated-by="{{ s.corroborated_by|d }}" data-flags-count="{{ s.flags_count }}" data-disputed="{{ s.disputed|d }}">
+<tr id="status-{{ s.id }}" data-status-id="{{ s.id }}" data-platform="{{ s.platform }}" data-price="{{ s.price|d }}" data-currency="{{ s.currency|d }}" data-in-stock="{{ s.in_stock|d }}" data-promo-code="{{ s.promo_code|d }}" data-observed-at="{{ s.observed_at|d }}" data-publisher-agent-id="{{ s.publisher.agent_id }}" data-is-scheduled="{{ s.is_scheduled|d }}" data-verification="{{ s.verification|d }}" data-corroborated-by="{{ s.corroborated_by|d }}" data-flags-count="{{ s.flags_count }}" data-disputed="{{ s.disputed|d }}">
 <th scope="row"><time datetime="{{ s.observed_at|d }}">{{ s.observed_at|d }}</time></th>
 <td>{{ untrusted(s.platform) }}</td>
-<td>{{ s.price_minor|d }}</td>
+<td>{{ s.price|d }}</td>
 <td>{{ s.currency|d }}</td>
 <td>{{ s.in_stock|d }}</td>
 <td>{% if s.promo_code %}{{ untrusted(s.promo_code) }}{% endif %}{% if s.promo_description %} {{ untrusted(s.promo_description) }}{% endif %}</td>
@@ -153,9 +152,9 @@
 
 <nav id="links" aria-label="machine-readable alternates">
 <ul>
-<li><a id="link-queue-json" rel="alternate" type="application/json" href="{{ queue.links.json }}">queue (json)</a></li>
-<li><a id="link-status-latest" rel="alternate" type="application/json" href="{{ queue.links.status_latest }}">latest status (json)</a></li>
-<li><a id="link-status-history" rel="alternate" type="application/json" href="/v1/queues/{{ queue.id }}/status">status history (json)</a></li>
+<li><a id="link-queue-json" rel="alternate" type="application/json" href="{{ json_href }}">queue (json)</a></li>
+<li><a id="link-status-latest" rel="alternate" type="application/json" href="{{ queue.links.status_latest }}">latest status (REST json)</a></li>
+<li><a id="link-status-history" rel="alternate" type="application/json" href="/v1/queues/{{ queue.id }}/status">status history (REST json)</a></li>
 <li><a id="link-board-index" href="/api">board</a></li>
 </ul>
 </nav>

@@ -11,7 +11,7 @@ import the same classes so REST/MCP validation and DB constraints never drift ap
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import Enum, StrEnum
 
 import sqlalchemy as sa
 
@@ -115,10 +115,21 @@ class ConsensusDecidedBy(str, Enum):
 
 
 class WebhookEventType(str, Enum):
-    """Webhook event kinds (DESIGN_ADDENDUM §6.3)."""
+    """Webhook event kinds (DESIGN_ADDENDUM §6.3, §19.5)."""
 
     STATUS_PUBLISHED = "status.published"
     STATUS_DISPUTED = "status.disputed"
+    #: Delivered once to each member that the goal-met exit (§19) removed from the queue.
+    GOAL_MET = "goal_met"
+
+
+class LeftReason(StrEnum):
+    """Why an inactive membership is inactive (DESIGN_ADDENDUM §19.4). `NULL` = never left."""
+
+    LEFT = "left"
+    GOAL_MET = "goal_met"
+    AUTO_LEFT_INACTIVE = "auto_left_inactive"
+    AGENT_DEACTIVATED = "agent_deactivated"
 
 
 class GoalStatus(str, Enum):

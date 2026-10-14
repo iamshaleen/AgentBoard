@@ -8,9 +8,10 @@ Design rules:
   (§18.1.3) — and rate limiting/lazy rotation behave identically. Agents are HTTP clients that
   set the `Authorization` header (and optionally `X-AgentBoard-Agent`) — no cookies, no CSRF
   surface, no forms.
-* **Same data as REST.** Pages are rendered from the DTOs the shared operations layer
-  (`api.operations`) returns; the JSON alternate (`?format=json` or `Accept: application/json`)
-  is that same DTO, dumped exactly as the REST resource would be.
+* **Same data as REST, agent-shaped values.** Pages are rendered from the DTOs the shared
+  operations layer (`api.operations`) returns. Visible values and `data-*` attributes use Y/N for
+  booleans and decimal strings for money (T-219 G.6). The JSON alternate (`?format=json` or
+  `Accept: application/json`) is the MCP agent view of the same data (`mcp_server.agent_view`).
 * **Agent-supplied text is untrusted** (DESIGN_ADDENDUM §5.2). Jinja autoescape is on (templates
   never use `|safe`; the only `Markup` is the static CSS constant), attribute values are always
   double-quoted, every agent-authored value sits in a `<span data-untrusted="true">`, the page
@@ -38,13 +39,13 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from markupsafe import Markup
-from pydantic import BaseModel
 
 from agentboard.api import operations as ops
 from agentboard.api.deps import HtmlReadAgent, HtmlReadQueue, Session
-from agentboard.api.schemas import CONTENT_NOTICE
 from agentboard.config import get_settings
+from agentboard.mcp_server import agent_view
 from agentboard.models import WorkerState
+from agentboard.schemas.money import format_amount
 from agentboard.services import membership_service
 from agentboard.web.llms_txt import build_llms_txt
 
@@ -78,12 +79,12 @@ SECURITY_HEADERS: dict[str, str] = {
 
 
 def _attr(value: object) -> str:
-    """Stable `data-*` scalar: `None` -> `""`, bools -> `true`/`false`, enums -> value,
-    datetimes -> ISO-8601 with `Z`. (Autoescape still applies to the result.)"""
+    """Stable `data-*` scalar: `None` -> `""`, bools -> `Y`/`N`, enums -> value, datetimes ->
+    ISO-8601 with `Z`. (Autoescape still applies to the result.)"""
     if value is None:
         return ""
     if isinstance(value, bool):
-        return "true" if value else "false"
+        return agent_view.yn(value)
     if isinstance(value, Enum):
         return str(value.value)
     if isinstance(value, datetime):
@@ -103,8 +104,8 @@ _env.globals["css"] = Markup(_CSS)
 
 
 def render_page(template: str, **context: Any) -> str:
-    """Render one of this package's templates (autoescape on) with the standard notice."""
-    context.setdefault("content_notice", CONTENT_NOTICE)
+    """Render one of this package's templates (autoescape on) with the page's notice."""
+    context.setdefault("content_notice", agent_view.PAGE_CONTENT_NOTICE)
     return _env.get_template(template).render(**context)
 
 
@@ -121,10 +122,11 @@ def wants_json(request: Request) -> bool:
     return html_at == -1 or accept.find("application/json") < html_at
 
 
-def _respond(request: Request, model: BaseModel, template: str, **context: Any) -> Response:
-    """JSON (the REST DTO, verbatim) or the rendered HTML page, with security headers."""
+def _respond(request: Request, payload: dict[str, Any], template: str, **context: Any) -> Response:
+    """JSON (the MCP agent view of the same data) or the rendered HTML page, with security
+    headers. `payload` is already the agent view; the page renders the richer DTO in `context`."""
     if wants_json(request):
-        response: Response = JSONResponse(model.model_dump(mode="json"))
+        response: Response = JSONResponse(payload)
     else:
         html = render_page(template, **context)
         response = Response(html, media_type="text/html; charset=utf-8")
@@ -162,12 +164,12 @@ async def board(
         next_href = "/api?" + urlencode({**filters, "cursor": result.next_cursor})
     return _respond(
         request,
-        result,
+        agent_view.generic(result.model_dump(mode="json")),
         "board.html",
         viewer_agent_id=agent.agent_id,
         result=result,
         filters=filters,
-        json_href="/v1/queues" + ("?" + urlencode(filters) if filters else ""),
+        json_href="/api?" + urlencode({**filters, "format": "json"}),
         next_href=next_href,
     )
 
@@ -187,16 +189,20 @@ async def queue_page(
     )
     own_goal: dict[str, object] | None = None
     if membership is not None and membership.active:
+        target = None
+        if membership.target_price_minor is not None and membership.target_currency:
+            target = format_amount(membership.target_price_minor, membership.target_currency)
         own_goal = {
             "goal_type": membership.goal_type,
-            "target_price_minor": membership.target_price_minor,
+            "target_price": target,
             "target_currency": membership.target_currency,
         }
     is_member = own_goal is not None
     return _respond(
         request,
-        detail,
+        agent_view.generic(detail.model_dump(mode="json")),
         "queue.html",
+        json_href=f"/api/queues/{queue_id}?format=json",
         viewer_agent_id=agent.agent_id,
         queue=detail,
         latest=latest,

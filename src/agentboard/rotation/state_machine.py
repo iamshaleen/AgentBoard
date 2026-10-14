@@ -68,6 +68,7 @@ from agentboard.db import to_aware_utc, utcnow
 from agentboard.errors import QueueNotFound
 from agentboard.models import (
     Agent,
+    LeftReason,
     Membership,
     StatusUpdate,
     StatusValidator,
@@ -551,7 +552,12 @@ async def _plan_assigned(
         # DR-8 (A): a member that keeps being quarantined has stopped running; remove it instead
         # of assigning it again after every release. Counters are kept (a rejoin after the
         # cooldown is not a reset, BL-1).
-        updates = {**updates, "active": False, "left_at": now}
+        updates = {
+            **updates,
+            "active": False,
+            "left_at": now,
+            "left_reason": LeftReason.AUTO_LEFT_INACTIVE,
+        }
         auto_left = ((assignee.id, assignee.user_id, level),)
     return _Plan(
         membership_updates={assignee.id: updates},

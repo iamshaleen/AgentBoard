@@ -45,7 +45,9 @@ FRESHNESS = 2 * INTERVAL + LEASE
 
 @pytest.fixture
 def settings(settings_factory: Callable[..., Settings]) -> Settings:
-    return settings_factory()
+    # The goal-met exit (DESIGN_ADDENDUM §19) is covered by tests/test_goal_met_exit.py; these
+    # tests pin consensus / trust rules, where members must keep publishing after a quorum.
+    return settings_factory(goal_met_auto_leave=False)
 
 
 async def _flag(world: World, flagger: str, update_id: str, *, now: Any) -> flag_service.FlagResult:

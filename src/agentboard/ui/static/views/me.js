@@ -154,7 +154,7 @@ export function mount(container, ctx) {
       });
       return h('label', { for: rid, class: 'radio' }, r, ' ', l);
     });
-    replace(controls, h('fieldset', { class: 'radios' }, h('legend', {}, S.me.showLegend), radios));
+    replace(controls, h('fieldset', { class: 'radios' }, h('legend', {}, S.me.showLegend), h('div', { class: 'segmented' }, radios)));
   }
 
   function renderList() {

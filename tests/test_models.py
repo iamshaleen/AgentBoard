@@ -737,7 +737,10 @@ class TestPostgresDDL:
         assert "UNIQUE (status_update_id, attempt, position)" in validators
         assert "consensus_attempt SMALLINT" in status_updates
         deliveries = self._ddl("webhook_deliveries")
-        assert "CHECK (event_type IN ('status.published', 'status.disputed'))" in deliveries
+        assert (
+            "CHECK (event_type IN ('status.published', 'status.disputed', 'goal_met'))"
+            in deliveries
+        )
         assert "CHECK (state IN ('PENDING', 'DELIVERING', 'DELIVERED', 'FAILED'))" in deliveries
         assert "CHECK (reason IN (" in self._ddl("status_flags")
         assert "TIMESTAMP WITH TIME ZONE" in self._ddl("status_updates")

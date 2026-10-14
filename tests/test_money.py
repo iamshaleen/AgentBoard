@@ -43,7 +43,7 @@ from tests.api_harness import (
     rest_create_queue,
     running_mcp,
 )
-from tests.test_mcp_tools import Mcp, _mcp_queue
+from tests.test_mcp_tools import Mcp, _mcp_queue, _publish_args
 
 MONEY_JS = Path(__file__).resolve().parents[1] / "src/agentboard/ui/static/lib/money.js"
 CAP = MAX_AMOUNT_MINOR  # 10^11 minor units
@@ -342,9 +342,16 @@ async def _set_goal(
             return True, dict(response.json()["membership"]["goal"])
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.text
         return False, dict(error_of(response))
-    result = await mcp.call(
-        "set_goal", {"queue_id": qid, "goal_type": "price_at_or_below", "target": target}, actor
-    )
+    # MCP takes the goal flat (T-219 D.4): `target_price` and `currency`; minor units are not an
+    # MCP input, so an `amount_minor` argument is an unknown argument (`invalid_request`).
+    args: dict[str, Any] = {"queue_id": qid, "goal_type": "price_at_or_below"}
+    if target.get("amount") is not None:
+        args["target_price"] = target["amount"]
+    if "currency" in target:
+        args["currency"] = target["currency"]
+    if target.get("amount_minor") is not None:
+        args["amount_minor"] = target["amount_minor"]
+    result = await mcp.call("set_goal", args, actor)
     if result.is_error:
         return False, result.error
     return True, dict(result.data["membership"]["goal"])
@@ -360,7 +367,7 @@ async def _publish(
             return True, dict(response.json()["status_update"])
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.text
         return False, dict(error_of(response))
-    result = await mcp.call("publish_status", {**body, "queue_id": qid}, actor)
+    result = await mcp.call("publish_status", _publish_args(qid, **fields), actor)
     if result.is_error:
         return False, result.error
     return True, dict(result.data["status_update"])
@@ -425,21 +432,29 @@ MONEY_BAD: list[tuple[dict[str, Any], str, dict[str, Any]]] = [
 PRICE_BAD = [case for case in MONEY_BAD if "amount" in case[0]]
 
 
+#: The decimal cases only: what MCP accepts (no minor units on MCP).
+GOAL_OK_DECIMAL = [case for case in GOAL_OK if "amount_minor" not in case[0]]
+MONEY_BAD_DECIMAL = [case for case in MONEY_BAD if "amount_minor" not in case[0]]
+#: Minor-unit input on MCP: refused as an unknown argument (T-219 G.6: no *_minor on MCP).
+MCP_MINOR_INPUTS: list[dict[str, Any]] = [
+    {"amount_minor": 25000, "currency": "USD"},
+    {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
+    {"amount_minor": 25000, "currency": "ZZZ"},
+]
+
+
 class TestGoalTargetBothFaces:
-    @pytest.mark.parametrize("face", ["rest", "mcp"])
     @pytest.mark.parametrize(("target", "minor", "text"), GOAL_OK)
-    async def test_round_trip_returns_amount_and_amount_minor(
+    async def test_rest_round_trip_returns_amount_and_amount_minor(
         self,
-        face: str,
         target: dict[str, Any],
         minor: int,
         text: str,
         client: AsyncClient,
-        mcp: Mcp,
         alice: Actor,
     ) -> None:
-        qid = await _queue_on(face, client, mcp, alice)
-        ok, goal = await _set_goal(face, client, mcp, alice, qid, target)
+        qid = await _queue_on("rest", client, Mcp(client), alice)
+        ok, goal = await _set_goal("rest", client, Mcp(client), alice, qid, target)
         assert ok, goal
         assert goal == {
             "goal_type": "price_at_or_below",
@@ -450,8 +465,38 @@ class TestGoalTargetBothFaces:
             },
         }
 
-    @pytest.mark.parametrize("face", ["rest", "mcp"])
-    @pytest.mark.parametrize(("money", "code", "extra"), MONEY_BAD)
+    @pytest.mark.parametrize(("target", "minor", "text"), GOAL_OK_DECIMAL)
+    async def test_mcp_round_trip_is_decimal_only(
+        self,
+        target: dict[str, Any],
+        minor: int,
+        text: str,
+        client: AsyncClient,
+        mcp: Mcp,
+        alice: Actor,
+    ) -> None:
+        qid = await _queue_on("mcp", client, mcp, alice)
+        ok, goal = await _set_goal("mcp", client, mcp, alice, qid, target)
+        assert ok, goal
+        assert goal == {
+            "goal_type": "price_at_or_below",
+            "target": {"amount": text, "currency": str(target["currency"]).upper()},
+        }
+        assert "amount_minor" not in str(goal)
+
+    @pytest.mark.parametrize("money", MCP_MINOR_INPUTS)
+    async def test_mcp_refuses_minor_units(
+        self, money: dict[str, Any], client: AsyncClient, mcp: Mcp, alice: Actor
+    ) -> None:
+        qid = await _queue_on("mcp", client, mcp, alice)
+        ok, error = await _set_goal("mcp", client, mcp, alice, qid, money)
+        assert not ok
+        assert error["code"] == "invalid_request", error
+
+    @pytest.mark.parametrize(
+        ("face", "money", "code", "extra"),
+        [("rest", *case) for case in MONEY_BAD] + [("mcp", *case) for case in MONEY_BAD_DECIMAL],
+    )
     async def test_rejections_are_typed_422s(
         self,
         face: str,
@@ -471,25 +516,25 @@ class TestGoalTargetBothFaces:
         else:
             assert error.get("details") in (None, {})
 
-    @pytest.mark.parametrize("face", ["rest", "mcp"])
-    @pytest.mark.parametrize(
-        "target",
-        [
+    async def test_rest_exactly_one_of_amount_and_amount_minor(
+        self, client: AsyncClient, alice: Actor
+    ) -> None:
+        qid = await _queue_on("rest", client, Mcp(client), alice)
+        for target in (
             {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},  # both
             {"amount": None, "amount_minor": None, "currency": "USD"},  # neither (explicit null)
             {"currency": "USD"},  # neither
-        ],
-    )
-    async def test_exactly_one_of_amount_and_amount_minor(
-        self,
-        face: str,
-        target: dict[str, Any],
-        client: AsyncClient,
-        mcp: Mcp,
-        alice: Actor,
+        ):
+            ok, error = await _set_goal("rest", client, Mcp(client), alice, qid, target)
+            assert not ok
+            assert error["code"] == "invalid_amount"
+            assert error["details"] == {"field": "target", "reason": "amount_xor_amount_minor"}
+
+    async def test_mcp_exactly_one_of_amount_and_currency_only(
+        self, client: AsyncClient, mcp: Mcp, alice: Actor
     ) -> None:
-        qid = await _queue_on(face, client, mcp, alice)
-        ok, error = await _set_goal(face, client, mcp, alice, qid, target)
+        qid = await _queue_on("mcp", client, mcp, alice)
+        ok, error = await _set_goal("mcp", client, mcp, alice, qid, {"currency": "USD"})
         assert not ok
         assert error["code"] == "invalid_amount"
         assert error["details"] == {"field": "target", "reason": "amount_xor_amount_minor"}
@@ -506,7 +551,7 @@ class TestGoalTargetBothFaces:
         )
         assert not ok
         ok, goal = await _set_goal(
-            face, client, mcp, alice, qid, {"amount_minor": 1, "currency": "USD"}
+            face, client, mcp, alice, qid, {"amount": "0.01", "currency": "USD"}
         )
         assert ok
         assert goal["target"]["amount"] == "0.01"
@@ -527,18 +572,13 @@ class TestGoalTargetBothFaces:
             "join_queue",
             {
                 "queue_id": response.json()["id"],
-                "goal": {
-                    "goal_type": "price_at_or_below",
-                    "target": {"amount": "99.99", "currency": "EUR"},
-                },
+                "goal_type": "price_at_or_below",
+                "target_price": "99.99",
+                "currency": "EUR",
             },
             bob,
         )
-        assert joined["membership"]["goal"]["target"] == {
-            "amount": "99.99",
-            "amount_minor": 9999,
-            "currency": "EUR",
-        }
+        assert joined["membership"]["goal"]["target"] == {"amount": "99.99", "currency": "EUR"}
         # bad decimal on create / join -> the same typed error as set_goal
         bad = {"goal_type": "price_at_or_below", "target": {"amount": "$5", "currency": "USD"}}
         rejected = await rest_create_queue(client, alice, "00012345678905", goal=bad)
@@ -546,7 +586,14 @@ class TestGoalTargetBothFaces:
         assert error_of(rejected)["code"] == "invalid_amount"
         carol = await make_actor(db_sessionmaker, "carol")
         bad_join = await mcp.call(
-            "join_queue", {"queue_id": response.json()["id"], "goal": bad}, carol
+            "join_queue",
+            {
+                "queue_id": response.json()["id"],
+                "goal_type": "price_at_or_below",
+                "target_price": "$5",
+                "currency": "USD",
+            },
+            carol,
         )
         assert bad_join.error["code"] == "invalid_amount"
 
@@ -578,7 +625,7 @@ class TestPublishPriceBothFaces:
             ("0", "USD", 0, "0.00"),
         ],
     )
-    async def test_price_in_price_and_price_minor_out(
+    async def test_price_in_and_decimal_price_out(
         self,
         face: str,
         price: Any,
@@ -594,22 +641,30 @@ class TestPublishPriceBothFaces:
             face, client, mcp, alice, qid, price=price, price_minor=None, currency=currency
         )
         assert ok, update
-        assert (update["price"], update["price_minor"], update["currency"]) == (
-            text,
-            minor,
-            currency,
-        )
+        assert (update["price"], update["currency"]) == (text, currency)
+        if face == "rest":
+            assert update["price_minor"] == minor
+        else:
+            assert "price_minor" not in update  # MCP never carries minor units
         latest = await client.get(f"/v1/queues/{qid}/status/latest", headers=alice.headers)
         assert latest.json()["status_update"]["price"] == text
 
-    @pytest.mark.parametrize("face", ["rest", "mcp"])
-    async def test_legacy_price_minor_still_works_and_is_echoed_as_price(
-        self, face: str, client: AsyncClient, mcp: Mcp, alice: Actor
+    async def test_rest_legacy_price_minor_still_works_and_is_echoed_as_price(
+        self, client: AsyncClient, alice: Actor
     ) -> None:
-        qid = await _queue_on(face, client, mcp, alice)
-        ok, update = await _publish(face, client, mcp, alice, qid, price_minor=27999)
+        qid = await _queue_on("rest", client, Mcp(client), alice)
+        ok, update = await _publish("rest", client, Mcp(client), alice, qid, price_minor=27999)
         assert ok, update
         assert (update["price"], update["price_minor"]) == ("279.99", 27999)
+
+    async def test_mcp_refuses_price_minor(
+        self, client: AsyncClient, mcp: Mcp, alice: Actor
+    ) -> None:
+        qid = await _queue_on("mcp", client, mcp, alice)
+        raw = {**_publish_args(qid, currency="USD"), "price_minor": 27999}  # the raw MCP argument
+        result = await mcp.call("publish_status", raw, alice)
+        assert result.is_error
+        assert result.error["code"] == "invalid_request"
 
     @pytest.mark.parametrize("face", ["rest", "mcp"])
     async def test_out_of_stock_without_price_has_null_price(
@@ -620,8 +675,8 @@ class TestPublishPriceBothFaces:
             face, client, mcp, alice, qid, in_stock=False, price_minor=None, currency=None
         )
         assert ok, update
-        assert update["price"] is None
-        assert update["price_minor"] is None
+        assert update.get("price") is None
+        assert update.get("price_minor") is None
 
     @pytest.mark.parametrize("face", ["rest", "mcp"])
     @pytest.mark.parametrize(("money", "code", "extra"), PRICE_BAD)
@@ -651,13 +706,19 @@ class TestPublishPriceBothFaces:
         if code == "invalid_amount":
             assert error["details"] == {"field": "price", **extra}
 
-    @pytest.mark.parametrize("face", ["rest", "mcp"])
-    async def test_price_and_price_minor_together_are_refused(
-        self, face: str, client: AsyncClient, mcp: Mcp, alice: Actor
+    async def test_rest_price_and_price_minor_together_are_refused(
+        self, client: AsyncClient, alice: Actor
     ) -> None:
-        qid = await _queue_on(face, client, mcp, alice)
+        qid = await _queue_on("rest", client, Mcp(client), alice)
         ok, error = await _publish(
-            face, client, mcp, alice, qid, price="279.99", price_minor=27999, currency="USD"
+            "rest",
+            client,
+            Mcp(client),
+            alice,
+            qid,
+            price="279.99",
+            price_minor=27999,
+            currency="USD",
         )
         assert not ok
         assert error["code"] == "invalid_amount"
@@ -687,4 +748,4 @@ class TestPublishPriceBothFaces:
             face, client, mcp, alice, qid, price="279.99", price_minor=None, currency="USD"
         )
         assert ok, update
-        assert update["price_minor"] == PRICE_27999
+        assert update["price"] == "279.99"

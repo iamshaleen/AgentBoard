@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, Mapper, mapped_column, relationship
 
 from agentboard.db import Base, UTCDateTime, utcnow
 from agentboard.models.agent import Agent
-from agentboard.models.enums import GoalType, enum_type
+from agentboard.models.enums import GoalType, LeftReason, enum_type
 from agentboard.models.queue import TaskQueue
 
 
@@ -83,6 +83,13 @@ class Membership(Base):
     #: "Last (re)joined at" — used for flag eligibility only, never for rotation order.
     joined_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
     left_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    #: Why the membership is inactive (DESIGN_ADDENDUM §19.4); NULL while active or never left.
+    left_reason: Mapped[LeftReason | None] = mapped_column(
+        enum_type(LeftReason, length=32), nullable=True
+    )
+    #: The update whose corroborated evidence ended this membership (goal-met exit, §19.2). No
+    #: FK: history pruning deletes old status rows.
+    goal_met_status_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     goal_type: Mapped[GoalType] = mapped_column(
         enum_type(GoalType, length=32),
         nullable=False,

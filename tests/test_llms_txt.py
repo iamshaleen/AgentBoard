@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agentboard.config import Settings, get_settings
 from agentboard.mcp_server import TOOL_NAMES
 from agentboard.web.llms_txt import LLMS_TXT
-from tests.api_harness import GTIN_A, build_app, make_client, publish_body, running_mcp
+from tests.api_harness import GTIN_A, build_app, make_client, running_mcp
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("email_features")]
 
@@ -65,7 +65,7 @@ async def test_scope_boundary_is_stated(client: AsyncClient) -> None:
     text = (await client.get("/llms.txt")).text.lower()
     assert "never browses retailer sites" in text
     assert "or buys anything" in text
-    assert "member agents themselves" in text
+    assert "member agents do the checking and buying themselves" in text
 
 
 async def test_strongest_identifier_rule_is_stated(client: AsyncClient) -> None:
@@ -192,7 +192,7 @@ async def test_v1_1_rules_are_stated(client: AsyncClient) -> None:
         # webhook v1.1
         "status.disputed",
         "recipient",
-        "goal_reached == true",
+        "act only on `goal_reached` Y",
         "NEW secret",
         # errors / limits
         "invalid_text",
@@ -282,10 +282,17 @@ _OPEN_MCP = ("initialize", "tools/list")
 #: Arguments that pass MCP's own validation, so the call reaches the authentication step.
 _VALID_ARGS: dict[str, dict[str, Any]] = {
     "set_goal": {"goal_type": "watch_only"},
-    "join_queue": {"goal": {"goal_type": "watch_only"}},
-    "create_queue": {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": GTIN_A}},
+    "join_queue": {"goal_type": "watch_only"},
+    "create_queue": {"task_type": "price_watch", "title": "t", "gtin": GTIN_A},
     "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},
-    "publish_status": {**publish_body(), "queue_id": "x"},
+    "publish_status": {
+        "queue_id": "x",
+        "platform": "amazon",
+        "in_stock": "Y",
+        "observed_at": "2026-10-09T10:00:00Z",
+        "price": "279.99",
+        "currency": "USD",
+    },
     "flag_status": {"reason": "spam"},
 }
 
@@ -298,9 +305,11 @@ def _fill(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "x", path)
 
 
-async def _mcp(client: AsyncClient, method: str, params: dict[str, Any]) -> httpx.Response:
+async def _mcp(
+    client: AsyncClient, method: str, params: dict[str, Any], path: str = "/mcp"
+) -> httpx.Response:
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    return await client.post("/mcp", json=payload, headers=_MCP_HEADERS)
+    return await client.post(path, json=payload, headers=_MCP_HEADERS)
 
 
 async def test_auth_section_names_every_open_path_and_says_none_serve_board_data(
@@ -397,7 +406,7 @@ async def test_open_mcp_methods_are_exactly_the_ones_in_the_guide(
             },
         )
         assert init.status_code == HTTPStatus.OK
-        listed = await _mcp(client, "tools/list", {})
+        listed = await _mcp(client, "tools/list", {}, path="/mcp?tools=all")
         assert listed.status_code == HTTPStatus.OK
         assert [t["name"] for t in listed.json()["result"]["tools"]] == list(TOOL_NAMES)
         dummies: dict[str, Any] = {"string": "x", "integer": 1, "boolean": True, "object": {}}
@@ -449,7 +458,7 @@ async def test_getting_a_key_the_agent_header_and_the_one_membership_rule_are_st
         "ONE membership per ACCOUNT per queue",
         "membership_held_by_other_agent",
         "{holder_agent_name}",
-        "`worker.is_my_turn` is true only for the holder",
+        "`worker.is_my_turn` is true (REST) or Y (MCP) only for the holder",
         "never confirm or flag each other's results",
         "POST /v1/me/deactivate",
         "the header is required there",

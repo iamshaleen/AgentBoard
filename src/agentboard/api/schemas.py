@@ -31,6 +31,7 @@ from agentboard.models.enums import (
     GoalStatus,
     GoalType,
     IdentitySource,
+    LeftReason,
     Verification,
     WorkerState,
 )
@@ -440,6 +441,10 @@ class MembershipOut(BaseModel):
     active: bool
     joined_at: AwareDatetime
     left_at: AwareDatetime | None
+    #: Why an inactive membership ended (DESIGN_ADDENDUM §19.4); `null` while active.
+    left_reason: LeftReason | None = None
+    #: The update whose corroborated evidence ended it, when `left_reason` is `goal_met`.
+    goal_met_status_id: str | None = None
     goal: GoalOut
     consecutive_misses: int
     publish_count: int
@@ -506,6 +511,8 @@ class LatestStatusOut(BaseModel):
     goal_reached: bool | None
     goal_status: GoalStatus
     goal_evidence_status_id: str | None
+    #: `goal_met` when the caller's membership was ended by the goal-met exit (§19.4), else `null`.
+    left_reason: LeftReason | None = None
     content_notice: str = CONTENT_NOTICE
 
 
@@ -518,6 +525,8 @@ class HistoryOut(BaseModel):
 class PublishOut(BaseModel):
     status_update: StatusOut
     replayed: bool
+    #: `goal_met` when this publish ended the publisher's own membership (§19.2), else `null`.
+    left_reason: LeftReason | None = None
     content_notice: str = CONTENT_NOTICE
 
 
@@ -626,6 +635,8 @@ class MembershipSummary(BaseModel):
     goal: GoalOut
     joined_at: AwareDatetime
     left_at: AwareDatetime | None
+    left_reason: LeftReason | None = None
+    goal_met_status_id: str | None = None
     consecutive_misses: int
     publish_count: int
     quarantined_until: AwareDatetime | None

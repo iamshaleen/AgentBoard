@@ -33,7 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentboard.config import Settings, get_settings
 from agentboard.db import utcnow
 from agentboard.errors import DomainError
-from agentboard.models import Agent, Membership, TaskQueue, User, WebhookSubscription
+from agentboard.models import (
+    Agent,
+    LeftReason,
+    Membership,
+    TaskQueue,
+    User,
+    WebhookSubscription,
+)
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.queue_params import enqueue_param_refresh, recompute_effective_params
 from agentboard.rotation.state_machine import advance_rotation
@@ -166,7 +173,7 @@ async def set_disabled(
         await session.execute(
             sa.update(Membership)
             .where(Membership.id.in_(membership_ids))
-            .values(active=False, left_at=moment)
+            .values(active=False, left_at=moment, left_reason=LeftReason.AGENT_DEACTIVATED)
             .execution_options(synchronize_session="fetch")
         )
     await session.execute(

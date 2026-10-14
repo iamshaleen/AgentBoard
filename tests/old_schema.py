@@ -192,11 +192,22 @@ EMAIL_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {("email_tokens", "missing_table", "")}
 )
 
+#: The goal-met exit (DESIGN_ADDENDUM §19.7) adds two membership columns and their CHECK, and
+#: a `goal_met` webhook event type: every database created before it drifts on these.
+GOAL_MET_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("memberships", "missing_column", "left_reason"),
+        ("memberships", "missing_column", "goal_met_status_id"),
+        ("memberships", "missing_check", "leftreason"),
+    }
+)
+
 #: Everything `find_drift` must report for the v1.0 schema: (table, kind, name). Nothing else.
 OLD_V1_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
         *CONSENSUS_EXPECTED_DRIFT,
         *EMAIL_EXPECTED_DRIFT,
+        *GOAL_MET_EXPECTED_DRIFT,
         *(
             (table, "missing_column", column)
             for table, columns in {
@@ -477,6 +488,8 @@ PRE_18_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {
         *CONSENSUS_EXPECTED_DRIFT,
         *EMAIL_EXPECTED_DRIFT,
+        *GOAL_MET_EXPECTED_DRIFT,
+        ("webhook_deliveries", "changed_check", "webhookeventtype"),
         ("status_updates", "changed_check", "verification"),
         ("users", "missing_table", ""),
         ("console_sessions", "missing_table", ""),

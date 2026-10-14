@@ -77,7 +77,6 @@ from tests.mail_helpers import PROD_MAIL_SETTINGS, prod_mail_env
 PEPPER = "p" * 40
 PUBLIC_IP = "93.184.216.34"
 HOOK_URL = "https://hooks.example.com/agentboard"
-PAYLOAD_PRICE_MINOR = 1999  # the factory default price (USD 19.99)
 State = WebhookDeliveryState
 
 
@@ -598,6 +597,9 @@ class TestDeliverySuccess:
             "timestamp",
         }
         assert payload["event"] == "status.published"
+        # G.6: the notice names the value the body carries (Y/N), never JSON true.
+        assert "goal_reached == Y" in payload["content_notice"]
+        assert "== true" not in payload["content_notice"]
         assert payload["queue_id"] == world.queue_id
         assert payload["timestamp"] == t_value
         assert set(payload["status_update"]) == {
@@ -605,7 +607,6 @@ class TestDeliverySuccess:
             "queue_id",
             "publisher_agent_id",
             "platform",
-            "price_minor",
             "price",
             "currency",
             "in_stock",
@@ -642,12 +643,12 @@ class TestDeliverySuccess:
             "goal_evidence_status_id",
         }
         assert payload["content_notice"] == sender.CONTENT_NOTICE
-        assert payload["status_update"]["disputed"] is False
+        assert payload["status_update"]["disputed"] == "N"  # G.6: booleans are "Y"/"N"
         assert payload["status_update"]["verification"] == "unverified"
         assert payload["status_update"]["untrusted_fields"] == list(sender.STATUS_UNTRUSTED_FIELDS)
         assert payload["status_update"]["id"] == world.status_update_id
-        # DESIGN_ADDENDUM §18.2: the decimal `price` rides next to `price_minor` (1999 USD).
-        assert payload["status_update"]["price_minor"] == PAYLOAD_PRICE_MINOR
+        # G.6: money is the decimal string only (1999 USD); no `*_minor` key in webhook bodies.
+        assert "price_minor" not in payload["status_update"]
         assert payload["status_update"]["price"] == "19.99"
         assert request.headers["X-AgentBoard-Delivery"] == payload["delivery_id"]
 
@@ -697,7 +698,7 @@ class TestDeliverySuccess:
             observed_age_seconds=0,
         )
         assert body["status_update"]["price"] == price
-        assert body["status_update"]["price_minor"] == price_minor
+        assert "price_minor" not in body["status_update"]
         # §18.3.7: the consensus block rides along (no validators seated here)
         assert body["status_update"]["consensus"] == {
             "state": "no_validators",
@@ -707,10 +708,10 @@ class TestDeliverySuccess:
             "reject": 0,
             "decided_by": None,
             "root_status_id": None,
-            "root_disputed": False,
+            "root_disputed": "N",
             "decided_at": None,
             "attempt": 1,
-            "rechecking": False,
+            "rechecking": "N",
         }
 
     def test_webhook_retry_reports_consensus_at_send_time(self) -> None:
@@ -1390,8 +1391,8 @@ class TestRecipientGoalInPayload:
 
         unverified, not_met, own, watch = (by_secret[m.secret]["recipient"] for m in world.members)
         assert (unverified["goal_reached"], unverified["goal_status"]) == (None, "unverified")
-        assert (not_met["goal_reached"], not_met["goal_status"]) == (False, "not_met")
-        assert (own["goal_reached"], own["goal_status"]) == (True, "met")
+        assert (not_met["goal_reached"], not_met["goal_status"]) == ("N", "not_met")
+        assert (own["goal_reached"], own["goal_status"]) == ("Y", "met")
         assert (watch["goal_reached"], watch["goal_status"]) == (None, "watch_only")
         assert own["goal_evidence_status_id"] == world.status_update_id
         assert watch["goal_evidence_status_id"] is None
@@ -1412,7 +1413,7 @@ class TestRecipientGoalInPayload:
         recorder = Recorder()
         await run(db_sessionmaker, settings, recorder, now=world.now + timedelta(seconds=2))
         (payload,) = recorder.bodies()
-        assert payload["recipient"]["goal_reached"] is True
+        assert payload["recipient"]["goal_reached"] == "Y"
         assert payload["recipient"]["goal_status"] == "met"
         assert payload["status_update"]["verification"] == "corroborated"
 
@@ -1451,7 +1452,7 @@ class TestRecipientGoalInPayload:
         published = [b for b in ok.bodies() if b["event"] == "status.published"]
         assert len(published) == 2  # noqa: PLR2004
         for body in published:
-            assert body["status_update"]["disputed"] is True
+            assert body["status_update"]["disputed"] == "Y"
             assert body["recipient"]["goal_status"] == "disputed"
             assert body["recipient"]["goal_reached"] is None
 
@@ -1487,7 +1488,7 @@ class TestDisputedEvent:
             disputed_recorder.requests, disputed_recorder.bodies(), strict=True
         ):
             assert request.headers["X-AgentBoard-Event"] == "status.disputed"
-            assert body["status_update"]["disputed"] is True
+            assert body["status_update"]["disputed"] == "Y"
             assert body["status_update"]["id"] == world.status_update_id
             assert body["recipient"]["goal_status"] == "disputed"
             assert body["recipient"]["goal_reached"] is None
@@ -2359,7 +2360,8 @@ def test_content_notice_and_untrusted_fields_match_the_api_schemas() -> None:
     (DESIGN_ADDENDUM §5.2): the constants live in two packages, so pin them together."""
     from agentboard.api import schemas
 
-    assert sender.CONTENT_NOTICE == schemas.CONTENT_NOTICE
+    # G.6: the webhook copy says `== Y` (JSON booleans are `== true` on REST only)
+    assert schemas.CONTENT_NOTICE.replace("== true", "== Y") == sender.CONTENT_NOTICE
     assert list(sender.STATUS_UNTRUSTED_FIELDS) == list(schemas.STATUS_UNTRUSTED_FIELDS)
 
 
@@ -2380,3 +2382,84 @@ def test_public_contract_symbols_exist() -> None:
     ):
         assert isinstance(exc.code, str)
         assert isinstance(exc.status_code, int)
+
+
+def _walk(value: Any, path: str = "") -> list[tuple[str, Any]]:
+    """Every leaf of a JSON-like body as `(dotted path, value)`."""
+    if isinstance(value, dict):
+        out: list[tuple[str, Any]] = []
+        for key, inner in value.items():
+            out.extend(_walk(inner, f"{path}.{key}" if path else key))
+        return out
+    if isinstance(value, list):
+        return [leaf for i, inner in enumerate(value) for leaf in _walk(inner, f"{path}[{i}]")]
+    return [(path, value)]
+
+
+def _transient_update(**overrides: Any) -> StatusUpdate:
+    now = utcnow()
+    defaults: dict[str, Any] = {
+        "id": "s-goal",
+        "queue_id": "q-1",
+        "agent_id": "a-1",
+        "platform": "amazon",
+        "price_minor": 15100,
+        "currency": "USD",
+        "in_stock": True,
+        "observed_at": now,
+        "created_at": now,
+        "flags_count": 0,
+        "verification": Verification.CORROBORATED,
+        "consensus_validators": 0,
+        "consensus_required": 0,
+        "consensus_agree": 0,
+        "consensus_reject": 0,
+        "consensus_attempt": 1,
+    }
+    defaults.update(overrides)
+    return StatusUpdate(**defaults)
+
+
+def test_goal_met_body_is_the_agent_notice_with_yn_and_stop() -> None:
+    """DESIGN_ADDENDUM §19.4 / G.6: the one `goal_met` notice carries `left_reason` and `stop`,
+    and every boolean is "Y"/"N"."""
+    delivery = WebhookDelivery(id="d-goal", event_type=WebhookEventType.GOAL_MET)
+    body = sender.build_event(
+        delivery,
+        _transient_update(),
+        timestamp=1,
+        recipient=sender.Recipient(True, "met", "s-goal", left_reason="goal_met"),
+        observed_age_seconds=0,
+    )
+    assert body["event"] == "goal_met"
+    assert body["recipient"] == {
+        "goal_reached": "Y",
+        "goal_status": "met",
+        "goal_evidence_status_id": "s-goal",
+        "left_reason": "goal_met",
+        "stop": "Y",
+    }
+    assert body["status_update"]["in_stock"] == "Y"
+    assert body["status_update"]["disputed"] == "N"
+
+
+def test_no_webhook_body_has_a_python_boolean_or_a_minor_unit_key() -> None:
+    """G.6: booleans are "Y"/"N" (or `null` where the value is not evaluable) and money is the
+    decimal string alone, in every event kind."""
+    for event_type in (WebhookEventType.STATUS_PUBLISHED, WebhookEventType.GOAL_MET):
+        for recipient in (
+            sender.Recipient(True, "met", "s-goal", left_reason="goal_met"),
+            sender.Recipient(None, "unverified", None),
+            sender.Recipient(False, "not_met", None),
+        ):
+            body = sender.build_event(
+                WebhookDelivery(id="d-x", event_type=event_type),
+                _transient_update(consensus_decided_by=None),
+                timestamp=1,
+                recipient=recipient,
+                observed_age_seconds=0,
+            )
+            leaves = _walk(body)
+            assert not [path for path, _ in leaves if path.endswith("_minor")]
+            assert not [path for path, value in leaves if isinstance(value, bool)]
+            assert body["status_update"]["price"] == "151.00"

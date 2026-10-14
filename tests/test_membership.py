@@ -19,6 +19,7 @@ from agentboard.errors import InvalidGoal, MembershipLimitReached, NotAMember, R
 from agentboard.models import (
     Agent,
     GoalType,
+    LeftReason,
     Membership,
     TaskQueue,
     WebhookSubscription,
@@ -161,6 +162,7 @@ class TestLeaveAndRejoin:
         assert refreshed is not None
         assert refreshed.active is False
         assert refreshed.left_at == _later(5)
+        assert refreshed.left_reason == LeftReason.LEFT  # DESIGN_ADDENDUM §19.4
 
     async def test_leave_twice_does_not_rewrite_left_at(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)

@@ -49,11 +49,13 @@ from agentboard.config import Settings, get_settings
 from agentboard.db import utcnow
 from agentboard.models import (
     Agent,
+    LeftReason,
     Membership,
     StatusUpdate,
     TaskQueue,
     WebhookDelivery,
     WebhookDeliveryState,
+    WebhookEventType,
     WebhookSubscription,
 )
 from agentboard.security.events import log_event
@@ -221,6 +223,9 @@ class _Snapshot:
     recipient: Recipient | None
     observed_age_seconds: int
     root_disputed: bool = False
+    #: A `goal_met` delivery whose membership the goal-met exit removed (DESIGN_ADDENDUM §19.4): the
+    #: send is allowed although the subscription and membership are inactive.
+    goal_met_exit: bool = False
 
 
 async def _load(
@@ -247,7 +252,26 @@ async def _load(
         recipient: Recipient | None = None
         age = 0
         root_disputed = False
-        if (
+        goal_met_exit = (
+            delivery.event_type == WebhookEventType.GOAL_MET
+            and subscription is not None
+            and membership is not None
+            and status_update is not None
+            and subscription.disabled_reason == "goal_met"
+            and membership.left_reason == LeftReason.GOAL_MET
+            and membership.goal_met_status_id == status_update.id
+        )
+        if goal_met_exit:
+            assert membership is not None  # noqa: S101  # narrowed by goal_met_exit
+            assert status_update is not None  # noqa: S101  # narrowed by goal_met_exit
+            recipient = Recipient(
+                True,
+                "met",
+                membership.goal_met_status_id,
+                left_reason=LeftReason.GOAL_MET.value,
+            )
+            age = status_service.observed_age_seconds(status_update, now)
+        elif (
             subscription is not None
             and subscription.active
             and membership is not None
@@ -279,6 +303,7 @@ async def _load(
             recipient=recipient,
             observed_age_seconds=age,
             root_disputed=root_disputed,
+            goal_met_exit=goal_met_exit,
         )
 
 
@@ -368,7 +393,7 @@ def _permanent_failure(snap: _Snapshot) -> str | None:
         return "MaxAttemptsExceeded"
     if subscription is None or snap.status_update is None:
         return "SubscriptionGone"
-    if not subscription.active or not snap.membership_active:
+    if not snap.goal_met_exit and (not subscription.active or not snap.membership_active):
         return "SubscriptionInactive"
     if snap.agent_disabled:
         return "AgentDisabled"

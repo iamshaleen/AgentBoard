@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     #: A membership is removed when it reaches this consecutive quarantine level (DESIGN_ADDENDUM
     #: §3.5 DR-8); the agent may rejoin after the cooldown. 0 disables auto-leave.
     auto_leave_quarantine_level: int = Field(default=4, ge=0)
+    #: Goal-met exit (DESIGN_ADDENDUM §19): a member whose goal a **corroborated** update meets
+    #: leaves the queue inside the publish. `false` keeps every member in the queue.
+    goal_met_auto_leave: bool = True
     #: Per USER (§18.1.6): naming more agents must not multiply it.
     max_active_memberships_per_user: int = Field(default=100, gt=0)
     #: Pause running leases while the server is down (DESIGN_ADDENDUM §1.11).
@@ -236,6 +239,17 @@ class Settings(BaseSettings):
     mail_recovery_reserve_percent: int = Field(default=25, ge=0, le=90)
     #: Outbox backend: oldest files beyond this count are deleted after each write (T-184 SO-5).
     mail_outbox_max_files: int = Field(default=1000, gt=0)
+
+    # --- Long-poll wait (T-219 F1, `GET /v1/me/wait`, MCP `wait_for_change`) ----------
+    #: Seconds between two snapshots of a waiting request (each snapshot uses a fresh session;
+    #: no connection is held while sleeping).
+    wait_poll_seconds: float = Field(default=2.0, gt=0)
+    #: Upper bound of a wait's `timeout_seconds` (the default for a call is 50 s, decision D12).
+    wait_max_seconds: int = Field(default=300, gt=0)
+    #: Concurrent waits per USER; a wait beyond this answers `429 rate_limited`.
+    wait_max_concurrent_per_user: int = Field(default=20, gt=0)
+    #: Concurrent waits of ALL users in this process (T219-4: each poll costs queries per queue).
+    wait_max_concurrent_total: int = Field(default=500, gt=0)
 
     # --- Rate limiting (§7.3, §18.1.6) ----------------------------------------------
     rate_limit_signup_per_hour: int = Field(default=10, gt=0)

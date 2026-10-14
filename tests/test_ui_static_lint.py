@@ -237,7 +237,8 @@ def test_only_allowed_suffixes() -> None:
 
 
 # Raised for the account and consensus views (UI_SPEC 10.9, T-148); see docs/UI.md.
-BUNDLE_BUDGET = 350 * 1024  # was 325 KB until the email views (UI_SPEC 10.10, T-182) took 21.5 KB
+# was 325 KB until the email views (UI_SPEC 10.10, T-182) took 21.5 KB
+BUNDLE_BUDGET = 360 * 1024  # raised from 350 KB for the T-212 visual refresh (UI_SPEC 11)
 
 
 def test_size_budget() -> None:
@@ -520,3 +521,52 @@ class TestFactsLayout:
     def test_facts_component_wraps_the_list_in_the_host(self) -> None:
         assert "h('dl', { class: 'facts' })" in self.facts_js
         assert "h('div', { class: 'facts-host' }, dl)" in self.facts_js
+
+
+class TestThemeTokens:
+    """T-212: both dark blocks are identical and define every new token; shadows stay list-safe."""
+
+    css = (STATIC / "styles.css").read_text(encoding="utf-8")
+    NEW = (
+        "--primary",
+        "--on-primary",
+        "--primary-hover",
+        "--topbar",
+        "--guide",
+        "--track",
+        "--thumb",
+        "--shadow-1",
+        "--shadow-pill",
+    )
+
+    @staticmethod
+    def _decls(block: str) -> dict[str, str]:
+        return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", block))
+
+    def test_dark_blocks_match_and_cover_new_tokens(self) -> None:
+        light = re.search(r"^:root \{(.*?)^\}", self.css, re.MULTILINE | re.DOTALL)
+        media = re.search(r':root:not\(\[data-theme="light"\]\) \{(.*?)\}', self.css, re.DOTALL)
+        attr = re.search(r':root\[data-theme="dark"\] \{(.*?)\}', self.css, re.DOTALL)
+        assert light and media and attr
+        lt, md, at = (self._decls(m.group(1)) for m in (light, media, attr))
+        assert md == at
+        assert set(md) <= set(lt)
+        for name in self.NEW:
+            assert name in lt and name in md, name
+
+    def test_shadow_tokens_are_never_none(self) -> None:
+        assert not re.search(r"--shadow-[\w-]+:\s*none", self.css)
+
+    def test_top_bar_guides_and_segmented(self) -> None:
+        assert re.search(r"body::before \{[^}]*var\(--topbar\)", self.css)
+        assert re.search(r"@media \(min-width: 80rem\) \{[^@]*main::after", self.css)
+        assert self.css.count("@media (forced-colors: active)") == 1
+        assert "main::before" in self.css.split("@media (forced-colors: active)")[1]
+        assert ".segmented .radio:has(input:checked)" in self.css
+        me_js = (STATIC / "views" / "me.js").read_text(encoding="utf-8")
+        assert "h('div', { class: 'segmented' }, radios)" in me_js
+
+    def test_eyebrow_rule_follows_legend_and_thead(self) -> None:
+        eyebrow = self.css.index(".eyebrow, legend, .toc > p")
+        assert self.css.index("\nlegend {") < eyebrow
+        assert self.css.index("table.data thead th {") < eyebrow

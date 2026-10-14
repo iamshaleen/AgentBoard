@@ -56,9 +56,12 @@ from agentboard.errors import (
 from agentboard.models import (
     Agent,
     GoalType,
+    LeftReason,
     Membership,
+    StatusUpdate,
     TaskQueue,
     User,
+    Verification,
     WebhookSubscription,
     WorkerState,
 )
@@ -210,6 +213,8 @@ def _check_rejoin_allowed(
 ) -> None:
     if existing.left_at is None:
         return
+    if existing.left_reason == LeftReason.GOAL_MET:
+        return  # DESIGN_ADDENDUM §19.4 / D8: the server ended the watch, no turn-dodging to stop
     allowed_at = policy.rejoin_allowed_at(existing.left_at, settings)
     if now < allowed_at:
         raise RejoinCooldown(queue_id, math.ceil((allowed_at - now).total_seconds()))
@@ -262,7 +267,7 @@ async def _wake_and_advance(
     await advance_rotation(session, fresh, settings=settings, now=now)
 
 
-async def join_within_transaction(  # noqa: PLR0912  # join / rejoin / idempotent / held-by-other
+async def join_within_transaction(  # noqa: PLR0912, PLR0915  # join / rejoin / idempotent / held-by-other
     session: AsyncSession,
     *,
     queue: TaskQueue,
@@ -331,6 +336,8 @@ async def join_within_transaction(  # noqa: PLR0912  # join / rejoin / idempoten
             existing.agent_id = agent_id
             existing.joined_at = now
             existing.left_at = None
+            existing.left_reason = None
+            existing.goal_met_status_id = None
             joined_now = True
         if goal is not None:
             existing.goal_type = goal.goal_type
@@ -432,6 +439,7 @@ async def leave(
 
     membership.active = False
     membership.left_at = moment
+    membership.left_reason = LeftReason.LEFT
     await session.execute(
         sa.update(WebhookSubscription)
         .where(
@@ -451,6 +459,68 @@ async def leave(
     # deactivation whether or not rotation changed anything.
     await session.commit()
     return refreshed
+
+
+async def exit_goal_met(
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    update: StatusUpdate,
+    root_disputed: bool,
+    now: datetime,
+    settings: Settings,
+) -> list[str]:
+    """Goal-met exit (DESIGN_ADDENDUM §19.2, §19.3): every active member of `queue_id` whose goal
+    the **corroborated** `update` meets leaves now. Set-based (no per-member loop); the caller owns
+    the transaction, so this never commits and nothing is written unless the update qualifies.
+
+    Returns the membership ids that left (`[]` when nothing qualifies). Qualifies only when the
+    feature is on, `update` is `corroborated`, neither the update nor the root it rests on is
+    disputed (`root_disputed`, from `policy.rests_on_disputed_root`). Each leaving membership gets
+    `left_reason='goal_met'` and `goal_met_status_id=update.id`; its webhook subscription goes off
+    with `disabled_reason='goal_met'`, so the publish fan-out sends the one `goal_met` event
+    (§19.4). Effective queue parameters are recomputed without the leavers' votes.
+    """
+    if (
+        not settings.goal_met_auto_leave
+        or update.verification != Verification.CORROBORATED
+        or update.disputed_at is not None
+        or root_disputed
+    ):
+        return []
+    update_id = update.id
+    rows = await session.execute(
+        sa.select(Membership.id).where(
+            Membership.queue_id == queue_id,
+            Membership.active.is_(True),
+            policy.goal_met_filter(update),
+        )
+    )
+    member_ids = [row[0] for row in rows.all()]
+    if not member_ids:
+        return []
+    await session.execute(
+        sa.update(Membership)
+        .where(Membership.id.in_(member_ids))
+        .values(
+            active=False,
+            left_at=now,
+            left_reason=LeftReason.GOAL_MET,
+            goal_met_status_id=update_id,
+        )
+        .execution_options(synchronize_session="fetch")
+    )
+    await session.execute(
+        sa.update(WebhookSubscription)
+        .where(
+            WebhookSubscription.membership_id.in_(member_ids),
+            WebhookSubscription.active.is_(True),
+        )
+        .values(active=False, disabled_reason="goal_met")
+        .execution_options(synchronize_session="fetch")
+    )
+    await recompute_effective_params(session, queue_id, settings=settings)
+    return member_ids
 
 
 async def _refresh_queue(session: AsyncSession, queue_id: str) -> TaskQueue:

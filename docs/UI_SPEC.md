@@ -599,6 +599,8 @@ tick).
 
 ## 3. Visual design system
 
+> Values superseded by §11 (T-212).
+
 **Design language.** A calm instrument panel: neutral slate surfaces, one blue accent, dense but
 airy tables, numbers in tabular figures. Status is carried by **icon shape + word + colour**
 together, never colour alone; agent-written text is visibly set apart and bidi-isolated.
@@ -2233,3 +2235,334 @@ Abbreviated; field names from DESIGN_ADDENDUM §13. `…` marks omitted repetiti
              "details": { "retry_after_seconds": 7 }, "request_id": "req_4f2a…" } }
 ```
 
+
+---
+
+## 11. Amendment D — minimal visual refresh (T-212, 2026-10-09)
+
+Author: architect-ui-min (Opus 5.5), from the user's two reference screenshots (a minimal
+pricing page + a code-tabs/feature-cards page). Reproduces the look and feel, not their content
+or branding. Supersedes values in §3.1–§3.3 and the matching rows of §3.5 where they differ;
+§3.4 status semantics, §3.6 accessibility, §4 and §5 still hold. Line numbers refer to
+`src/agentboard/ui/static/styles.css` at commit 364b487 (locate by selector if they drift).
+
+**Scope:** `styles.css`, one line of `views/me.js`, `tests/test_ui_static_lint.py`, docs.
+`src/agentboard/web/templates/*` is out of scope (agent pages, own inline CSS hashed for the CSP
+in `web/routes.py`, never load `styles.css`).
+
+### 11.1 (D.1) Design language
+1. Zinc neutrals: page `#fafafa`, surfaces white, hairlines `#e4e4e7`; a 6 px near-black bar across the very top.
+2. Header: white, 1 px hairline below; diamond glyph + name at weight 500 in text colour; nav links muted grey, current page a grey pill.
+3. Framed column: at ≥ 80rem two pairs of vertical hairlines 24 px apart frame the content column from header to footer. Header and footer close with full-width hairlines.
+4. Headings large and tight-tracked (h1 36 px, 600, −0.025em); panel titles 18 px / 500.
+5. Eyebrows: table captions, column headers, legends, "On this page" = uppercase mono 12 px, letter-spaced, muted.
+6. Cards: white, 1 px light border, 12 px radius, near-invisible shadow.
+7. Segmented controls (sign-in tabs, My agent filter, phone nav): grey track, selected = white bordered pill.
+8. Buttons: primary near-black; secondary white with hairline border.
+9. One indigo accent used sparingly: focus ring, checkbox/progress/meter, evidence outline + tag, notice icon, info tone. Links near-black underlined. Sparklines mid-grey.
+
+### 11.2 (D.2) Tokens
+Replace the light `:root` block (lines 2–24) with:
+```css
+:root {
+  color-scheme: light;
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f4f4f5;
+  --border: #e4e4e7; --border-strong: #82828b;
+  --text: #18181b; --text-muted: #52525b;
+  --accent: #4f46e5; --on-accent: #ffffff; --focus: #4f46e5;
+  --primary: #18181b; --on-primary: #ffffff; --primary-hover: #3f3f46;
+  --topbar: #27272a; --guide: #e4e4e7; --track: #f4f4f5; --thumb: #ffffff;
+  --ok-fg: #0f6b47; --ok-bg: #e3f3ec;
+  --warn-fg: #8a4600; --warn-bg: #fcefd9;
+  --bad-fg: #b0271c; --bad-bg: #fbe8e5;
+  --info-fg: #4338ca; --info-bg: #eef2ff;
+  --neutral-fg: #52525b; --neutral-bg: #f4f4f5;
+  --spark: #71717a; --skeleton: #ececef; --ctl-fg: #8a4600; --ctl-bg: #fcefd9;
+  --shadow-1: 0 1px 2px rgb(24 24 27 / 0.04);
+  --shadow-pill: 0 1px 2px rgb(24 24 27 / 0.08);
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --fs-1: 0.75rem; --fs-2: 0.875rem; --fs-3: 1rem; --fs-4: 1.125rem; --fs-5: 1.75rem; --fs-6: 2.25rem;
+  --lh-tight: 1.15; --lh-body: 1.5;
+  --fw-regular: 400; --fw-medium: 500; --fw-bold: 600;
+  --tracking-tight: -0.025em; --tracking-eyebrow: 0.08em;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px;
+  --radius-1: 6px; --radius-2: 8px; --radius-3: 12px;
+  --content-max: 75rem; --gutter: 16px; --target-min: 44px; --topbar-h: 6px;
+  --dur-1: 120ms; --dur-2: 200ms; --ease: cubic-bezier(.2, 0, 0, 1);
+}
+```
+Dark values, used **byte-identically** in both the `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { … } }` block (lines 26–39) and the `:root[data-theme="dark"] { … }` block (lines 41–54):
+```css
+    color-scheme: dark;
+    --bg: #0b0b0d; --surface: #161618; --surface-2: #1f1f23;
+    --border: #2a2a2f; --border-strong: #7c7c85;
+    --text: #fafafa; --text-muted: #a1a1aa;
+    --accent: #818cf8; --on-accent: #0b0b0d; --focus: #818cf8;
+    --primary: #fafafa; --on-primary: #18181b; --primary-hover: #d4d4d8;
+    --topbar: #3f3f46; --guide: #1f1f23; --track: #111113; --thumb: #2a2a2f;
+    --ok-fg: #5fd3a3; --ok-bg: #0f2a20;
+    --warn-fg: #f3b562; --warn-bg: #2d2110;
+    --bad-fg: #ff9a8d; --bad-bg: #321816;
+    --info-fg: #a5b4fc; --info-bg: #1e1b4b;
+    --neutral-fg: #a1a1aa; --neutral-bg: #232327;
+    --spark: #a1a1aa; --skeleton: #232327; --ctl-fg: #f3b562; --ctl-bg: #2d2110;
+    --shadow-1: 0 0 #0000; --shadow-pill: 0 0 #0000;
+```
+**Rule:** shadow tokens are never `none` (they are used inside comma lists, see tone panels); use `0 0 #0000`. Tested (11.7).
+
+After line 56 add: `@media (min-width: 80rem) { :root { --gutter: 48px; } }`
+
+Contrast (WCAG relative luminance). Light on bg `#fafafa` / surface `#fff` / surface-2 `#f4f4f5`; dark on `#0b0b0d` / `#161618` / `#1f1f23`.
+| Pair | Light | Dark | Required |
+|---|---|---|---|
+| text on bg / surface / surface-2 | 16.97 / 17.72 / 16.12 | 18.84 / 17.31 / 15.74 | ≥ 4.5 |
+| text-muted on bg / surface / surface-2 | 7.41 / 7.73 / 7.03 | 7.67 / 7.05 / 6.41 | ≥ 4.5 |
+| accent on bg / surface / surface-2 | 6.02 / 6.29 / 5.72 | 6.59 / 6.06 / 5.51 | ≥ 4.5 text, ≥ 3 focus |
+| border-strong on bg / surface / surface-2 | 3.65 / 3.81 / 3.46 | 4.76 / 4.37 / 3.97 | ≥ 3 |
+| on-primary on primary / primary-hover | 17.72 / 10.44 | 16.97 / 11.99 | ≥ 4.5 |
+| on-accent on accent | 6.29 | 6.59 | ≥ 4.5 |
+| ok / warn / bad fg on own bg | 5.69 / 6.25 / 5.64 | 8.26 / 8.68 / 8.03 | ≥ 4.5 |
+| ok / warn / bad fg on surface | 6.53 / 7.10 / 6.66 | 9.75 / 9.98 / 8.83 | ≥ 4.5 |
+| ok / warn / bad fg on surface-2 | 5.94 / 6.46 / 6.06 | 8.86 / 9.07 / 8.02 | ≥ 4.5 |
+| info fg on info-bg / surface | 7.07 / 7.90 | 8.02 / 9.06 | ≥ 4.5 |
+| neutral fg on neutral-bg / surface | 7.03 / 7.73 | 6.11 / 7.05 | ≥ 4.5 |
+| ctl-fg on ctl-bg | 6.25 | 8.68 | ≥ 4.5 |
+| spark on surface | 4.83 | 7.05 | ≥ 3 |
+| text-muted on track / text on thumb | 7.03 / 17.72 | 7.36 / 13.68 | ≥ 4.5 |
+| selected-pill border (border-strong) on track | 3.46 | 4.56 | ≥ 3 |
+| focus ring on track | 5.72 | 6.32 | ≥ 3 |
+`--border`, `--guide`, `--topbar` are decorative (never carry meaning). The focus ring sits 2 px outside the primary button, so its adjacent colour is the page bg. Secondary buttons use a `--border` hairline (allowed: text label present, WCAG 1.4.11); inputs/selects keep `--border-strong`.
+
+### 11.3 (D.3) Typography
+- `--font-sans` lists `"Inter"` first: used only if installed locally (no `@font-face`, no download); otherwise `system-ui`. `--font-mono` adds `"SF Mono"`, `"JetBrains Mono"` (local only).
+- h1: `--fs-5` (28 px) < 960 px, `--fs-6` (36 px) ≥ 960; 600; lh 1.15; −0.025em. Queue title (`.title-row h1`) and sign-in h1: `--fs-5` at all widths. h2: `--fs-4` (18 px), 600, −0.01em. `.panel-title`: 18 px, 500, −0.01em. h3 unchanged.
+- `--fs-4` 20→18 px (also `.empty-title`, `.cons-claim`); `--fs-5` 24→28 px (also `.price`, which gets −0.025em).
+- Eyebrow style (mono, `--fs-1`, 500, `--tracking-eyebrow`, uppercase, muted) applies only to `.eyebrow`, `legend`, `.toc > p`, `table.data caption`, `table.data thead th`. Not for prose, `dl.facts dt`, labels, badges.
+- Mono: ids, keys, codes, error codes, eyebrows. Prices, counts, countdowns stay sans `tabular-nums`.
+
+### 11.4 (D.4) Layout and shell (pure CSS)
+- **Top bar** — after line 64: `body::before { content: ""; flex: none; height: var(--topbar-h); background: var(--topbar); }`
+- **Guides** — after line 133 (`main { … }`):
+  ```css
+  @media (min-width: 80rem) {
+    main::before, main::after { content: ""; position: absolute; top: 0; bottom: 0; border-inline: 1px solid var(--guide); pointer-events: none; }
+    main::before { left: 0; right: 0; }
+    main::after { left: -1.5rem; right: -1.5rem; }
+  }
+  ```
+  `main` is already `position: relative` + `max-width: var(--content-max)` + `flex: 1`. Never a negative `z-index`; never enable below 80rem (outer pair would cause horizontal scroll).
+- **Hairlines**: full-width = header bottom (unchanged) + footer top (new); column-width = under the freshness bar, between Help sections.
+- **Footer** — line 107 becomes:
+  ```css
+  footer#site-footer { margin-top: 0; padding: var(--sp-5) max(var(--gutter), calc((100% - var(--content-max)) / 2 + var(--gutter))) var(--sp-6); color: var(--text-muted); font-size: var(--fs-2); background: var(--surface); border-top: 1px solid var(--border); display: grid; gap: var(--sp-3); }
+  ```
+  Fix round (UIM-1, review `docs/reviews/ui-min-review.md`): `margin-top` is `0`, not `var(--sp-7)`. `#view` bottom padding
+  (`var(--sp-7)`) already supplies the space, and with no gap the guides meet the footer hairline instead of stopping above it.
+- **View rhythm**: line 134 `#view { padding: var(--sp-6) 0 var(--sp-7); min-width: 0; }`; line 135 gap → `var(--sp-5)`; line 137 `.lead { color: var(--text-muted); max-width: 42rem; }`.
+
+### 11.5 (D.5) Per-rule changes
+Replace each listed rule completely; "add" = insert directly after the referenced line. No `transition` or `animation` added.
+
+**Base**
+- L66: `h1 { font-size: var(--fs-5); line-height: var(--lh-tight); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); overflow-wrap: anywhere; }`
+- L67 (h2): append `letter-spacing: -0.01em;`.
+- L70: `a { color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-decoration-thickness: 1px; text-underline-offset: 3px; }`
+- L71: `a:hover { text-decoration-color: currentColor; }`
+- L76 (skip link): `border-radius` → `var(--radius-2)`.
+
+**Header**
+- L95: `.brand { display: inline-flex; align-items: center; gap: var(--sp-2); font-weight: var(--fw-medium); font-size: 1.0625rem; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }`
+- L96: `.brand svg { color: var(--text); }`
+
+**Nav, phone-first** (lines 98–100 become):
+```css
+.nav ul { list-style: none; padding: 4px; display: flex; gap: 2px; background: var(--track); border: 1px solid var(--border); border-radius: var(--radius-3); }
+.nav li { flex: 1; }
+.nav a { display: flex; align-items: center; justify-content: center; min-height: var(--target-min); padding: 0 var(--sp-2); border: 1px solid transparent; border-radius: var(--radius-2); text-decoration: none; color: var(--text-muted); font-size: var(--fs-2); font-weight: var(--fw-medium); }
+.nav a:hover { color: var(--text); }
+.nav a[aria-current="page"] { background: var(--thumb); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow-pill); }
+```
+Inside `@media (min-width: 600px)`, lines 110–111 become:
+```css
+  .nav ul { padding: 0; background: none; border: 0; gap: var(--sp-1); }
+  .nav li { flex: none; }
+  .nav a { min-height: 36px; padding: 0 var(--sp-3); }
+  .nav a[aria-current="page"] { background: var(--surface-2); border-color: transparent; box-shadow: none; font-weight: var(--fw-bold); }
+```
+**Theme** — add after L106: `.theme label { color: var(--text-muted); font-weight: var(--fw-regular); }` and `.theme .select { height: 32px; }`
+
+**Notice**
+- L121: `.notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-4); padding: var(--sp-2) var(--sp-3); background: var(--surface); color: var(--text-muted); border: 1px solid var(--border); border-radius: var(--radius-2); font-size: var(--fs-2); }`
+- L122: `.notice svg { color: var(--accent); }`
+
+**Freshness** — L125: `.freshness { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) 0; font-size: var(--fs-2); color: var(--text-muted); border-bottom: 1px solid var(--border); }`
+
+**Buttons** (lines 140–146):
+```css
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); height: 36px; padding: 0 var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--thumb); color: var(--text); font: inherit; font-size: var(--fs-2); font-weight: var(--fw-medium); cursor: pointer; text-decoration: none; box-shadow: var(--shadow-pill); }
+.btn:hover { background: var(--surface-2); }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.btn--primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn--primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn--quiet { border-color: transparent; background: transparent; box-shadow: none; color: var(--text); height: auto; min-height: 28px; padding: 0 var(--sp-2); font-weight: var(--fw-regular); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.btn--quiet:hover { background: var(--surface-2); text-decoration-color: currentColor; }
+```
+L147 (keep after the nav rules): `@media (pointer: coarse) { .btn, .nav a, .input, .select, .segmented .radio { min-height: var(--target-min); } }`
+
+**Inputs** — L148: only `border-radius` → `var(--radius-2)`; keep `--border-strong`.
+
+**Segmented** — add after L158 (`.radio`):
+```css
+.segmented { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 4px; background: var(--track); border: 1px solid var(--border); border-radius: var(--radius-3); }
+.segmented .radio { position: relative; height: 32px; padding: 0 var(--sp-3); border: 1px solid transparent; border-radius: var(--radius-2); color: var(--text-muted); font-size: var(--fs-2); font-weight: var(--fw-medium); cursor: pointer; }
+.segmented .radio:has(input:checked) { background: var(--thumb); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow-pill); }
+.segmented .radio:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.segmented input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+```
+
+**Panels**
+- L162: `border-radius` → `var(--radius-3)`.
+- L163: `.panel-title { font-size: var(--fs-4); font-weight: var(--fw-medium); letter-spacing: -0.01em; }`
+- L165–168:
+  ```css
+  .panel.tone-ok { box-shadow: inset 0 3px 0 var(--ok-fg), var(--shadow-1); }
+  .panel.tone-warn { box-shadow: inset 0 3px 0 var(--warn-fg), var(--shadow-1); }
+  .panel.tone-bad { box-shadow: inset 0 3px 0 var(--bad-fg), var(--shadow-1); }
+  .panel.tone-info { box-shadow: inset 0 3px 0 var(--info-fg), var(--shadow-1); }
+  ```
+
+**Badges** — L169: `padding` → `1px var(--sp-2)`; `border` → `1px solid color-mix(in srgb, currentColor 30%, transparent)`.
+
+**Banners**
+- L178: `.banner { display: flex; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: var(--radius-3); }`
+- L179–183: delete `border-color: …;` from each `.banner--*` rule (keep `color`, `background`).
+
+**Empty** — L187: `border` → `1px dashed var(--border)`, `border-radius` → `var(--radius-3)`. L188: `font-weight` → `var(--fw-medium)`.
+
+**Disclosure** — L194: `color: var(--accent);` → `color: var(--text); text-decoration-color: var(--border-strong);`; `text-underline-offset` → `3px`.
+
+**Tables**
+- L209: `.table-scroll { position: relative; overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-3); background: var(--surface); box-shadow: var(--shadow-1); }`
+- L211: `table.data caption { text-align: left; padding: var(--sp-3) var(--sp-3) var(--sp-2); caption-side: top; }`
+- L213: `table.data thead th { background: var(--surface); position: sticky; top: 0; white-space: nowrap; }`
+- Directly after L213 (must follow both the `legend` rule and L213):
+  ```css
+  .eyebrow, legend, .toc > p, table.data caption, table.data thead th { font-family: var(--font-mono); font-size: var(--fs-1); font-weight: var(--fw-medium); letter-spacing: var(--tracking-eyebrow); text-transform: uppercase; color: var(--text-muted); }
+  ```
+- L219: `table.data thead .sticky-col { background: var(--surface); z-index: 1; }`
+- L238: `var(--surface-2)` → `var(--surface)`.
+- L263: `.detail-row td { background: var(--bg); }`
+
+**Board, queue, sign-in, help, account**
+- L271 `.queue-card`: `border-radius` → `var(--radius-3)`, `padding` → `var(--sp-4)`.
+- After L284: `.title-row h1 { font-size: var(--fs-5); }`
+- L300 `.price`: add `letter-spacing: var(--tracking-tight);`.
+- L329 becomes:
+  ```css
+  .signin { max-width: 30rem; margin: var(--sp-6) auto 0; width: 100%; padding: var(--sp-5); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-3); box-shadow: var(--shadow-1); }
+  .signin h1 { font-size: var(--fs-5); }
+  @media (min-width: 600px) { .signin { padding: var(--sp-6); } }
+  ```
+- After L331: `.help-section + .help-section { padding-top: var(--sp-5); border-top: 1px solid var(--border); }`
+- L336–338 (sign-in tabs → segmented):
+  ```css
+  .tabs { display: inline-flex; justify-self: start; gap: 2px; padding: 4px; background: var(--track); border: 1px solid var(--border); border-radius: var(--radius-3); }
+  .tab { height: 36px; padding: 0 var(--sp-4); border: 1px solid transparent; border-radius: var(--radius-2); background: transparent; color: var(--text-muted); font: inherit; font-size: var(--fs-2); font-weight: var(--fw-medium); cursor: pointer; }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected="true"] { background: var(--thumb); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow-pill); }
+  ```
+- L339: `padding-top` → `var(--sp-4)`.
+- L349 `.reveal`: `border-radius` → `var(--radius-3)` (keep the 2 px warn border: security cue).
+- L350 `.key-out`: `background` → `var(--bg)`, `border-radius` → `var(--radius-2)`.
+
+**Unchanged:** `.ut`, `.ut-block`, `.ctl`, facts rules, hist/hooks container queries, skeleton, countdown, spark rules, `meter`, `progress`, checkboxes, `.platform-card.is-evidence`, `.tag`, reduced-motion block.
+
+**Forced colours** — append inside the existing `@media (forced-colors: active)` block:
+```css
+  main::before, main::after { display: none; }
+  .nav a[aria-current="page"], .tab[aria-selected="true"], .segmented .radio:has(input:checked) { text-decoration-line: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+```
+
+### 11.6 (D.6) Markup change (one)
+`src/agentboard/ui/static/views/me.js`, `renderHead()` (~line 157):
+- Before: `replace(controls, h('fieldset', { class: 'radios' }, h('legend', {}, S.me.showLegend), radios));`
+- After: `replace(controls, h('fieldset', { class: 'radios' }, h('legend', {}, S.me.showLegend), h('div', { class: 'segmented' }, radios)));`
+Built with `dom.js` `h`; fieldset/legend/native radio semantics unchanged. Not changed: `index.html` (landmark tests pin slots), `shell.js` (nav order test), `strings.js`.
+
+### 11.7 (D.7) Test couplings and new tests
+**Must still hold** (`tests/test_ui_static_lint.py`):
+1. No `url(`, `@import`, `expression(`, `http:`, `https:`, `@font-face` anywhere in `styles.css`, comments included.
+2. `table.data .code-cell { white-space: nowrap; }` verbatim.
+3. `table.data .code-cell .ut { … }` contains `white-space: nowrap`, `text-overflow: ellipsis`, `overflow-wrap: normal`.
+4. `@container hist (max-width: Nrem) { … .c-by|.c-flags|.c-stock`.
+5. `.table-scroll--hist { container-type: inline-size;` prefix.
+6. `\.c-details \{[^}]*position: sticky; right: 0`.
+7. `.table-scroll--hooks { container-type: inline-size; container-name: hooks; }` verbatim.
+8. `table\.data--hooks \.c-event[^{]*\{ display: none; \}` (c-attempts, c-event, c-response, c-next).
+9. `@container hooks (min-width: Nrem) { … .c-x … display: table-cell` for those four.
+10. `table.data--hooks .c-details` present.
+11. `@container hooks (max-width: Nrem) { … .dt-date { display: none`.
+12. Facts: no `@media … {` mentioning `dl.facts` before its first `}`; no `max-content` in a `dl.facts {` rule; `@container facts (min-width: Nrem) { dl.facts { grid-template-columns: fit-content(Nrem) minmax(0, 1fr);`; a `dl.facts {` line with `grid-template-columns: minmax(0, 1fr)` + `min-width: 0`; `.facts-host {` with `container-type: inline-size`, `container-name: facts`, `min-width: 0`; `dl.facts dt {`/`dd {` with `overflow-wrap: anywhere` + `min-width: 0`; the hist/hooks `.detail-row .facts-host` rule with `position: sticky` and `100cqw`.
+JS/HTML: no `.style`, `cssText`, `innerHTML`; no `style` attr or `<style>` in `index.html`; `facts.js` strings, `queue.js` `c-*` classes and `tableClass` values, nav order unchanged.
+
+**New** — add `TestThemeTokens` to `tests/test_ui_static_lint.py` (ruff line length 100):
+```python
+class TestThemeTokens:
+    """T-212: both dark blocks are identical and define every new token; shadows stay list-safe."""
+
+    css = (STATIC / "styles.css").read_text(encoding="utf-8")
+    NEW = (
+        "--primary", "--on-primary", "--primary-hover", "--topbar", "--guide",
+        "--track", "--thumb", "--shadow-1", "--shadow-pill",
+    )
+
+    @staticmethod
+    def _decls(block: str) -> dict[str, str]:
+        return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", block))
+
+    def test_dark_blocks_match_and_cover_new_tokens(self) -> None:
+        light = re.search(r"^:root \{(.*?)^\}", self.css, re.MULTILINE | re.DOTALL)
+        media = re.search(r':root:not\(\[data-theme="light"\]\) \{(.*?)\}', self.css, re.DOTALL)
+        attr = re.search(r':root\[data-theme="dark"\] \{(.*?)\}', self.css, re.DOTALL)
+        assert light and media and attr
+        lt, md, at = (self._decls(m.group(1)) for m in (light, media, attr))
+        assert md == at
+        assert set(md) <= set(lt)
+        for name in self.NEW:
+            assert name in lt and name in md, name
+
+    def test_shadow_tokens_are_never_none(self) -> None:
+        assert not re.search(r"--shadow-[\w-]+:\s*none", self.css)
+
+    def test_top_bar_guides_and_segmented(self) -> None:
+        assert re.search(r"body::before \{[^}]*var\(--topbar\)", self.css)
+        assert re.search(r"@media \(min-width: 80rem\) \{[^@]*main::after", self.css)
+        assert "main::before" in self.css.split("@media (forced-colors: active)")[1]
+        assert ".segmented .radio:has(input:checked)" in self.css
+        me_js = (STATIC / "views" / "me.js").read_text(encoding="utf-8")
+        assert "h('div', { class: 'segmented' }, radios)" in me_js
+```
+**Bundle budget** (orchestrator decision 2026-10-09): `static/` was 356,512 B vs `BUNDLE_BUDGET = 350 * 1024`; raise to `360 * 1024` with comment `# raised from 350 KB for the T-212 visual refresh (UI_SPEC 11)`; update `docs/UI.md` (350 KB → 360 KB, T-212) and the stale README "Console bundle size" note (new measured total + 360 KB limit). `styles.css` stays under the 40 KB per-file cap.
+
+### 11.8 (D.8) Acceptance checklist (reviewer)
+Stub `uv run python -m tests.test_ui_stub.server --port 8765`, token `stub-ok`; gstack `/browse` at 375×812, 768×1024, 1280×800, light + dark (emulated and Theme select); screens Sign-in, Board, Queue `q_sony`, My agent, Account, Help.
+1. 6 px near-black top bar, both themes.
+2. Header white + hairline; glyph/brand text colour, 500; nav muted; ≥ 600 px current = grey bold pill; < 600 px segmented track with white bordered pill.
+3. Bg `#fafafa` (dark `#0b0b0d`); at 1280 two pairs of guides header→footer; none at 768/375; `scrollWidth <= innerWidth` at 320/375/768/1280.
+4. h1 36 px ≥ 960, 28 px below, tight; queue title 28 px; panel titles 18/500.
+5. Panels/cards/table regions white, 1 px `#e4e4e7`, 12 px radius; dark `#161618` / `#2a2a2f`, no shadow.
+6. Captions, column headers, "Show" legend, Help "On this page": uppercase mono tracked muted.
+7. Sign-in tabs and My agent filter are segmented; selected pill has a visible border; arrow keys work; focus ring around segment.
+8. Primary buttons near-black (near-white in dark); Sign out / Refresh white hairline.
+9. Indigo only on focus ring, checkbox/progress/meter, evidence outline + star tag, notice icon, info badges. Links near-black underlined.
+10. Sparkline mid-grey, last-point markers intact.
+11. Badges: icon + word + colour, tinted 1 px border. 12. Banners: tinted border, 12 px radius, no 4 px stripe. 13. Goal panel 3 px top tone strip.
+14. Footer white full-width band with top hairline, text aligned with content.
+15. Hist table drops columns at the same container widths; no new sideways scroll (check `stub-hostile` long promo codes).
+16. B-RM: no new animations/transitions. 17. Forced colours: guides hidden; selected tab/segment/nav underlined; badges/banners bordered; focus = Highlight.
+18. B-CONTRAST per 11.2. 19. B-KBD: skip link first; visible focus everywhere. 20. B-SEC-1: zero console errors / CSP violations.
+21. `uv run pytest -q` (includes `node --test` via `tests/test_ui_js_runner.py`), `uv run ruff check .`, `uv run ruff format --check .`.
+
+### 11.9 Assumptions (defaults implemented)
+Bundle budget raised to 360 KB; "Inter" first in the stack (local only); Sign out stays secondary; links near-black (amends §3.5 Links); selected-pill borders use `--border-strong` for 3:1; no new eyebrow copy above h1s (`.eyebrow` class available for a follow-up); guides only ≥ 80rem with 48 px gutter; ok/warn/bad unchanged, info → indigo, neutral → zinc; favicon unchanged; both dark blocks kept (no `light-dark()`).

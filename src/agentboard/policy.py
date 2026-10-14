@@ -721,10 +721,12 @@ def _classify(
     *,
     reader_user_id: str,
     disputed_root_ids: Collection[str] = frozenset(),
+    count_own_claims: bool = True,
 ) -> GoalStatus:
     """Outcome for one platform's latest fresh update (§3.6, §18.3.6): disputed; the shortfall
     rules; then, for a candidate-met update only, `rejected`; corroborated and not resting on a
-    disputed root -> `met`; the reader's own account's claim -> `met`; else `unverified`."""
+    disputed root -> `met`; the reader's own account's claim -> `met` (only when
+    `count_own_claims`, §19.1); else `unverified`."""
     if update.disputed_at is not None:
         return GoalStatus.DISPUTED
     shortfall = _candidate_shortfall(goal, update)
@@ -738,7 +740,7 @@ def _classify(
         update, disputed_root_ids
     ):
         return GoalStatus.MET
-    if update.user_id == reader_user_id:
+    if count_own_claims and update.user_id == reader_user_id:
         return GoalStatus.MET
     return GoalStatus.UNVERIFIED
 
@@ -759,6 +761,7 @@ def evaluate_goal(
     now: datetime,
     freshness_seconds: int,
     disputed_root_ids: Collection[str] = frozenset(),
+    count_own_claims: bool = True,
 ) -> GoalEvaluation:
     """Evaluate one reader's goal over the latest update of each platform (§3.6).
 
@@ -785,7 +788,13 @@ def evaluate_goal(
         return GoalEvaluation(None, GoalStatus.STALE, None)
     outcomes = [
         (
-            _classify(goal, u, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids),
+            _classify(
+                goal,
+                u,
+                reader_user_id=reader_user_id,
+                disputed_root_ids=disputed_root_ids,
+                count_own_claims=count_own_claims,
+            ),
             u,
         )
         for u in fresh

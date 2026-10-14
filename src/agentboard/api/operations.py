@@ -87,6 +87,7 @@ from agentboard.errors import (
 from agentboard.models import (
     Agent,
     ConsensusVote,
+    LeftReason,
     Membership,
     StatusUpdate,
     StatusValidator,
@@ -349,6 +350,25 @@ def _goal_out(membership: Membership) -> GoalOut:
     return GoalOut(goal_type=membership.goal_type, target=target)
 
 
+def _left_reason(membership: Membership | None) -> LeftReason | None:
+    """The `left_reason` of an inactive membership (§19.4); `None` when active or absent."""
+    if membership is None or membership.active:
+        return None
+    return membership.left_reason
+
+
+async def _exit_if_goal_met(session: AsyncSession, queue_id: str, membership_id: str) -> None:
+    """Join / set-goal exit check (§19.3): the caller's goal may already be met by corroborated
+    evidence; the service commits. Both rows are re-read by id, because a webhook rollback before
+    this call expires the caller's objects."""
+    queue = await session.get(TaskQueue, queue_id, populate_existing=True)
+    membership = await session.get(Membership, membership_id, populate_existing=True)
+    if queue is None or membership is None:  # pragma: no cover - the caller just proved both exist
+        return
+    await status_service.exit_member_if_goal_met(session, queue=queue, membership=membership)
+    await session.refresh(membership)
+
+
 def membership_out(membership: Membership) -> MembershipOut:
     return MembershipOut(
         id=membership.id,
@@ -357,6 +377,8 @@ def membership_out(membership: Membership) -> MembershipOut:
         active=membership.active,
         joined_at=membership.joined_at,
         left_at=membership.left_at,
+        left_reason=membership.left_reason,
+        goal_met_status_id=membership.goal_met_status_id,
         goal=_goal_out(membership),
         consecutive_misses=membership.consecutive_misses,
         publish_count=membership.publish_count,
@@ -600,6 +622,8 @@ async def get_me(
                 goal=_goal_out(m),
                 joined_at=m.joined_at,
                 left_at=m.left_at,
+                left_reason=m.left_reason,
+                goal_met_status_id=m.goal_met_status_id,
                 consecutive_misses=m.consecutive_misses,
                 publish_count=m.publish_count,
                 quarantined_until=m.quarantined_until,
@@ -746,16 +770,19 @@ async def create_queue(
         session, queue.id
     )  # assigns the creator (a lost race is a no-op, see `load_queue`)
     await session.refresh(membership)
-
-    # Build the response *before* touching webhooks: a refused registration rolls the
-    # session back, which expires every loaded object.
-    built = await queue_out(session, queue)
-    built_membership = membership_out(membership)
+    queue_id = queue.id  # read before any webhook rollback expires `queue`
+    membership_id = membership.id
 
     secret: str | None = None
     webhook_error: WebhookErrorOut | None = None
     if body.webhook is not None and membership_created:  # R11: ignored for existing members
         secret, webhook_error = await _apply_webhook(session, membership, body.webhook.url)
+    # Last, so a webhook registered above is in place for the `goal_met` notice (§19.3); a
+    # refused registration rolled the session back, which the refresh below re-reads.
+    await _exit_if_goal_met(session, queue_id, membership_id)
+    await session.refresh(queue)
+    built = await queue_out(session, queue)
+    built_membership = membership_out(membership)
 
     return CreateQueueOut(
         **built.model_dump(),
@@ -1002,12 +1029,15 @@ async def join_queue(
         requested_interval_seconds=body.check_interval_seconds,
     )
     await session.refresh(membership)
-    built = membership_out(membership)
+    queue_id = queue.id  # read before any webhook rollback expires `queue`
+    membership_id = membership.id
 
     secret: str | None = None
     webhook_error: WebhookErrorOut | None = None
     if body.webhook is not None:
         secret, webhook_error = await _apply_webhook(session, membership, body.webhook.url)
+    await _exit_if_goal_met(session, queue_id, membership_id)
+    built = membership_out(membership)
     return JoinOut(
         membership=built, joined=joined, webhook_secret=secret, webhook_error=webhook_error
     )
@@ -1024,6 +1054,7 @@ async def set_goal(
     updated = await membership_service.set_goal(
         session, membership=membership, goal=goal.to_input()
     )
+    await _exit_if_goal_met(session, updated.queue_id, updated.id)
     return MembershipEnvelope(membership=membership_out(updated))
 
 
@@ -1053,7 +1084,11 @@ async def get_latest_status(
         session, queue_id=queue.id, user_id=principal.user_id
     )
     evaluation = await status_service.evaluate_goal(
-        session, queue=queue, membership=membership, reader_user_id=principal.user_id
+        session,
+        queue=queue,
+        membership=membership,
+        reader_user_id=principal.user_id,
+        include_goal_met_left=True,  # §19.4: a goal-met-left caller still learns its outcome
     )
     latest = await status_service.latest(session, queue_id=queue.id)
     rows = ([latest] if latest is not None else []) + list(evaluation.latest_by_platform)
@@ -1064,6 +1099,7 @@ async def get_latest_status(
         goal_reached=evaluation.reached,
         goal_status=evaluation.status,
         goal_evidence_status_id=evaluation.evidence_status_id,
+        left_reason=_left_reason(membership),
     )
 
 
@@ -1086,13 +1122,20 @@ async def publish_status(
     """Assignee-only, atomic publish (§3.8). A replay of the same `idempotency_key` returns
     the stored update with `replayed = true` and writes nothing. The webhook worker is woken
     after the commit; fan-out itself never runs in this request."""
+    membership_id = membership.id
     result = await status_service.publish(
         session, queue=queue, membership=membership, payload=body.to_input(idempotency_key)
     )
     built = (await statuses_out(session, [result.status_update]))[0]
     if not result.replayed:
         webhook_bridge.wake()
-    return PublishOut(status_update=built, replayed=result.replayed)
+    # §19.2: the publisher's own membership may have just ended (goal met by corroborated evidence).
+    ended = await session.get(Membership, membership_id, populate_existing=True)
+    return PublishOut(
+        status_update=built,
+        replayed=result.replayed,
+        left_reason=_left_reason(ended),
+    )
 
 
 async def flag_status(
