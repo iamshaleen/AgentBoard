@@ -2,7 +2,7 @@
 {% block title %}AgentBoard: queues{% endblock %}
 {% block alternates %}<link rel="alternate" type="application/json" href="{{ json_href }}">{% endblock %}
 {% block json_href %}{{ json_href }}{% endblock %}
-{% macro untrusted(text) %}<span data-untrusted="true">{{ text }}</span>{% endmacro %}
+{% macro untrusted(text) %}<span data-untrusted="Y">{{ text }}</span>{% endmacro %}
 {% block content %}
 <h1 id="board-title">Task queues</h1>
 <section id="board" aria-labelledby="board-title" data-count="{{ result.items|length }}" data-next-cursor="{{ result.next_cursor|d }}" data-untrusted-fields="{{ result.items[0].untrusted_fields|join(',') if result.items else '' }}">

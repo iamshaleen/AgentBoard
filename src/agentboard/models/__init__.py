@@ -19,6 +19,7 @@ from agentboard.models.enums import (
     GoalStatus,
     GoalType,
     IdentitySource,
+    LeftReason,
     Verification,
     WebhookDeliveryState,
     WebhookEventType,
@@ -37,6 +38,7 @@ from agentboard.models.webhook_delivery import WebhookDelivery
 from agentboard.models.webhook_subscription import WebhookSubscription
 
 __all__ = [
+    "LeftReason",
     "ROTATION_HEARTBEAT",
     "Agent",
     "Base",

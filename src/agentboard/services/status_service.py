@@ -61,6 +61,7 @@ from agentboard.models import (
     ConsensusDecidedBy,
     ConsensusVote,
     GoalStatus,
+    LeftReason,
     Membership,
     StatusUpdate,
     StatusValidator,
@@ -78,10 +79,16 @@ from agentboard.schemas.text import (
     validate_promo_description,
     validate_source_url,
 )
+from agentboard.services import membership_service
 
 logger = logging.getLogger("agentboard.services.status")
 
 _PLATFORM_RE: Final = re.compile(r"^[a-z0-9:_-]{1,64}$")
+#: Names the rule in the error, so an agent that sent "Hearthside Goods" can fix it at once (T-226).
+_PLATFORM_CHARSET_MESSAGE: Final = (
+    "platform: invalid text (charset). Use 1-64 characters from [a-z0-9:_-] "
+    '(no spaces or dots), e.g. "acme-store".'
+)
 _PROMO_CODE_RE: Final = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _IDEMPOTENCY_KEY_RE: Final = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SECONDS_PER_DAY: Final = 86400
@@ -125,10 +132,15 @@ class StatusPublishInput:
 
 @dataclass(frozen=True, slots=True)
 class PublishResult:
-    """Outcome of `publish`: the stored update and whether it is an idempotent replay."""
+    """Outcome of `publish`: the stored update and whether it is an idempotent replay.
+
+    `left_membership_ids` are the members the goal-met exit (DESIGN_ADDENDUM §19.2) removed in
+    this publish, the publisher's own membership included; empty on a replay.
+    """
 
     status_update: StatusUpdate
     replayed: bool
+    left_membership_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +199,7 @@ def _normalise(payload: StatusPublishInput) -> StatusPublishInput:
     if payload.observed_at.tzinfo is None or payload.observed_at.utcoffset() is None:
         raise InvalidRequest("observed_at must be timezone-aware", details={"field": "observed_at"})
     if not _PLATFORM_RE.fullmatch(payload.platform):
-        raise InvalidText("platform", "charset")
+        raise InvalidText("platform", "charset", message=_PLATFORM_CHARSET_MESSAGE)
     price_minor, currency = _validate_price_currency(payload)
     if payload.promo_code is not None and not _PROMO_CODE_RE.fullmatch(payload.promo_code):
         raise InvalidText("promo_code", "charset")
@@ -924,7 +936,7 @@ async def _publish(
         raise
 
 
-async def _publish_new(
+async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, consensus, exits, rotation)
     session: AsyncSession,
     *,
     queue_id: str,
@@ -992,6 +1004,7 @@ async def _publish_new(
         created_at=moment,
     )
     membership_updates = policy.publish_success_updates(fresh_membership, now=moment)
+    left_ids: list[str] = []
 
     try:
         # The INSERT is the SAVEPOINT's first statement on purpose: it takes the write
@@ -1006,6 +1019,9 @@ async def _publish_new(
                 .values(**membership_updates)
                 .execution_options(synchronize_session="fetch")
             )
+            # §19.2 step 4: corroborated evidence ends every watch whose goal it meets, inside the
+            # same SAVEPOINT as the insert, so a lost rotation guard rolls the exits back too.
+            left_ids = await _goal_met_exits(session, update.id, now=moment, settings=settings)
             held, round_logs = await _rotate_after_publish(
                 session,
                 queue=fresh_queue,
@@ -1038,6 +1054,16 @@ async def _publish_new(
         raise
 
     await session.commit()
+    if left_ids:
+        logger.info(
+            "membership.goal_met_left",
+            extra={
+                "queue_id": queue_id,
+                "status_update_id": update.id,
+                "count": len(left_ids),
+                "membership_ids": left_ids[:20],
+            },
+        )
     logger.info(
         "status.published",
         extra={
@@ -1068,7 +1094,7 @@ async def _publish_new(
         )
     for record in round_logs:
         logger.info(record.event, extra=record.extra)
-    return PublishResult(update, replayed=False)
+    return PublishResult(update, replayed=False, left_membership_ids=tuple(left_ids))
 
 
 # --- reads --------------------------------------------------------------------------------
@@ -1202,6 +1228,25 @@ async def disputed_root_ids(session: AsyncSession, updates: Iterable[StatusUpdat
     return set((await session.execute(stmt)).scalars().all())
 
 
+async def _goal_met_exits(
+    session: AsyncSession, status_update_id: str, *, now: datetime, settings: Settings
+) -> list[str]:
+    """The goal-met exit of §19.2 for the update `status_update_id` (reloaded, so its verification
+    is the one this publish's consensus step left). Returns the membership ids that left."""
+    update = await _reload(session, status_update_id)
+    if update is None:  # pragma: no cover - the insert is in this SAVEPOINT
+        return []
+    disputed = await disputed_root_ids(session, [update])
+    return await membership_service.exit_goal_met(
+        session,
+        queue_id=update.queue_id,
+        update=update,
+        root_disputed=policy.rests_on_disputed_root(update, disputed),
+        now=now,
+        settings=settings,
+    )
+
+
 async def evaluate_goal(
     session: AsyncSession,
     *,
@@ -1210,6 +1255,8 @@ async def evaluate_goal(
     reader_user_id: str,
     now: datetime | None = None,
     settings: Settings | None = None,
+    count_own_claims: bool = True,
+    include_goal_met_left: bool = False,
 ) -> GoalEvaluation:
     """Per-reader goal evaluation over the queue's latest-per-platform updates (§3.6, §18.13).
 
@@ -1225,7 +1272,12 @@ async def evaluate_goal(
     """
     settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
-    reader = membership if membership is not None and membership.active else None
+    reader = (
+        membership
+        if membership is not None
+        and _reads_as_member(membership, include_goal_met_left=include_goal_met_left)
+        else None
+    )
     rows = await _latest_per_platform_rows(
         session, queue_id=queue.id, limit=settings.latest_by_platform_max
     )
@@ -1247,7 +1299,11 @@ async def evaluate_goal(
             u.platform
             for u in fresh
             if policy.needs_agreeing_run(
-                reader, u, reader_user_id=reader_user_id, disputed_root_ids=disputed_roots
+                reader,
+                u,
+                reader_user_id=reader_user_id,
+                disputed_root_ids=disputed_roots,
+                count_own_claims=count_own_claims,
             )
         ]
         if run_platforms:
@@ -1268,8 +1324,146 @@ async def evaluate_goal(
         freshness_seconds=freshness,
         settings=settings,
         disputed_root_ids=disputed_roots,
+        count_own_claims=count_own_claims,
     )
     return GoalEvaluation(result.reached, result.status, result.evidence_status_id, fresh)
+
+
+def _reads_as_member(membership: Membership, *, include_goal_met_left: bool) -> bool:
+    """An active member, or (when asked) a member the goal-met exit removed: its goal is still
+    evaluated so the agent learns the outcome (§19.4). Any other inactive row is `not_a_member`."""
+    if membership.active:
+        return True
+    return include_goal_met_left and membership.left_reason == LeftReason.GOAL_MET
+
+
+async def _goal_met_evidence(
+    session: AsyncSession,
+    queue: TaskQueue,
+    membership: Membership,
+    *,
+    now: datetime,
+    settings: Settings,
+) -> StatusUpdate | None:
+    """The corroborated update that meets `membership`'s goal right now, or `None` (§19.3)."""
+    if not settings.goal_met_auto_leave or not membership.active:
+        return None
+    evaluation = await evaluate_goal(
+        session,
+        queue=queue,
+        membership=membership,
+        reader_user_id=membership.user_id,
+        now=now,
+        settings=settings,
+        count_own_claims=False,
+    )
+    if evaluation.status != GoalStatus.MET or evaluation.evidence_status_id is None:
+        return None
+    return await _reload(session, evaluation.evidence_status_id)
+
+
+async def exit_member_if_goal_met(
+    session: AsyncSession,
+    *,
+    queue: TaskQueue,
+    membership: Membership,
+    now: datetime | None = None,
+    settings: Settings | None = None,
+) -> bool:
+    """Join / set-goal check (DESIGN_ADDENDUM §19.3): if `membership`'s goal is already met by
+    **corroborated**, fresh, undisputed evidence, leave the queue the same way a publish would, so
+    the agent learns the deal is live in one call. Commits when it leaves; returns whether it did.
+
+    An own unverified claim never triggers it (`count_own_claims=False`). A member that holds the
+    current lease hands the turn on without a miss, also with a round pending: no miss; the leaver's
+    open validator seat is skipped and the round continues or ends (T219-9).
+    """
+    settings = settings or get_settings()
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    evidence = await _goal_met_evidence(session, queue, membership, now=moment, settings=settings)
+    if evidence is None:
+        return False
+    queue_id = queue.id
+    membership_id = membership.id
+    queue_now = await session.get(TaskQueue, queue_id, populate_existing=True)
+    if queue_now is None:  # pragma: no cover - the caller holds the queue
+        return False
+    was_assignee = (
+        queue_now.worker_state == WorkerState.ASSIGNED
+        and queue_now.current_assignee_id == membership_id
+    )
+    left = await membership_service.exit_goal_met(
+        session,
+        queue_id=queue_id,
+        update=evidence,
+        root_disputed=False,  # MET is never reached through a disputed root
+        now=moment,
+        settings=settings,
+        membership_ids=[membership_id],  # only the caller: other members read their own goal
+    )
+    if membership_id not in left:  # pragma: no cover - the filter matches what evaluate_goal met
+        await session.rollback()
+        return False
+    if was_assignee and not await _release_lease(
+        session, queue_now, membership_id=membership_id, settings=settings, now=moment
+    ):
+        await session.rollback()
+        return False
+    await session.commit()
+    logger.info(
+        "membership.goal_met_left",
+        extra={
+            "queue_id": queue_id,
+            "status_update_id": evidence.id,
+            "count": len(left),
+            "membership_ids": left[:20],
+        },
+    )
+    return True
+
+
+async def _release_lease(
+    session: AsyncSession,
+    queue: TaskQueue,
+    *,
+    membership_id: str,
+    settings: Settings,
+    now: datetime,
+) -> bool:
+    """Hand the turn of a queue whose assignee just left by goal-met exit (§19.3). The queue goes
+    back to IDLE due now and rotation picks the next member at once, with no miss. A verification
+    round that is pending stays pending: the leaver's open validator seat is skipped (it has left)
+    and the round continues with the rest, or ends, as `_reassign` decides (T219-9: the plan says
+    no miss for a goal-met exit, so the vacate rule is not applied). Returns whether the rotation
+    guard held."""
+    if queue.pending_verification_status_id is not None:
+        await session.execute(
+            sa.update(StatusValidator)
+            .where(
+                StatusValidator.status_update_id == queue.pending_verification_status_id,
+                StatusValidator.membership_id == membership_id,
+                StatusValidator.vote.is_(None),
+                StatusValidator.skipped_at.is_(None),
+            )
+            .values(skipped_at=now)
+        )
+    held = await state_machine.guarded_queue_update(
+        session,
+        queue,
+        {
+            "worker_state": WorkerState.IDLE,
+            "current_assignee_id": None,
+            "lease_expires_at": None,
+            "assigned_at": None,
+            "next_check_due_at": now,
+        },
+    )
+    if not held:
+        return False
+    fresh = await session.get(TaskQueue, queue.id, populate_existing=True)
+    if fresh is not None:
+        await state_machine.advance_rotation(session, fresh, settings=settings, now=now)
+    return True
 
 
 async def publishers_24h(

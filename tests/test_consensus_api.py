@@ -16,6 +16,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import get_settings
+from agentboard.mcp_server import agent_view
 from agentboard.security.rate_limit import get_default_store
 from tests.api_harness import (
     Actor,
@@ -228,15 +229,21 @@ async def test_rest_and_mcp_return_the_same_consensus_documents(
     await client.post(f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers)
     rest = (await client.get(f"/v1/queues/{queue_id}", headers=bob.headers)).json()
     over_mcp = await mcp.ok("get_queue", {"queue_id": queue_id}, bob)
-    assert over_mcp["consensus_round"] == rest["consensus_round"]
-    assert over_mcp["latest_status"] == rest["latest_status"]
-    assert over_mcp["worker"] == rest["worker"]
+    view = agent_view.generic(rest)  # MCP shows the agent view of the same documents (T-219 D.4)
+    assert over_mcp["consensus_round"] == view["consensus_round"]
+    assert over_mcp["latest_status"] == view["latest_status"]
+    assert over_mcp["worker"] == view["worker"]
     assert over_mcp["untrusted_fields"] == rest["untrusted_fields"]
     latest_rest = (
         await client.get(f"/v1/queues/{queue_id}/status/latest", headers=bob.headers)
     ).json()
     latest_mcp = await mcp.ok("get_latest_status", {"queue_id": queue_id}, bob)
-    assert latest_mcp["status_update"]["consensus"] == latest_rest["status_update"]["consensus"]
+    assert latest_mcp == agent_view.latest_status(latest_rest)
+    assert latest_mcp["status_update"]["consensus"] == {
+        "state": latest_rest["status_update"]["consensus"]["state"],
+        "agree": latest_rest["status_update"]["consensus"]["agree"],
+        "required": latest_rest["status_update"]["consensus"]["required"],
+    }
     assert latest_mcp["goal_status"] == latest_rest["goal_status"] == "unverified"
 
 
@@ -309,11 +316,14 @@ async def test_latest_keeps_the_proposers_evidence_after_a_non_deciding_vote(
         await client.get(f"/v1/queues/{queue_id}/status/latest", headers=alice.headers)
     ).json()
     latest_mcp = await mcp.ok("get_latest_status", {"queue_id": queue_id}, alice)
-    for latest in (latest_rest, latest_mcp):
+    # REST answers JSON booleans; the MCP agent view answers Y/N (T-222)
+    for latest, reached in ((latest_rest, True), (latest_mcp, "Y")):
         assert latest["goal_status"] == "met"
-        assert latest["goal_reached"] is True
+        assert latest["goal_reached"] == reached
         assert latest["goal_evidence_status_id"] == alice_status
-        assert alice_status not in [s["id"] for s in latest["latest_by_platform"]]
+    assert alice_status not in [s["id"] for s in latest_rest["latest_by_platform"]]
+    # the MCP agent view (T-222) lists other platforms' evidence only when there are some
+    assert alice_status not in [s["id"] for s in latest_mcp.get("latest_by_platform", [])]
     assert latest_mcp["goal_evidence_status_id"] == latest_rest["goal_evidence_status_id"]
     assert latest_mcp["goal_status"] == latest_rest["goal_status"]
 

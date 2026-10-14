@@ -1,0 +1,38 @@
+{
+  "arms": {
+    "AgentBoard": {
+      "agents": 10,
+      "totals": {
+        "model_calls": 72,
+        "tool_calls": 70,
+        "mcp_tool_calls": 14,
+        "browser_calls": 28,
+        "other_tool_calls": 28
+      },
+      "per_agent": {
+        "model_calls": 7.2,
+        "tool_calls": 7.0,
+        "mcp_tool_calls": 1.4,
+        "browser_calls": 2.8,
+        "other_tool_calls": 2.8
+      }
+    },
+    "independent": {
+      "agents": 10,
+      "totals": {
+        "model_calls": 489,
+        "tool_calls": 421,
+        "mcp_tool_calls": 0,
+        "browser_calls": 280,
+        "other_tool_calls": 141
+      },
+      "per_agent": {
+        "model_calls": 48.9,
+        "tool_calls": 42.1,
+        "mcp_tool_calls": 0.0,
+        "browser_calls": 28.0,
+        "other_tool_calls": 14.1
+      }
+    }
+  }
+}

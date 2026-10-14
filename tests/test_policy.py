@@ -1653,6 +1653,80 @@ class TestAgreeingRun:
         assert checked > 10_000
 
 
+class TestCountOwnClaims:
+    """§19.1 (T-220): the goal-met exit evaluates with `count_own_claims=False`, so the reader's own
+    unconfirmed claim never reads `met`; the default keeps main's own-claim trust (§18.13)."""
+
+    @staticmethod
+    def _row(uid: str, minutes: float, **kw: object) -> U:
+        defaults: dict[str, object] = {"price_minor": 4000, "user_id": "foreign"}
+        defaults.update(kw)
+        return U(id=uid, observed_at=NOW - timedelta(minutes=minutes), **defaults)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _read(
+        rows: list[U], *, count_own_claims: bool, roots: set[str] | None = None
+    ) -> GoalEvaluation:
+        return evaluate_goal(
+            PRICE_GOAL,
+            rows,
+            reader_user_id="reader",
+            now=NOW,
+            freshness_seconds=FRESHNESS,
+            settings=POLICY_SETTINGS,
+            disputed_root_ids=roots or set(),
+            count_own_claims=count_own_claims,
+        )
+
+    def test_an_older_own_unverified_claim_stands_only_when_own_claims_count(self) -> None:
+        own = self._row("own", 6, user_id="reader")
+        newest = self._row("v1", 3)  # a newer agreeing foreign claim, unverified
+        counted = self._read([own, newest], count_own_claims=True)
+        excluded = self._read([own, newest], count_own_claims=False)
+        assert (counted.status, counted.evidence_status_id) == (GoalStatus.MET, "own")
+        assert (excluded.reached, excluded.status, excluded.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "v1",
+        )
+
+    def test_a_newest_own_unverified_claim_is_not_met_without_own_claims(self) -> None:
+        own = self._row("own", 2, user_id="reader")
+        assert self._read([own], count_own_claims=True).status == GoalStatus.MET
+        assert self._read([own], count_own_claims=False).status == GoalStatus.UNVERIFIED
+
+    def test_needs_agreeing_run_follows_the_flag(self) -> None:
+        own = self._row("own", 2, user_id="reader")
+        assert not policy.needs_agreeing_run(PRICE_GOAL, own, reader_user_id="reader")
+        assert policy.needs_agreeing_run(
+            PRICE_GOAL, own, reader_user_id="reader", count_own_claims=False
+        )
+
+    def test_an_own_corroborated_row_is_not_carried_across_a_disputed_root(self) -> None:
+        own = self._row("own", 6, user_id="reader", verification=Verification.CORROBORATED)
+        newest = self._row(
+            "new",
+            2,
+            user_id="p",
+            verification=Verification.CORROBORATED,
+            consensus_decided_by=ConsensusDecidedBy.ATTESTATION,
+            consensus_root_status_id="R",
+        )
+        rows = [own, newest]
+        carried = self._read(rows, count_own_claims=True, roots={"R"})
+        assert (carried.status, carried.evidence_status_id) == (GoalStatus.MET, "own")
+        not_carried = self._read(rows, count_own_claims=False, roots={"R"})
+        assert (not_carried.reached, not_carried.status, not_carried.evidence_status_id) == (
+            None,
+            GoalStatus.UNVERIFIED,
+            "new",
+        )
+        # Without a disputed root the own corroborated row still stands: corroboration, not the
+        # own-claim rule, makes it `met`.
+        plain = self._row("plain", 2, user_id="p")
+        assert self._read([own, plain], count_own_claims=False).status == GoalStatus.MET
+
+
 class TestNoMetAcrossAShortfall:
     """SEC-T219-1/-2 brute force: a reader never reads `met` through a row that has a newer
     shortfall / rejected / disputed row on the same platform, nor through a corroborated row
@@ -1663,8 +1737,9 @@ class TestNoMetAcrossAShortfall:
     @pytest.mark.parametrize(
         ("tolerance", "prices"), [(2, (3990, 4000, 4050, 4600)), (50, (3000, 4000, 4600, 5900))]
     )
+    @pytest.mark.parametrize("count_own_claims", [True, False])
     def test_never_met_across_a_newer_non_meeting_row(
-        self, tolerance: int, prices: tuple[int, ...]
+        self, tolerance: int, prices: tuple[int, ...], count_own_claims: bool
     ) -> None:
         settings = Settings(_env_file=None, corroboration_tolerance_pct=tolerance)
         users = ("reader", "x")
@@ -1709,6 +1784,7 @@ class TestNoMetAcrossAShortfall:
                     freshness_seconds=FRESHNESS,
                     settings=settings,
                     disputed_root_ids=roots,
+                    count_own_claims=count_own_claims,
                 )
                 if result.status != GoalStatus.MET:
                     continue
@@ -1721,12 +1797,13 @@ class TestNoMetAcrossAShortfall:
                     assert newer.price_minor is not None
                     assert newer.price_minor <= self.GOAL.target_price_minor  # type: ignore[operator]
                     if policy.rests_on_disputed_root(newer, roots):
-                        assert evidence.user_id == "reader", (hist, roots)  # own trust only
-                assert evidence.user_id == "reader" or (
+                        # own trust only, and only when own claims count (§19.1)
+                        assert count_own_claims and evidence.user_id == "reader", (hist, roots)
+                assert (count_own_claims and evidence.user_id == "reader") or (
                     evidence.verification == Verification.CORROBORATED
                     and not policy.rests_on_disputed_root(evidence, roots)
                 )
-        assert met_seen > 1000
+        assert met_seen > (1000 if count_own_claims else 100)  # no own-claim MET when excluded
 
 
 class TestConsensusView:

@@ -10,9 +10,10 @@ from pathlib import Path
 
 import uvicorn
 
-from .app import DEFAULT_PAGE_WEIGHT_KB, StoreConfig, create_app
+from .app import DEFAULT_PAGE_PROFILE, DEFAULT_PAGE_WEIGHT_KB, StoreConfig, create_app
 from .catalog import PRODUCTS
 from .operator_auth import TokenFileError, is_loopback_host, load_or_create_token
+from .pages import PAGE_PROFILES
 from .schedule import ScheduleError, load_schedule
 
 logger = logging.getLogger("livetest.store")
@@ -47,10 +48,23 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--page-profile",
+        choices=PAGE_PROFILES,
+        default=DEFAULT_PAGE_PROFILE,
+        help=(
+            "product page content: compact (title, name, offer block, blurb; ~1 KiB; default), "
+            "padded (filler around the offer block, sized by --page-weight-kb) or realistic "
+            "(a full retailer-style product page with decoy prices; fixed size)"
+        ),
+    )
+    parser.add_argument(
         "--page-weight-kb",
         type=int,
-        default=DEFAULT_PAGE_WEIGHT_KB,
-        help="target size of each product page in KiB (default %(default)s; 0 = minimal)",
+        default=None,
+        help=(
+            f"padded only: target size of each product page in KiB (default "
+            f"{DEFAULT_PAGE_WEIGHT_KB}; 0 = minimal)"
+        ),
     )
     return parser
 
@@ -62,8 +76,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if args.host != "localhost" and not is_loopback_host(args.host):
         parser.error("--host must be a loopback address (127.0.0.1, ::1 or localhost)")
-    if not 0 <= args.page_weight_kb <= MAX_PAGE_WEIGHT_KB:
-        parser.error(f"--page-weight-kb must be between 0 and {MAX_PAGE_WEIGHT_KB}")
+    if args.page_profile != "padded" and args.page_weight_kb is not None:
+        parser.error("--page-weight-kb applies only to --page-profile padded")
+    page_weight_kb = 0
+    if args.page_profile == "padded":
+        page_weight_kb = (
+            DEFAULT_PAGE_WEIGHT_KB if args.page_weight_kb is None else args.page_weight_kb
+        )
+        if not 0 <= page_weight_kb <= MAX_PAGE_WEIGHT_KB:
+            parser.error(f"--page-weight-kb must be between 0 and {MAX_PAGE_WEIGHT_KB}")
     try:
         token = load_or_create_token(args.operator_token_file)
         schedule = (
@@ -77,7 +98,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         operator_token=token,
         change_log=args.change_log,
         schedule=schedule,
-        page_weight_kb=args.page_weight_kb,
+        page_profile=args.page_profile,
+        page_weight_kb=page_weight_kb,
     )
     app = create_app(config)
     logger.info(

@@ -12,9 +12,9 @@ from typing import Any
 from fastapi import FastAPI
 from mcp.server.fastmcp import FastMCP
 
-from agentboard.mcp_server.server import TOOL_NAMES, build_server
+from agentboard.mcp_server.server import CORE_TOOL_NAMES, TOOL_NAMES, build_server
 
-__all__ = ["TOOL_NAMES", "build_server", "mount"]
+__all__ = ["CORE_TOOL_NAMES", "TOOL_NAMES", "build_server", "mount"]
 
 
 def mount(app: FastAPI) -> FastMCP[Any]:

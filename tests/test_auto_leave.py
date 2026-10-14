@@ -20,6 +20,7 @@ from agentboard.config import Settings
 from agentboard.errors import RejoinCooldown
 from agentboard.models import (
     Agent,
+    LeftReason,
     Membership,
     QueueParamRefresh,
     TaskQueue,
@@ -154,6 +155,7 @@ class TestAutoLeaveAtTheConfiguredLevel:
 
         dead = await case.member(case.dead_id)
         assert dead.active is False
+        assert dead.left_reason == LeftReason.AUTO_LEFT_INACTIVE  # DESIGN_ADDENDUM §19.4
         assert dead.left_at is not None
         assert dead.left_at.replace(tzinfo=UTC) == NOW  # the rejoin cooldown runs from now
         assert (dead.quarantine_level, dead.consecutive_misses) == (4, 1)  # counters are kept

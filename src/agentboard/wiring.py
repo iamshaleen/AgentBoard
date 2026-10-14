@@ -59,6 +59,7 @@ from agentboard.schema_check import (
     find_drift,
     format_drift_message,
 )
+from agentboard.services import watch_service
 from agentboard.ui import router as ui_router
 from agentboard.web import router as web_router
 
@@ -250,4 +251,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             stack.push_async_callback(mail.stop)
             tasks += ",mail"
         logger.info("wiring.background_started tasks=%s", tasks)
-        yield
+        # T219-7: a second lifespan in the same process starts with waits that are not shut down.
+        watch_service.reset_shutdown()
+        try:
+            yield
+        finally:
+            # T-219 F1: pending long-polls (REST and MCP wait_for_change) return `timeout` at their
+            # next poll, so shutdown is not held up by a wait of up to 300 s.
+            watch_service.request_shutdown()

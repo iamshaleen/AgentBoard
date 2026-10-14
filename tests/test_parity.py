@@ -154,7 +154,8 @@ class TestErrorParity:
             "identifiers": {"gtin": GTIN_A, "asin": MARKER},
         }
         response = await client.post("/v1/queues", json=body, headers=alice.headers)
-        result = await mcp.call("create_queue", body, alice)
+        flat = {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "asin": MARKER}
+        result = await mcp.call("create_queue", flat, alice)
         rest_error = response.json()["error"]
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
         assert rest_error["code"] == result.error["code"] == "invalid_request"
@@ -174,7 +175,8 @@ class TestErrorParity:
             "identifiers": {"gtin": GTIN_A},
         }
         response = await client.post("/v1/queues", json=payload, headers=alice.headers)
-        result = await mcp.call("create_queue", payload, alice)
+        flat = {"task_type": "price_watch", "title": f"<b>{MARKER}</b>", "gtin": GTIN_A}
+        result = await mcp.call("create_queue", flat, alice)
         assert response.json()["error"]["code"] == result.error["code"] == "invalid_text"
         assert response.json()["error"]["details"] == result.error["details"]
         assert MARKER not in response.text
@@ -192,7 +194,6 @@ class TestMoneyErrorParity:
             {"amount": "250.001", "currency": "USD"},
             {"amount": True, "currency": "USD"},
             {"amount": "250.00", "currency": "ZZZ"},
-            {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
         ],
     )
     async def test_goal_target_errors_are_identical(
@@ -202,7 +203,9 @@ class TestMoneyErrorParity:
         goal = {"goal_type": "price_at_or_below", "target": money}
         rest = await client.put(f"/v1/queues/{qid}/goal", json=goal, headers=alice.headers)
         assert rest.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, rest.text
-        over_mcp = await mcp.call("set_goal", {"queue_id": qid, **goal}, alice)
+        # MCP takes the goal flat (decimal `target_price` and `currency`); minor units are refused
+        flat = {"queue_id": qid, "goal_type": "price_at_or_below", **_flat_money(money)}
+        over_mcp = await mcp.call("set_goal", flat, alice)
         rest_error = rest.json()["error"]
         mcp_error = over_mcp.error
         assert (rest_error["code"], rest_error.get("details")) == (
@@ -286,3 +289,13 @@ class TestRateLimitParity:
             assert (await mcp.call("get_queue", {"queue_id": qid}, alice)).error[
                 "code"
             ] == "rate_limited"
+
+
+def _flat_money(money: dict[str, Any]) -> dict[str, Any]:
+    """A REST `target` as the flat MCP money arguments (`target_price`, `currency`)."""
+    flat: dict[str, Any] = {}
+    if "amount" in money:
+        flat["target_price"] = money["amount"]
+    if "currency" in money:
+        flat["currency"] = money["currency"]
+    return flat

@@ -722,10 +722,12 @@ def _classify(
     *,
     reader_user_id: str,
     disputed_root_ids: Collection[str] = frozenset(),
+    count_own_claims: bool = True,
 ) -> GoalStatus:
     """Outcome for one platform's latest fresh update (§3.6, §18.3.6): disputed; the shortfall
     rules; then, for a candidate-met update only, `rejected`; corroborated and not resting on a
-    disputed root -> `met`; the reader's own account's claim -> `met`; else `unverified`."""
+    disputed root -> `met`; the reader's own account's claim -> `met` (only when
+    `count_own_claims`, §19.1); else `unverified`."""
     if update.disputed_at is not None:
         return GoalStatus.DISPUTED
     shortfall = _candidate_shortfall(goal, update)
@@ -739,7 +741,7 @@ def _classify(
         update, disputed_root_ids
     ):
         return GoalStatus.MET
-    if update.user_id == reader_user_id:
+    if count_own_claims and update.user_id == reader_user_id:
         return GoalStatus.MET
     return GoalStatus.UNVERIFIED
 
@@ -787,14 +789,20 @@ def needs_agreeing_run(
     *,
     reader_user_id: str,
     disputed_root_ids: Collection[str] = frozenset(),
+    count_own_claims: bool = True,
 ) -> bool:
     """Whether a platform whose newest fresh update is `update` needs its older rows loaded
     (§18.13.3): the goal is evaluable and the newest row classifies `unverified` for this reader,
-    the only outcome an older agreeing row can raise to `met`. One rule, used by the service."""
+    the only outcome an older agreeing row can raise to `met`. One rule, used by the service;
+    `count_own_claims` must match the evaluation's (§19.1)."""
     return (
         goal.goal_type != GoalType.WATCH_ONLY
         and _classify(
-            goal, update, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids
+            goal,
+            update,
+            reader_user_id=reader_user_id,
+            disputed_root_ids=disputed_root_ids,
+            count_own_claims=count_own_claims,
         )
         == GoalStatus.UNVERIFIED
     )
@@ -807,15 +815,20 @@ def _platform_outcome[U: UpdateLike](
     reader_user_id: str,
     disputed_root_ids: Collection[str],
     settings: Settings,
+    count_own_claims: bool = True,
 ) -> tuple[GoalStatus, U]:
     """One platform's outcome over its fresh rows, newest first (§18.13.2): the newest row's
     classification; if that is `unverified`, the first older row of the agreeing run that
     `_classify` trusts (`met`: corroborated, or the reader's own) stands in as the evidence. A
     corroborated row never stands across a newer row (or the newest) that rests on a disputed
-    quorum root, only the reader's own claims do."""
+    quorum root; only the reader's own claims do, and only when own claims count (§19.1)."""
     newest = rows[0]
     outcome = _classify(
-        goal, newest, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids
+        goal,
+        newest,
+        reader_user_id=reader_user_id,
+        disputed_root_ids=disputed_root_ids,
+        count_own_claims=count_own_claims,
     )
     if outcome != GoalStatus.UNVERIFIED:
         return outcome, newest
@@ -824,9 +837,16 @@ def _platform_outcome[U: UpdateLike](
     crossed_disputed_root = rests_on_disputed_root(newest, disputed_root_ids)
     for standing in _agreeing_run(goal, rows, settings)[1:]:
         if (
-            not (crossed_disputed_root and standing.user_id != reader_user_id)
+            not (
+                crossed_disputed_root
+                and (standing.user_id != reader_user_id or not count_own_claims)
+            )
             and _classify(
-                goal, standing, reader_user_id=reader_user_id, disputed_root_ids=disputed_root_ids
+                goal,
+                standing,
+                reader_user_id=reader_user_id,
+                disputed_root_ids=disputed_root_ids,
+                count_own_claims=count_own_claims,
             )
             == GoalStatus.MET
         ):
@@ -846,6 +866,7 @@ def evaluate_goal(
     freshness_seconds: int,
     settings: Settings,
     disputed_root_ids: Collection[str] = frozenset(),
+    count_own_claims: bool = True,
 ) -> GoalEvaluation:
     """Evaluate one reader's goal per platform (§3.6, §18.13).
 
@@ -854,10 +875,11 @@ def evaluate_goal(
     considered. Each platform is classified by its newest fresh update; when that reads
     `unverified`, the platform's **agreeing run** (§18.13.2: rows that pairwise agree, up to the
     first disputed, rejected or goal-missing one) is searched newest first for a row `_classify`
-    trusts for this reader (corroborated, or the reader's own account's), which then stands as the
-    evidence (INV-12: an agreeing newer update never lowers `met`). The asymmetry is deliberate:
-    an unverified claim can delay a purchase, never trigger one — `reached` is `True` only for
-    corroborated evidence or the reader's own account's observation.
+    trusts for this reader (corroborated, or the reader's own account's, only when
+    `count_own_claims`, §19.1), which then stands as the evidence (INV-12: an agreeing newer update
+    never lowers `met`). The asymmetry is deliberate: an unverified claim can delay a purchase,
+    never trigger one — `reached` is `True` only for corroborated evidence or the reader's own
+    account's observation.
     """
     if goal is None:
         return GoalEvaluation(None, GoalStatus.NOT_A_MEMBER, None)
@@ -884,6 +906,7 @@ def evaluate_goal(
             reader_user_id=reader_user_id,
             disputed_root_ids=disputed_root_ids,
             settings=settings,
+            count_own_claims=count_own_claims,
         )
         for platform in sorted(by_platform)
     ]

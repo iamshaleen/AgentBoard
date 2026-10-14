@@ -1353,7 +1353,8 @@ class TestReadContract:
         assert publish.status_code in {HTTPStatus.CREATED, HTTPStatus.CONFLICT}
 
     async def test_content_notice_matches_the_webhook_notice(self) -> None:
-        assert CONTENT_NOTICE == sender.CONTENT_NOTICE
+        # REST keeps JSON booleans (== true); the webhook body is agent-facing and says == Y (G.6).
+        assert CONTENT_NOTICE.replace("== true", "== Y") == sender.CONTENT_NOTICE
 
     async def test_latest_exposes_goal_status_verification_latest_by_platform(
         self, client: AsyncClient, alice: Actor, bob: Actor, carol: Actor

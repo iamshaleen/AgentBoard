@@ -64,6 +64,7 @@ from agentboard.models import (
     Agent,
     Base,
     GoalType,
+    LeftReason,
     Membership,
     StatusUpdate,
     TaskQueue,
@@ -1061,7 +1062,9 @@ async def _consensus_run(
         target_price_minor=ABOVE_EVERY_PRICE,
         target_currency="USD",
     )
-    settings = settings_factory(**profile.overrides)
+    # Consensus rounds, not the goal-met exit (DESIGN_ADDENDUM §19): every claim here meets every
+    # member's goal, so with the exit on nobody would publish a second time.
+    settings = settings_factory(**profile.overrides, goal_met_auto_leave=False)
     sim = Simulation(
         sessionmaker,
         settings,
@@ -1163,6 +1166,50 @@ async def test_s9_five_honest_users_with_rounds_on_every_changed_price(env: Fixt
     names = {d.value for d in decided if d is not None}
     assert {"quorum", "attestation"} <= names
     assert "inheritance" in names
+
+
+async def test_s9b_goal_met_exit_on_a_short_run_keeps_the_rotation_invariants(
+    env: Fixtures,
+) -> None:
+    """T219-10 (4): six users on one product, a price target of 150.00 that the prices meet on
+    alternate intervals, goal-met exit ON (the default). Members leave on corroboration, nobody
+    who left is ever assigned again, and the consensus and rotation invariants still hold."""
+    sessionmaker, settings_factory, seeded_uuids = env
+    seeded_uuids(9)
+    profile = replace(PROD, horizon_h=3)
+    goal = GoalInput(
+        goal_type=GoalType.PRICE_AT_OR_BELOW,
+        target_price_minor=15000,
+        target_currency="USD",
+    )
+    settings = settings_factory(**profile.overrides)
+    assert settings.goal_met_auto_leave is True
+
+    def price_for(now: datetime) -> int:
+        return 14000 if int((now - T0).total_seconds() // 900) % 2 == 0 else 19999
+
+    sim = Simulation(
+        sessionmaker, settings, profile, ["honest"] * 6, goal=goal, price_for=price_for
+    )
+    await sim.setup()
+    await sim.run(profile.horizon_h)
+
+    async with sim.sm() as session:
+        rows = (
+            await session.execute(sa.select(Membership).where(Membership.queue_id == sim.queue_id))
+        ).scalars()
+        left = {row.id: row for row in rows if not row.active}
+    assert any(row.left_reason == LeftReason.GOAL_MET for row in left.values()), "no goal-met exit"
+    for bot in sim.bots:
+        row = left.get(bot.membership_id)
+        if row is not None:
+            assert row.left_at is not None
+            assert all(t <= row.left_at for t in bot.assignments), f"{bot.name} assigned after exit"
+    # INV-2 (one turn per cycle) and INV-5 (bounded delinquency) hold. INV-4 (honest gap) is not
+    # asserted: with the exit on the honest members leave within the first hours, so there is no
+    # gap to measure after the warm-up (the members that stay are checked by INV-2 and INV-5).
+    sim.assert_inv2()
+    sim.assert_inv5()
 
 
 async def test_s10_two_users_run_about_one_verification_turn_per_regular_turn(

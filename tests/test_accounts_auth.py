@@ -447,7 +447,7 @@ class TestSessionScopeOverTheRouteTable:
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
-        assert len(TOOL_NAMES) == 17  # noqa: PLR2004
+        assert len(TOOL_NAMES) == 18  # noqa: PLR2004  # + wait_for_change (T-219 F1)
         for index, tool in enumerate(TOOL_NAMES, start=1):
             response = await client.post(
                 "/mcp",

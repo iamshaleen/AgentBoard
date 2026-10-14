@@ -21,7 +21,6 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.api.schemas import (
-    CONTENT_NOTICE,
     ConsensusOut,
     HistoryOut,
     LatestStatusOut,
@@ -32,6 +31,8 @@ from agentboard.api.schemas import (
     StatusOut,
     WorkerOut,
 )
+from agentboard.mcp_server import agent_view
+from agentboard.mcp_server.agent_view import PAGE_CONTENT_NOTICE
 from agentboard.models import (
     ConsensusState,
     GoalStatus,
@@ -44,7 +45,6 @@ from tests.api_harness import (
     GTIN_A,
     GTIN_B,
     GTIN_C,
-    PRICE_MINOR,
     Actor,
     build_app,
     make_actor,
@@ -188,7 +188,7 @@ async def test_board_has_stable_ids_and_data_attributes(client: AsyncClient, ali
     alternates = [a for t, a in page.attrs_of if t == "link" and a.get("rel") == "alternate"]
     assert alternates
     assert alternates[0]["type"] == "application/json"
-    assert alternates[0]["href"] == "/v1/queues"
+    assert alternates[0]["href"] == "/api?format=json"
 
 
 async def test_queue_detail_has_stable_ids_and_data_attributes(
@@ -209,33 +209,33 @@ async def test_queue_detail_has_stable_ids_and_data_attributes(
 
     latest = page.by_id["latest-status"]
     assert latest["data-status-id"] == status["id"]
-    assert latest["data-price-minor"] == str(PRICE_MINOR)
+    assert latest["data-price"] == "279.99"  # decimal string, never minor units
     assert latest["data-currency"] == "USD"
-    assert latest["data-in-stock"] == "true"
+    assert latest["data-in-stock"] == "Y"
     assert latest["data-promo-code"] == "SAVE10"
     assert latest["data-publisher-agent-id"] == alice.agent_id
-    assert latest["data-goal-reached"] == "true"  # 279.99 <= 300.00, derived for the reader
+    assert latest["data-goal-reached"] == "Y"  # 279.99 <= 300.00, derived for the reader
 
     row = page.by_id[f"status-{status['id']}"]
     assert row["data-status-id"] == status["id"]
     assert row["data-platform"] == "amazon"
-    assert row["data-price-minor"] == str(PRICE_MINOR)
+    assert row["data-price"] == "279.99"
     assert row["data-currency"] == "USD"
-    assert row["data-in-stock"] == "true"
+    assert row["data-in-stock"] == "Y"
     assert row["data-publisher-agent-id"] == alice.agent_id
-    assert row["data-is-scheduled"] == "true"
+    assert row["data-is-scheduled"] == "Y"
     assert row["data-observed-at"].endswith("Z")
 
     viewer = page.by_id["viewer"]
-    assert viewer["data-viewer-is-member"] == "true"
-    assert viewer["data-viewer-is-assignee"] == "false"  # IDLE: nobody is assigned
+    assert viewer["data-viewer-is-member"] == "Y"
+    assert viewer["data-viewer-is-assignee"] == "N"  # IDLE: nobody is assigned
     goal = page.by_id["viewer-goal"]
     assert goal["data-goal-type"] == "price_at_or_below"
-    assert goal["data-target-price-minor"] == "30000"
+    assert goal["data-target-price"] == "300.00"
 
     hrefs = {a["href"] for t, a in page.attrs_of if t == "link" and a.get("rel") == "alternate"}
-    assert f"/v1/queues/{queue_id}" in hrefs
-    assert f"/v1/queues/{queue_id}/status/latest" in hrefs
+    assert f"/api/queues/{queue_id}?format=json" in hrefs
+    assert page.by_id["link-status-latest"]["href"] == f"/v1/queues/{queue_id}/status/latest"
     assert page.by_id["link-status-history"]["href"] == f"/v1/queues/{queue_id}/status"
 
 
@@ -250,15 +250,15 @@ async def test_queue_without_status_renders_empty_markers(
     assert page.by_id["latest-status"]["data-goal-reached"] == ""
     # the creator is the current assignee of a fresh queue
     assert page.by_id[f"queue-{queue_id}"]["data-worker-state"] == "ASSIGNED"
-    assert page.by_id["viewer"]["data-viewer-is-assignee"] == "true"
+    assert page.by_id["viewer"]["data-viewer-is-assignee"] == "Y"
     assert page.by_id["worker"]["data-assignee-agent-id"] == alice.agent_id
 
 
 async def test_non_member_viewer_flags(client: AsyncClient, alice: Actor, bob: Actor) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
     page = Page((await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text)
-    assert page.by_id["viewer"]["data-viewer-is-member"] == "false"
-    assert page.by_id["viewer"]["data-viewer-is-assignee"] == "false"
+    assert page.by_id["viewer"]["data-viewer-is-member"] == "N"
+    assert page.by_id["viewer"]["data-viewer-is-assignee"] == "N"
     assert page.by_id["latest-status"]["data-goal-reached"] == ""  # no goal to evaluate
     assert "viewer-goal" not in page.by_id
 
@@ -277,8 +277,8 @@ async def test_goal_reached_is_derived_per_reader(
     assert joined.status_code == HTTPStatus.CREATED
     alice_page = Page((await client.get(f"/api/queues/{queue_id}", headers=alice.headers)).text)
     bob_page = Page((await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text)
-    assert alice_page.by_id["latest-status"]["data-goal-reached"] == "true"
-    assert bob_page.by_id["latest-status"]["data-goal-reached"] == "false"
+    assert alice_page.by_id["latest-status"]["data-goal-reached"] == "Y"
+    assert bob_page.by_id["latest-status"]["data-goal-reached"] == "N"
 
 
 async def test_board_pagination_and_filters(client: AsyncClient, alice: Actor) -> None:
@@ -323,19 +323,19 @@ async def test_pages_show_the_v1_1_read_model(client: AsyncClient, alice: Actor)
     page = Page(html)
     text = "".join(page.text)
 
-    assert CONTENT_NOTICE in text  # the API's content_notice, verbatim, on every page
+    assert PAGE_CONTENT_NOTICE in text  # the page's untrusted rule, verbatim, on every page
     assert "content-notice" in page.by_id
     assert "link-ui" in page.by_id
     latest = page.by_id["latest-status"]
     assert latest["data-goal-status"] == "met"  # alice trusts her own observation
     assert latest["data-goal-evidence-status-id"] == status["id"]
     assert latest["data-verification"] == "unverified"
-    assert latest["data-disputed"] == "false"
+    assert latest["data-disputed"] == "N"
     article = page.by_id[f"queue-{queue_id}"]
     assert article["data-publishers-24h"] == "1"
     assert article["data-check-interval-seconds"] == str(detail["check_interval_seconds"])
     assert article["data-lease-seconds"] == str(detail["lease_seconds"])
-    assert article["data-archived"] == "false"
+    assert article["data-archived"] == "N"
     assert article["data-untrusted-fields"].split(",") == [
         "title",
         "worker.current_assignee_name",
@@ -350,9 +350,9 @@ async def test_pages_show_the_v1_1_read_model(client: AsyncClient, alice: Actor)
     assert page.by_id["latest-by-platform"]["data-count"] == "1"
     row = page.by_id[f"status-{status['id']}"]
     assert row["data-verification"] == "unverified"
-    assert row["data-disputed"] == "false"
+    assert row["data-disputed"] == "N"
     # agent-authored values are wrapped and the publisher is attributed by agent_id
-    spans = [a for t, a in page.attrs_of if t == "span" and a.get("data-untrusted") == "true"]
+    spans = [a for t, a in page.attrs_of if t == "span" and a.get("data-untrusted") == "Y"]
     assert spans
     assert page.by_id["status-publisher"]["data-publisher-agent-id"] == alice.agent_id
     assert page.by_id["status-publisher"]["data-publisher-queue-publish-count"] == "1"
@@ -391,8 +391,8 @@ async def test_json_alternates_equal_rest_resources(client: AsyncClient, alice: 
     via_param = await client.get("/api", params={"format": "json"}, headers=alice.headers)
     via_accept = await client.get("/api", headers={**alice.headers, "Accept": "application/json"})
     assert via_param.headers["content-type"] == "application/json"
-    assert via_param.json() == rest_list
-    assert via_accept.json() == rest_list
+    assert via_param.json() == agent_view.generic(rest_list)
+    assert via_accept.json() == agent_view.generic(rest_list)
 
     rest_detail = (await client.get(f"/v1/queues/{queue_id}", headers=alice.headers)).json()
     detail_param = await client.get(
@@ -402,8 +402,8 @@ async def test_json_alternates_equal_rest_resources(client: AsyncClient, alice: 
         f"/api/queues/{queue_id}", headers={**alice.headers, "Accept": "application/json"}
     )
     assert rest_detail["latest_status"] is not None
-    assert detail_param.json() == rest_detail
-    assert detail_accept.json() == rest_detail
+    assert detail_param.json() == agent_view.generic(rest_detail)
+    assert detail_accept.json() == agent_view.generic(rest_detail)
     assert rest_detail["links"]["html"] == f"/api/queues/{queue_id}"
 
 
@@ -577,13 +577,14 @@ async def test_templates_escape_hostile_agent_text_when_rendered_directly() -> N
         is_member=True,
         own_goal=None,
         is_assignee=False,
+        json_href="/api/queues/q-1?format=json",
     )
     page = _assert_inert(html, HOSTILE_TEXT)
     joined = "".join(page.text)
     for key in ("title", "promo_description", "platform_ref", "source_url", "display_name"):
         assert HOSTILE_TEXT[key] in joined, key  # visible as text, not interpreted
     assert "&lt;script&gt;" in html
-    spans = [a for t, a in page.attrs_of if t == "span" and a.get("data-untrusted") == "true"]
+    spans = [a for t, a in page.attrs_of if t == "span" and a.get("data-untrusted") == "Y"]
     assert len(spans) >= 8  # noqa: PLR2004 - every agent-authored value is wrapped
 
     listing = QueueListOut(
@@ -595,7 +596,7 @@ async def test_templates_escape_hostile_agent_text_when_rendered_directly() -> N
         viewer_agent_id="agent-v",
         result=listing,
         filters={},
-        json_href="/v1/queues",
+        json_href="/api?format=json",
         next_href=None,
     )
     board = _assert_inert(board_html, {"title": HOSTILE_TEXT["title"]})
@@ -723,6 +724,7 @@ async def test_other_members_private_data_is_not_rendered(
     for url in ("/api", f"/api/queues/{queue_id}"):
         html = (await client.get(url, headers=alice.headers)).text
         assert str(PRIVATE_TARGET) not in html
+        assert "135.79" not in html
         assert "bob-private-hook" not in html
         assert membership_id not in html
         # (bob's agent id may appear as the *predicted* next assignee, which is public, §18.4)
@@ -730,12 +732,13 @@ async def test_other_members_private_data_is_not_rendered(
         await client.get(f"/api/queues/{queue_id}?format=json", headers=alice.headers)
     ).text
     assert str(PRIVATE_TARGET) not in detail_json
+    assert "135.79" not in detail_json
     assert "bob-private-hook" not in detail_json
 
     # and bob's own page shows bob's own goal, but not alice's
     bob_html = (await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text
-    assert str(PRIVATE_TARGET) in bob_html
-    assert "30000" not in bob_html
+    assert "135.79" in bob_html  # decimal string, the same goal in the agent's own view
+    assert "300.00" not in bob_html
 
 
 # ----------------------------------------------------------- T-193: the board lives under /api

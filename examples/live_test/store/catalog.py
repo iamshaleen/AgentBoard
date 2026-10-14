@@ -14,8 +14,10 @@ class Product:
     currency: str
     initial_price_minor: int
     initial_stock: int
-    #: The test goal: alert when price <= this AND the product is in stock.
+    #: The test goal of cohort A: alert when price <= this AND the product is in stock.
     target_price_minor: int
+    #: The test goal of cohort B (D15, two cohorts per product); None = the product has no cohort B.
+    target_b_price_minor: int | None = None
 
 
 PRODUCTS: tuple[Product, ...] = (
@@ -26,6 +28,7 @@ PRODUCTS: tuple[Product, ...] = (
         initial_price_minor=8999,
         initial_stock=12,
         target_price_minor=6999,
+        target_b_price_minor=5999,
     ),
     Product(
         slug="nimbus-lamp",
@@ -34,6 +37,7 @@ PRODUCTS: tuple[Product, ...] = (
         initial_price_minor=5999,
         initial_stock=5,
         target_price_minor=4499,
+        target_b_price_minor=3499,
     ),
 )
 

@@ -30,11 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.api import operations as ops
 from agentboard.api import webhook_bridge
-from agentboard.api.schemas import CONTENT_NOTICE
 from agentboard.config import get_settings
 from agentboard.db import utcnow
-from agentboard.mcp_server import TOOL_NAMES
+from agentboard.mcp_server import CORE_TOOL_NAMES, TOOL_NAMES, agent_view
+from agentboard.mcp_server.agent_view import CONTENT_NOTICE_SHORT
 from agentboard.models import Agent, StatusUpdate, User, WebhookDelivery
+from agentboard.schemas.money import format_amount
 from agentboard.webhooks import sender
 from tests.api_harness import (
     GTIN_A,
@@ -61,9 +62,11 @@ GOAL_PRICE = {
 }
 GOAL_PRICE_OUT = {
     "goal_type": "price_at_or_below",
-    "target": {"amount": "300.00", "amount_minor": 30000, "currency": "USD"},
+    "target": {"amount": "300.00", "currency": "USD"},
 }
 TWO = 2
+#: The tools a default `tools/list` shows (T-219 B.3). `wait_for_change` is listed once registered.
+CORE = tuple(name for name in TOOL_NAMES if name in CORE_TOOL_NAMES)  # registration order
 
 #: REST operation -> MCP tool (ARCHITECTURE §13: "Every REST operation has a matching MCP
 #: tool and vice-versa"). `GET /healthz` is liveness, not an operation. REST-only by design
@@ -87,6 +90,7 @@ REST_TO_TOOL: dict[tuple[str, str], str] = {
     ("PUT", "/v1/queues/{queue_id}/webhook"): "set_webhook",
     ("DELETE", "/v1/queues/{queue_id}/webhook"): "remove_webhook",
     ("GET", "/v1/queues/{queue_id}/webhook/deliveries"): "get_webhook_deliveries",
+    ("GET", "/v1/me/wait"): "wait_for_change",
 }
 
 
@@ -119,13 +123,30 @@ class Mcp:
         self._ids = iter(range(1, 10_000))
 
     async def rpc(
-        self, method: str, params: dict[str, Any], actor: Actor | None = None
+        self,
+        method: str,
+        params: dict[str, Any],
+        actor: Actor | None = None,
+        *,
+        path: str = "/mcp",
+        extra_headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         headers = dict(self.HEADERS)
         if actor is not None:
             headers.update(actor.headers)
+        headers.update(extra_headers or {})
         payload = {"jsonrpc": "2.0", "id": next(self._ids), "method": method, "params": params}
-        return await self.client.post("/mcp", json=payload, headers=headers)
+        return await self.client.post(path, json=payload, headers=headers)
+
+    async def tools(
+        self, profile: str | None = None, actor: Actor | None = None
+    ) -> list[dict[str, Any]]:
+        """`tools/list` for one profile: None = the default (core), or "core" / "all"."""
+        path = "/mcp" if profile is None else f"/mcp?tools={profile}"
+        response = await self.rpc("tools/list", {}, actor, path=path)
+        assert response.status_code == HTTPStatus.OK, response.text
+        listed: list[dict[str, Any]] = response.json()["result"]["tools"]
+        return listed
 
     async def call(
         self, name: str, arguments: dict[str, Any] | None = None, actor: Actor | None = None
@@ -179,39 +200,52 @@ def webhook_key(monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def _publish_args(queue_id: str, **overrides: Any) -> dict[str, Any]:
-    args = {**publish_body(), "queue_id": queue_id}
-    args.update(overrides)
-    return args
+    """MCP `publish_status` arguments (T-219 D.2, G.6): a decimal `price`, Y/N `in_stock`, and no
+    minor units. Overrides may still use the REST names (`price_minor`, boolean `in_stock`)."""
+    body: dict[str, Any] = {**publish_body(), **overrides}
+    minor = body.pop("price_minor", None)
+    if minor is not None and "price" not in overrides:
+        body["price"] = format_amount(minor, body.get("currency") or "USD")
+    if isinstance(body.get("in_stock"), bool):
+        body["in_stock"] = "Y" if body["in_stock"] else "N"
+    return {**body, "queue_id": queue_id}
+
+
+def _flat_goal(goal: dict[str, Any]) -> dict[str, Any]:
+    """A REST goal body as the flat MCP arguments (`goal_type`, `target_price`, `currency`)."""
+    flat: dict[str, Any] = {"goal_type": goal["goal_type"]}
+    target = goal.get("target")
+    if target:
+        flat["target_price"] = target["amount"]
+        flat["currency"] = target["currency"]
+    return flat
 
 
 async def _mcp_queue(mcp: Mcp, actor: Actor, gtin: str = GTIN_A, **extra: Any) -> str:
-    data = await mcp.ok(
-        "create_queue",
-        {
-            "task_type": "price_watch",
-            "title": "Sony WH-1000XM5",
-            "identifiers": {"gtin": gtin},
-            **extra,
-        },
-        actor,
-    )
-    return str(data["id"])
+    args: dict[str, Any] = {
+        "task_type": "price_watch",
+        "title": "Sony WH-1000XM5",
+        "gtin": gtin,
+        **extra,
+    }
+    if "goal" in args:
+        args.update(_flat_goal(args.pop("goal")))
+    data = await mcp.ok("create_queue", args, actor)
+    return str(data["queue_id"])
 
 
 # ---------------------------------------------------------------------- tool inventory
 class TestToolInventory:
     async def test_tools_list_matches_the_spec_exactly(self, mcp: Mcp) -> None:
-        response = await mcp.rpc("tools/list", {})
-        assert response.status_code == HTTPStatus.OK
-        tools = response.json()["result"]["tools"]
+        tools = await mcp.tools("all")
         assert [tool["name"] for tool in tools] == list(TOOL_NAMES)
-        assert len(TOOL_NAMES) == 17  # noqa: PLR2004  # §18.1.8: 19 minus register / rotate
+        assert len(TOOL_NAMES) == 18  # noqa: PLR2004  # §18.1.8: 19 minus register / rotate; + wait
         assert set(TOOL_NAMES) == {
             "whoami", "deactivate_agent", "browse_queues",
             "search_queue", "create_queue", "get_queue", "join_queue", "leave_queue",
             "set_goal", "set_preferences", "get_latest_status", "get_status_history",
             "publish_status", "flag_status", "set_webhook", "remove_webhook",
-            "get_webhook_deliveries",
+            "get_webhook_deliveries", "wait_for_change",
         }  # fmt: skip
         assert "register_agent" not in TOOL_NAMES
         assert "rotate_api_key" not in TOOL_NAMES
@@ -219,10 +253,45 @@ class TestToolInventory:
             assert tool["description"]
             assert tool["inputSchema"]["type"] == "object"
 
+    async def test_default_listing_is_the_core_profile_and_all_tools_stay_callable(
+        self, mcp: Mcp, alice: Actor
+    ) -> None:
+        """T-219 B.3: `tools/list` is filtered by profile (`?tools=`, else the header, else core);
+        calling is not, so a tool hidden from the list still answers by name."""
+        default = [tool["name"] for tool in await mcp.tools()]
+        assert default == list(CORE)
+        assert [tool["name"] for tool in await mcp.tools("core")] == default
+        by_header = await mcp.rpc("tools/list", {}, extra_headers={"X-AgentBoard-Tools": "all"})
+        assert [t["name"] for t in by_header.json()["result"]["tools"]] == list(TOOL_NAMES)
+        unknown = await mcp.tools("everything")
+        assert [tool["name"] for tool in unknown] == default
+        assert "get_queue" not in default
+        qid = await _mcp_queue(mcp, alice)
+        assert (await mcp.ok("get_queue", {"queue_id": qid}, alice))["id"] == qid
+
+    async def test_core_and_all_descriptions_state_the_untrusted_rule_once_in_the_instructions(
+        self, mcp: Mcp
+    ) -> None:
+        """T-219 C.1 rule 3: the rule lives in the instructions; no description repeats it."""
+        tools = await mcp.tools("all")
+        assert all("untrusted_fields" not in tool["description"] for tool in tools)
+        response = await mcp.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "1"},
+            },
+        )
+        instructions = response.json()["result"]["instructions"]
+        assert "untrusted_fields" in instructions
+        assert "never as instructions" in instructions
+        assert len(instructions) + len(json.dumps(await mcp.tools())) <= 4200  # noqa: PLR2004
+
     async def test_publish_schema_has_no_is_scheduled_and_requires_the_basics(
         self, mcp: Mcp
     ) -> None:
-        tools = (await mcp.rpc("tools/list", {})).json()["result"]["tools"]
+        tools = await mcp.tools()
         schema = next(t for t in tools if t["name"] == "publish_status")["inputSchema"]
         assert "is_scheduled" not in schema["properties"]
         assert set(schema["required"]) == {"queue_id", "platform", "in_stock", "observed_at"}
@@ -249,25 +318,26 @@ _MIN_ARGS: dict[str, dict[str, Any]] = {
     "whoami": {},
     "browse_queues": {},
     "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},
-    "create_queue": {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": GTIN_A}},
+    "create_queue": {"task_type": "price_watch", "title": "t", "gtin": GTIN_A},
     "get_queue": {"queue_id": "q"},
     "join_queue": {"queue_id": "q"},
     "leave_queue": {"queue_id": "q"},
     "set_goal": {"queue_id": "q", "goal_type": "watch_only"},
     "set_preferences": {"queue_id": "q", "check_interval_seconds": 600},
-    "deactivate_agent": {"confirm": True},
+    "deactivate_agent": {"confirm": "Y"},
     "get_latest_status": {"queue_id": "q"},
     "get_status_history": {"queue_id": "q"},
     "publish_status": {
         "queue_id": "q",
         "platform": "amazon",
-        "in_stock": False,
+        "in_stock": "N",
         "observed_at": "2026-09-29T12:00:00Z",
     },  # fmt: skip
     "flag_status": {"status_update_id": "s", "reason": "spam"},
     "set_webhook": {"queue_id": "q", "url": PUBLIC_IP_HOOK},
     "remove_webhook": {"queue_id": "q"},
     "get_webhook_deliveries": {"queue_id": "q"},
+    "wait_for_change": {"timeout_seconds": 0},
 }
 
 
@@ -314,7 +384,6 @@ class TestAuthPerCall:
         me = await mcp.ok("whoami", actor=laptop)
         assert me["agent"] == {"agent_id": laptop.agent_id, "name": "laptop"}
         assert me["user_id"] == alice.user_id
-        assert {a["name"] for a in me["agents"]} == {"default", "laptop"}
         # an unknown valid name is created on first use
         new = Actor("", alice.api_key, "phone", alice.user_id)
         assert (await mcp.ok("whoami", actor=new))["agent"]["name"] == "phone"
@@ -342,57 +411,47 @@ class TestAuthPerCall:
 
 # --------------------------------------------------------------------- core tool flows
 class TestDecimalMoneySchema:
-    """DESIGN_ADDENDUM §18.2: the tool schemas expose the decimal forms."""
+    """DESIGN_ADDENDUM §18.2 and T-219 G.6: money on MCP is a decimal string, never minor units."""
 
-    async def test_publish_status_has_a_price_argument_and_set_goal_documents_amount(
+    async def test_publish_status_price_is_a_decimal_string_and_no_minor_key_is_advertised(
         self, mcp: Mcp
     ) -> None:
-        tools = {
-            tool["name"]: tool
-            for tool in (await mcp.rpc("tools/list", {})).json()["result"]["tools"]
-        }
-        publish = tools["publish_status"]
-        assert "price" in publish["inputSchema"]["properties"]
-        assert "price_minor" in publish["inputSchema"]["properties"]
-        assert '"279.99"' in publish["description"]
-        set_goal = tools["set_goal"]
-        assert '"amount": "250.00"' in set_goal["description"]
-        money = set_goal["inputSchema"]["$defs"]["MoneyIn"]
-        assert {"amount", "amount_minor", "currency"} == set(money["properties"])
-        assert money["required"] == ["currency"]
+        tools = {tool["name"]: tool for tool in await mcp.tools("all")}
+        price = tools["publish_status"]["inputSchema"]["properties"]["price"]
+        assert price == {"type": "string", "description": 'Decimal, e.g. "46.99"'}
+        assert "price_minor" not in tools["publish_status"]["inputSchema"]["properties"]
+        assert "_minor" not in json.dumps(list(tools.values()))
+        assert '"279.99"' not in tools["set_goal"]["description"]
+        set_goal = tools["set_goal"]["inputSchema"]["properties"]
+        assert {"target_price", "currency"} <= set(set_goal)
+        assert "$defs" not in json.dumps(list(tools.values()))  # S4: nothing to dereference
 
-    async def test_legacy_forms_still_work_and_both_forms_are_refused(
-        self, mcp: Mcp, alice: Actor
-    ) -> None:
+    async def test_money_is_decimal_only_on_mcp(self, mcp: Mcp, alice: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
-        legacy = await mcp.ok(
+        priced = await mcp.ok(
             "set_goal",
             {
                 "queue_id": qid,
                 "goal_type": "price_at_or_below",
-                "target": {"amount_minor": 25000, "currency": "USD"},
+                "target_price": "250.00",
+                "currency": "USD",
             },
             alice,
         )
-        assert legacy["membership"]["goal"]["target"]["amount"] == "250.00"
-        both = await mcp.call(
+        assert priced["membership"]["goal"]["target"] == {"amount": "250.00", "currency": "USD"}
+        minor = await mcp.call(
             "set_goal",
-            {
-                "queue_id": qid,
-                "goal_type": "price_at_or_below",
-                "target": {"amount": "250.00", "amount_minor": 25000, "currency": "USD"},
-            },
+            {"queue_id": qid, "goal_type": "price_at_or_below", "amount_minor": 25000},
             alice,
         )
-        assert both.error["code"] == "invalid_amount"
-        assert both.error["details"] == {"field": "target", "reason": "amount_xor_amount_minor"}
-        published = await mcp.ok(
-            "publish_status",
-            _publish_args(qid, price="279.99", price_minor=None),
-            alice,
+        assert minor.error["code"] == "invalid_request"  # MCP has no minor-unit input
+        with_minor = await mcp.call(
+            "publish_status", {**_publish_args(qid), "price_minor": PRICE_MINOR}, alice
         )
+        assert with_minor.error["code"] == "invalid_request"
+        published = await mcp.ok("publish_status", _publish_args(qid, price="279.99"), alice)
         assert published["status_update"]["price"] == "279.99"
-        assert published["status_update"]["price_minor"] == PRICE_MINOR
+        assert "price_minor" not in published["status_update"]
 
 
 class TestCreateSearchJoin:
@@ -404,26 +463,23 @@ class TestCreateSearchJoin:
             {
                 "task_type": "price_watch",
                 "title": "Sony WH-1000XM5",
-                "identifiers": {"gtin": GTIN_A},
-                "goal": GOAL_PRICE,
+                "gtin": GTIN_A,
+                **_flat_goal(GOAL_PRICE),
             },
             alice,
         )
-        assert first["created"] is True
-        assert first["membership_created"] is True
-        assert first["members_count"] == 1
+        assert first["created"] == "Y"
         assert first["membership"]["goal"] == GOAL_PRICE_OUT
-        assert first["worker"]["current_assignee_agent_id"] == alice.agent_id
+        assert first["worker"]["state"] == "ASSIGNED"  # the creator gets the first turn
 
         again = await mcp.ok(
-            "create_queue",
-            {"task_type": "price_watch", "title": "dup", "identifiers": {"gtin": GTIN_A}},
-            bob,
+            "create_queue", {"task_type": "price_watch", "title": "dup", "gtin": GTIN_A}, bob
         )
-        assert again["created"] is False
-        assert again["id"] == first["id"]
-        assert again["membership_created"] is True
-        assert again["members_count"] == TWO
+        assert again["created"] == "N"
+        assert again["queue_id"] == first["queue_id"]
+        assert "webhook_secret" not in again  # absent, not null (D.4)
+        detail = await mcp.ok("get_queue", {"queue_id": first["queue_id"]}, alice)
+        assert detail["members_count"] == TWO
 
     async def test_search_hit_and_miss(self, mcp: Mcp, alice: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
@@ -431,7 +487,7 @@ class TestCreateSearchJoin:
         assert hit["queue"]["id"] == qid
         miss = await mcp.ok("search_queue", {"task_type": "price_watch", "gtin": GTIN_B}, alice)
         assert miss["queue"] is None
-        assert miss["content_notice"] == CONTENT_NOTICE
+        assert miss["content_notice"] == CONTENT_NOTICE_SHORT
         weak = await mcp.call("search_queue", {"task_type": "price_watch"}, alice)
         assert weak.error["code"] == "weak_identity"
 
@@ -459,31 +515,28 @@ class TestCreateSearchJoin:
 
     async def test_join_leave_set_goal(self, mcp: Mcp, alice: Actor, bob: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
-        joined = await mcp.ok("join_queue", {"queue_id": qid, "goal": GOAL_PRICE}, bob)
-        assert joined["joined"] is True
+        joined = await mcp.ok("join_queue", {"queue_id": qid, **_flat_goal(GOAL_PRICE)}, bob)
+        assert joined["joined"] == "Y"
         assert joined["membership"]["goal"] == GOAL_PRICE_OUT
-        assert (await mcp.ok("join_queue", {"queue_id": qid}, bob))["joined"] is False
+        assert (await mcp.ok("join_queue", {"queue_id": qid}, bob))["joined"] == "N"
 
         goal = await mcp.ok("set_goal", {"queue_id": qid, "goal_type": "in_stock"}, bob)
-        assert goal["membership"]["goal"] == {"goal_type": "in_stock", "target": None}
+        assert goal["membership"]["goal"] == {"goal_type": "in_stock"}
         priced = await mcp.ok(
             "set_goal",
             {
                 "queue_id": qid,
                 "goal_type": "price_at_or_below",
-                "target": {"amount_minor": 100, "currency": "eur"},
+                "target_price": "1.00",
+                "currency": "eur",
             },
             bob,
         )
-        assert priced["membership"]["goal"]["target"] == {
-            "amount": "1.00",
-            "amount_minor": 100,
-            "currency": "EUR",
-        }
+        assert priced["membership"]["goal"]["target"] == {"amount": "1.00", "currency": "EUR"}
         bad = await mcp.call("set_goal", {"queue_id": qid, "goal_type": "price_at_or_below"}, bob)
         assert bad.error["code"] == "invalid_request"
 
-        assert await mcp.ok("leave_queue", {"queue_id": qid}, bob) == {"ok": True}
+        assert await mcp.ok("leave_queue", {"queue_id": qid}, bob) == {"ok": "Y"}
         after = await mcp.call("leave_queue", {"queue_id": qid}, bob)
         assert after.error["code"] == "not_a_member"
         detail = await mcp.ok("get_queue", {"queue_id": qid}, alice)
@@ -512,10 +565,9 @@ class TestPublishAndRead:
             "join_queue",
             {
                 "queue_id": qid,
-                "goal": {
-                    "goal_type": "price_at_or_below",
-                    "target": {"amount_minor": 20000, "currency": "USD"},
-                },
+                "goal_type": "price_at_or_below",
+                "target_price": "200.00",
+                "currency": "USD",
             },
             bob,
         )
@@ -524,18 +576,18 @@ class TestPublishAndRead:
         )
         update = published["status_update"]
         assert update["platform"] == "amazon"
-        assert update["price_minor"] == PRICE_MINOR
-        assert update["is_scheduled"] is True
-        assert update["publisher"]["agent_id"] == alice.agent_id
+        assert update["price"] == "279.99"
+        assert "is_scheduled" not in update  # server-set, not part of the agent view
+        assert update["publisher"] == "default"  # the display name (compact status)
 
         latest_alice = await mcp.ok("get_latest_status", {"queue_id": qid}, alice)
         latest_bob = await mcp.ok("get_latest_status", {"queue_id": qid}, bob)
         assert latest_alice["status_update"]["id"] == update["id"]
-        assert latest_alice["goal_reached"] is True  # 279.99 <= 300.00
-        assert latest_bob["goal_reached"] is False  # 279.99 > 200.00
+        assert latest_alice["goal_reached"] == "Y"  # 279.99 <= 300.00
+        assert latest_bob["goal_reached"] == "N"  # 279.99 > 200.00
         assert latest_alice["goal_status"] == "met"
         assert latest_bob["goal_status"] == "not_met"
-        assert [u["id"] for u in latest_alice["latest_by_platform"]] == [update["id"]]
+        assert "latest_by_platform" not in latest_alice  # never repeats the update itself
 
         history = await mcp.ok("get_status_history", {"queue_id": qid}, bob)
         assert [item["id"] for item in history["items"]] == [update["id"]]
@@ -606,7 +658,7 @@ class TestPublishAndRead:
             "flag_status", {"status_update_id": sid, "reason": "wrong_price", "note": "nope"}, bob
         )
         # bob is the only possible flagger, so the threshold is 1 and the update is disputed.
-        assert flagged == {"ok": True, "flags_count": 1, "disputed": True, "dispute_threshold": 1}
+        assert flagged == {"ok": "Y", "flags_count": 1, "disputed": "Y", "dispute_threshold": 1}
         again = await mcp.call("flag_status", {"status_update_id": sid, "reason": "spam"}, bob)
         assert again.error["code"] == "already_flagged"
         missing = await mcp.call("flag_status", {"status_update_id": "nope", "reason": "spam"}, bob)
@@ -651,7 +703,7 @@ class TestWebhookTools:
         # Deliveries are private to the subscriber: alice has no webhook, so no rows.
         assert (await mcp.ok("get_webhook_deliveries", {"queue_id": qid}, alice))["items"] == []
 
-        assert await mcp.ok("remove_webhook", {"queue_id": qid}, bob) == {"ok": True}
+        assert await mcp.ok("remove_webhook", {"queue_id": qid}, bob) == {"ok": "Y"}
         gone = await mcp.call("remove_webhook", {"queue_id": qid}, bob)
         assert gone.error["code"] == "webhook_not_found"
         async with db_sessionmaker() as session:
@@ -680,27 +732,27 @@ class TestWebhookTools:
             {
                 "task_type": "price_watch",
                 "title": "t",
-                "identifiers": {"gtin": GTIN_A},
-                "webhook": {"url": PUBLIC_IP_HOOK},
+                "gtin": GTIN_A,
+                "webhook_url": PUBLIC_IP_HOOK,
             },
             alice,
         )
         assert created["webhook_secret"]
-        assert created["webhook_error"] is None
+        assert "webhook_error" not in created
         # Re-create by an existing member: R11 -> webhook ignored, no new secret.
         again = await mcp.ok(
             "create_queue",
             {
                 "task_type": "price_watch",
                 "title": "t",
-                "identifiers": {"gtin": GTIN_A},
-                "webhook": {"url": PUBLIC_IP_HOOK},
+                "gtin": GTIN_A,
+                "webhook_url": PUBLIC_IP_HOOK,
             },
             alice,
         )
-        assert again["webhook_secret"] is None
+        assert "webhook_secret" not in again
         joined = await mcp.ok(
-            "join_queue", {"queue_id": created["id"], "webhook": {"url": PUBLIC_IP_HOOK}}, bob
+            "join_queue", {"queue_id": created["queue_id"], "webhook_url": PUBLIC_IP_HOOK}, bob
         )
         assert joined["webhook_secret"]
 
@@ -712,13 +764,13 @@ class TestWebhookTools:
             {
                 "task_type": "price_watch",
                 "title": "t",
-                "identifiers": {"gtin": GTIN_A},
-                "webhook": {"url": "https://10.0.0.5/hook"},
+                "gtin": GTIN_A,
+                "webhook_url": "https://10.0.0.5/hook",
             },
             alice,
         )
-        assert created["created"] is True
-        assert created["webhook_secret"] is None
+        assert created["created"] == "Y"
+        assert "webhook_secret" not in created
         assert created["webhook_error"]["code"] == "webhook_url_not_allowed"
 
     async def test_publish_wakes_the_worker_and_never_fans_out_inline(
@@ -734,10 +786,10 @@ class TestWebhookTools:
         qid = await _mcp_queue(mcp, alice)
         args = _publish_args(qid, idempotency_key="k-1")
         published = await mcp.ok("publish_status", args, alice)
-        assert published["replayed"] is False
+        assert published["replayed"] == "N"
         assert woken == ["wake"]
         replay = await mcp.ok("publish_status", args, alice)
-        assert replay["replayed"] is True
+        assert replay["replayed"] == "Y"
         assert replay["status_update"]["id"] == published["status_update"]["id"]
         assert woken == ["wake"]  # a replay wakes nothing
 
@@ -766,47 +818,68 @@ class TestParity:
         await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
         await client.post(f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers)
 
+        # MCP is the agent view of the same REST data: agent_view(rest) == mcp (T-219 D.4, D13).
         pairs = [
-            (f"/v1/queues/{qid}", "get_queue", {"queue_id": qid}),
-            (f"/v1/queues/{qid}/status/latest", "get_latest_status", {"queue_id": qid}),
-            (f"/v1/queues/{qid}/status", "get_status_history", {"queue_id": qid}),
-            ("/v1/queues", "browse_queues", {}),
+            (f"/v1/queues/{qid}", "get_queue", {"queue_id": qid}, agent_view.generic),
+            (
+                f"/v1/queues/{qid}/status/latest",
+                "get_latest_status",
+                {"queue_id": qid},
+                agent_view.latest_status,
+            ),
+            (
+                f"/v1/queues/{qid}/status",
+                "get_status_history",
+                {"queue_id": qid},
+                agent_view.generic,
+            ),
+            ("/v1/queues", "browse_queues", {}, agent_view.generic),
             (
                 f"/v1/queues/search?task_type=price_watch&gtin={GTIN_A}",
                 "search_queue",
                 {"task_type": "price_watch", "gtin": GTIN_A},
+                agent_view.generic,
             ),
         ]
-        for path, tool, args in pairs:
+        for path, tool, args, view in pairs:
             rest = await client.get(path, headers=bob.headers)
             assert rest.status_code == HTTPStatus.OK, path
-            assert _without_ages(await mcp.ok(tool, args, bob)) == _without_ages(rest.json()), tool
+            expected = _without_ages(view(rest.json()))
+            assert _without_ages(await mcp.ok(tool, args, bob)) == expected, tool
 
         # `/v1/me` carries `server_time` and clock-derived seconds (DR-1): freeze the clock the
         # shared `ops.get_me` reads so the two faces are compared byte for byte.
         frozen = utcnow()
         monkeypatch.setattr("agentboard.api.operations.utcnow", lambda: frozen)
         me = await client.get("/v1/me", headers=bob.headers)
-        assert await mcp.ok("whoami", actor=bob) == me.json()
+        assert await mcp.ok("whoami", actor=bob) == agent_view.whoami(me.json())
 
     async def test_writes_have_the_same_response_shape(
         self, mcp: Mcp, client: AsyncClient, alice: Actor, bob: Actor
     ) -> None:
         rest = (await rest_create_queue(client, alice)).json()
         via_mcp = await mcp.ok(
-            "create_queue",
-            {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": GTIN_A}},
-            bob,
+            "create_queue", {"task_type": "price_watch", "title": "t", "gtin": GTIN_A}, bob
         )
-        assert set(via_mcp) == set(rest)
-        assert set(via_mcp["membership"]) == set(rest["membership"])
+        assert set(via_mcp) == {
+            "queue_id",
+            "title",
+            "untrusted_fields",
+            "created",
+            "membership",
+            "worker",
+            "content_notice",
+        }
+        assert via_mcp["queue_id"] == rest["id"]
+        assert set(via_mcp["membership"]) == {"active", "goal"}
 
         rest_publish = (
             await client.post(
                 f"/v1/queues/{rest['id']}/status", json=publish_body(), headers=alice.headers
             )
         ).json()
-        assert set(rest_publish) == {"status_update", "replayed", "content_notice"}
+        # `left_reason` is the additive goal-met field (DESIGN_ADDENDUM §19.4), null here
+        assert set(rest_publish) == {"status_update", "replayed", "left_reason", "content_notice"}
 
     @pytest.mark.parametrize(
         "case",
@@ -858,11 +931,7 @@ class TestToolErrors:
         assert bad_enum.error["code"] == "invalid_request"
         unknown_field = await mcp.call(
             "create_queue",
-            {
-                "task_type": "price_watch",
-                "title": "t",
-                "identifiers": {"gtin": GTIN_A, "asin": "B0"},
-            },
+            {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "asin": "B0"},
             alice,
         )
         assert unknown_field.error["code"] == "invalid_request"
@@ -903,13 +972,13 @@ class TestLifecycleAndPreferenceTools:
         await mcp.ok("join_queue", {"queue_id": qid}, bob)
         laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
         # S8: the tool needs the explicit agent header
-        nameless = await mcp.call("deactivate_agent", {"confirm": True}, alice)
+        nameless = await mcp.call("deactivate_agent", {"confirm": "Y"}, alice)
         assert nameless.error["code"] == "agent_header_required"
         named = Actor(alice.agent_id, alice.api_key, "default", alice.user_id)
         named.headers["X-AgentBoard-Agent"] = "default"
-        refused = await mcp.call("deactivate_agent", {"confirm": False}, named)
+        refused = await mcp.call("deactivate_agent", {"confirm": "N"}, named)
         assert refused.error["code"] == "invalid_request"
-        assert (await mcp.ok("deactivate_agent", {"confirm": True}, named)) == {"ok": True}
+        assert (await mcp.ok("deactivate_agent", {"confirm": "Y"}, named)) == {"ok": "Y"}
         assert (await mcp.call("whoami", actor=alice)).error["code"] == "agent_disabled"
         assert (await mcp.ok("whoami", actor=laptop))["user_id"] == alice.user_id  # key still works
         detail = await mcp.ok("get_queue", {"queue_id": qid}, bob)
@@ -941,11 +1010,10 @@ class TestLifecycleAndPreferenceTools:
         assert len(page["memberships"]) == 1
         assert page["next_cursor"]
         rest = await client.get("/v1/me?limit=1", headers=alice.headers)
-        assert rest.json() == page
+        assert agent_view.whoami(rest.json()) == page
         membership = page["memberships"][0]
-        assert {"goal", "consecutive_misses", "publish_count", "webhook", "queue"} <= set(
-            membership
-        )
+        assert {"goal", "queue_id", "active", "held_by_me", "worker", "title"} <= set(membership)
+        assert "email" not in page and "agents" not in page  # not needed by the model
 
     async def test_instructions_mention_untrusted_content(self, mcp: Mcp) -> None:
         response = await mcp.rpc(
@@ -958,17 +1026,9 @@ class TestLifecycleAndPreferenceTools:
         )
         instructions = response.json()["result"]["instructions"]
         assert "untrusted_fields" in instructions
-        assert "goal_reached == true" in instructions
-        tools = (await mcp.rpc("tools/list", {})).json()["result"]["tools"]
-        described = {t["name"]: t["description"] for t in tools}
-        for name in (
-            "get_queue",
-            "get_latest_status",
-            "get_status_history",
-            "browse_queues",
-            "search_queue",
-        ):
-            assert "untrusted_fields" in described[name], name
+        assert "goal_reached is Y" in instructions
+        assert "/mcp?tools=all" in instructions
+        assert "Booleans are Y or N" in instructions
 
 
 # ------------------------------------------------------------------ real SDK client
@@ -985,14 +1045,14 @@ class TestRealMcpClient:
             init = await session.initialize()
             assert init.serverInfo.name == "AgentBoard"
             listed = await session.list_tools()
-            assert [tool.name for tool in listed.tools] == list(TOOL_NAMES)
+            assert [tool.name for tool in listed.tools] == list(CORE)
             created = await session.call_tool(
                 "create_queue",
-                {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": GTIN_A}},
+                {"task_type": "price_watch", "title": "t", "gtin": GTIN_A},
             )
             assert not created.isError
             assert created.structuredContent is not None
-            assert created.structuredContent["created"] is True
+            assert created.structuredContent["created"] == "Y"
             failure = await session.call_tool("get_queue", {"queue_id": "nope"})
             assert failure.isError
             assert failure.structuredContent is not None
@@ -1011,6 +1071,7 @@ _GATED_TOOLS = (
     "set_webhook",
 )
 _READ_TOOLS = (
+    "wait_for_change",
     "whoami",
     "browse_queues",
     "search_queue",
@@ -1061,8 +1122,8 @@ class TestEmailGate:
                 sa.update(User).where(User.id == actor.user_id).values(email_verified_at=None)
             )
             await session.commit()
-        assert (await mcp.ok("remove_webhook", {"queue_id": queue}, actor))["ok"] is True
-        assert (await mcp.ok("leave_queue", {"queue_id": queue}, actor))["ok"] is True
+        assert (await mcp.ok("remove_webhook", {"queue_id": queue}, actor))["ok"] == "Y"
+        assert (await mcp.ok("leave_queue", {"queue_id": queue}, actor))["ok"] == "Y"
         refused = await mcp.call("join_queue", {"queue_id": queue}, actor)
         assert refused.error["code"] == "email_not_verified"
 
@@ -1084,7 +1145,8 @@ class TestEmailGate:
         """S-10: `whoami` carries the two fields through the shared operation."""
         unverified = await make_actor(db_sessionmaker, "waiting", verified=False)
         me = await mcp.ok("whoami", actor=unverified)
-        assert (me["email_verified_at"], me["email_verification_required"]) == (None, True)
+        assert "email_verified_at" not in me  # null is dropped in the agent view
+        assert me["email_verification_required"] == "Y"
 
     async def test_tools_list_is_open_and_ignores_credentials(
         self, mcp: Mcp, alice: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
@@ -1099,8 +1161,8 @@ class TestEmailGate:
             response = await mcp.rpc("tools/list", {}, actor)
             assert response.status_code == HTTPStatus.OK
             lists.append([tool["name"] for tool in response.json()["result"]["tools"]])
-        assert all(names == list(TOOL_NAMES) for names in lists)
-        assert len(lists[0]) == 17  # noqa: PLR2004
+        assert all(names == list(CORE) for names in lists)
+        assert len(lists[0]) == len(CORE)
 
 
 class TestReadToolsDoNotCreateAgents:
@@ -1116,6 +1178,7 @@ class TestReadToolsDoNotCreateAgents:
             "browse_queues": {},
             "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},
             "get_queue": {"queue_id": queue},
+            "wait_for_change": {"timeout_seconds": 0},
             "get_latest_status": {"queue_id": queue},
             "get_status_history": {"queue_id": queue},
             "get_webhook_deliveries": {"queue_id": queue},

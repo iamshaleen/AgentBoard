@@ -14,14 +14,30 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.api import operations as ops
 from agentboard.api.deps import ERROR_RESPONSES, KeyPrincipal, MembershipAgent, ReadAgent, Session
 from agentboard.api.schemas import DeactivateBody, MeResponse, OkOut
+from agentboard.api.watch_schemas import WaitOut
+from agentboard.db import get_sessionmaker
 from agentboard.errors import RegistrationMoved, UseAccountPage
+from agentboard.services import watch_service
 
 router = APIRouter(tags=["agents"], responses=ERROR_RESPONSES)
+
+
+def _watch_sessionmaker(request: Request) -> async_sessionmaker[AsyncSession]:
+    """The session factory the long-poll opens its per-snapshot sessions from: the same one
+    `get_session` uses (`app.state.sessionmaker` when an embedder or a test set it)."""
+    override: async_sessionmaker[AsyncSession] | None = getattr(
+        request.app.state, "sessionmaker", None
+    )
+    return override if override is not None else get_sessionmaker()
+
+
+WatchSessions = Annotated[async_sessionmaker[AsyncSession], Depends(_watch_sessionmaker)]
 
 
 @router.post(
@@ -83,3 +99,40 @@ async def deactivate_agent(
     body: DeactivateBody, principal: MembershipAgent, session: Session
 ) -> OkOut:
     return await ops.deactivate_agent(session, principal, body)
+
+
+@router.get(
+    "/v1/me/wait",
+    response_model=WaitOut,
+    summary="Long-poll: wait until your turn, a goal-met exit or a leave (state without `since`)",
+    description=(
+        "Without `since`: returns at once with `event: state` (one entry per membership: "
+        "`active`, `goal_status`, `goal_reached`, `is_my_turn`, `turn_kind`, `lease_expires_at`, "
+        "`left_reason`) and a `since` cursor. With `since`: returns at once if something needs "
+        "you (`your_turn`, `goal_met` with the corroborated status inline, `left`, and "
+        "`goal_changed` with `events=all`), otherwise waits up to `timeout_seconds` (default 50, "
+        "max 300) and returns `event: timeout`. Pass the returned `since` back unchanged. "
+        "`queue_id` limits the result to one queue. Holds no database connection while it waits. "
+        "More than 20 concurrent waits per account answer `429 rate_limited`."
+    ),
+)
+async def wait_for_change(
+    principal: ReadAgent,
+    session: Session,
+    sessions: WatchSessions,
+    queue_id: Annotated[str | None, Query(max_length=64)] = None,
+    timeout_seconds: Annotated[int, Query()] = 50,
+    since: Annotated[str | None, Query()] = None,
+    events: Annotated[str, Query(max_length=100)] = watch_service.DEFAULT_EVENTS,
+) -> WaitOut:
+    # Authentication used this request's session; end its read transaction now so the connection
+    # goes back to the pool before the wait (a transaction would also hold the SQLite write lock).
+    await session.rollback()
+    return await watch_service.wait_for_change(
+        sessions,
+        principal,
+        queue_id=queue_id,
+        timeout_seconds=timeout_seconds,
+        since=since,
+        events=events,
+    )

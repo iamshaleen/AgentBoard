@@ -52,6 +52,24 @@ Old emails are taken, so new ones get a random suffix (`ab-1-3f9a2c@livetest.exa
 **Limits** (defaults, per client IP, all N accounts share the loopback IP): sign-up
 `RATE_LIMIT_SIGNUP_PER_HOUR=10`, so two resets in one hour exhaust it; the run then stops with the
 `Retry-After` and the setting to raise (the T-197 profile does) instead of waiting an hour.
+
+**Layouts (DESIGN.md 10.1 S-10.2, S-10.3, S-10.12).** Without `--ab-per-product` (the legacy
+*shared* layout) the seed makes `--agents N` agents (N defaults to 4), each a member of both
+queues, and every agent's `products` is both slugs. With `--ab-per-product N` (1..50, the *split*
+layout) it makes
+`N * 2` agents: `ab-1..ab-N` watch the first product, `ab-N+1..ab-2N` the second (catalog order).
+T-225: `group_sizes` (one count per product, uneven allowed; `run.py --ab-agents` uses it) makes
+`k1 + k2` agents with the same contiguous labelling. Each agent is a member of its own group's
+queue only; a membership in the other queue is refused. The first agent of each group creates that
+group's queue and is its first lease holder. The secrets file records `layout`, `ab_per_product`
+(the uniform count, else null), `group_sizes`, `seeded_at` (UTC ISO, the time the run last
+changed AgentBoard or the file lacked it; a verify-only re-run keeps it so the file stays
+byte-identical) and each agent's `products`.
+
+**Cohorts (DESIGN.md 11.1, D15).** With `--cohorts` (split layout, N >= 2) the first half of each
+group (rounded up) has the first goal (`target_price_minor`) and the rest the second
+(`target_b_price_minor`); each agent's `cohort` is recorded ("A" / "B") and the file has
+`cohorts: true`. Without the flag, `cohort` is null and every membership keeps the first goal.
 """
 
 from __future__ import annotations
@@ -67,6 +85,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -79,8 +98,17 @@ from examples.live_test.store.operator_auth import is_loopback_host
 
 __all__ = ["SeedError", "SeedReport", "amain", "main", "run_seed"]
 
-#: Default number of AgentBoard accounts (`--agents`); the maximum is `profile.MAX_AB_AGENTS`.
+#: Default number of AgentBoard accounts in the shared layout (`--agents`); the maximum is
+#: `profile.MAX_AB_AGENTS`.
 DEFAULT_AGENT_COUNT = 4
+LAYOUT_SHARED = "shared"
+LAYOUT_SPLIT = "split"
+#: Split layout: AgentBoard agents per product (T-225: 1..50; the harness warns below 3, the least
+#: that corroborates: claimant + 2 agreeing validators).
+MIN_AB_PER_PRODUCT = 1
+MAX_AB_PER_PRODUCT = 50
+#: A cohort layout needs one agent in each cohort of a product (DESIGN 11.1).
+MIN_COHORT_AB_PER_PRODUCT = 2
 LABEL_PREFIX = "ab-"
 EMAIL_DOMAIN = "livetest.example.test"
 TASK_TYPE = "price_watch"
@@ -209,14 +237,20 @@ class _Agent:
     agent_name: str
     api_key: str
     user_id: str
+    #: The product slugs whose queues this agent joins (both slugs in the shared layout).
+    products: list[str] = field(default_factory=list)
+    #: The goal cohort ("A" / "B") in a cohort layout (DESIGN 11.1); None otherwise.
+    cohort: str | None = None
 
-    def as_json(self) -> dict[str, str]:
+    def as_json(self) -> dict[str, Any]:
         return {
             "label": self.label,
             "email": self.email,
             "agent_name": self.agent_name,
             "api_key": self.api_key,
             "user_id": self.user_id,
+            "products": list(self.products),
+            "cohort": self.cohort,
         }
 
 
@@ -226,14 +260,97 @@ class _State:
     store_url: str
     agents: list[_Agent]
     queues: dict[str, str]
+    layout: str = LAYOUT_SHARED
+    #: The uniform count per product (the legacy field); None when the groups differ or shared.
+    ab_per_product: int | None = None
+    seeded_at: str | None = None
+    cohorts: bool = False
+    #: Agents per product in catalog order (split layout only); the source of truth for the groups.
+    group_sizes: list[int] | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {
             "base_url": self.base_url,
             "store_url": self.store_url,
+            "layout": self.layout,
+            "ab_per_product": self.ab_per_product,
+            "group_sizes": None if self.group_sizes is None else list(self.group_sizes),
+            "cohorts": self.cohorts,
+            "seeded_at": self.seeded_at,
             "agents": [agent.as_json() for agent in self.agents],
             "queues": dict(self.queues),
         }
+
+
+def _group_index(index: int, group_sizes: Sequence[int]) -> int:
+    """The product (0-based, catalog order) of agent `index` (1-based) in a split layout. Each
+    product's agents are contiguous: `ab-1..ab-k1` on the first product, the next `k2` on the
+    second, and so on (T-225)."""
+    upto = 0
+    for position, size in enumerate(group_sizes):
+        upto += size
+        if index <= upto:
+            return position
+    msg = f"ab-{index} is outside the product groups {list(group_sizes)}"
+    raise SeedError(msg)
+
+
+def _products_for(index: int, group_sizes: Sequence[int] | None) -> list[str]:
+    """The product slugs of agent `index` (1-based): every product in the shared layout, the
+    group's product in the split layout (`ab-1..ab-N` -> product 0, `ab-N+1..ab-2N` -> product 1,
+    uneven groups alike)."""
+    if group_sizes is None:
+        return [product.slug for product in PRODUCTS]
+    return [PRODUCTS[_group_index(index, group_sizes)].slug]
+
+
+def _cohort_for(index: int, group_sizes: Sequence[int] | None, cohorts: bool) -> str | None:
+    """The goal cohort of agent `index` (1-based) in a cohort layout: within its product group the
+    first half (rounded up) is cohort A (first target, met by the first drop), the rest cohort B
+    (DESIGN 11.1, D15). None without cohorts."""
+    if not cohorts or group_sizes is None:
+        return None
+    position = _group_index(index, group_sizes)
+    within = index - 1 - sum(group_sizes[:position])
+    size = group_sizes[position]
+    return "A" if within < (size + 1) // 2 else "B"
+
+
+def _expected_count(group_sizes: Sequence[int] | None, agents: int = DEFAULT_AGENT_COUNT) -> int:
+    """How many agents a complete seed holds: `agents` in the shared layout, the group total in
+    the split one."""
+    return agents if group_sizes is None else sum(group_sizes)
+
+
+def check_group_sizes(group_sizes: Sequence[int], *, cohorts: bool = False) -> list[int]:
+    """Per-product AgentBoard counts (catalog order) checked against the seed's bounds; returns
+    them as a list. Raises `SeedError` with a message that is safe to print."""
+    if len(group_sizes) != len(PRODUCTS):
+        msg = f"need one count per product ({len(PRODUCTS)}), got {len(group_sizes)}"
+        raise SeedError(msg)
+    for product, size in zip(PRODUCTS, group_sizes, strict=True):
+        if not MIN_AB_PER_PRODUCT <= size <= MAX_AB_PER_PRODUCT:
+            msg = (
+                f"{product.slug}: AgentBoard agents must be between {MIN_AB_PER_PRODUCT} and "
+                f"{MAX_AB_PER_PRODUCT}, got {size}"
+            )
+            raise SeedError(msg)
+        if cohorts and size < MIN_COHORT_AB_PER_PRODUCT:
+            msg = (
+                f"--cohorts needs at least {MIN_COHORT_AB_PER_PRODUCT} AgentBoard agents per "
+                f"product (two goal cohorts); {product.slug} has {size}"
+            )
+            raise SeedError(msg)
+    return [int(size) for size in group_sizes]
+
+
+def _creator(state: _State, slug: str) -> _Agent:
+    """The agent that creates (and first holds) a product's queue: the first agent of its group."""
+    for agent in state.agents:
+        if slug in agent.products:
+            return agent
+    msg = f"no agent is assigned to {slug}"
+    raise SeedError(msg)
 
 
 def _page_url(store_url: str, product: Product) -> str:
@@ -244,19 +361,28 @@ def _identifiers(product: Product) -> dict[str, str]:
     return {"brand": BRAND, "mpn": product.slug}
 
 
-def _goal(product: Product) -> dict[str, Any]:
+def _target_minor(product: Product, cohort: str | None) -> int:
+    """The goal target of a cohort (None and "A": the catalogue's first target)."""
+    if cohort == "B":
+        if product.target_b_price_minor is None:
+            raise SeedError(f"{product.slug} has no cohort B target in the catalogue")
+        return product.target_b_price_minor
+    return product.target_price_minor
+
+
+def _goal(product: Product, cohort: str | None = None) -> dict[str, Any]:
     return {
         "goal_type": GOAL_TYPE,
-        "target": {"amount_minor": product.target_price_minor, "currency": product.currency},
+        "target": {"amount_minor": _target_minor(product, cohort), "currency": product.currency},
     }
 
 
-def _goal_matches(membership: dict[str, Any], product: Product) -> bool:
+def _goal_matches(membership: dict[str, Any], product: Product, cohort: str | None = None) -> bool:
     goal = membership.get("goal") or {}
     target = goal.get("target") or {}
     return bool(
         goal.get("goal_type") == GOAL_TYPE
-        and target.get("amount_minor") == product.target_price_minor
+        and target.get("amount_minor") == _target_minor(product, cohort)
         and target.get("currency") == product.currency
     )
 
@@ -300,15 +426,69 @@ def _load_state(path: Path) -> _State | None:
     except (OSError, ValueError):
         raise SeedError(f"{path} exists but is not readable JSON; fix it or use --reset") from None
     try:
-        agents = [
-            _Agent(*(str(item[k]) for k in ("label", "email", "agent_name", "api_key", "user_id")))
-            for item in raw["agents"]
-        ]
         queues = {str(slug): str(queue_id) for slug, queue_id in dict(raw["queues"]).items()}
-        state = _State(str(raw["base_url"]), str(raw["store_url"]), agents, queues)
+        layout = str(raw.get("layout", LAYOUT_SHARED))
+        ab_per_product = raw.get("ab_per_product")
+        if layout not in (LAYOUT_SHARED, LAYOUT_SPLIT) or not (
+            ab_per_product is None or (type(ab_per_product) is int)
+        ):
+            raise ValueError(layout)
+        group_sizes = _group_sizes_of(raw, layout, ab_per_product)
+        seeded_at = raw.get("seeded_at")
+        agents = [_agent_from_json(item) for item in raw["agents"]]
+        state = _State(
+            str(raw["base_url"]),
+            str(raw["store_url"]),
+            agents,
+            queues,
+            layout=layout,
+            ab_per_product=ab_per_product,
+            seeded_at=None if seeded_at is None else str(seeded_at),
+            cohorts=bool(raw.get("cohorts", False)),
+            group_sizes=group_sizes,
+        )
     except (KeyError, TypeError, ValueError):
         raise SeedError(f"{path} does not have the expected shape; use --reset") from None
     return state
+
+
+def _group_sizes_of(
+    raw: dict[str, Any], layout: str, ab_per_product: int | None
+) -> list[int] | None:
+    """The per-product counts of a split file. A file from before T-225 has no `group_sizes`: its
+    uniform `ab_per_product` applies to every product. Raises ValueError when unusable."""
+    if layout == LAYOUT_SHARED:
+        return None
+    raw_sizes = raw.get("group_sizes")
+    if raw_sizes is None:
+        if type(ab_per_product) is not int:
+            raise ValueError(layout)
+        return [ab_per_product] * len(PRODUCTS)
+    if not isinstance(raw_sizes, list) or len(raw_sizes) != len(PRODUCTS):
+        raise ValueError(layout)
+    if not all(type(size) is int for size in raw_sizes):
+        raise ValueError(layout)
+    return [int(size) for size in raw_sizes]
+
+
+def _agent_from_json(item: dict[str, Any]) -> _Agent:
+    """One agent of a secrets file; without `products` it is in the shared layout (all products)."""
+    known = [product.slug for product in PRODUCTS]
+    products = [str(slug) for slug in item["products"]] if "products" in item else known
+    if not products or any(slug not in known for slug in products):
+        raise ValueError(products)
+    cohort = item.get("cohort")
+    if cohort not in (None, "A", "B"):
+        raise ValueError(cohort)
+    return _Agent(
+        label=str(item["label"]),
+        email=str(item["email"]),
+        agent_name=str(item["agent_name"]),
+        api_key=str(item["api_key"]),
+        user_id=str(item["user_id"]),
+        products=products,
+        cohort=None if cohort is None else str(cohort),
+    )
 
 
 def _write_secret_file(path: Path, payload: dict[str, Any]) -> None:
@@ -336,7 +516,9 @@ def _write_secret_file(path: Path, payload: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------------------- steps
-async def _signup_one(api: _Api, report: SeedReport, index: int, *, fresh_suffix: bool) -> _Agent:
+async def _signup_one(
+    api: _Api, report: SeedReport, index: int, *, fresh_suffix: bool, products: list[str]
+) -> _Agent:
     """Create account `ab-<index>` with an API key (the password is used once and dropped)."""
     label = f"{LABEL_PREFIX}{index}"
     emails = [f"{label}@{EMAIL_DOMAIN}", f"{label}-{secrets.token_hex(3)}@{EMAIL_DOMAIN}"]
@@ -362,7 +544,9 @@ async def _signup_one(api: _Api, report: SeedReport, index: int, *, fresh_suffix
         raise SeedError(f"sign-up for {label} returned no API key")
     report.accounts_created += 1
     api.log(f"account {label} created")
-    return _Agent(label, email, label, str(issued["api_key"]), str(data["user_id"]))
+    return _Agent(
+        label, email, label, str(issued["api_key"]), str(data["user_id"]), products=list(products)
+    )
 
 
 async def _verify_key(api: _Api, agent: _Agent) -> dict[str, Any]:
@@ -437,9 +621,9 @@ async def _refuse_foreign_queues(api: _Api, state: _State) -> None:
 
 
 async def _resolve_queue(api: _Api, state: _State, product: Product, report: SeedReport) -> str:
-    """The product's queue id: the file's, else found by identifiers, else created (by agent 1,
-    which also joins it with the goal)."""
-    first = state.agents[0]
+    """The product's queue id: the file's, else found by identifiers, else created (by the group's
+    first agent, which also joins it with the goal)."""
+    first = _creator(state, product.slug)
     known = state.queues.get(product.slug)
     if known is not None:
         status, _ = await api.call(
@@ -471,7 +655,7 @@ async def _resolve_queue(api: _Api, state: _State, product: Product, report: See
             "task_type": TASK_TYPE,
             "title": f"{product.name} ({_page_url(state.store_url, product)})",
             "identifiers": _identifiers(product),
-            "goal": _goal(product),
+            "goal": _goal(product, first.cohort),
         },
     )
     if created.get("created"):
@@ -482,6 +666,10 @@ async def _resolve_queue(api: _Api, state: _State, product: Product, report: See
 
 async def _ensure_memberships(api: _Api, state: _State, report: SeedReport) -> None:
     by_slug = {product.slug: product for product in PRODUCTS}
+    slug_of = {queue_id: slug for slug, queue_id in state.queues.items()}
+    # First pass: every agent's memberships, before anything is joined. An agent that is active in
+    # another group's queue is refused (split layout; never true in the shared layout).
+    seen: list[tuple[_Agent, dict[str, dict[str, Any]]]] = []
     for agent in state.agents:
         me = await _verify_key(api, agent)
         mine = {
@@ -489,7 +677,18 @@ async def _ensure_memberships(api: _Api, state: _State, report: SeedReport) -> N
             for item in me.get("memberships", [])
             if isinstance(item, dict) and item.get("active")
         }
+        for queue_id in mine:
+            slug = slug_of.get(queue_id)
+            if slug is not None and slug not in agent.products:
+                raise SeedError(
+                    f"{agent.label} is a member of {slug} outside its group; start from a fresh "
+                    "database (see README)"
+                )
+        seen.append((agent, mine))
+    for agent, mine in seen:
         for slug, queue_id in state.queues.items():
+            if slug not in agent.products:
+                continue
             product = by_slug[slug]
             membership = mine.get(queue_id)
             if membership is None:
@@ -498,21 +697,21 @@ async def _ensure_memberships(api: _Api, state: _State, report: SeedReport) -> N
                     f"/v1/queues/{queue_id}/join",
                     key=agent.api_key,
                     agent=agent.agent_name,
-                    json_body={"goal": _goal(product)},
+                    json_body={"goal": _goal(product, agent.cohort)},
                 )
                 if joined.get("joined"):
                     report.memberships_joined += 1
                     api.log(f"{agent.label} joined {slug}")
-            elif not _goal_matches(membership, product):
+            elif not _goal_matches(membership, product, agent.cohort):
                 await api.call(
                     "PUT",
                     f"/v1/queues/{queue_id}/goal",
                     key=agent.api_key,
                     agent=agent.agent_name,
-                    json_body=_goal(product),
+                    json_body=_goal(product, agent.cohort),
                 )
                 report.goals_repaired += 1
-                api.log(f"{agent.label}: goal on {slug} reset to the catalog goal")
+                api.log(f"{agent.label}: goal on {slug} reset to its catalog goal")
 
 
 async def _leave_old_agents(
@@ -542,23 +741,90 @@ async def _complete_agents(
     """Sign up the missing agents `ab-<n+1>`..`ab-<count>`, saving the file after each one so a
     failure never orphans an issued key (CR-LT-11)."""
     for index in range(len(state.agents) + 1, count + 1):
-        state.agents.append(await _signup_one(api, report, index, fresh_suffix=fresh_suffix))
+        agent = await _signup_one(
+            api,
+            report,
+            index,
+            fresh_suffix=fresh_suffix,
+            products=_products_for(index, state.group_sizes),
+        )
+        agent.cohort = _cohort_for(index, state.group_sizes, state.cohorts)
+        state.agents.append(agent)
         _write_secret_file(out, state.as_json())
         report.wrote_file = True
 
 
 def _check_existing(
-    existing: _State, base_url: str, store_url: str, out: Path, count: int = DEFAULT_AGENT_COUNT
+    existing: _State,
+    base_url: str,
+    store_url: str,
+    out: Path,
+    *,
+    group_sizes: list[int] | None,
+    cohorts: bool = False,
+    count: int,
 ) -> None:
     if existing.base_url != base_url or existing.store_url != store_url:
         raise SeedError(
             f"{out} was written for base_url={existing.base_url} "
             f"store_url={existing.store_url}; use --reset for these URLs"
         )
+    layout = LAYOUT_SPLIT if group_sizes is not None else LAYOUT_SHARED
+    if existing.layout != layout or existing.group_sizes != group_sizes:
+        raise SeedError(
+            f"{out} was written for layout={existing.layout} "
+            f"groups={existing.group_sizes}; use --reset to change the layout"
+        )
+    if existing.cohorts != cohorts:
+        raise SeedError(
+            f"{out} was written with cohorts={existing.cohorts}; use --reset to change the goals"
+        )
     labels = [agent.label for agent in existing.agents]
     expected = [f"{LABEL_PREFIX}{index}" for index in range(1, len(labels) + 1)]
     if not 1 <= len(labels) <= count or labels != expected:
         raise SeedError(f"{out} has agents {labels}, expected ab-1..ab-{count}; use --reset")
+
+
+def _resolve_sizes(
+    ab_per_product: int | None, group_sizes: Sequence[int] | None, *, cohorts: bool
+) -> list[int] | None:
+    """The per-product counts of a split layout (None: shared). One argument at most."""
+    if ab_per_product is not None and group_sizes is not None:
+        raise SeedError("pass ab_per_product or group_sizes, not both")
+    sizes: list[int] | None = None
+    if group_sizes is not None:
+        sizes = check_group_sizes(group_sizes, cohorts=cohorts)
+    elif ab_per_product is not None:
+        if not MIN_AB_PER_PRODUCT <= ab_per_product <= MAX_AB_PER_PRODUCT:
+            raise SeedError(
+                f"--ab-per-product must be between {MIN_AB_PER_PRODUCT} and "
+                f"{MAX_AB_PER_PRODUCT}, got {ab_per_product}"
+            )
+        sizes = check_group_sizes([ab_per_product] * len(PRODUCTS), cohorts=cohorts)
+    if cohorts and sizes is None:
+        raise SeedError(
+            f"--cohorts needs a split layout of at least {MIN_COHORT_AB_PER_PRODUCT} AgentBoard "
+            "agents per product (two goal cohorts)"
+        )
+    return sizes
+
+
+def _resolve_layout(
+    agents: int | None,
+    ab_per_product: int | None,
+    group_sizes: Sequence[int] | None,
+    *,
+    cohorts: bool,
+) -> tuple[list[int] | None, int]:
+    """The split layout's per-product counts (None: shared) and the complete agent count.
+    `agents` (the shared count, default 4) and the split-layout arguments are exclusive."""
+    sizes = _resolve_sizes(ab_per_product, group_sizes, cohorts=cohorts)
+    if agents is not None and sizes is not None:
+        raise SeedError("--agents and --ab-per-product are exclusive (shared vs split layout)")
+    count = _expected_count(sizes, DEFAULT_AGENT_COUNT if agents is None else agents)
+    if sizes is None and not 1 <= count <= profile.MAX_AB_AGENTS:
+        raise SeedError(f"--agents must be 1..{profile.MAX_AB_AGENTS}, not {count}")
+    return sizes, count
 
 
 async def run_seed(
@@ -569,13 +835,19 @@ async def run_seed(
     reset: bool = False,
     allow_remote: bool = False,
     allow_any_out: bool = False,
-    agents: int = DEFAULT_AGENT_COUNT,
+    agents: int | None = None,
+    ab_per_product: int | None = None,
+    cohorts: bool = False,
     log: Log | None = None,
+    group_sizes: Sequence[int] | None = None,
 ) -> SeedReport:
     """Create or verify the live-test accounts/queues/memberships; see the module docstring.
-    `client.base_url` is the AgentBoard server."""
-    if not 1 <= agents <= profile.MAX_AB_AGENTS:
-        raise SeedError(f"--agents must be 1..{profile.MAX_AB_AGENTS}, not {agents}")
+    `client.base_url` is the AgentBoard server. `agents` (the shared layout's count, default 4)
+    and `ab_per_product` (uniform) or `group_sizes` (one count per product, uneven allowed, T-225)
+    select the layout; `agents` and the split-layout arguments are exclusive.
+    """
+    sizes, count = _resolve_layout(agents, ab_per_product, group_sizes, cohorts=cohorts)
+    uniform = sizes[0] if sizes is not None and len(set(sizes)) == 1 else None
     say: Log = log if log is not None else (lambda _message: None)
     api = _Api(client, say)
     base_url = _normalise_url(str(client.base_url), "--base-url", allow_remote=allow_remote)
@@ -591,24 +863,38 @@ async def run_seed(
         existing = None
 
     if existing is not None and not reset:
-        _check_existing(existing, base_url, store_url, out, agents)
+        _check_existing(
+            existing, base_url, store_url, out, group_sizes=sizes, cohorts=cohorts, count=count
+        )
         state = existing
         for agent in state.agents:  # fail early, before anything is created
             await _verify_key(api, agent)
         await _refuse_foreign_queues(api, state)
         await _complete_agents(
-            api, state, out, report, fresh_suffix=False, count=agents
+            api, state, out, report, fresh_suffix=False, count=count
         )  # resume a partial run
     else:
         if reset:
             await _leave_old_agents(api, existing, base_url, report)
-        first = await _signup_one(api, report, 1, fresh_suffix=reset)
-        state = _State(base_url, store_url, [first], {})
+        layout = LAYOUT_SPLIT if sizes is not None else LAYOUT_SHARED
+        first_products = _products_for(1, sizes)
+        first = await _signup_one(api, report, 1, fresh_suffix=reset, products=first_products)
+        first.cohort = _cohort_for(1, sizes, cohorts)
+        state = _State(
+            base_url,
+            store_url,
+            [first],
+            {},
+            layout=layout,
+            ab_per_product=uniform,
+            cohorts=cohorts,
+            group_sizes=sizes,
+        )
         # Keys are saved the moment they exist, so no failure later can orphan one.
         _write_secret_file(out, state.as_json())
         report.wrote_file = True
         await _refuse_foreign_queues(api, state)  # before any further account, queue or join
-        await _complete_agents(api, state, out, report, fresh_suffix=reset, count=agents)
+        await _complete_agents(api, state, out, report, fresh_suffix=reset, count=count)
 
     for product in PRODUCTS:
         queue_id = await _resolve_queue(api, state, product, report)
@@ -618,9 +904,16 @@ async def run_seed(
             report.wrote_file = True
     await _ensure_memberships(api, state, report)
 
+    # The gap check of the harness (seed to pre-flight) reads this. A verify-only re-run keeps the
+    # earlier value so the file stays byte-identical (test_rerun_verifies_and_changes_nothing).
+    if not report.unchanged or state.seeded_at is None:
+        state.seeded_at = datetime.now(UTC).isoformat()
+        _write_secret_file(out, state.as_json())
+        report.wrote_file = True
+
     report.agents = len(state.agents)
     report.queues = len(state.queues)
-    report.memberships = len(state.agents) * len(state.queues)
+    report.memberships = sum(len(agent.products) for agent in state.agents)
     return report
 
 
@@ -672,10 +965,30 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--agents",
         type=_agent_count,
-        default=DEFAULT_AGENT_COUNT,
+        default=None,
         metavar="N",
-        help=f"number of AgentBoard accounts ab-1..ab-N, 1..{profile.MAX_AB_AGENTS} "
-        "(default %(default)s)",
+        help=(
+            f"shared layout: number of AgentBoard accounts ab-1..ab-N, 1..{profile.MAX_AB_AGENTS} "
+            f"(default {DEFAULT_AGENT_COUNT}); not with --ab-per-product"
+        ),
+    )
+    parser.add_argument(
+        "--ab-per-product",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            f"split layout: N agents per product ({MIN_AB_PER_PRODUCT}..{MAX_AB_PER_PRODUCT}), "
+            "ab-1..ab-N watch the first product and so on; absent = the shared layout"
+        ),
+    )
+    parser.add_argument(
+        "--cohorts",
+        action="store_true",
+        help=(
+            "two goal cohorts per product (needs --ab-per-product >= 2): the first half of each "
+            "group targets the first price, the second half the second price (DESIGN 11.1)"
+        ),
     )
     return parser
 
@@ -687,7 +1000,16 @@ async def amain(
     stdout: Callable[[str], None] = print,
 ) -> int:
     """The CLI body. `client` (tests): an already-built client for the AgentBoard server."""
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.agents is not None and args.ab_per_product is not None:
+        parser.error("--agents and --ab-per-product are exclusive (shared vs split layout)")
+    if args.ab_per_product is not None and not (
+        MIN_AB_PER_PRODUCT <= args.ab_per_product <= MAX_AB_PER_PRODUCT
+    ):
+        parser.error(
+            f"--ab-per-product must be between {MIN_AB_PER_PRODUCT} and {MAX_AB_PER_PRODUCT}"
+        )
     owned = client is None
     try:
         if client is None:
@@ -702,6 +1024,8 @@ async def amain(
             allow_remote=args.allow_remote,
             allow_any_out=args.allow_any_out,
             agents=args.agents,
+            ab_per_product=args.ab_per_product,
+            cohorts=args.cohorts,
             log=stdout,
         )
     except SeedError as exc:

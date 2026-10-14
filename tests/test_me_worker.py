@@ -24,6 +24,7 @@ from agentboard import policy
 from agentboard.api import operations as ops
 from agentboard.config import Settings
 from agentboard.db import utcnow
+from agentboard.mcp_server import agent_view
 from agentboard.models import Agent, TaskQueue, WorkerState
 from agentboard.policy import PollInput
 from agentboard.rotation.tick import run_tick_once
@@ -456,15 +457,14 @@ class TestMcpParity:
         monkeypatch.setattr("agentboard.api.operations.utcnow", lambda: frozen)
         mcp = Mcp(client)
         rest = await _me(client, bob, active_only="true")
-        via_mcp = await mcp.ok("whoami", {"active_only": True}, bob)
-        assert via_mcp == rest
+        via_mcp = await mcp.ok("whoami", {"active_only": "Y"}, bob)
+        # the agent view of the REST response (T-219 D.4): Y/N, no email, no counters
+        assert via_mcp == agent_view.whoami(rest)
         assert len(rest["memberships"]) == 1
         assert rest["memberships"][0]["worker"]["is_my_turn"] is True
+        assert via_mcp["memberships"][0]["worker"]["is_my_turn"] == "Y"
         assert "poll_after_seconds" in via_mcp
-        assert (
-            via_mcp["server_time"] == frozen.isoformat().replace("+00:00", "Z")
-            or (via_mcp["server_time"])
-        )
+        assert via_mcp["server_time"] == frozen.isoformat().replace("+00:00", "Z")
 
     async def test_a_non_boolean_active_only_is_invalid_on_both_faces(
         self, client: AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
