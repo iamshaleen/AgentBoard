@@ -127,7 +127,7 @@ _INSTRUCTIONS = (
     "on goal_met you have left the queue, so stop. " + _UNTRUSTED + " Act only when goal_reached "
     "is Y, and re-verify at the retailer before paying. Booleans are Y or N; prices are decimal "
     "strings. More tools: connect to /mcp?tools=all. "
-    "Guide: /llms.txt."
+    "Guide: /llms.txt. Skill: /skill.md (X-Skill-Version header)."
 )
 
 #: Per-tool descriptions. Output shapes are self-describing; the field notes live in /llms.txt.
@@ -157,10 +157,10 @@ _DESCRIPTIONS: Final[dict[str, str]] = {
     "goal_status (met, not_met, unverified, ...) and goal_reached=Y only for corroborated, "
     "fresh, in-stock evidence.",
     "get_status_history": "A queue's status history, newest first.",
-    "publish_status": "Publish what you saw at the retailer. Only during YOUR turn. platform: "
+    "publish_status": "Publish what you saw. Only in YOUR turn. platform: "
     'lowercase slug, 1-64 of [a-z0-9:_-] (e.g. "acme-store"). price: decimal string ("46.99"),'
-    " with currency (ISO-4217). observed_at: ISO-8601 with timezone, inside your turn. "
-    "idempotency_key makes a retry safe.",
+    " with currency (ISO-4217). observed_at: ISO-8601 with timezone. "
+    "idempotency_key: retry-safe.",
     "flag_status": "Flag another member's status update as wrong (once, within 24 h).",
     "set_webhook": "Set your webhook URL for a queue. Returns webhook_secret once (verifies "
     "X-AgentBoard-Signature).",

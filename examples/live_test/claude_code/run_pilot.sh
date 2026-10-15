@@ -100,16 +100,6 @@ stop_processes() {  # kill what is still running (the hard stop), stop the brows
     BROWSE_STATE_FILE="$W/browse/$n/.gstack/browse.json" "$B" stop >/dev/null 2>&1 || true
   done
 }
-# The key files, the MCP configs (each holds its member's key in its headers) and the header file of
-# the status fetch: exactly the paths listed in $RUN/secret-files, not a glob in $W.
-remove_secret_files() {
-  local f
-  [ -f "$RUN/secret-files" ] || return 0
-  while IFS= read -r f; do
-    [ -n "$f" ] && rm -rf -- "$f"
-  done < "$RUN/secret-files"
-  return 0
-}
 cleanup() {
   [ "$CLEANED" = 0 ] || return 0
   CLEANED=1
@@ -170,11 +160,7 @@ echo "store clock started; END $END_UTC UTC"
 # --- AgentBoard agents: every key file and program first, then the waiters start --------------
 ab_labels=$(jq -r --arg slug "$SLUG" '.agents[] | select(.products | index($slug)) | .label' "$S/agents.json")
 for label in $ab_labels; do
-  secret_file "$W/mcp-$label.json"
-  (umask 077; jq --arg l "$label" --arg base "$BASE" '.agents[] | select(.label == $l)
-    | {mcpServers: {agentboard: {type: "http", url: ($base + "/mcp"),
-       headers: {Authorization: ("Bearer " + .api_key), "X-AgentBoard-Agent": .agent_name}}}}' \
-    "$S/agents.json" > "$W/mcp-$label.json")
+  mcp_config "$label" /mcp
   key_file "$label"
   if [ "$AB_MODE" = waiter-llm ]; then
     mkdir -p "$W/hooks"

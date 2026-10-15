@@ -147,7 +147,7 @@ plugins = ["pydantic.mypy"]
   mock DNS/network in SSRF and delivery tests — **no real outbound network** in tests.
 - Coverage target ≥ 85% on `src/agentboard` (services/rotation/security/webhooks near-full).
 - CI runs `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check .`,
-  `uv run mypy src`.
+  `uv run mypy src tests examples` (the same command as `.github/workflows/ci.yml`).
 
 ## 10. Dependencies
 

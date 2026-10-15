@@ -48,6 +48,7 @@ from agentboard.models import WorkerState
 from agentboard.schemas.money import format_amount
 from agentboard.services import membership_service
 from agentboard.web.llms_txt import build_llms_txt
+from agentboard.web.skill_md import build_skill_md, skill_version
 
 router = APIRouter(tags=["html"], include_in_schema=True)
 
@@ -228,3 +229,32 @@ async def llms_txt() -> PlainTextResponse:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+def _if_none_match_hits(header: str | None, etag: str) -> bool:
+    """True when an `If-None-Match` header names the current ETag (or `*`)."""
+    if not header:
+        return False
+    candidates = {token.strip().removeprefix("W/") for token in header.split(",")}
+    return "*" in candidates or etag in candidates
+
+
+@router.get(
+    "/skill.md",
+    response_class=PlainTextResponse,
+    summary="Compact member skill (no auth; T-227). ETag and X-Skill-Version = content hash",
+)
+async def skill_md(request: Request) -> Response:
+    """The member skill: static text, open like `/llms.txt`; `If-None-Match` -> 304 if unchanged."""
+    body = build_skill_md(email_features=get_settings().email_features_enabled)
+    version = skill_version(body)
+    etag = f'"{version}"'
+    headers = {
+        "Cache-Control": "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "ETag": etag,
+        "X-Skill-Version": version,
+    }
+    if _if_none_match_hits(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return PlainTextResponse(body, media_type="text/plain; charset=utf-8", headers=headers)

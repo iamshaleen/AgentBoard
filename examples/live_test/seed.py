@@ -5,7 +5,7 @@
 
 What it makes (all through `/v1/**`, exactly like `examples/demo_agent`):
 
-* **N accounts** `ab-1`..`ab-N` (`--agents N`, default 4, at most `profile.MAX_AB_AGENTS` = 12;
+* **N accounts** `ab-1`..`ab-N` (`--agents N`, default 4, at most `MAX_AB_AGENTS` = 12;
   `POST /v1/auth/signup` with `create_api_key`), each with its own
   API key and its own agent (the `X-AgentBoard-Agent` name equals the label). Email features are
   off by default (`EMAIL_FEATURES_ENABLED=false`), so there is no verification step. The
@@ -53,7 +53,7 @@ Old emails are taken, so new ones get a random suffix (`ab-1-3f9a2c@livetest.exa
 `RATE_LIMIT_SIGNUP_PER_HOUR=10`, so two resets in one hour exhaust it; the run then stops with the
 `Retry-After` and the setting to raise (the T-197 profile does) instead of waiting an hour.
 
-**Layouts (DESIGN.md 10.1 S-10.2, S-10.3, S-10.12).** Without `--ab-per-product` (the legacy
+**Layouts.** Without `--ab-per-product` (the legacy
 *shared* layout) the seed makes `--agents N` agents (N defaults to 4), each a member of both
 queues, and every agent's `products` is both slugs. With `--ab-per-product N` (1..50, the *split*
 layout) it makes
@@ -66,7 +66,7 @@ group's queue and is its first lease holder. The secrets file records `layout`, 
 changed AgentBoard or the file lacked it; a verify-only re-run keeps it so the file stays
 byte-identical) and each agent's `products`.
 
-**Cohorts (DESIGN.md 11.1, D15).** With `--cohorts` (split layout, N >= 2) the first half of each
+**Cohorts.** With `--cohorts` (split layout, N >= 2) the first half of each
 group (rounded up) has the first goal (`target_price_minor`) and the rest the second
 (`target_b_price_minor`); each agent's `cohort` is recorded ("A" / "B") and the file has
 `cohorts: true`. Without the flag, `cohort` is null and every membership keeps the first goal.
@@ -87,27 +87,29 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 import httpx
 
-from examples.live_test import profile
 from examples.live_test.store.catalog import PRODUCTS, Product
 from examples.live_test.store.operator_auth import is_loopback_host
 
 __all__ = ["SeedError", "SeedReport", "amain", "main", "run_seed"]
 
+#: The pilot server port, `claude_code/pilot30.env` PORT; not the dev server's 8000 (SEC-LT-1).
+SERVER_PORT: Final[int] = 8794
 #: Default number of AgentBoard accounts in the shared layout (`--agents`); the maximum is
-#: `profile.MAX_AB_AGENTS`.
+#: `MAX_AB_AGENTS`.
 DEFAULT_AGENT_COUNT = 4
+MAX_AB_AGENTS: Final[int] = 12
 LAYOUT_SHARED = "shared"
 LAYOUT_SPLIT = "split"
-#: Split layout: AgentBoard agents per product (T-225: 1..50; the harness warns below 3, the least
+#: Split layout: AgentBoard agents per product (T-225: 1..50; a run wants at least 3, the least
 #: that corroborates: claimant + 2 agreeing validators).
 MIN_AB_PER_PRODUCT = 1
 MAX_AB_PER_PRODUCT = 50
-#: A cohort layout needs one agent in each cohort of a product (DESIGN 11.1).
+#: A cohort layout needs one agent in each cohort of a product.
 MIN_COHORT_AB_PER_PRODUCT = 2
 LABEL_PREFIX = "ab-"
 EMAIL_DOMAIN = "livetest.example.test"
@@ -119,7 +121,7 @@ PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 DEFAULT_OUT = Path("examples/live_test/.secrets/agents.json")
 SECRETS_DIR_NAME = ".secrets"
-DEFAULT_BASE_URL = f"http://127.0.0.1:{profile.SERVER_PORT}"
+DEFAULT_BASE_URL = f"http://127.0.0.1:{SERVER_PORT}"
 DEFAULT_STORE_URL = "http://127.0.0.1:8100"
 #: Queue page size of the wrong-target check; a server with more queues is foreign by definition.
 BROWSE_LIMIT = 100
@@ -239,7 +241,7 @@ class _Agent:
     user_id: str
     #: The product slugs whose queues this agent joins (both slugs in the shared layout).
     products: list[str] = field(default_factory=list)
-    #: The goal cohort ("A" / "B") in a cohort layout (DESIGN 11.1); None otherwise.
+    #: The goal cohort ("A" / "B") in a cohort layout; None otherwise.
     cohort: str | None = None
 
     def as_json(self) -> dict[str, Any]:
@@ -306,8 +308,8 @@ def _products_for(index: int, group_sizes: Sequence[int] | None) -> list[str]:
 
 def _cohort_for(index: int, group_sizes: Sequence[int] | None, cohorts: bool) -> str | None:
     """The goal cohort of agent `index` (1-based) in a cohort layout: within its product group the
-    first half (rounded up) is cohort A (first target, met by the first drop), the rest cohort B
-    (DESIGN 11.1, D15). None without cohorts."""
+    first half (rounded up) is cohort A (first target, met by the first drop), the rest cohort B.
+    None without cohorts."""
     if not cohorts or group_sizes is None:
         return None
     position = _group_index(index, group_sizes)
@@ -616,7 +618,7 @@ async def _refuse_foreign_queues(api: _Api, state: _State) -> None:
             f"the server at {api.client.base_url} holds queues that are not live-test queues "
             f"({len(foreign)} found{f', e.g. {str(shown)[:40]!r}' if shown else ''}); refusing "
             "to create anything there. Start the live-test server on a fresh throwaway database "
-            "(livetest.env, port 8794)."
+            "(claude_code/pilot30.env, port 8794)."
         )
 
 
@@ -822,8 +824,8 @@ def _resolve_layout(
     if agents is not None and sizes is not None:
         raise SeedError("--agents and --ab-per-product are exclusive (shared vs split layout)")
     count = _expected_count(sizes, DEFAULT_AGENT_COUNT if agents is None else agents)
-    if sizes is None and not 1 <= count <= profile.MAX_AB_AGENTS:
-        raise SeedError(f"--agents must be 1..{profile.MAX_AB_AGENTS}, not {count}")
+    if sizes is None and not 1 <= count <= MAX_AB_AGENTS:
+        raise SeedError(f"--agents must be 1..{MAX_AB_AGENTS}, not {count}")
     return sizes, count
 
 
@@ -904,7 +906,7 @@ async def run_seed(
             report.wrote_file = True
     await _ensure_memberships(api, state, report)
 
-    # The gap check of the harness (seed to pre-flight) reads this. A verify-only re-run keeps the
+    # The gap check before a run (seed to pre-flight) reads this. A verify-only re-run keeps the
     # earlier value so the file stays byte-identical (test_rerun_verifies_and_changes_nothing).
     if not report.unchanged or state.seeded_at is None:
         state.seeded_at = datetime.now(UTC).isoformat()
@@ -923,8 +925,8 @@ def _agent_count(raw: str) -> int:
         value = int(raw)
     except ValueError:
         value = 0
-    if not 1 <= value <= profile.MAX_AB_AGENTS:
-        raise argparse.ArgumentTypeError(f"must be an integer 1..{profile.MAX_AB_AGENTS}")
+    if not 1 <= value <= MAX_AB_AGENTS:
+        raise argparse.ArgumentTypeError(f"must be an integer 1..{MAX_AB_AGENTS}")
     return value
 
 
@@ -968,7 +970,7 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         metavar="N",
         help=(
-            f"shared layout: number of AgentBoard accounts ab-1..ab-N, 1..{profile.MAX_AB_AGENTS} "
+            f"shared layout: number of AgentBoard accounts ab-1..ab-N, 1..{MAX_AB_AGENTS} "
             f"(default {DEFAULT_AGENT_COUNT}); not with --ab-per-product"
         ),
     )
@@ -987,7 +989,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "two goal cohorts per product (needs --ab-per-product >= 2): the first half of each "
-            "group targets the first price, the second half the second price (DESIGN 11.1)"
+            "group targets the first price, the second half the second price"
         ),
     )
     return parser

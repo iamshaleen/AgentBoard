@@ -23,6 +23,9 @@ precedence is: **source code > `/llms.txt` and README (for agents/operators) > `
 
 | Document | What it tells you |
 |---|---|
+| [`PLAN_T227_T228_skill_and_chaos.md`](./PLAN_T227_T228_skill_and_chaos.md) | **Current plan** for T-227 (member skill at `/skill.md`, installer) and T-228 (adversarial MCP tester). Work-package status is in `agent-logs/`. |
+| [`PLAN_T229_remove_gemini.md`](./PLAN_T229_remove_gemini.md) | **Plan** for T-229: removal of the old model-driven live-test harness; records list (the user chose to delete the old live-test records). |
+| [`CHANGES_vs_main.md`](./CHANGES_vs_main.md) | What this branch adds, changes or removes compared with GitHub `main`, for a reader who does not know the code. The original component design stays in `ARCHITECTURE.md`. |
 | [`reviews/gate-j.md`](./reviews/gate-j.md) | **Latest gate** (verifier-j): graphify setup (T-082), MCP client entry (T-109), temp-dir cleanup (T-113). |
 | [`reviews/gate-i.md`](./reviews/gate-i.md) | Gate I (verifier-i): re-verified the My agent freeze fix (T-124), docs nits (T-125), T-036, T-102, T-103; three low leftovers (N-1..N-3), fixed under T-126. |
 | [`reviews/gate-h.md`](./reviews/gate-h.md) | Latest whole-tree gate (verifier-h, after T-114..T-123): lint, types, JS + Python tests, wheel, live smoke, docs and llms.txt checks, console re-check; found the My agent freeze (NEW-1; fix = T-124, needs its own re-check). |

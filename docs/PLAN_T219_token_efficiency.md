@@ -2,7 +2,7 @@
 
 Status: PLAN, awaiting the user's decisions (section G.5). No product code changed.
 Author: architect-tokens (Opus 5.5), 2026-10-09. Branch `claude/fervent-tesla-lpumyv`.
-Evidence: live run `20261009T104351Z-scale15` (24 AgentBoard + 2 independent agents, gemini-3.5-flash-lite, 15 min),
+Evidence: live run `20261009T104351Z-scale15` (24 AgentBoard + 2 independent agents, the harness model, 15 min),
 `docs/live-test/runs/20261009T104351Z-scale15/{NOTES,summary,analysis}.md`, raw files in
 `examples/live_test/runs/20261009T104351Z-scale15/`.
 Measurement scripts (scratch, re-runnable, no network, no spend): `dump_tools.py`, `calib.py`, `shapes.py`, `slim.py`,
@@ -30,7 +30,7 @@ feature; plan #3 (shorter instructions and descriptions); Y/N instead of true/fa
 The independent agent costs $0.005, so after T-219 AgentBoard is at rough parity even with tiny pages, and wins as pages
 grow (only the turn holder fetches).
 
-**The one surprise in the data.** Today 59% of every AgentBoard prompt was served from Gemini's implicit cache at 1/10 of
+**The one surprise in the data.** Today 59% of every AgentBoard prompt was served from the model's implicit cache at 1/10 of
 the input price (4,196 of 7,103 tokens). Shrinking the prefix alone (B + C) removes 70% of the prefix tokens but only
 ~15% of the dollars ($0.0177 to $0.0150), because the shrunk prefix (~1.8k tokens) falls below the documented 4,096-token
 implicit-cache minimum and loses the discount. The dollars come mostly from **fewer model wakes** (E, F1) and **smaller
@@ -43,7 +43,7 @@ uncached tool results** (F2). The plan does all three; the attribution is in A.4
 ### A.1 How a real agent spends tokens (no harness)
 
 ```
- user's client (Claude Code / Gemini CLI / Agents SDK / custom)             AgentBoard server
+ user's client (Claude Code / Agents SDK / custom)                          AgentBoard server
  ┌──────────────────────────────────────────────────────────────┐
  │ every model call sends:                                       │
  │   client system prompt            (client-owned, 0..20k tok) │
@@ -55,7 +55,7 @@ uncached tool results** (F2). The plan does all three; the attribution is in A.4
         per-interaction cost    = tool results the model reads + how many times the model is woken
 ```
 
-* **Fixed overhead per model call.** Every MCP client re-sends the tool list and (Claude Code, Gemini CLI) the server
+* **Fixed overhead per model call.** Every MCP client re-sends the tool list and (Claude Code) the server
   instructions on every model call. The product cannot stop that; it can only list fewer, smaller tools (B, C). Some clients
   (Claude Code tool search) defer large tool sets to names only until loaded; once loaded, the full schema is sent, so the
   lean list still matters there, and it matters fully everywhere else.
@@ -90,7 +90,7 @@ The script builds the real server (`build_server(FastAPI())`, SDK `mcp` 1.30.0 f
 
 **Tokenizer.** No tokenizer is installed (no `tiktoken`, no `tokenizers`; checked both venvs and the home dir). I calibrated
 chars-per-token on the run itself (`calib.py`): I rebuilt the exact first-call prompt of both arms with the harness's own
-functions and compared with Gemini's reported `prompt_tokens_total`:
+functions and compared with the model's reported `prompt_tokens_total`:
 
 | First call | Chars sent (system + tools + user msg) | Tokens reported | Chars/token |
 |---|---|---|---|
@@ -98,7 +98,7 @@ functions and compared with Gemini's reported `prompt_tokens_total`:
 | independent ind-1 | 2,597 | 669 | 3.88 |
 | marginal (AB minus ind) | 21,485 | 5,530 | 3.89 |
 
-So every token figure in this plan is `chars / 3.88`, Gemini's measured ratio for this mix of JSON schema and English.
+So every token figure in this plan is `chars / 3.88`, the measured ratio for this mix of JSON schema and English.
 It is an approximation for bulk text; it is wrong for single short tokens such as `true` vs `"Y"` (D.1 treats those with
 BPE reasoning, not the ratio).
 
@@ -124,8 +124,8 @@ Wake kinds (calls): `state_change` 221 (57%), `first` 99, `turn` 48, `status_rea
 | + F2 compact tool results (history 970 to ~325 tok/call) | 0.0119 | results are uncached, so every char saved is full price |
 | + E goal-met exit + F1/F4 wake only on your turn / goal met (16.1 to ~7.8 calls) | **0.0058** | half the calls were state_change wakes |
 
-If Gemini still caches ~1,024 tokens of the new prefix the estimate is $0.0036; I report the uncached number because the
-documented minimum for 3.5 Flash is 4,096 tokens (DESIGN 9.5) and the new prefix is ~1.8k.
+If the model still caches ~1,024 tokens of the new prefix the estimate is $0.0036; I report the uncached number because the
+documented minimum for this model is 4,096 tokens (removed in T-229) and the new prefix is ~1.8k.
 
 ### A.5 Real-world polling agent (no harness), server-attributable tokens per hour
 
@@ -139,7 +139,7 @@ documented minimum for 3.5 Flash is 4,096 tokens (DESIGN 9.5) and the new prefix
 | lean + `wait_for_change`, timeout 300 s | 24 | ~24k |
 
 Honest reading: a long-poll only helps when the timeout is long. At 50 s it is the same as polling every 50 s (it buys
-latency, not tokens). The client's tool-call timeout sets the ceiling (minutes for CLI clients such as Gemini CLI; some
+latency, not tokens). The client's tool-call timeout sets the ceiling (minutes for CLI clients; some
 SDKs default to seconds), hence decision D12. For agents wrapped in a few lines of code, webhooks (F6) make idle time free.
 
 ---
@@ -315,7 +315,7 @@ Does it save tokens? **No, and in schemas it costs a little.**
 * Chars: `true` 4 to `"Y"` 3 (-1); `false` 5 to `"N"` 3 (-2). A compact `get_latest_status` (V3 in `shapes.py`) has 3
   true + 3 false: -9 chars of 1,359 (-0.7%).
 * Tokens (BPE reasoning, not the char ratio): `true` / `false` are single tokens in every mainstream vocabulary (cl100k,
-  o200k, Gemini/Gemma SentencePiece), usually merged with the preceding space. `"Y"` needs the opening quote, `Y` and the
+  o200k, Gemma SentencePiece), usually merged with the preceding space. `"Y"` needs the opening quote, `Y` and the
   closing quote, typically 2-3 tokens. So each output boolean costs about +1 token, i.e. the change is neutral to slightly
   negative on outputs (2-6 booleans per compact response: +2 to +6 tokens).
 * Input schemas: `{"type":"boolean"}` is 19 chars, `{"type":"string","enum":["Y","N"]}` is 39 chars: +20 chars per boolean
@@ -338,7 +338,7 @@ units from what the model sees, and stop offering them as inputs on MCP**.
 * Correctness (the real win): the model reads "$64.99" on the page and must publish 6499 today (or know `price` exists);
   the harness prompt even explains "minor units: 100 = one whole unit". A decimal removes a x100 / x1 / x1000 conversion
   the model can get wrong (no conversion errors were measured in this run; it is a latent risk, worst for JPY/KWD).
-* Tokens: removing the duplicate `"price_minor": 6499` saves ~18 chars per status object (~5 tokens; Gemini splits digits
+* Tokens: removing the duplicate `"price_minor": 6499` saves ~18 chars per status object (~5 tokens; the tokenizer splits digits
   one per token, so `6499` alone is 4 tokens). String vs number: `"64.99"` vs `64.99` is 2 quote chars (~1 token).
 * Precision: as a JSON **number**, 46.99 becomes a binary float in JS and Python clients (46.99 is not exactly representable;
   sums drift). As a **string** it is exact and already the documented contract ("an exact decimal STRING ... never a JSON
@@ -621,7 +621,7 @@ decimals on MCP, goal-met exit, the prose moved out of the descriptions). Tests:
 **Chunk 4: live-test harness, analyze, docs (E.7).** `examples/live_test/harness/{probe,agent,tools,loop,config,recorder}.py`,
 `examples/live_test/seed.py`, `examples/live_test/analyze.py`, new `examples/live_test/schedules/schedule-15min-cohorts.json`,
 `examples/live_test/tests/*`, `tests/test_livetest_harness_app.py`, `tests/test_livetest_profile.py`,
-`tests/test_livetest_seed.py`, `docs/live-test/DESIGN.md` new section 11.
+`tests/test_livetest_seed.py`, the live-test design doc (removed in T-229), new section 11.
 
 Parallelization: Lane A: chunk 1 then chunk 2 (shared `config.py`, and 2 reads `left_reason`). Lane B: chunk 3 starts after
 chunk 1 merges (it renders `left_reason`), registers `wait_for_change` last, after chunk 2. Chunk 4 last (needs the final MCP
@@ -682,7 +682,7 @@ A first smoke (`--profile smoke`, ~$0.02) gates the full run.
 * Delivering a post-exit `status_disputed` to goal-met-left members (E.8 gap): follow-up task.
 * Per-membership `stay_after_goal` (D7).
 * A shipped reference wake script (F9).
-* Re-measuring tokens with a real tokenizer: no tokenizer installed; the free Gemini `countTokens` endpoint could confirm
+* Re-measuring tokens with a real tokenizer: no tokenizer installed; a provider's free `countTokens` endpoint could confirm
   D.1 but needs the user's key, so it is listed as an optional step, not done.
 
 ## What already exists (reused)
@@ -738,7 +738,7 @@ drop F2 (agent view) and F1 (wait) and ship only B + C + E. Rejected on the data
 
 ## DX review (gstack plan-devex-review method, applied inline, non-interactive)
 
-Persona: a developer who points Claude Code or Gemini CLI at `/mcp` with an API key and says "watch this kettle, tell me
+Persona: a developer who points Claude Code at `/mcp` with an API key and says "watch this kettle, tell me
 when it is under 70". Today: the model sees 17 tools and 5.3k tokens before doing anything, must poll `whoami`, convert
 6999 minor units, read 2.5k-char status blobs and decide on its own when to stop. After: 6 tools, one loop
 (`wait_for_change`), prices as on the page, and the server ends the watch with an explicit `goal_met` event.

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import subprocess
 import time
@@ -18,8 +19,6 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from examples.live_test import profile
-from examples.live_test.harness.llm import parse_store_page
 from examples.live_test.store.app import StoreConfig, create_app
 from examples.live_test.store.catalog import BLURBS, PRODUCTS, PRODUCTS_BY_SLUG
 from examples.live_test.store.cli import main as cli_main
@@ -38,6 +37,30 @@ from examples.live_test.store.schedule import (
     run_schedule,
 )
 from examples.live_test.store.state import ProductState, StoreState
+
+# -- the store page reader (copied verbatim from the removed live-test harness, T-229) ---------
+
+_PRICE_ATTR = re.compile(r'data-price-minor="(\d+)"')
+_PRICE_TEXT = re.compile(r"\$\s*([0-9][0-9,]*)(?:\.(\d{2}))?")
+_STOCK_ATTR = re.compile(r'data-in-stock="(true|false)"')
+
+
+def _parse_store_page(text: str) -> tuple[int | None, bool]:
+    """What a competent reader finds on a store page: (price in minor units, in stock?)."""
+    attr = _PRICE_ATTR.search(text)
+    price: int | None = None
+    if attr:
+        price = int(attr.group(1))
+    else:
+        found = _PRICE_TEXT.search(text)
+        if found:
+            price = int(found.group(1).replace(",", "")) * 100 + int(found.group(2) or 0)
+    stock = _STOCK_ATTR.search(text)
+    if stock:
+        return price, stock.group(1) == "true"
+    lowered = text.lower()
+    return price, not ("out of stock" in lowered or "sold out" in lowered)
+
 
 TOKEN = "test-operator-token-0123456789-abcdefgh"  # 41 characters >= MIN_TOKEN_LENGTH
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -796,107 +819,24 @@ def test_scheduled_changes_fire_at_run_start_plus_offset(change_log: Path) -> No
     assert 0.9 <= (fired - start).total_seconds() <= 3.0
 
 
-def test_shipped_schedules_follow_the_lt2_contract() -> None:
+def test_shipped_schedules_are_the_two_pilot_schedules() -> None:
+    """T-229: the earlier harness schedules were removed; only the Claude Code pilot's ship.
+    Each shipped file must load through the store's own validator (slugs, ranges, ordering)."""
     slugs = {product.slug for product in PRODUCTS}
-    fifteen = load_schedule(SCHEDULES / "schedule-15min.json", slugs)
-    assert [(e.at_seconds, e.slug, e.price_minor, e.stock_count) for e in fifteen] == [
-        (30, LAMP, None, 0),
-        (90, KETTLE, 6499, None),
-        (100, LAMP, 3999, None),
-        (330, LAMP, None, 5),
-        (600, KETTLE, 8999, None),
+    shipped = sorted(path.name for path in SCHEDULES.glob("*.json"))
+    assert shipped == ["schedule-pilot-10min.json", "schedule-pilot-7min-goal.json"]
+    for name in shipped:
+        entries = load_schedule(SCHEDULES / name, slugs)
+        assert entries, name
+        assert all(entry.at_seconds >= 0 for entry in entries), name
+    ten_min = load_schedule(SCHEDULES / "schedule-pilot-10min.json", slugs)
+    assert [
+        (entry.at_seconds, entry.slug, entry.price_minor, entry.stock_count) for entry in ten_min
+    ] == [
+        (240, "aurora-kettle", 5999, 0),
+        (300, "aurora-kettle", 8999, 12),
+        (480, "aurora-kettle", 6499, None),
     ]
-    smoke = load_schedule(SCHEDULES / "schedule-smoke.json", slugs)
-    assert [(e.at_seconds, e.slug, e.price_minor, e.stock_count) for e in smoke] == [
-        (0, KETTLE, 6499, None)
-    ]
-
-
-def goal_met(slug: str, price: int, stock: int) -> bool:
-    return stock > 0 and price <= PRODUCTS_BY_SLUG[slug].target_price_minor
-
-
-def test_10min_schedule_fits_the_run_and_the_designed_transitions() -> None:
-    """T-213 (run shortened to 10 min). Arithmetic, seconds from run/start (interval 180, lease 150,
-    claim -> corroboration ~150 s as seen in the smoke, belief ~25 s later):
-
-    * AgentBoard checks per product: C1 fetch ~15 s (first probe <= 15 s + first model call, worst
-      ~45 s); each next fetch >= 180 (due = publish + interval) + ~25 (publish after the fetch) + 3
-      (tick) + 0..15 (probe) + ~10 (fetch into the turn) = 220..250 s later: C2 ~3:53..4:10 (slow
-      turns: 4:30), C3 ~7:35..8:30. Three checks per product in 600 s.
-    * A non-publisher believes an onset first seen at C2 at about C2 publish (4:18..4:55) + 150 + 25
-      = 6:55..7:50, so an onset must hold until ~7:50 to be scored for everyone, and it must precede
-      the earliest C2 fetch (3:53) with margin.
-    * The independent agent wakes at 0, 180, 360, 540 s.
-    """
-    slugs = {product.slug for product in PRODUCTS}
-    entries = load_schedule(SCHEDULES / "schedule-10min.json", slugs)
-    table = [(e.at_seconds, e.slug, e.price_minor, e.stock_count) for e in entries]
-    assert table == [
-        (
-            0,
-            LAMP,
-            3999,
-            0,
-        ),  # decoy: below target but out of stock; seen by C1 and the 0/180 s wakes
-        (75, KETTLE, 6499, None),  # onset 1, after the first fetch (<= ~45 s); seen by C2
-        (200, LAMP, None, 5),  # onset 2 (restock): after the 180 s wake, 33 s+ before C2
-        (450, KETTLE, 8999, None),  # loss: after onset-1 belief (nominal 7:20), before C3 (>= 7:35)
-    ]
-    run_seconds = profile.RUN_MINUTES * 60
-    assert run_seconds == 600
-    assert all(0 <= e.at_seconds < run_seconds for e in entries)
-    first_fetch_worst, c2_earliest, c3_earliest = 45, 233, 455
-    belief_nominal, belief_worst = 440, 470  # onset-1 belief: 7:20 nominal, 7:50 with slow turns
-    assert entries[1].at_seconds > first_fetch_worst
-    assert entries[2].at_seconds + 30 <= c2_earliest
-    assert entries[2].at_seconds > profile.IND_WAKE_SECONDS
-    assert entries[3].at_seconds >= belief_nominal + 10
-    assert entries[3].at_seconds < c3_earliest
-    assert belief_worst - entries[3].at_seconds <= 30  # worst case overlaps by under 30 s
-    assert run_seconds - belief_worst >= 120  # lamp-onset belief (worst 7:50) fits with 2 min spare
-
-
-def test_15min_schedule_produces_the_designed_goal_transitions() -> None:
-    """DESIGN.md 4d: onset 1 (kettle, 1:30), decoy (lamp 1:40: cheap but out of stock), onset 2
-    (lamp, 5:30), loss (kettle, 10:00): the truth after each change."""
-    state = {p.slug: (p.initial_price_minor, p.initial_stock) for p in PRODUCTS}
-    slugs = set(state)
-    truth: list[tuple[int, str, bool]] = []
-    for entry in load_schedule(SCHEDULES / "schedule-15min.json", slugs):
-        price, stock = state[entry.slug]
-        state[entry.slug] = (
-            price if entry.price_minor is None else entry.price_minor,
-            stock if entry.stock_count is None else entry.stock_count,
-        )
-        truth.append((entry.at_seconds, entry.slug, goal_met(entry.slug, *state[entry.slug])))
-    assert truth == [
-        (30, LAMP, False),
-        (90, KETTLE, True),  # onset 1
-        (100, LAMP, False),  # decoy: 3999 <= 4499 but out of stock
-        (330, LAMP, True),  # onset 2
-        (600, KETTLE, False),  # loss
-    ]
-    assert PRODUCTS_BY_SLUG[LAMP].target_price_minor >= 3999  # the decoy is below target
-
-
-def test_10min_schedule_truth_transitions() -> None:
-    state = {p.slug: (p.initial_price_minor, p.initial_stock) for p in PRODUCTS}
-    truth: list[tuple[int, str, bool]] = []
-    for entry in load_schedule(SCHEDULES / "schedule-10min.json", set(state)):
-        price, stock = state[entry.slug]
-        state[entry.slug] = (
-            price if entry.price_minor is None else entry.price_minor,
-            stock if entry.stock_count is None else entry.stock_count,
-        )
-        truth.append((entry.at_seconds, entry.slug, goal_met(entry.slug, *state[entry.slug])))
-    assert truth == [
-        (0, LAMP, False),  # decoy: 3999 <= 4499 but out of stock
-        (75, KETTLE, True),  # onset 1
-        (200, LAMP, True),  # onset 2
-        (450, KETTLE, False),  # loss
-    ]
-    assert PRODUCTS_BY_SLUG[LAMP].target_price_minor >= 3999
 
 
 def test_run_schedule_without_start_argument_counts_from_now(change_log: Path) -> None:
@@ -985,7 +925,7 @@ def test_page_weight_is_deterministic_and_small_by_default_zero(change_log: Path
         assert len(test_client.get(f"/products/{KETTLE}").content) < 4096
 
 
-# -- compact pages (DESIGN.md 10.1 S-10.5, F-30) --------------------------------------------
+# -- compact pages --------------------------------------------
 
 COMPACT_UPDATES: list[dict[str, int]] = [
     {},  # the initial state: in stock
@@ -1028,12 +968,12 @@ def test_compact_page_has_no_filler(client: TestClient) -> None:
             assert marker not in html, marker
 
 
-def test_the_harness_reader_parses_a_compact_page(client: TestClient) -> None:
+def test_the_store_page_reader_parses_a_compact_page(client: TestClient) -> None:
     client.post(
         f"/operator/products/{LAMP}", json={"price_minor": 4200, "stock_count": 0}, headers=AUTH
     )
-    assert parse_store_page(client.get(f"/products/{KETTLE}").text) == (8999, True)
-    assert parse_store_page(client.get(f"/products/{LAMP}").text) == (4200, False)
+    assert _parse_store_page(client.get(f"/products/{KETTLE}").text) == (8999, True)
+    assert _parse_store_page(client.get(f"/products/{LAMP}").text) == (4200, False)
 
 
 def test_default_profile_is_compact_and_the_weight_is_zero(change_log: Path) -> None:
@@ -1134,7 +1074,7 @@ def test_realistic_page_keeps_one_offer_block_with_the_live_facts(
     assert html.count("data-price-minor=") == 1
     assert html.count("data-in-stock=") == 1
     assert html.count('id="offer"') == 1
-    assert parse_store_page(html) == (state["price_minor"], state["in_stock"])
+    assert _parse_store_page(html) == (state["price_minor"], state["in_stock"])
 
 
 def test_realistic_decoys_never_say_out_of_stock_or_repeat_the_live_price(

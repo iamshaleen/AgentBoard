@@ -167,7 +167,9 @@ def make_run(tmp_path: Path, meta: dict[str, Any], logs: dict[str, list[dict[str
 
 
 def report_lines(run: Path) -> list[str]:
-    return report.report(run).splitlines()
+    # `report` is loaded from a script by path (_load_report), so its attributes are Any
+    text: str = report.report(run)
+    return text.splitlines()
 
 
 # --- fixtures ----------------------------------------------------------------------------------
@@ -686,7 +688,7 @@ def test_call_totals_count_each_kind_per_arm_and_write_the_json(tmp_path: Path) 
 def test_an_old_waiter_gate_run_loads_and_its_gate_lines_are_ignored(tmp_path: Path) -> None:
     """A run from before the gate was removed: meta says `waiter-gate`, and the log has gate lines.
     It must load without error, name the mode as unknown, and count nothing from the gate."""
-    old_gate_lines = [
+    old_gate_lines: list[dict[str, Any]] = [
         {"type": "gate", "queue_id": "q1", "decision": "llm", "reason": "no_latest", "ts": iso(3)},
         {"type": "gate", "queue_id": "q1", "decision": "republish", "reason": "unchanged",
          "ts": iso(33), "price": "89.99", "in_stock": True},

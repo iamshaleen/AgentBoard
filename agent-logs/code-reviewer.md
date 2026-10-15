@@ -75,23 +75,23 @@ Verdict APPROVE-WITH-CHANGES: 0 Critical, 2 High, 9 Medium, 11 Low, 3 Nit.
   Section "Re-check" appended to `docs/reviews/code-review-t219.md`. Graph stale; no source edits.
 
 ## Run-1 fixes T-216..T-218 review session (2026-10-07), code-reviewer-lt
-- Scope: uncommitted diff vs d1ddc9b under `examples/live_test/**` and `tests/test_livetest_harness_app.py` (gate.py, agent.py, loop.py, probe.py, tools.py, analyze.py, tests). Spec DESIGN section 10; coder log fixer-lt-harness.md.
+- Scope: uncommitted diff vs d1ddc9b under `examples/live_test/**` and `tests/test_livetest_harness_app.py` (gate.py, agent.py, loop.py, probe.py, tools.py, analyze.py, tests). Spec: design section 10 (removed in T-229); coder log (removed in T-229).
 - Skills: gstack `/review` (core critical pass, report-only per repo rules; Review Army/adversarial not run); `/codex` unavailable (no codex binary). graphify: not used (graph of 2026-10-06 predates examples/live_test/; Read/Grep instead); graph not written by me.
 - Ran: live-test suite 376 passed; seed/profile/harness_app 61 passed; ruff check/format clean. One throwaway scratch test (fake run printing beliefs.jsonl) created and removed; no source/test edits, no commits, no servers started.
-- Outcome: APPROVE-WITH-CHANGES, 0 High, 1 Medium (CR-LT-41 `published` flag False for batched held-turn beliefs, reproduced), 4 Low (CR-LT-42..45), 2 Nit (CR-LT-46/47). Report: `docs/reviews/code-review-livetest.md` section "Run-1 fixes T-216..T-218 (review of 2026-10-07)".
+- Outcome: APPROVE-WITH-CHANGES, 0 High, 1 Medium (CR-LT-41 `published` flag False for batched held-turn beliefs, reproduced), 4 Low (CR-LT-42..45), 2 Nit (CR-LT-46/47). Report: (removed in T-229) section "Run-1 fixes T-216..T-218 (review of 2026-10-07)".
 
 ## Run-1 fixes T-222 re-check (2026-10-07), code-reviewer-lt
 - Re-reviewed T-222 fixes for CR-LT-41..47 (+ SEC-LT-20/21/22 behaviour changes). live-test suite 390 passed; seed/profile/harness_app 62 passed; ruff clean. No edits, no commits. graphify not used (graph predates examples/live_test); graph stale.
-- Outcome: CR-LT-41..47 CLOSED; 2 Nits (CR-LT-48/49); DESIGN section 10.1 (item 3 `_held_found` bullet, test 14), 10.2 (`--mcp-tools`) and 10.3 (precedence, `observed_*`, `belief_mismatch`, report order) need a wording update. Section "Re-check (T-222 fixes, 2026-10-07)" in `docs/reviews/code-review-livetest.md`.
+- Outcome: CR-LT-41..47 CLOSED; 2 Nits (CR-LT-48/49); design section 10.1 (removed in T-229) (item 3 `_held_found` bullet, test 14), 10.2 (`--mcp-tools`) and 10.3 (precedence, `observed_*`, `belief_mismatch`, report order) need a wording update. Section "Re-check (T-222 fixes, 2026-10-07)" in (removed in T-229).
 
 ## T-223 prompt fix review session (2026-10-07), code-reviewer-lt
-- Reviewed the uncommitted T-223 diff vs cb71f33 (agent.py prompts, 2 tests, README line, DESIGN.md 10.4 and 10.5/10.6 renumbering); ignored DESIGN section 11 and TIMING.md. Live-test suite 392 passed. Report-only; no source/test edits, no commits.
+- Reviewed the uncommitted T-223 diff vs cb71f33 (agent.py prompts, 2 tests, README line, design doc (removed in T-229) 10.4 and 10.5/10.6 renumbering); ignored design section 11 and the timing doc (both removed in T-229). Live-test suite 392 passed. Report-only; no source/test edits, no commits.
 - Skills: gstack `/review` (core pass only, report-only; no Review Army/adversarial); `/codex` unavailable. graphify: `graphify explain "base_prompt"` (confirmed callers/tests); then read source (graph is a snapshot). Note: the graphify query hook touched `graphify-out/cache/last_query_stamp`; I wrote nothing else to graphify-out/.
-- Outcome: APPROVE; CR-LT-50 (Low, worked example uses real lamp numbers, false-only), CR-LT-51 (Low, base rule vs AB not-fetched rule), CR-LT-52 (Low, decimal-string price vs minor-unit prompt), CR-LT-53 (Nit, tests). Section "T-223 prompt fix" in `docs/reviews/code-review-livetest.md`. Graph stale (no code edits by me).
+- Outcome: APPROVE; CR-LT-50 (Low, worked example uses real lamp numbers, false-only), CR-LT-51 (Low, base rule vs AB not-fetched rule), CR-LT-52 (Low, decimal-string price vs minor-unit prompt), CR-LT-53 (Nit, tests). Section "T-223 prompt fix" in (removed in T-229). Graph stale (no code edits by me).
 
 ## T-224 N agents review, 2026-10-07 - code-reviewer-lt (Sonnet 5.5)
-- Scope: T-224 parts of the uncommitted diff vs cb71f33 (seed, harness cli/config/evidence/loop, profile, livetest.env, analyze, README/SMOKE/TIMING/DESIGN 11, tests). agent.py untouched by T-224 (T-223 only, skipped).
+- Scope: T-224 parts of the uncommitted diff vs cb71f33 (seed, harness cli/config/evidence/loop, profile, livetest.env, analyze, README/smoke/timing/design docs (removed in T-229), tests). agent.py untouched by T-224 (T-223 only, skipped).
 - Skills: /review invoked; its pipeline is fix-first/telemetry/commit-oriented, so I applied its rubric (critical pass, confidence-tagged findings, enum/caller checks) manually and report-only; /cso rubric applied manually to seed/accounts/agents.json.
 - Ran: live-test suite 409 passed; root seed/profile/harness_app 79 passed. Synthetic probe of `scaled_break_even` (N=1 case). No servers, no keys read, no paid run.
 - graphify: one orienting query was demanded by the hook but I read the known files directly (change set was explicit); wrote nothing to graphify-out/. Graph stale (not by me).
-- Outcome: APPROVE. CR-LT-54 (Low, plain seed vs 10-agent file says --reset), CR-LT-55 (Low, scaled N* 1/2), CR-LT-56 (Low, q vs seats scaling), CR-LT-57 (Low, $0.31 vs $0.14), CR-LT-58 (Low, sign-up limit docs), CR-LT-59/60 (Nit). SEC-LT-23 (Info). Sections "T-224 N agents" in docs/reviews/code-review-livetest.md and security-livetest.md.
+- Outcome: APPROVE. CR-LT-54 (Low, plain seed vs 10-agent file says --reset), CR-LT-55 (Low, scaled N* 1/2), CR-LT-56 (Low, q vs seats scaling), CR-LT-57 (Low, $0.31 vs $0.14), CR-LT-58 (Low, sign-up limit docs), CR-LT-59/60 (Nit). SEC-LT-23 (Info). Sections "T-224 N agents" in (removed in T-229) and security-livetest.md.
