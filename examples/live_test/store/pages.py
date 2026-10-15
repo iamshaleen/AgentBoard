@@ -1,4 +1,4 @@
-"""Product page HTML: two profiles (DESIGN.md 10.1 S-10.5).
+"""Product page HTML: two profiles.
 
 `compact` (the default for the T-215 run): title, name, the offer block (price, currency, stock,
 last updated) and the one-sentence catalog blurb. About 1 KiB, no filler, so a fetch costs a few
@@ -15,7 +15,8 @@ word list, not repeated characters, so it tokenises like ordinary prose. `page_w
 ignored by `compact`.
 
 In both profiles price and availability sit in one clearly marked block near the top, so
-`parse_store_page` and the published-value checks read them the same way.
+the store tests' page reader (`tests/test_livetest_store.py`) and the published-value checks
+read them the same way.
 """
 
 from __future__ import annotations

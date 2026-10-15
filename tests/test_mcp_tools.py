@@ -1173,7 +1173,7 @@ class TestReadToolsDoNotCreateAgents:
         REST GET already does; a write tool still creates it."""
         queue = await _mcp_queue(mcp, alice)
         before = await _agent_names(db_sessionmaker, alice.user_id)
-        arguments = {
+        arguments: dict[str, dict[str, Any]] = {
             "whoami": {},
             "browse_queues": {},
             "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},

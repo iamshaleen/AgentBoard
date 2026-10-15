@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.pool import AsyncAdaptedQueuePool
+from sqlalchemy.pool import AsyncAdaptedQueuePool, QueuePool
 
 from agentboard.api.watch_schemas import WaitOut
 from agentboard.config import Settings
@@ -714,6 +714,13 @@ def test_events_names_the_guide_gives_are_accepted() -> None:
 # --------------------------------------------------------------------------- no connection held
 
 
+def _checked_out(engine: AsyncEngine) -> int:
+    """How many pooled connections are checked out right now (the pool is a QueuePool here)."""
+    pool = engine.sync_engine.pool
+    assert isinstance(pool, QueuePool)
+    return pool.checkedout()
+
+
 @pytest_asyncio.fixture
 async def pool_one() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], AsyncEngine]]:
     """An in-memory SQLite engine with ONE pooled connection (the production listeners attached)
@@ -748,7 +755,7 @@ async def test_no_connection_is_checked_out_while_a_wait_sleeps(
     checked_out: list[int] = []
 
     async def probe() -> None:
-        checked_out.append(engine.sync_engine.pool.checkedout())
+        checked_out.append(_checked_out(engine))
         # the only connection must be free for this read, or it fails after pool_timeout
         await world.membership("alice")
 
@@ -780,7 +787,7 @@ async def test_rest_wait_holds_no_connection_while_it_sleeps(
         assert first.status_code == HTTPStatus.OK, first.text
 
         async def probe() -> None:
-            checked_out.append(engine.sync_engine.pool.checkedout())
+            checked_out.append(_checked_out(engine))
             read = await client.get("/v1/me", headers=actor.headers)
             assert read.status_code == HTTPStatus.OK, read.text
 
@@ -810,7 +817,7 @@ async def test_mcp_wait_holds_no_connection_while_it_sleeps(
         first = await mcp.ok("wait_for_change", {"timeout_seconds": 0}, actor)
 
         async def probe() -> None:
-            checked_out.append(engine.sync_engine.pool.checkedout())
+            checked_out.append(_checked_out(engine))
             read = await client.get("/v1/me", headers=actor.headers)
             assert read.status_code == HTTPStatus.OK, read.text
 

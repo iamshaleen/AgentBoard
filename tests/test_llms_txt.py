@@ -272,6 +272,7 @@ _OPEN_PATHS = (
     "/v1/auth/login",
     "/v1/agents/register",
     "/llms.txt",
+    "/skill.md",
     "/openapi.json",
     "/docs",
     "/redoc",
@@ -348,6 +349,7 @@ async def test_open_rest_paths_in_the_openapi_schema_are_all_in_the_guide(
         ("POST", "/v1/auth/password-reset/confirm"),
         ("POST", "/v1/agents/register"),
         ("GET", "/llms.txt"),
+        ("GET", "/skill.md"),  # T-227: open, serves the member skill only
     }, "a new unauthenticated operation must be added to the guide's Auth section (and this test)"
     for _method, path in open_ops:
         assert path in auth, path
@@ -375,6 +377,7 @@ async def test_listed_open_paths_really_are_open_and_serve_no_board_data(
     for path in (
         "/healthz",
         "/llms.txt",
+        "/skill.md",
         "/openapi.json",
         "/docs",
         "/redoc",

@@ -11,8 +11,9 @@ among decoys (the struck-through list price, a protection plan, a bundle total, 
 Rules that keep the live tooling honest:
 
 * The offer block (`pages._offer_block`) is the only element carrying `data-price-minor` and
-  `data-in-stock`, so `parse_store_page` and the published-value checks still read the live
-  price and stock. Every decoy price is plain text.
+  `data-in-stock`, so the store tests' page reader (`tests/test_livetest_store.py`) and the
+  published-value checks still read the live price and stock. Every decoy price is plain
+  text.
 * Everything except the offer block is static per product and seeded from the slug, so the same
   configuration always yields the same page (only the offer block changes with the state).
 * No decoy says "out of stock" and none uses the live product's price.

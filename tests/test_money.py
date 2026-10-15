@@ -373,7 +373,7 @@ async def _publish(
     return True, dict(result.data["status_update"])
 
 
-GOAL_OK = [
+GOAL_OK: list[tuple[dict[str, Any], int, str]] = [
     ({"amount": "250.00", "currency": "USD"}, 25000, "250.00"),
     ({"amount": "250", "currency": "USD"}, 25000, "250.00"),
     ({"amount": 250, "currency": "USD"}, 25000, "250.00"),

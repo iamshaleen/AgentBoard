@@ -28,6 +28,7 @@ dev = [
     "pytest-cov>=6.0,<8",
     "ruff>=0.7,<0.8",
     "mypy>=1.13,<2",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [build-system]
@@ -65,9 +66,7 @@ disallow_untyped_defs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-# `google.*`: google-genai is deliberately NOT in this lock; the live-test project
-# (examples/live_test/pyproject.toml, T-211) carries it in its own lock.
-module = ["mcp.*", "aiosqlite.*", "google.*"]
+module = ["mcp.*", "aiosqlite.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]

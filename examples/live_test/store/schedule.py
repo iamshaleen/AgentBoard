@@ -4,7 +4,8 @@ The schedule file is a JSON list of `{"at_seconds": int, "slug": str, "price_min
 "stock_count"?: int}`; offsets are seconds from the moment the run is armed (`POST
 /operator/run/start`, LT-2), never from store start: nothing runs before that call. The clock and
 the sleep function are injectable so tests replay a schedule without waiting. The shipped files
-live in `examples/live_test/schedules/` (`schedule-15min.json`, `schedule-smoke.json`).
+live in `examples/live_test/schedules/` (`schedule-pilot-10min.json`,
+`schedule-pilot-7min-goal.json`).
 """
 
 from __future__ import annotations

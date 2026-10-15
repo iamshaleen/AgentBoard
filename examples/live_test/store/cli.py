@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             'JSON list of {"at_seconds", "slug", "price_minor"?, "stock_count"?} changes, e.g. '
-            "examples/live_test/schedules/schedule-15min.json; offsets count from the "
+            "examples/live_test/schedules/schedule-pilot-10min.json; offsets count from the "
             "POST /operator/run/start call, nothing runs before it"
         ),
     )

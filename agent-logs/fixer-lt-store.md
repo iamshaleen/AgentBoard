@@ -2,7 +2,7 @@ Model (actually ran): claude-sonnet-5-5
 
 # fixer-lt-store: T-206 group S (store, seed, profile)
 
-Spec: docs/live-test/DESIGN.md 6.2 (LT-2), 6.3 group S, 8. No git state changes, no src/ edits.
+Spec: (removed in T-229) 6.2 (LT-2), 6.3 group S, 8. No git state changes, no src/ edits.
 
 ## Done
 - F-19: `profile.py` (WAKE_SECONDS replaced by AB_PROBE_SECONDS=15 / IND_WAKE_SECONDS=180; 180/150, p95 60 labelled ASSUMPTION, turn timeout 100, run 15, SMOKE_MINUTES 5, skew/recheck 60, quarantine 180/360, SERVER_PORT 8794) and `livetest.env` (PORT 8794). Tests: tests/test_livetest_profile.py (19).
