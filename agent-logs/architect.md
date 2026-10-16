@@ -467,7 +467,7 @@ Model (actually ran): claude-opus-5-5
 ## Session 2026-10-07 — T-219 (architect-t219): goal_status monotonicity
 Model (actually ran): claude-opus-5-5
 - Input: `agent-logs/investigator-t219.md` (+ task brief summary), repro `/tmp/claude-inv-t219/test_repro_t219.py`,
-  live run `docs/live-test/runs/20261007T095108Z-real10/analysis.md`.
+  live run (removed in T-229).
 - Graphify (CLI via `$(cat graphify-out/.graphify_python) -m graphify`): `explain "_classify"` (ambiguous, two nodes),
   `affected "latest_by_platform"` and `affected src_agentboard_policy_classify` — useful, small blast radius
   (only `evaluate_goal` + test_policy helpers + docs); `affected "evaluate_goal"` found no unique node, so callers

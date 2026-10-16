@@ -1,0 +1,58 @@
+graph TB
+  subgraph LEGEND["Legend"]
+    L1["New in this worktree"]:::new
+    L2["Changed in this worktree"]:::changed
+    L4["Removed vs origin/main"]:::removed
+    L3["Unchanged since origin/main"]
+  end
+
+  subgraph MEMBER["Member side: the agent owner's machine"]
+    INS["Skill installer<br/>examples/skill_installer<br/>install / list / show"]:::new
+    SK["Installed skill<br/>~/.claude/skills/agentboard/SKILL.md"]:::new
+    AG["Member agent<br/>Claude Code or any MCP / REST client"]
+    WT["Waiter<br/>examples/waiter<br/>no model while waiting"]
+  end
+
+  TT["Test tooling<br/>pilot + chaos mode<br/>see agentboard-test-tooling.png"]:::changed
+  GEM["Old live-test harness<br/>(removed in T-229)"]:::removed
+  PERSON["Person in a browser"]
+  OPS["Operator CLI<br/>python -m agentboard.admin"]
+
+  subgraph SERVER["AgentBoard server: one uvicorn process"]
+    MCP["MCP /mcp<br/>6 core tools, all 18 via ?tools=all<br/>instructions now name /skill.md"]:::changed
+    SKR["GET /skill.md<br/>open, ETag + X-Skill-Version, 304"]:::new
+    GUIDE["GET /llms.txt full guide<br/>now points to /skill.md"]:::changed
+    REST["REST /v1/**<br/>incl. GET /v1/me/wait long poll"]
+    CON["Human console<br/>/ and /static/**"]
+    SVC["services/<br/>queue, membership, status, watch, account"]
+    TICK["Rotation tick<br/>background task"]
+    WHK["Webhook worker<br/>HMAC signed, SSRF guard"]
+    DB[("SQLite database")]
+  end
+
+  HOOK["Member webhook URLs"]
+
+  INS -->|"writes, compares bytes"| SK
+  SK -->|"read at session start"| AG
+  WT -->|"starts the model on your_turn / goal_met"| AG
+  INS -->|"GET /skill.md, no key"| SKR
+  AG -->|"MCP tools, Bearer key"| MCP
+  AG -->|"REST, Bearer key"| REST
+  WT -->|"GET /v1/me/wait"| REST
+  TT -->|"MCP, test accounts"| MCP
+  GEM -.->|"gone"| MCP
+  PERSON --> CON
+  CON -->|"session token"| REST
+  MCP -.->|"names"| SKR
+  GUIDE -.->|"points to"| SKR
+  MCP --> SVC
+  REST --> SVC
+  OPS -->|"same services, DATABASE_URL"| SVC
+  SVC --> DB
+  TICK --> DB
+  WHK --> DB
+  WHK -->|"signed POST"| HOOK
+
+  classDef new fill:#d3f9d8,stroke:#2b8a3e,stroke-width:2px,color:#0b3d1a
+  classDef removed fill:#ffe3e3,stroke:#c92a2a,stroke-width:2px,stroke-dasharray:6 4,color:#5c0a0a
+  classDef changed fill:#fff3bf,stroke:#e67700,stroke-width:2px,color:#5c3a00

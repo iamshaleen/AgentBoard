@@ -871,12 +871,14 @@ async def _open_seat(
     sm: async_sessionmaker[AsyncSession], claim_id: str, membership_id: str
 ) -> StatusValidator | None:
     async with sm() as session:
-        return await session.scalar(
+        # session.scalar is typed Any; the declared type keeps the return checked
+        validator: StatusValidator | None = await session.scalar(
             sa.select(StatusValidator).where(
                 StatusValidator.status_update_id == claim_id,
                 StatusValidator.membership_id == membership_id,
             )
         )
+        return validator
 
 
 async def test_goal_met_exit_on_a_pending_round_charges_no_miss(

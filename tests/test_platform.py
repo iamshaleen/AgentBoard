@@ -541,6 +541,18 @@ class TestSetIfAbsent:
             response = await http.get("/llms.txt")
         assert response.headers["cache-control"] == "public, max-age=300"
 
+    async def test_public_cache_control_of_the_skill_route_is_kept(self) -> None:
+        """`/skill.md` (T-227) keeps its public cache header like `/llms.txt`."""
+        app = _edge_app()
+
+        @app.get("/skill.md")
+        async def skill() -> PlainTextResponse:
+            return PlainTextResponse("x", headers={"Cache-Control": "public, max-age=300"})
+
+        async with client_for(app) as http:
+            response = await http.get("/skill.md")
+        assert response.headers["cache-control"] == "public, max-age=300"
+
     async def test_html_responses_get_no_default_csp(self) -> None:
         """HTML keeps its own (hashed-style) CSP; the API default would break it."""
         app = _edge_app()

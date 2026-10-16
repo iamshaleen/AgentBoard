@@ -659,7 +659,7 @@ async def test_the_seed_does_not_trust_proxy_environment(
     assert "cannot reach AgentBoard" in capsys.readouterr().err
 
 
-# -- split layout: N agents per product (DESIGN 10.1 S-10.2, S-10.3, S-10.12; F-31) ----------
+# -- split layout: N agents per product ----------
 
 KETTLE, LAMP = PRODUCTS[0].slug, PRODUCTS[1].slug
 
@@ -846,7 +846,7 @@ async def test_seeded_at_is_written_and_parseable_in_both_layouts(
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
 
 
-# ---- DESIGN 11.1 (D15): two goal cohorts per product, seeded on the in-process app
+# ---- two goal cohorts per product, seeded on the in-process app
 async def test_cohorts_give_each_half_of_a_group_its_own_goal(
     http: httpx.AsyncClient, out: Path
 ) -> None:
@@ -1091,7 +1091,7 @@ async def test_reset_makes_n_new_accounts(
     out: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # livetest.env raises the sign-up limit the same way (RATE_LIMIT_SIGNUP_PER_HOUR=100)
+    # pilot30.env raises the sign-up limit the same way (RATE_LIMIT_SIGNUP_PER_HOUR=100)
     monkeypatch.setattr(get_settings(), "rate_limit_signup_per_hour", 100)
     await seed_once(http, out, agents=4)
     old = read(out)

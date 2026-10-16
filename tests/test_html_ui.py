@@ -758,7 +758,7 @@ async def test_every_link_in_the_pages_points_under_api_or_to_the_unmoved_paths(
     client: AsyncClient, alice: Actor
 ) -> None:
     queue_id, _ = await make_queue_with_status(client, alice)
-    allowed = ("/api", "/v1/", "/llms.txt", "/openapi.json", "/healthz")
+    allowed = ("/api", "/v1/", "/llms.txt", "/skill.md", "/openapi.json", "/healthz")
     for url in ("/api", f"/api/queues/{queue_id}"):
         page = Page((await client.get(url, headers=alice.headers)).text)
         hrefs = [a["href"] for t, a in page.attrs_of if t == "a" and a.get("href")]

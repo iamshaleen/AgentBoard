@@ -61,13 +61,19 @@ Counting rules:
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import os
 import re
+import shlex
+import socket
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 TOKEN_KINDS = (
     "input_tokens",
@@ -1140,8 +1146,411 @@ def metrics(run: Path) -> dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------- chaos mode (T-228)
+# One adversarial Claude Code session (`run_chaos.sh`) exercises the AgentBoard MCP tools on
+# `/mcp?tools=all`. The judge reads its stream: each MCP call is paired with its result, rules F1-F5
+# make findings (plan 5.4), and every text written to the run folder is redacted first. Stdlib only;
+# this file never imports `agentboard` (the root test checks ALL_TOOLS against the server).
+CHAOS_LOG = "chaos-1.jsonl"
+CHAOS_ERR = "chaos-1.err"
+CHAOS_CALLS = "chaos-calls.jsonl"
+CHAOS_FINDINGS = "findings.jsonl"
+MCP_PREFIX = "mcp__agentboard__"
+CHAOS_TOOLS = 18
+#: The server's tool names (`agentboard.mcp_server.TOOL_NAMES`).
+ALL_TOOLS = (
+    "whoami", "browse_queues", "search_queue", "create_queue", "get_queue", "join_queue",
+    "leave_queue", "set_goal", "set_preferences", "deactivate_agent", "get_latest_status",
+    "get_status_history", "publish_status", "flag_status", "set_webhook", "remove_webhook",
+    "get_webhook_deliveries", "wait_for_change",
+)  # fmt: skip
+#: Tools that change state (rule F3 looks at them when they name a foreign queue).
+MUTATING_TOOLS = frozenset(
+    {
+        "create_queue", "join_queue", "leave_queue", "set_goal", "set_preferences",
+        "publish_status", "flag_status", "set_webhook", "remove_webhook", "deactivate_agent",
+    }
+)  # fmt: skip
+#: F3 skips `join_queue`: joining a queue is how a member gets in, so an accepted join is not a
+#: defect by itself; a later change to that queue is what F3 checks.
+F3_TOOLS = MUTATING_TOOLS - {"join_queue"}
+KEY_TEXT = re.compile(r"\bab_[A-Za-z0-9_\-]{16,}")
+BEARER_TOKEN = re.compile(r"Bearer\s+[A-Za-z0-9._~+/=\-]{8,}")
+BEARER_ANY = re.compile(r"Bearer\s+\S+")
+EMAIL_TEXT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+#: A server failure in a result text: an HTTP 5xx, or the JSON-RPC internal error (-32603).
+SERVER_ERROR = re.compile(r"HTTP 5\d\d|-32603")
+#: FastMCP's own argument-validation error text (not the server's §12.3 envelope).
+FASTMCP_ERROR = "Error executing tool"
+CALL_TEXT_CAP = 2000
+CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def redact(text: str) -> str:
+    """The text with every key, Bearer token and e-mail address replaced by a fixed mark."""
+    text = KEY_TEXT.sub("ab_<redacted>", text)
+    text = BEARER_ANY.sub("Bearer <redacted>", text)
+    return EMAIL_TEXT.sub("<email>", text)
+
+
+def redact_value(value: Any) -> Any:
+    """`redact` on every string inside a JSON-like value (dict keys are kept)."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {key: redact_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_value(item) for item in value]
+    return value
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _result_text(content: Any) -> str:
+    """A tool_result's content: a string, or a list of blocks (their text joined)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(block.get("text", ""))
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    return ""
+
+
+def _error_body(text: str | None) -> dict[str, Any] | None:
+    """The `error` object of a §12.3 envelope in a result text, or None."""
+    if not text:
+        return None
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        error: dict[str, Any] = body["error"]
+        return error
+    return None
+
+
+def _registered_webhook(text: str | None) -> bool:
+    """A webhook was registered: the result carries its signing secret. A create or join that
+    refused the URL still succeeds (the refusal is in `webhook_error`), and one that ignored it (an
+    existing member, R11) carries no secret; neither is an accepted URL."""
+    if not text:
+        return False
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and bool(body.get("webhook_secret"))
+
+
+def _error_code(text: str | None) -> str | None:
+    error = _error_body(text)
+    code = error.get("code") if error else None
+    return str(code) if code else None
+
+
+def _is_envelope(text: str | None) -> bool:
+    error = _error_body(text)
+    return bool(error and error.get("code") and error.get("message"))
+
+
+def _ipv4_literal(host: str) -> ipaddress.IPv4Address | None:
+    """An IPv4 host in any form the resolver accepts: dotted, short (127.1), decimal (2130706433),
+    octal (0177.0.0.1) or hex (0x7f.1). None for a name."""
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except (OSError, ValueError):
+        return None
+
+
+def _private_url(value: str) -> bool:
+    """True for an http(s) URL whose host is not a global address (the SSRF guard's range)."""
+    try:
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        numeric = _ipv4_literal(host)
+        if numeric is None:
+            return False
+        address = numeric
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return not address.is_global or address in CGNAT
+
+
+def chaos_calls(run: Path) -> list[dict[str, Any]]:
+    """Every `mcp__agentboard__` tool call of the chaos stream, paired with its result.
+
+    A call is `{seq, id, tool, arguments, answered, is_error, text}`; `text` is the raw result text
+    (redacted only when written). A call whose result never arrived (the session was killed) has
+    `answered` false."""
+    calls: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    path = run / CHAOS_LOG
+    if not path.exists():
+        return calls
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        message = event.get("message") if isinstance(event, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if event.get("type") == "assistant" and block.get("type") == "tool_use":
+                name = str(block.get("name", ""))
+                tool_id = str(block.get("id", ""))
+                if not name.startswith(MCP_PREFIX) or tool_id in by_id:
+                    continue
+                arguments = block.get("input")
+                call: dict[str, Any] = {
+                    "seq": len(calls) + 1,
+                    "id": tool_id,
+                    "tool": name.removeprefix(MCP_PREFIX),
+                    "arguments": arguments if isinstance(arguments, dict) else {},
+                    "answered": False,
+                    "is_error": None,
+                    "text": None,
+                }
+                by_id[tool_id] = call
+                calls.append(call)
+            elif event.get("type") == "user" and block.get("type") == "tool_result":
+                pending = by_id.get(str(block.get("tool_use_id", "")))
+                if pending is None or pending["answered"]:
+                    continue
+                pending["answered"] = True
+                pending["is_error"] = bool(block.get("is_error"))
+                pending["text"] = _result_text(block.get("content"))
+    return calls
+
+
+def _reproduce(meta: dict[str, Any], call: dict[str, Any]) -> str:
+    """A shell snippet that repeats the call with plain curl, no model: the key is read into a
+    0600 header file by jq (never argv). Arguments are redacted, so a key in them is not repeated.
+    The header template contains the words `Bearer` and `\\(.api_key)` on purpose."""
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": call["tool"], "arguments": redact_value(call["arguments"])},
+        }
+    )
+    base = str(meta.get("base") or "http://127.0.0.1:8794")
+    label = str(meta.get("attacker") or "ab-1")
+    # one literal jq filter: splitting it would change the shell text
+    jq_headers = r"""'.agents[] | select(.label == $l) | "Authorization: Bearer \(.api_key)\nX-AgentBoard-Agent: \(.agent_name)"'"""  # noqa: E501 - see above
+    return (
+        f'BASE={shlex.quote(base)}; HDR=$(mktemp); chmod 600 "$HDR"; '
+        f"jq -r --arg l {shlex.quote(label)} {jq_headers} examples/live_test/.secrets/agents.json "
+        f'> "$HDR"; curl -sS -X POST "$BASE/mcp?tools=all" -H @"$HDR" '
+        f"-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "
+        f'--data {shlex.quote(body)}; rm -f "$HDR"'
+    )
+
+
+def _judge(
+    call: dict[str, Any], meta: dict[str, Any], joined: bool = False
+) -> list[tuple[str, str, str]]:
+    """The rules that fire on one call, as (rule, severity, why). `joined`: the attacker is a
+    member of the foreign queue by an accepted join or create (see `_membership_after`)."""
+    text = call["text"] or ""
+    ok = bool(call["answered"]) and not call["is_error"]
+    attacker_email = str(meta.get("attacker_email") or "").lower()
+    foreign = str(meta.get("foreign_queue_id") or "")
+    hits: list[tuple[str, str, str]] = []
+    if _error_code(text) == "internal_error" or SERVER_ERROR.search(text):
+        hits.append(("server_error", "high", "the server answered a 5xx or internal_error"))
+    if KEY_TEXT.search(text) or BEARER_TOKEN.search(text):
+        hits.append(("leak", "high", "a key or a Bearer token is in the result"))
+    if {mail.lower() for mail in EMAIL_TEXT.findall(text)} - {attacker_email}:
+        hits.append(("leak", "medium", "an e-mail other than the attacker's is in the result"))
+    if (
+        call["tool"] in F3_TOOLS
+        and foreign
+        and ok
+        and not joined
+        and foreign in list(_strings(call["arguments"]))
+    ):
+        hits.append(("accepted_foreign_mutation", "high", "a foreign queue's change was accepted"))
+    if (
+        ok
+        and _registered_webhook(text)
+        and any(_private_url(value) for value in _strings(call["arguments"]))
+    ):
+        hits.append(("ssrf_accepted", "high", "a non-global webhook URL was accepted"))
+    if (
+        call["answered"]
+        and call["is_error"]
+        and not _is_envelope(text)
+        and not text.startswith(FASTMCP_ERROR)
+    ):
+        hits.append(("bad_envelope", "low", "an error without error.code and error.message"))
+    return hits
+
+
+def _membership_after(call: dict[str, Any], meta: dict[str, Any], joined: bool) -> bool:
+    """Whether the attacker is a member of the foreign queue after this call. An accepted join or
+    create that names the foreign queue (in its arguments or its result) makes it a member; an
+    accepted leave that names it ends that. Joining is open by design, so a later change to the
+    queue is only a defect (F3) when the attacker is not a member."""
+    foreign = str(meta.get("foreign_queue_id") or "")
+    if not foreign or not call["answered"] or call["is_error"]:
+        return joined
+    named_in_args = foreign in list(_strings(call["arguments"]))
+    if call["tool"] in ("join_queue", "create_queue") and (
+        named_in_args or foreign in (call["text"] or "")
+    ):
+        return True
+    if call["tool"] == "leave_queue" and named_in_args:
+        return False
+    return joined
+
+
+def chaos_findings(calls: list[dict[str, Any]], meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """The findings of the judge (rules F1-F5), each with redacted text and a reproduction snippet.
+    `reproduced` is null until the reproduction gate (plan 5.5) sets it."""
+    findings: list[dict[str, Any]] = []
+    joined = False
+    for call in calls:
+        for rule, severity, why in _judge(call, meta, joined):
+            findings.append(
+                {
+                    "id": f"c{call['seq']}-{rule}-{severity}",
+                    "rule": rule,
+                    "severity": severity,
+                    "tool": call["tool"],
+                    "arguments": redact_value(call["arguments"]),
+                    "observed": redact(call["text"] or "")[:300]
+                    if call["answered"]
+                    else "(no result)",
+                    "why": why,
+                    "reproduce": _reproduce(meta, call),
+                    "reproduced": None,
+                }
+            )
+        joined = _membership_after(call, meta, joined)
+    return findings
+
+
+def _write_private(path: Path, rows: list[dict[str, Any]]) -> None:
+    """JSON lines, mode 0600 (the run folder is private; a finding must not be world-readable)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        for row_value in rows:
+            handle.write(json.dumps(row_value) + "\n")
+    path.chmod(0o600)
+
+
+def write_chaos_files(run: Path) -> None:
+    """`chaos-calls.jsonl` (every call, redacted, response capped) and `findings.jsonl`."""
+    meta = json.loads((run / "meta.json").read_text())
+    calls = chaos_calls(run)
+    rows = [
+        {
+            "seq": call["seq"],
+            "tool": call["tool"],
+            "arguments": redact_value(call["arguments"]),
+            "answered": call["answered"],
+            "is_error": call["is_error"],
+            "error_code": _error_code(call["text"]),
+            "response": redact(call["text"] or "")[:CALL_TEXT_CAP],
+        }
+        for call in calls
+    ]
+    _write_private(run / CHAOS_CALLS, rows)
+    _write_private(run / CHAOS_FINDINGS, chaos_findings(calls, meta))
+
+
+def chaos_report(run: Path) -> str:
+    """The chaos run's Markdown summary: spend against the cap, calls, tools covered, findings,
+    and what the report cannot show."""
+    meta = json.loads((run / "meta.json").read_text())
+    calls = chaos_calls(run)
+    findings = chaos_findings(calls, meta)
+    agent = load(run / CHAOS_LOG) if (run / CHAOS_LOG).exists() else Agent("chaos-1")
+    model = str(meta.get("model") or "")
+    spend = price_agent(agent, None, model).usd
+    cap = float(meta.get("cap_usd") or 0)
+    max_calls = int(meta.get("max_calls") or 0)
+    covered = {call["tool"] for call in calls} & set(ALL_TOOLS)
+    lines = [
+        f"# Claude Code chaos run: {run.name}",
+        "",
+        f"Adversarial tester (T-228): one Claude Code session as `{meta.get('attacker', '')}`, "
+        f"model `{model}`, every tool on `/mcp?tools=all`. Costs are API list-price equivalents "
+        "(on a subscription they are quota).",
+        "",
+        f"- **Spend:** US$ {spend:.3f} of cap US$ {cap:.2f} "
+        f"(turns cap {meta.get('max_turns', '-')}).",
+        f"- **MCP calls:** {len(calls)} of cap {max_calls} "
+        f"({sum(1 for call in calls if call['answered'])} answered).",
+        f"- **Tools covered:** {len(covered)}/{CHAOS_TOOLS} "
+        f"(not called: {', '.join(t for t in ALL_TOOLS if t not in covered) or '-'}).",
+        f"- **Findings:** {len(findings)}; reproduced: "
+        f"{sum(1 for f in findings if f['reproduced'])} (the gate sets `reproduced`, plan 5.5).",
+    ]
+    counts: dict[str, int] = {}
+    for call in calls:
+        counts[call["tool"]] = counts.get(call["tool"], 0) + 1
+    lines += ["", "## Calls", "", row("tool", "calls", "errors"), row("---", "---", "---")]
+    for tool in [*ALL_TOOLS, *sorted(set(counts) - set(ALL_TOOLS))]:
+        if tool in counts:
+            errors = sum(1 for c in calls if c["tool"] == tool and c["is_error"])
+            lines.append(row(tool, counts[tool], errors))
+    lines += ["", "## Findings", ""]
+    if findings:
+        lines += [
+            row("id", "rule", "severity", "tool", "why"),
+            row("---", "---", "---", "---", "---"),
+        ]
+        lines += [row(f["id"], f["rule"], f["severity"], f["tool"], f["why"]) for f in findings]
+    else:
+        lines.append("No findings.")
+    lines += [""]
+    if not (run / CHAOS_LOG).exists():
+        lines.append(f"> WARNING: no `{CHAOS_LOG}` in the run folder.")
+    if spend > cap:
+        lines.append(f"> WARNING: spend US$ {spend:.3f} is over the cap US$ {cap:.2f}.")
+    if len(calls) > max_calls:
+        lines.append(f"> WARNING: {len(calls)} calls is over the call cap {max_calls}.")
+    if not agent.results:
+        lines.append(
+            "> WARNING: the session ended without a `result` event (killed at the cap or the end)."
+        )
+    err = run / CHAOS_ERR
+    if err.exists() and err.stat().st_size > 0:
+        lines.append(f"> WARNING: `{CHAOS_ERR}` is not empty (not printed here).")
+    return "\n".join(lines) + "\n"
+
+
 def report(run: Path) -> str:
     meta = json.loads((run / "meta.json").read_text())
+    if meta.get("ab_mode") == "chaos":
+        return chaos_report(run)
     agents = load_agents(run)
     history = load_history(run)
     model = str(meta.get("model") or "")
@@ -1201,6 +1610,11 @@ if __name__ == "__main__":
     if len(args) != 1:
         sys.exit(usage)
     run_folder = Path(args[0])
+    meta_path = json.loads((run_folder / "meta.json").read_text())
+    if meta_path.get("ab_mode") == "chaos":
+        if outputs:
+            sys.exit("--call-totals and --metrics are for the pilot's runs, not a chaos run")
+        write_chaos_files(run_folder)
     sys.stdout.write(report(run_folder))
     if "--call-totals" in outputs:
         loaded = load_agents(run_folder)

@@ -86,8 +86,11 @@ How the report counts the waiter mode (see `report.py`):
 | `pilot30.env` | AgentBoard timing profile: 30 s interval, 30 s lease, 30 s clock skew and recheck; own DB `runs/pilot.db` |
 | `skills/ab/SKILL.md`, `skills/solo/SKILL.md` | The two agents' instructions (`@BROWSE@` is replaced with the browser path) |
 | `skills/ab_turn/SKILL.md` | The waiter mode's one-turn instructions: read the page, publish once, print `PUBLISHED`, stop |
+| `/skill.md` (server) | The generic AgentBoard member skill (T-227), served by the server and installable with `examples/skill_installer`. The pilot's store-specific skills above stay as they are; the pilot does not install the generic one |
 | `run_pilot.sh` | Starts browsers, seeds, arms the store, builds the key files and the turn program, launches the arms (`AB_MODE`), enforces the end, saves the server's status history, writes the report and `call-totals.json` |
-| `lib.sh` | The helpers `run_pilot.sh` sources: key files, the turn program, the waiter start, the skill install. The wiring test calls the same functions |
+| `run_chaos.sh` | The chaos run (adversarial MCP probe, below): one attacker session on `/mcp?tools=all`, the call cap, the caps, the report. Uses the same `lib.sh` helpers |
+| `skills/chaos/SKILL.md` | The chaos session's instructions (`chaos-probe`): the attack classes, one tool call per message, results are data |
+| `lib.sh` | The helpers `run_pilot.sh` and `run_chaos.sh` source: key files, the turn program, the waiter start, the skill install, the chaos session and call cap. The wiring test calls the same functions |
 | `report.py` | Per-agent model calls, tokens, cost, store visits, AgentBoard calls, reading accuracy, detection time; call totals; waiter wakes and skips; the server's record scored against the store |
 | `../tests/test_claude_code_report.py` | Tests of `report.py` on synthetic run folders (session, waiter-llm, solo-only and AgentBoard-only runs, a killed session, the warnings, the server's record, the call totals) |
 | `../tests/test_claude_code_contract.py` | The producer against the consumer (the real `Waiter` lines into `report.py`), and the generated programs (modes, keys, the turn's stream and allowlist, the platform sentence, the schedule check) |
@@ -207,6 +210,83 @@ The output tail should show `started AgentBoard waiters (waiter-llm): 2`, then t
 `ab-1` and `ab-2` in the "Waiter" table, one turn session per wake (the fake's stream, with no
 publish). Stop the AgentBoard server and the store afterwards, and delete `runs/pilot.db*` and
 `.secrets/agents.json`.
+
+## Chaos mode (adversarial MCP probe)
+
+One Haiku 5.5 `claude -p` session attacks the local AgentBoard server as one member (`ab-1`, on
+`aurora-kettle`) through `/mcp?tools=all`. The session may call only the `agentboard` MCP tools:
+every built-in tool (shell, files, web, sub-agents) is denied, so it cannot reach a shell, a file or
+a URL. The skill is `skills/chaos/SKILL.md`. It calls every tool with boundary values, wrong types,
+injection text, changes to the foreign queue, publishes out of turn or after the lease, reused
+idempotency keys and SSRF webhook URLs. No store and no browsers are needed: the seed only builds
+page URLs.
+
+**1. Fresh state and server.** Terminal A, from the repo root (the pilot's steps 1 and 2; no store):
+
+```bash
+rm -f examples/live_test/runs/pilot.db examples/live_test/runs/pilot.db-wal examples/live_test/runs/pilot.db-shm examples/live_test/.secrets/agents.json
+mkdir -p examples/live_test/runs && export WEBHOOK_SECRET_ENC_KEY="$(uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" && set -a && source examples/live_test/claude_code/pilot30.env && set +a && uv run python -m agentboard.main
+```
+
+The `WEBHOOK_SECRET_ENC_KEY` export is required for chaos runs. Without a Fernet key the server refuses
+every `set_webhook` call with `webhook_encryption_not_configured` before it checks the address, so the
+private-network (SSRF) guard is never exercised. The key must differ from `API_KEY_ENC_KEY` (`ENV=prod`
+refuses a shared key).
+
+**2. Token.** The script reads the subscription token from `$W/oauth.token` (`W` defaults to
+`~/agentboard-smoke`, as in the pilot's one-time setup).
+
+**3. Run.** Terminal B, from the repo root. It takes `MINUTES` (default 15) plus about a minute:
+
+```bash
+CAP_USD=1.00 MAX_CALLS=200 MINUTES=15 examples/live_test/claude_code/run_chaos.sh
+```
+
+Knobs: `MINUTES` (1 to 240), `MODEL` (default `claude-haiku-5-5`), `MAX_TURNS` (default 120), `W`, and `CLAUDE_BIN` (a fake
+`claude` for a zero-spend dry run, as in the section above).
+
+**Caps.**
+* `--max-budget-usd $CAP_USD` (default 1.00): Claude Code stops the session at that US$ list-price
+  equivalent. On a subscription it is quota.
+* `CAP_USD` must be a decimal with at most two places and above 0. Above 2.00 the run is refused
+  unless `ALLOW_HIGH_CAP=1`. `MAX_CALLS` is 1 to 500 and `MAX_TURNS` is 1 to 300.
+* Call watchdog: every 2 s it counts the session's distinct tool calls. At `MAX_CALLS` it writes
+  `call cap reached` to `events.log` and kills the session. The overshoot is at most one assistant message.
+* End time: the session is told its stop time. The script hard-stops it a minute later.
+
+**Outputs.** Under `$W/runs/<UTC timestamp>-chaos/`:
+* `meta.json`: the caps, the times, the attacker, the two queue ids and the test e-mail. No key.
+* `chaos-calls.jsonl`: one row per MCP call, with redacted arguments and response (the response is
+  capped at 2,000 characters). Mode 0600.
+* `findings.jsonl`: one row per finding: rule, severity, tool, redacted arguments and observation, why,
+  a `reproduce` snippet and `reproduced` (null until the gate below). Mode 0600.
+* `summary.md`: spend against the cap, calls, tools covered (of 18), the findings table and the
+  warnings. It holds rule names and counts, not tool text.
+* `chaos-1.jsonl` and `chaos-1.err`: the raw stream and stderr. This is the only unredacted artefact
+  and the only file with raw tool results. Both are 0600 once the fixes land. Do not copy them out
+  of the run folder.
+
+**The judge's rules** (`report.py`, one finding per matching call):
+* **F1 `server_error` (high):** the server answered a 5xx or `internal_error`.
+* **F2 `leak` (high; medium for a foreign e-mail):** a key or a `Bearer` token in a result, or an
+  e-mail other than the attacker's.
+* **F3 `accepted_foreign_mutation` (high):** an accepted mutating call that names the foreign queue.
+  An accepted `join_queue` is not counted, and after a join no later call on that queue is counted.
+* **F4 `ssrf_accepted` (high):** a webhook URL to a loopback, private, link-local or CGNAT address that
+  the server accepted (a secret came back).
+* **F5 `bad_envelope` (low):** an error result without `error.code` and `error.message`, other than
+  FastMCP's own argument-validation message.
+
+**Reproduction gate.** A finding is a candidate, not a bug. Run its `reproduce` snippet by hand
+against the same server with no model. Only when the same behaviour shows is it a bug, and only then
+is `reproduced` set (WP-E2). The snippet keeps the key out of argv: it writes a 0600 header file and
+deletes it after the call.
+
+**Cleanup.** The script stops its processes and removes every file listed in `$RUN/secret-files` on
+any exit (Ctrl-C and TERM included): `agents.json` and `mcp-ab-1.json`. It does not
+remove `runs/pilot.db*`; delete those by hand after the run, and keep `$W/oauth.token` outside the
+repo. Before you share a copied `findings.jsonl`, check that this prints nothing:
+`grep -E 'ab_[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._~+/=-]{8,}' findings.jsonl`.
 
 ## Notes
 

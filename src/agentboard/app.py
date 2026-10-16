@@ -13,7 +13,7 @@ ones, so every response carries the security headers and an `X-Request-Id`):
    including errors, 404/405, 413 and `/mcp`, but **set-if-absent** for every header
    (CSP, nosniff, Referrer-Policy, X-Frame-Options, COOP, CORP, Permissions-Policy,
    Cache-Control): a route that sets its own header (the console's CSP, the hashed-style
-   CSP of the HTML pages, the public `Cache-Control` of `/llms.txt`) keeps it
+   CSP of the HTML pages, the public `Cache-Control` of `/llms.txt` and `/skill.md`) keeps it
    (Amendment U, AM-2).
 2. **Request id** (`RequestIdMiddleware`, SEC-16) — accepts an incoming `X-Request-Id`
    only if it matches `^[A-Za-z0-9._-]{8,64}$`, otherwise generates `req_<hex>`; binds it
@@ -141,7 +141,8 @@ def apply_security_headers(headers: MutableHeaders, *, hsts: bool) -> None:
 
     Every header below is set-if-absent, so a route that sets its own (the console
     console's strict CSP with Trusted Types and `Cache-Control: no-cache`, the HTML
-    pages' hashed-style CSP, `/llms.txt`'s public cache header) is never overwritten.
+    pages' hashed-style CSP, `/llms.txt`'s and `/skill.md`'s public cache header) is never
+    overwritten.
 
     `Content-Security-Policy` is only defaulted for non-HTML responses (HTML pages carry
     their own hashed-style CSP); HSTS only when `hsts` (`ENV=prod`).
