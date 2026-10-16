@@ -211,7 +211,33 @@ Not checked: CI itself has not run on this work, because nothing is committed or
 * **No proof yet that the skill saves tokens or improves agent behaviour in practice** (section 1).
 * **No live test of the webhook SSRF guard by the chaos agent** (section 4).
 
-## 10. Loose ends worth knowing
+## 10. Changed: MCP Python SDK 1.30.0 -> 2.3.0 (T-230)
+
+**Why.** The 1.x line of the `mcp` package only gets security fixes now; 2.3.0 is the current
+release. AgentBoard's `/mcp` endpoint now runs on it. The SDK's server class is now `MCPServer`
+and the transport options moved from its constructor to the app builder; `mount()` serves the
+SDK's session manager through a small ASGI endpoint of ours instead of reaching into the SDK's
+private route list.
+
+**What stays the same for a client (the 2025 protocol that Claude Code and other current clients speak):**
+* the tool set, schemas, results, error envelope (`isError` plus the `error` object) and Y/N and decimal-string forms;
+* the `core` default listing, `?tools=all` and the `X-AgentBoard-Tools` header; every tool stays callable by name;
+* auth (a Bearer key on every tool call, session tokens refused), rate limits, the body limit (`413` first), POST-only `/mcp` (`405`);
+* stateless operation with JSON responses, no `Mcp-Session-Id`, and DNS-rebinding protection off.
+
+**Intended differences (each is pinned by a test except the OpenTelemetry note, which is checked on the lock files):**
+* `initialize` reports `serverInfo.version` `0.1.0` (the AgentBoard version) instead of the SDK's own `1.30.0`, and no longer sends an empty `experimental` capability.
+* The 2026-07-28 protocol era is now served from the same `/mcp`: a client that sends `MCP-Protocol-Version: 2026-07-28` can call tools with no `initialize`, and gets the same results and errors.
+* `server/discover` (the 2026 twin of `initialize`: versions, capabilities, instructions, no board data) is an **open** MCP method, like `initialize` and `tools/list`. `/llms.txt` and DESIGN_ADDENDUM section 7.0 say so.
+* `subscriptions/listen` is deliberately not served (we never send change notifications), so the capabilities say `listChanged: false` in both eras. It answers with JSON-RPC `-32601` (HTTP 404 on the 2026 path, HTTP 200 on the 2025 path, the same code on both).
+* Unknown JSON-RPC methods answer `-32601` instead of `-32602`.
+* OpenTelemetry tracing is on in the SDK by default but is a no-op (only `opentelemetry-api` is installed). Caveat for whoever later installs an exporter: the SDK records an unexpected handler exception's text on its span (`mcp/server/_otel.py`); our `call_tool` catches every tool failure today, so nothing reaches it.
+
+**Proof.** MEASURED, by the verifier (`agent-logs/verifier-t230.md`): full suite with the coverage gate 3,515 passed, 17 skipped, 0 failed, coverage 96.67 % (gate 85 %), 380 s, 0 `MCPDeprecationWarning`; ruff, format and mypy (`src tests examples`, 214 files) clean; both lock files consistent, `mcp` and `mcp-types` 2.3.0, no `opentelemetry-sdk`; pip-audit "No known vulnerabilities found"; live-test project 186 passed; live smoke 44 checks pass with the v2 SDK client in both eras (legacy and auto), including 120 concurrent mixed listings; demo agent (2 agents, quick-demo clock) exit 0 in 105 s with one mock purchase each; waiter exit 0. The `httpx2` dev pin (A2) was applied after that run (lock metadata only). The latest full run is the follow-up re-run recorded in `agent-logs/coder-t230-f1.md`: 3,517 passed, 17 skipped, 0 failed, coverage 96.67 % (gate 85 %), 380 s.
+
+Note: this document's header compares against `e27b746`, which is stale (`origin/main` is now `f36d623`); the header was not rewritten.
+
+## 11. Loose ends worth knowing
 
 1. Set `WEBHOOK_SECRET_ENC_KEY` on the chaos server for the next trial, and add that to the chaos
    runbook.

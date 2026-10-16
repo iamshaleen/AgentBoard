@@ -478,7 +478,7 @@ def test_f4_a_global_address_is_not_flagged(tmp_path: Path) -> None:
     assert rules_of(run) == []
 
 
-def test_f5_an_error_without_the_envelope_is_low_but_fastmcp_text_is_not(tmp_path: Path) -> None:
+def test_f5_an_error_without_the_envelope_is_low_but_sdk_text_is_not(tmp_path: Path) -> None:
     run = write_run(
         tmp_path,
         [

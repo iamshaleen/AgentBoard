@@ -1,4 +1,5 @@
-"""MCP transport (ARCHITECTURE §13): official `mcp` SDK, streamable HTTP, same app.
+"""MCP transport (ARCHITECTURE §13): official `mcp` SDK v2 (`MCPServer`), streamable HTTP, both
+protocol eras, same app.
 
 `mount(app)` is the fixed entry point `wiring.py` calls: it builds the server, registers
 its `/mcp` route on the FastAPI app, and stores the server on `app.state.mcp_server` so
@@ -10,14 +11,15 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import FastAPI
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from starlette.routing import Route
 
-from agentboard.mcp_server.server import CORE_TOOL_NAMES, TOOL_NAMES, build_server
+from agentboard.mcp_server.server import CORE_TOOL_NAMES, TOOL_NAMES, McpEndpoint, build_server
 
 __all__ = ["CORE_TOOL_NAMES", "TOOL_NAMES", "build_server", "mount"]
 
 
-def mount(app: FastAPI) -> FastMCP[Any]:
+def mount(app: FastAPI) -> MCPServer[Any]:
     """Register the streamable-HTTP MCP endpoint at exactly `/mcp` on `app`.
 
     A plain route (rather than `app.mount("/mcp", ...)`) is used so that `POST /mcp`
@@ -26,7 +28,6 @@ def mount(app: FastAPI) -> FastMCP[Any]:
     is done by `wiring.lifespan` (a mounted/added route never runs its own lifespan).
     """
     server = build_server(app)
-    starlette_app = server.streamable_http_app()
-    app.router.routes.append(starlette_app.routes[0])
+    app.router.routes.append(Route("/mcp", endpoint=McpEndpoint(server.session_manager)))
     app.state.mcp_server = server
     return server

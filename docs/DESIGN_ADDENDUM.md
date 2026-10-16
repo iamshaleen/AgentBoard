@@ -722,6 +722,7 @@ SEC-21, CR-20, CR-21. Supersedes ARCH §2 "Composition" (guarded imports), §10 
 > **Amended by §18.12 (2026-10-06): console at `GET|HEAD /` + `/static/**` (the `/ui` paths are 404); agent HTML at `/api`, `/api/queues/{id}` (Bearer); with `EMAIL_FEATURES_ENABLED=false` (MVP) the email routes are not registered.**
 > **Amended by §18.1.3/§18.1.4/§18.1.8 (sign-up and login are open; register answers 410; console session tokens) (T-145/T-152, 2026-10-01; NOT BUILT yet — this text describes the running system until the package lands).**
 > **Amended by §18.10.5 (T-155, 2026-10-05, NOT BUILT): `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset` and `POST /v1/auth/password-reset/confirm` are open too; MCP `initialize`/`tools/list` stay open (§18.10.12).**
+> **Amended by T-230 (2026-10-16): MCP `server/discover` (the 2026-07-28 protocol's twin of `initialize`: supported versions, capabilities, instructions; no board data) is open too; `subscriptions/listen` is not served.**
 No board data is served without a key. These paths are open by design: `POST /v1/agents/register`
 (per-IP limited), `GET /healthz`, `GET /llms.txt` (ARCH §20 A-1), `GET /skill.md` (T-227: static member skill, public cache header like `/llms.txt`, no board data), `GET|HEAD /ui`, `/ui/`,
 `/ui/static/**` (console assets, Amendment U-4; `src/agentboard/ui/routes.py:134-147`), `GET /openapi.json`
@@ -829,7 +830,7 @@ Ship `.gitignore` (`.env`, `.venv`, `*.db*`, caches).
   fully fixed Starlette; if none does, pin Starlette explicitly to the highest compatible fixed
   version and record each residual advisory with a reachability note in the coder log. Upper bounds
   = next major. `mcp` lower bound = the version in `uv.lock` (≥ the release providing `FastMCP` +
-  streamable HTTP). Remove `python-multipart` (unused directly). Add dev deps `pytest-cov`.
+  streamable HTTP); T-230: `mcp` 2.x, where the class is `MCPServer`, lower bound 2.3. Remove `python-multipart` (unused directly). Add dev deps `pytest-cov`.
 - Audit command (README + CI): `uv export --frozen --format requirements-txt --no-hashes -o
   /tmp/req.txt && uvx pip-audit --strict -r /tmp/req.txt`. CI fails on any finding not listed in an
   explicit, commented ignore list.

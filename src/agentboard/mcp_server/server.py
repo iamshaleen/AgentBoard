@@ -36,20 +36,24 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from functools import partial
 from typing import Annotated, Any, Final, Protocol
 
 from fastapi import FastAPI, Request
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, InputRequiredResult, TextContent
 from mcp.types import Tool as MCPTool
 from pydantic import BaseModel, BeforeValidator
 from pydantic.json_schema import WithJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.types import Receive, Scope, Send
 
+from agentboard import __version__
 from agentboard.api import operations as ops
 from agentboard.api.errors import ErrorParts, error_parts
 from agentboard.api.schemas import (
@@ -220,7 +224,7 @@ SinceIn = Annotated[
     ),
 ]
 
-Ctx = Context[Any, Any, Any]
+Ctx = Context[Any, Any]
 Handler = Callable[[AsyncSession, Principal], Awaitable[BaseModel]]
 View = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -281,8 +285,8 @@ def _request_of(ctx: Ctx) -> Request:
 def _result(payload: dict[str, Any], *, is_error: bool) -> CallToolResult:
     return CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload))],
-        structuredContent=payload,
-        isError=is_error,
+        structured_content=payload,
+        is_error=is_error,
     )
 
 
@@ -304,18 +308,45 @@ def _internal_error() -> ErrorParts:
     return ErrorParts(500, "internal_error", "An unexpected error occurred.", None, {})
 
 
-class _BoardMCP(FastMCP[Any]):
-    """`FastMCP` whose tool-dispatch failures (unknown tool / arguments, bad argument
+# Set by `McpEndpoint` for the HTTP request in progress, read only by `_BoardMCP.list_tools`
+# (D1, T-230): v2 has no ambient request context for the listing handler.
+_LISTING_REQUEST: ContextVar[Request | None] = ContextVar("agentboard_mcp_request", default=None)
+
+
+class McpEndpoint:
+    """The `/mcp` ASGI endpoint: hands the HTTP request to the SDK's session manager and makes
+    it readable by `_BoardMCP.list_tools`, which the SDK calls without any request argument.
+
+    The value reaches the handler because the SDK copies the context of whoever wrote the
+    message. On the 2025 path the transport sends each inbound message through a stream that
+    snapshots `contextvars.copy_context()` on every `send()` (`mcp/shared/_context_streams.py`),
+    and `JSONRPCDispatcher._spawn` runs the handler in that snapshot
+    (`mcp/shared/jsonrpc_dispatcher.py`). On the 2026 path with JSON responses the handler is
+    awaited inline in this very task (`mcp/server/_streamable_http_modern.py`). The SDK's own
+    `get_access_token()` relies on the same propagation (`auth_context_var`,
+    `mcp/server/auth/middleware/auth_context.py`). Tested only in stateless mode, which is the
+    only mode this server runs.
+    """
+
+    def __init__(self, manager: StreamableHTTPSessionManager) -> None:
+        self._manager = manager
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        token = _LISTING_REQUEST.set(Request(scope))
+        try:
+            await self._manager.handle_request(scope, receive, send)
+        finally:
+            _LISTING_REQUEST.reset(token)
+
+
+class _BoardMCP(MCPServer[Any]):
+    """`MCPServer` whose tool-dispatch failures (unknown tool / arguments, bad argument
     types, unexpected exceptions) also use the §12.3 envelope instead of free-text errors, and
     whose `tools/list` is filtered by profile (T-219 B.3)."""
 
     def _listing_request(self) -> Request | None:
         """The HTTP request of the `tools/list` POST in progress (`None` outside a request)."""
-        try:
-            request = self.get_context().request_context.request
-        except ValueError:  # pragma: no cover - list_tools is always called in a request
-            return None
-        return request if isinstance(request, Request) else None
+        return _LISTING_REQUEST.get()
 
     async def list_tools(self) -> list[MCPTool]:
         """Listing is filtered per request; calling is not (every tool stays callable by name)."""
@@ -335,7 +366,12 @@ class _BoardMCP(FastMCP[Any]):
                 known.add(info.alias)
         return sorted(key for key in arguments if key not in known)
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        context: Context[Any, Any] | None = None,
+    ) -> CallToolResult | InputRequiredResult:
         request_id = get_request_id()
         extra = self._unknown_arguments(name, arguments)
         if extra:
@@ -352,7 +388,7 @@ class _BoardMCP(FastMCP[Any]):
             assert parts is not None  # noqa: S101  # a DomainError always maps
             return _error_result(parts, request_id)
         try:
-            return await super().call_tool(name, arguments)
+            return await super().call_tool(name, arguments, context)
         except ToolError as exc:
             cause = exc.__cause__
             mapped = error_parts(cause) if cause is not None else None
@@ -413,20 +449,18 @@ def _webhook(url: str | None) -> WebhookBody | None:
     return WebhookBody(url=url) if url is not None else None
 
 
-def build_server(app: FastAPI) -> FastMCP[Any]:
-    """Create the FastMCP server (stateless streamable HTTP) with every tool registered."""
+def build_server(app: FastAPI) -> MCPServer[Any]:
+    """Create the MCP server (stateless streamable HTTP, JSON responses) with every tool
+    registered and its session manager built."""
     settings = get_settings()
+    # `subscriptions=False`: we never send change notifications, so `subscriptions/listen` is not
+    # served and capabilities keep `listChanged: false` (D2). `version` is the AgentBoard version
+    # shown in `serverInfo` (D3).
     server = _BoardMCP(
         name="AgentBoard",
         instructions=_INSTRUCTIONS,
-        stateless_http=True,
-        json_response=True,
-        streamable_http_path="/mcp",
-        max_request_body_size=settings.max_request_body_bytes,
-        # Auth is a per-request Bearer header (no cookies / ambient credentials), so a
-        # DNS-rebinding page cannot ride an authenticated session; Host/Origin allow-lists
-        # would only break legitimate deployments behind arbitrary hostnames.
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        version=__version__,
+        subscriptions=False,
     )
 
     async def run(
@@ -469,10 +503,24 @@ def build_server(app: FastAPI) -> FastMCP[Any]:
     # Every schema is slimmed once, here (T-219 C.2). Validation reads the argument model, not this.
     for tool in server._tool_manager.list_tools():
         tool.parameters = slim_schema(tool.parameters)
+    # Building the app is what creates `server.session_manager` with the transport options (in v2
+    # they moved off the constructor); the returned Starlette app is discarded, `mount` serves the
+    # manager through `McpEndpoint`.
+    server.streamable_http_app(
+        streamable_http_path="/mcp",
+        json_response=True,
+        stateless_http=True,
+        max_request_body_size=settings.max_request_body_bytes,
+        # Auth is a per-request Bearer header (no cookies / ambient credentials), so a
+        # DNS-rebinding page cannot ride an authenticated session; Host/Origin allow-lists
+        # would only break legitimate deployments behind arbitrary hostnames. Passing this
+        # explicitly also stops v2's localhost-only auto allow-list (every real Host gets 421).
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
     return server
 
 
-def _register_agent_tools(server: FastMCP[Any], run: Runner) -> None:
+def _register_agent_tools(server: MCPServer[Any], run: Runner) -> None:
     @server.tool(name="whoami", description=_DESCRIPTIONS["whoami"])
     async def whoami(
         ctx: Ctx, limit: int = 100, cursor: str | None = None, active_only: YesNo = False
@@ -492,7 +540,7 @@ def _register_agent_tools(server: FastMCP[Any], run: Runner) -> None:
         return await run(ctx, "membership", handler)
 
 
-def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
+def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
     @server.tool(name="browse_queues", description=_DESCRIPTIONS["browse_queues"])
     async def browse_queues(
         ctx: Ctx,
@@ -576,7 +624,7 @@ def _register_queue_tools(server: FastMCP[Any], run: Runner) -> None:
         return await run(ctx, "general_read", handler)
 
 
-def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
+def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
     @server.tool(name="join_queue", description=_DESCRIPTIONS["join_queue"])
     async def join_queue(
         ctx: Ctx,
@@ -633,7 +681,7 @@ def _register_membership_tools(server: FastMCP[Any], run: Runner) -> None:
         return await run(ctx, "membership", handler)
 
 
-def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
+def _register_status_tools(server: MCPServer[Any], run: Runner) -> None:
     @server.tool(name="get_latest_status", description=_DESCRIPTIONS["get_latest_status"])
     async def get_latest_status(ctx: Ctx, queue_id: str, since: SinceIn = None) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
@@ -702,7 +750,7 @@ def _register_status_tools(server: FastMCP[Any], run: Runner) -> None:
         return await run(ctx, "flag", handler)
 
 
-def _register_watch_tools(server: FastMCP[Any], run: Runner, app: FastAPI) -> None:
+def _register_watch_tools(server: MCPServer[Any], run: Runner, app: FastAPI) -> None:
     @server.tool(name="wait_for_change", description=_DESCRIPTIONS["wait_for_change"])
     async def wait_for_change(
         ctx: Ctx,
@@ -733,7 +781,7 @@ def _watch_sessionmaker(app: FastAPI) -> async_sessionmaker[AsyncSession]:
     return override if override is not None else get_sessionmaker()
 
 
-def _register_webhook_tools(server: FastMCP[Any], run: Runner) -> None:
+def _register_webhook_tools(server: MCPServer[Any], run: Runner) -> None:
     @server.tool(name="set_webhook", description=_DESCRIPTIONS["set_webhook"])
     async def set_webhook(ctx: Ctx, queue_id: str, url: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:

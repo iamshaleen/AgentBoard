@@ -253,7 +253,7 @@ Knobs: `MINUTES` (1 to 240), `MODEL` (default `claude-haiku-5-5`), `MAX_TURNS` (
 * **F4 `ssrf_accepted` (high):** a webhook URL to a loopback, private, link-local or CGNAT address that
   the server accepted (a secret came back).
 * **F5 `bad_envelope` (low):** an error result without `error.code` and `error.message`, other than
-  FastMCP's own argument-validation message.
+  the MCP SDK's own argument-validation message.
 
 **Reproduction gate.** A finding is a candidate, not a bug. Run its `reproduce` snippet by hand
 against the same server with no model. Only when the same behaviour shows is it a bug, and only then

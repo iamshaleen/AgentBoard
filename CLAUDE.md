@@ -1,3 +1,9 @@
+## Orchestration — NON-NEGOTIABLE (USER DIRECTIVE 2026-10-16, binding)
+- **The orchestrator only orchestrates and delegates.** It does not write or edit code, docs or config itself; every change is handed to a sub-agent. Its own work is limited to scoping the task, briefing agents, checking their results and reporting to the user.
+- **Every change starts with a point-by-point plan, made by the planning agent.** Before any code or docs change, a planning agent on **Opus 5.5 (`claude-opus-5-5`)** writes a numbered plan listing each change and exactly where it goes (file, and function or section). The orchestrator delegates this; it never writes the plan itself. Coders work from that plan and do not start before it exists.
+- **Every plan is reviewed before any coding starts.** A separate reviewer agent (not the planner; Opus 5.5, gstack `/plan-eng-review`) checks the plan for correctness, completeness, missed files and callers, test coverage and risk, and returns approve or a list of required changes. The planner revises and the plan is reviewed again until it is approved. Coders start only from an approved plan, and the review outcome is recorded in the agent log.
+- These rules override any skill step or convenience shortcut. If a task seems too small to delegate, it is still delegated.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.

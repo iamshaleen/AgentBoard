@@ -715,7 +715,7 @@ BEARER_ANY = re.compile(r"Bearer\s+\S+")
 EMAIL_TEXT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 #: A server failure in a result text: an HTTP 5xx, or the JSON-RPC internal error (-32603).
 SERVER_ERROR = re.compile(r"HTTP 5\d\d|-32603")
-#: FastMCP's own argument-validation error text (not the server's §12.3 envelope).
+#: The MCP SDK's own argument-validation error text (not the server's §12.3 envelope).
 FASTMCP_ERROR = "Error executing tool"
 CALL_TEXT_CAP = 2000
 CGNAT = ipaddress.ip_network("100.64.0.0/10")
