@@ -30,6 +30,14 @@ $69.99. The store schedule (`schedules/schedule-pilot-10min.json`):
 | `session` (default) | One long Claude session per agent, woken by `wait_for_change` (the baseline of `docs/live-test/runs/20261014T011656Z-claude-code-pilot/`) | The cost of an idle model session that waits through an MCP tool |
 | `waiter-llm` | No session while idle: the waiter (`examples/waiter`, no model) long-polls and runs one `claude -p` turn session per turn (`skills/ab_turn/SKILL.md`) | The cost of waiting without a model, with one short fresh session per turn |
 
+`AB_TOOL_PRELOAD` (default `1`, waiter mode only, recorded in `meta.json` as `ab_tool_preload`):
+the generated turn program exports `ENABLE_TOOL_SEARCH=false`, so Claude Code loads
+`mcp__agentboard__publish_status` in the first request instead of spending a model call on
+`ToolSearch`. With tool search off every exposed MCP tool is loaded, so the turn session also
+disallows the server's other five default tools (`wait_for_change`, `whoami`, `create_queue`,
+`get_latest_status`, `leave_queue`). `0` unsets `ENABLE_TOOL_SEARCH` in the turn program; the
+independent arm runs with it unset. In `AB_MODE=session` `ab_tool_preload` is recorded as false. `0` keeps Claude Code's default (deferred MCP tools). The independent arm is unchanged.
+
 In the waiter mode, each run folder has per agent: `<agent>.jsonl` (the waiter's JSON lines, plus each
 turn session's stream), `<agent>.err`, and the work files in `$W`: a 0600 key file `key-<agent>` (read
 by the waiter, never placed in a script), a 0700 turn program in `hooks/<agent>-llm.sh`, and the turn
@@ -51,6 +59,20 @@ How the report counts the waiter mode (see `report.py`):
 * **Call totals** (the "Call totals" section, and `call-totals.json`): model calls are the assistant
   messages; tool calls are the tool-use blocks; MCP calls are the `mcp__agentboard__` tools; browser
   calls are the gstack `goto` and `text` commands; other calls are the rest (`date`, `ToolSearch`).
+* **Waiter polls** (`--log-polls`, always on in `run_pilot.sh`): every HTTP request to
+  `GET /v1/me/wait` (state reads, long polls, retries) is one `{"event":"poll"}` line. They are
+  counted per agent (Waiter table, `waiter polls`) and per arm (Call totals, `call-totals.json`
+  `waiter_polls`, `waiter_polls_per_agent`), apart from model, tool and MCP calls.
+* **`metrics.json`** (written next to `call-totals.json`, `report.py --metrics FILE`): per arm
+  `agents`, `cost_usd_total`, `cost_usd_per_agent`, `model_calls`, `tool_calls`, `mcp_calls`,
+  `browser_calls`, `toolsearch_calls`, `waiter_polls`, `waiter_polls_per_agent`, `store_visits`,
+  `sessions`, `median_detection_delay_s` and `agents_detected`, `wrong_readings`,
+  `wrong_published_statuses` (null without a server record), `wakes`, `verification_wakes`,
+  `hook_failures`, `skipped_turns`, `waiter_errors`, `unfinished_sessions`, `cost_estimated`,
+  `side_cost_usd`, `rates_fitted`, `claude_code_cost_usd_total`, `priced_from` (sessions per
+  pricing source), `tokens` and `cost_by_token_type_usd` (input, cache_write_5m, cache_write_1h,
+  cache_read, output) (an arm with no agent logs but statuses in the record appears
+  with `agents: 0`); plus `ab_mode`, `ab_tool_preload`.
 * **Warnings** at the top of a report: an AgentBoard agent with no log (its waiter or session did
   not run; see its `.err`), an unreadable `status-history.json`, and a pilot run without one.
 * **Waiter columns** `waiter errors`, `exits` and `interrupted lines` show the waiter's own lines
@@ -156,7 +178,7 @@ The report's "Call totals" section counts the calls of each arm by kind (model c
 calls, browser calls, other), and `call-totals.json` in the run folder holds the same numbers as JSON.
 The run folder is `~/agentboard-smoke/runs/<UTC timestamp>/`: one log per agent, `meta.json`,
 `seed.log`, `events.log`, `changes.jsonl`, `status-history.json` (the server's record of the
-queue, saved after the run), `call-totals.json` and `summary.md`.
+queue, saved after the run), `call-totals.json`, `metrics.json` and `summary.md`.
 
 **5. Re-read a report later.**
 
@@ -269,7 +291,12 @@ repo. Before you share a copied `findings.jsonl`, check that this prints nothing
 ## Notes
 
 - **Quota.** All agents share one subscription's usage allowance (and this conversation's). The
-  report's dollar figures are API list-price equivalents, not charges. A usage-limit stop shows
+  report's `cost USD` is priced by `report.py` from each session's own tokens at the Haiku 5.5
+  list price (`PRICES`: per-call 5m/1h cache-write split, a higher tier for prompts over 100K
+  tokens), an API-list-price equivalent, not a charge. Claude Code's own `total_cost_usd` (wrong
+  fallback price for this model, every cache write at the 5-minute rate) is kept apart as the
+  `Claude Code estimate` column (`claude_code_cost_usd_total` in `metrics.json`); a model
+  missing from `PRICES` falls back to it and is flagged. A usage-limit stop shows
   as an agent whose session ends early with an error in its `.err` file.
 - **The seed makes two queues.** `--ab-per-product N` also creates the lamp queue and N lamp
   accounts; no agent is launched for them, so that queue only accrues server-side misses.

@@ -186,6 +186,7 @@ def make_waiter(
     agent: str = "default",
     min_lease: float = 0.0,
     grace: float = 15.0,
+    log_polls: bool = False,
     sink: Callable[[Mapping[str, object]], None] | None = None,
 ) -> Waiter:
     config = WaiterConfig(
@@ -198,6 +199,7 @@ def make_waiter(
         on_goal_met=on_goal_met,
         min_lease_seconds=min_lease,
         kill_grace_seconds=grace,
+        log_polls=log_polls,
     )
     return Waiter(
         config=config,
@@ -336,6 +338,31 @@ async def test_a_turn_seen_in_the_state_runs_the_hook_once_with_the_turn_env(
     assert_auth_headers(
         [seen.request for seen in served.recorder.waits()], alice.api_key, "default"
     )
+
+
+async def test_log_polls_writes_one_poll_line_per_wait_request(
+    served: Served, fake_time: FakeTime
+) -> None:
+    _alice, bob, queue_id = await queue_with_two(served)
+    log: list[Mapping[str, object]] = []
+    waiter = make_waiter(
+        served.client,
+        fake_time,
+        key=bob.api_key,
+        hooks=FakeHooks(),
+        log=log,
+        until=EPOCH + 120,
+        timeout=50,
+        queue_id=queue_id,
+        log_polls=True,
+    )
+
+    assert await waiter.run() == EXIT_OK
+
+    requests = served.recorder.waits()
+    assert len(requests) == 4  # the state read and three long polls
+    assert events_of(log) == ["poll"] * 4 + ["exit"]
+    assert [line["text"] for line in log[:4]] == ["state", "wait", "wait", "wait"]
 
 
 async def test_a_quiet_queue_polls_in_turns_of_the_timeout_until_the_deadline(
@@ -2235,3 +2262,30 @@ def test_the_started_memory_is_bounded_and_forgets_its_oldest_entry() -> None:
     # the oldest assignment was forgotten to make room; the newest is still remembered
     assert started.add(("m0", "t0"))
     assert not started.add((f"m{STARTED_MEMORY}", "t"))
+
+
+async def test_a_retried_request_writes_one_poll_line_per_attempt(
+    served: Served, fake_time: FakeTime
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503)
+        return httpx.Response(
+            200, json={"event": "state", "since": "c", "server_time": "x", "events": []}
+        )
+
+    log: list[Mapping[str, object]] = []
+    async with httpx.AsyncClient(
+        base_url="http://test", transport=httpx.MockTransport(handler)
+    ) as client:
+        waiter = make_waiter(
+            client, fake_time, key="k" * 20, hooks=FakeHooks(), log=log, log_polls=True
+        )
+        await waiter.run()
+
+    assert calls == 2
+    assert [line["event"] for line in log if line["event"] == "poll"] == ["poll", "poll"]

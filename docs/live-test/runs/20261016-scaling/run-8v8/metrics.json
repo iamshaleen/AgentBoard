@@ -1,0 +1,158 @@
+{
+  "run": "20261016T052332Z",
+  "ab_mode": "waiter-llm",
+  "ab_tool_preload": true,
+  "price_table_models": [
+    "claude-haiku-5-5"
+  ],
+  "arms": {
+    "AgentBoard": {
+      "agents": 8,
+      "cost_usd_total": 0.07604898,
+      "claude_code_cost_usd_total": 1.9133109,
+      "priced_from": {
+        "price_table": 14
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 40812,
+        "cache_write_5m": 0,
+        "cache_write_1h": 163626,
+        "cache_read": 3328958,
+        "output": 11906
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.0040812,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.0327252,
+        "cache_read": 0.03328958,
+        "output": 0.005952999999999999
+      },
+      "cost_usd_per_agent": {
+        "ab-1": 0.01074865,
+        "ab-2": 0.0116617,
+        "ab-3": 0.01641489,
+        "ab-4": 0.0050922,
+        "ab-5": 0.00513307,
+        "ab-6": 0.00496353,
+        "ab-7": 0.0170223,
+        "ab-8": 0.00501264
+      },
+      "claude_code_cost_usd_per_agent": {
+        "ab-1": 0.26998725,
+        "ab-2": 0.296184,
+        "ab-3": 0.41370345,
+        "ab-4": 0.12655124999999998,
+        "ab-5": 0.12765585000000002,
+        "ab-6": 0.12309615000000002,
+        "ab-7": 0.43171875,
+        "ab-8": 0.1244142
+      },
+      "side_cost_usd": 0.0,
+      "cost_estimated": false,
+      "unfinished_sessions": 0,
+      "rates_fitted": true,
+      "model_calls": 64,
+      "tool_calls": 57,
+      "mcp_calls": 15,
+      "browser_calls": 28,
+      "toolsearch_calls": 0,
+      "waiter_polls": 39,
+      "waiter_polls_per_agent": {
+        "ab-1": 4,
+        "ab-2": 5,
+        "ab-3": 6,
+        "ab-4": 5,
+        "ab-5": 4,
+        "ab-6": 5,
+        "ab-7": 6,
+        "ab-8": 4
+      },
+      "wakes": 14,
+      "verification_wakes": 2,
+      "hook_failures": 0,
+      "skipped_turns": 0,
+      "waiter_errors": 0,
+      "store_visits": 14,
+      "sessions": 14,
+      "median_detection_delay_s": 86.0,
+      "agents_detected": 8,
+      "wrong_readings": 0,
+      "wrong_published_statuses": 0
+    },
+    "independent": {
+      "agents": 8,
+      "cost_usd_total": 0.41695671999999995,
+      "claude_code_cost_usd_total": 10.275488849999999,
+      "priced_from": {
+        "price_table": 119
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 334734,
+        "cache_write_5m": 0,
+        "cache_write_1h": 992539,
+        "cache_read": 13128702,
+        "output": 107377
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.03347340000000001,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.19850780000000004,
+        "cache_read": 0.13128701999999998,
+        "output": 0.05368849999999999
+      },
+      "cost_usd_per_agent": {
+        "solo-1": 0.052656760000000004,
+        "solo-2": 0.05312002,
+        "solo-3": 0.05292150000000001,
+        "solo-4": 0.05156579,
+        "solo-5": 0.05259715,
+        "solo-6": 0.052241840000000005,
+        "solo-7": 0.052543059999999996,
+        "solo-8": 0.0493106
+      },
+      "claude_code_cost_usd_per_agent": {
+        "solo-1": 1.2990918,
+        "solo-2": 1.31166885,
+        "solo-3": 1.30630275,
+        "solo-4": 1.26528495,
+        "solo-5": 1.29569025,
+        "solo-6": 1.2855552000000001,
+        "solo-7": 1.2947448,
+        "solo-8": 1.21715025
+      },
+      "side_cost_usd": 0.0,
+      "cost_estimated": false,
+      "unfinished_sessions": 0,
+      "rates_fitted": true,
+      "model_calls": 410,
+      "tool_calls": 357,
+      "mcp_calls": 0,
+      "browser_calls": 238,
+      "toolsearch_calls": 0,
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "solo-1": 0,
+        "solo-2": 0,
+        "solo-3": 0,
+        "solo-4": 0,
+        "solo-5": 0,
+        "solo-6": 0,
+        "solo-7": 0,
+        "solo-8": 0
+      },
+      "wakes": 0,
+      "verification_wakes": 0,
+      "hook_failures": 0,
+      "skipped_turns": 0,
+      "waiter_errors": 0,
+      "store_visits": 119,
+      "sessions": 119,
+      "median_detection_delay_s": 17.0,
+      "agents_detected": 8,
+      "wrong_readings": 1,
+      "wrong_published_statuses": 0
+    }
+  }
+}

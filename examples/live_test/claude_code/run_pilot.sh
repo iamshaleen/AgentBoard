@@ -7,6 +7,7 @@
 #
 # Knobs (environment): AB=10 SOLO=10 MINUTES=10 EVERY=30 MODEL=claude-haiku-5-5
 #                      W=~/agentboard-smoke (work dir outside the repo)
+#                      AB_TOOL_PRELOAD=1 (waiter-llm turns: ENABLE_TOOL_SEARCH=false; 0 = off)
 #                      AB_MODE=session (session | waiter-llm; README "Modes")
 #                      CLAUDE_BIN=claude (a fake binary for a zero-spend dry run)
 #                      SCHEDULE=examples/live_test/schedules/schedule-pilot-10min.json (the store's
@@ -21,6 +22,7 @@ EVERY=${EVERY:-30}
 MODEL=${MODEL:-claude-haiku-5-5}
 W=${W:-$HOME/agentboard-smoke}
 AB_MODE=${AB_MODE:-session}
+AB_TOOL_PRELOAD=${AB_TOOL_PRELOAD:-1}
 CLAUDE_BIN=${CLAUDE_BIN:-claude}
 SLUG=aurora-kettle
 TARGET_MINOR=6999
@@ -41,6 +43,7 @@ case "$AB_MODE" in
   session | waiter-llm) ;;
   *) die "AB_MODE must be session or waiter-llm (got '$AB_MODE')" ;;
 esac
+case "$AB_TOOL_PRELOAD" in 0 | 1) ;; *) die "AB_TOOL_PRELOAD must be 0 or 1 (got '$AB_TOOL_PRELOAD')" ;; esac
 
 # --- pre-flight --------------------------------------------------------------------------------
 for tool in jq curl uv; do command -v "$tool" >/dev/null || die "$tool not found"; done
@@ -149,10 +152,10 @@ END=$((T0 + MINUTES * 60))
 END_UTC=$(date -u -r "$END" +%H:%M:%S)
 jq -n --arg slug "$SLUG" --arg model "$MODEL" --arg mode "$AB_MODE" --argjson t0 "$T0" \
   --argjson end "$END" --argjson ab "$AB" --argjson solo "$SOLO" --argjson every "$EVERY" \
-  --argjson target "$TARGET_MINOR" \
+  --argjson target "$TARGET_MINOR" --argjson preload "$AB_TOOL_PRELOAD" \
   --slurpfile schedule "$SCHEDULE" \
-  '{slug: $slug, model: $model, ab_mode: $mode, t0: $t0, end: $end, ab: $ab, solo: $solo,
-    every: $every, target_minor: $target, initial_price_minor: 8999, initial_stock: 12,
+  '{slug: $slug, model: $model, ab_mode: $mode, ab_tool_preload: ($preload == 1 and $mode == "waiter-llm"), t0: $t0,
+    end: $end, ab: $ab, solo: $solo, every: $every, target_minor: $target, initial_price_minor: 8999, initial_stock: 12,
     schedule: $schedule[0]}' \
   > "$RUN/meta.json"
 echo "store clock started; END $END_UTC UTC"
@@ -206,14 +209,14 @@ solo_loop() {
   sleep "$offset"
   while started=$(date +%s); [ "$started" -lt "$END" ]; do
     cur=$RUN/$name.cur.jsonl
-    (cd "$W/solo" && BROWSE_STATE_FILE="$W/browse/$name/.gstack/browse.json" "$CLAUDE_PATH" -p \
+    (cd "$W/solo" && unset ENABLE_TOOL_SEARCH && BROWSE_STATE_FILE="$W/browse/$name/.gstack/browse.json" "$CLAUDE_PATH" -p \
       "/price-watch Check $STORE/products/$SLUG with target price \$69.99 ($TARGET_MINOR cents)." \
       --model "$MODEL" --strict-mcp-config --permission-mode dontAsk \
       --allowedTools "${SOT[@]}" --disallowedTools "${DENY[@]}" --max-turns 12 \
       --no-session-persistence --output-format stream-json --verbose \
       < /dev/null > "$cur" 2>> "$RUN/$name.err") || true
     cat "$cur" >> "$RUN/$name.jsonl"
-    if jq -Rr 'fromjson? | select(.type == "result") | .result // ""' "$cur" | grep -q 'GOAL_MET'; then
+    if jq -Rr 'fromjson? | select(.type == "result") | .result // ""' "$cur" | grep -qE '^GOAL_MET '; then
       echo "$name: GOAL_MET, stopping" >> "$RUN/events.log"
       break
     fi
@@ -291,4 +294,5 @@ cleanup
 echo "run finished: $(date -u +%H:%M:%S) UTC"
 
 "$REPO/.venv/bin/python" -I "$HERE/report.py" "$RUN" --call-totals "$RUN/call-totals.json" \
+  --metrics "$RUN/metrics.json" \
   | tee "$RUN/summary.md"

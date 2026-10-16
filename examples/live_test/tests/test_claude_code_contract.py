@@ -1,4 +1,4 @@
-# ruff: noqa: PLR2004  # the expected numbers are the point of these tests
+# ruff: noqa: PLR2004, E501  # the expected numbers are the point of these tests
 """T-226 WP-C contract tests: the producers against the consumer, and the generated programs.
 
 Producer: `examples.waiter.waiter.Waiter` writes the lines that `report.py` reads. Driving
@@ -241,8 +241,11 @@ def test_the_real_waiter_lines_feed_the_report(tmp_path: Path) -> None:
     assert agent.waiter_events == {"your_turn": 1, "warning": 1, "goal_met": 1, "exit": 1}
     assert report.first_goal(agent) == float(BASE_META["t0"] + 500)
     text = report.report(run).splitlines()
-    assert "| ab-1 | 1 | 0 | 0 | 1 | 0 | 1 | 0 |" in text
-    assert "| ab-1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 | 0.000 | 0 | 0 | 0 (0) | 0 | t+500 s |" in text
+    assert "| ab-1 | 1 | 0 | 0 | 1 | 0 | 1 | 0 | 0 |" in text
+    assert (
+        "| ab-1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 | 0.000 | 0.000 | 0 | 0 | 0 (0) | 0 | t+500 s |"
+        in text
+    )
 
 
 def member(
@@ -445,6 +448,7 @@ def test_the_waiter_accepts_the_flags_the_pilot_passes() -> None:
     assert done.returncode == 0, done.stderr
     assert "--min-lease-seconds" in done.stdout
     assert "--kill-grace-seconds" in done.stdout
+    assert "--log-polls" in done.stdout
 
 
 def test_the_7min_goal_schedule_loads_in_the_store_and_puts_the_goal_at_420_seconds() -> None:
@@ -494,3 +498,113 @@ echo accepted
         else:
             assert done.returncode == 1, name
             assert "is not a JSON list of schedule entries" in done.stderr, name
+
+
+def turn_program(tmp_path: Path, extra_env: str = "") -> str:
+    script = f"""set -euo pipefail
+{shell_constants()}
+mkdir -p "$W" "$RUN" "$W/hooks" "$W/abt" "$W/browse/ab-1/.gstack"
+. "$LIB"
+{extra_env}
+turn_wrapper ab-1
+"""
+    write_secrets(tmp_path, KEY)
+    done = run_bash(script, scratch_env(tmp_path))
+    assert done.returncode == 0, done.stderr
+    return (tmp_path / "w" / "hooks" / "ab-1-llm.sh").read_text()
+
+
+def test_the_turn_program_turns_mcp_tool_search_off_by_default(tmp_path: Path) -> None:
+    """AB_TOOL_PRELOAD defaults to 1: ENABLE_TOOL_SEARCH=false is exported before claude starts,
+    so the MCP tool's schema is loaded up front and no model call goes to ToolSearch."""
+    program = turn_program(tmp_path, "AB_TOOL_PRELOAD=1")
+
+    assert "export ENABLE_TOOL_SEARCH=false\n" in program
+    assert program.index("export ENABLE_TOOL_SEARCH=false") < program.index('"$CLAUDE_BIN" -p')
+
+
+def test_ab_tool_preload_zero_leaves_tool_search_alone(tmp_path: Path) -> None:
+    program = turn_program(tmp_path, "AB_TOOL_PRELOAD=0")
+
+    assert "export ENABLE_TOOL_SEARCH" not in program
+    assert "unset ENABLE_TOOL_SEARCH\n" in program  # not the operator's shell value
+
+
+def test_the_turn_program_exports_the_variable_to_claude(tmp_path: Path) -> None:
+    """A fake claude that prints its environment sees ENABLE_TOOL_SEARCH=false."""
+    fake = tmp_path / "fake-claude"
+    fake.write_text('#!/bin/bash\necho "TS=${ENABLE_TOOL_SEARCH:-unset}" > "$FAKE_LOG"\n')
+    fake.chmod(0o755)
+    assert generate(tmp_path).returncode == 0
+    regenerate_turn_program(tmp_path, fake)
+
+    turn = run_turn(tmp_path, verify="", kind="regular")
+
+    assert turn.returncode == 0, turn.stderr
+    assert (tmp_path / "argv.txt").read_text().strip() == "TS=false"
+
+
+def test_the_pilot_starts_the_waiter_with_poll_logging_and_records_the_knob() -> None:
+    lib = (REPO / "examples" / "live_test" / "claude_code" / "lib.sh").read_text()
+    pilot = (REPO / "examples" / "live_test" / "claude_code" / "run_pilot.sh").read_text()
+
+    assert "--log-polls" in lib
+    assert "AB_TOOL_PRELOAD=${AB_TOOL_PRELOAD:-1}" in pilot
+    assert "ab_tool_preload: ($preload == 1 and" in pilot
+    assert '--metrics "$RUN/metrics.json"' in pilot
+    assert '$mode == "waiter-llm"' in pilot  # session mode records ab_tool_preload false
+    assert "unset ENABLE_TOOL_SEARCH && BROWSE_STATE_FILE" in pilot  # the solo arm
+
+
+def test_a_turn_session_denies_the_servers_other_tools_so_only_publish_is_loaded(
+    tmp_path: Path,
+) -> None:
+    """With tool search off every exposed MCP tool is loaded: the turn denies the other five
+    default-profile tools (CORE_TOOL_NAMES of the server)."""
+    fake = write_fake_claude(tmp_path)
+    assert generate(tmp_path).returncode == 0
+    regenerate_turn_program(tmp_path, fake)
+    assert run_turn(tmp_path, verify="", kind="regular").returncode == 0
+
+    argv = (tmp_path / "argv.txt").read_text().splitlines()
+    disallowed = argv[argv.index("--disallowedTools") + 1 :]
+    others = {
+        "wait_for_change", "whoami", "create_queue", "get_latest_status", "leave_queue",
+    }  # fmt: skip
+    assert {name for name in disallowed if name.startswith("mcp__agentboard__")} == {
+        f"mcp__agentboard__{name}" for name in others
+    }
+    assert "mcp__agentboard__publish_status" not in disallowed
+    from agentboard.mcp_server.server import CORE_TOOL_NAMES
+
+    assert set(CORE_TOOL_NAMES) - {"publish_status"} == others
+
+
+def solo_stops(tmp_path: Path, result_text: str) -> bool:
+    """Run the solo loop's stop test (the jq | grep line of run_pilot.sh) on one result."""
+    line = next(
+        ln.strip()
+        for ln in RUN_PILOT.read_text().splitlines()
+        if ln.strip().startswith("if jq -Rr") and "GOAL_MET" in ln
+    )
+    cur = tmp_path / "cur.jsonl"
+    cur.write_text(json.dumps({"type": "result", "result": result_text}) + "\n")
+    out = subprocess.run(  # noqa: S603
+        ["bash", "-c", f'cur="{cur}"; {line}\n echo stop; fi'],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return out.stdout.strip() == "stop"
+
+
+def test_the_solo_loop_stops_on_a_goal_line_not_on_prose_that_names_it(tmp_path: Path) -> None:
+    prose = (
+        "CHECK 59.99 N NOT_MET 2026-10-16T05:00:00Z\n"
+        "The price is out of stock, so no GOAL_MET line is printed."
+    )
+    assert not solo_stops(tmp_path, prose)
+    real = (
+        "CHECK 64.99 Y MET 2026-10-16T05:07:00Z\nGOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z"
+    )
+    assert solo_stops(tmp_path, real)

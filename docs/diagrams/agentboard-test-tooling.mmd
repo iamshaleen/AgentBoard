@@ -1,31 +1,56 @@
-graph TB
-  subgraph LT["examples/live_test: own uv project, never imports agentboard"]
-    PILOT["Claude Code pilot<br/>run_pilot.sh<br/>10 members + waiters"]
-    CHAOS["Chaos mode<br/>run_chaos.sh + skills/chaos<br/>1 attacker, Haiku 5.5<br/>US$ cap, call cap, turn cap"]:::new
-    GEM["Old live-test harness (removed in T-229)<br/>harness/, analyze.py, profile.py,<br/>livetest.env, 3 schedules,<br/>old run records and reviews"]:::removed
-    STORE["Test store + seed<br/>accounts, queues, price drops"]
-    JUDGE["report.py<br/>run summary + chaos judge<br/>F1 5xx, F2 leak, F3 foreign write,<br/>F4 SSRF accepted, F5 bad envelope"]:::new
-  end
+graph LR
+  %% Live-test tooling, HEAD 87c98fa (examples/live_test). No subgraphs: the excalidraw converter
+  %% only stays element-editable without them; colour classes stand in for the groups.
 
-  OFF["tests/test_chaos_offline.py<br/>scripted hostile calls, in-process,<br/>no model, no spend"]:::new
-  MCP["AgentBoard /mcp<br/>pilot: default 6 tools<br/>chaos: ?tools=all, 18 tools"]
-  REC["docs/live-test/runs/<br/>redacted run records"]
+  SCHED["Schedules<br/>schedules/*.json<br/>price + stock changes"]:::input
+  STORE["Test store :8100<br/>--page-profile realistic<br/>decoy prices, change log"]:::input
+  PILOT["run_pilot.sh + lib.sh<br/>AB, SOLO, MINUTES, EVERY=30<br/>AB_MODE waiter-llm"]:::driver
+  SEED["seed.py<br/>accounts, keys, one queue"]:::driver
+  AB["AgentBoard server :8794<br/>pilot30.env, /mcp core 6 tools"]:::server
+  WT["Waiter per AgentBoard agent<br/>no LLM, --log-polls"]:::abarm
+  TURN["Turn session<br/>one claude -p /price-turn<br/>only publish_status allowed,<br/>tool preloaded"]:::abarm
+  SOLO["Independent agent<br/>fresh claude -p /price-watch<br/>every 30 s until GOAL_MET"]:::soloarm
+  BROWSE["gstack browse<br/>goto + text,<br/>one browser per agent"]:::driver
+  CHAOS["Chaos mode<br/>run_chaos.sh + skills/chaos<br/>caps: US$, calls, turns"]:::driver
+  OFF["tests/test_chaos_offline.py<br/>scripted, no model"]:::driver
+  RUN["Run folder<br/>~/agentboard-smoke/runs/TS<br/>agent jsonl, meta.json,<br/>changes.jsonl, status-history.json"]:::output
+  REPORT["report.py<br/>token-priced cost table,<br/>Claude Code estimate as reference,<br/>waiter polls, chaos judge F1-F5"]:::tool
+  OUT["summary.md, metrics.json,<br/>call-totals.json"]:::output
+  COMPARE["compare.py<br/>series 5 / 8 / 10 / 12 per arm"]:::tool
+  CMP["metrics.csv, metrics.md,<br/>charts/*.svg"]:::output
+  DOCS["docs/live-test/runs/<br/>redacted records, PREREG,<br/>SUMMARY, analysis"]:::output
 
-  PILOT --> STORE
-  PILOT -->|"members take turns"| MCP
-  CHAOS -->|"hostile calls"| MCP
-  GEM -.->|"deleted in T-229"| MCP
-  PILOT -->|"stream-json"| JUDGE
-  CHAOS -->|"stream-json"| JUDGE
-  OFF -->|"same judge, loaded by path"| JUDGE
-  OFF -->|"ASGI, no socket"| MCP
-  JUDGE -->|"summary.md, findings"| REC
+  SCHED -->|"--schedule"| STORE
+  PILOT -->|"POST /operator/run/start"| STORE
+  PILOT --> SEED
+  SEED -->|"/v1 signup, create, join"| AB
+  PILOT -->|"start_waiter"| WT
+  WT -->|"GET /v1/me/wait"| AB
+  WT -->|"your_turn: turn hook,<br/>AGENTBOARD_* env, no key"| TURN
+  TURN -->|"publish_status via /mcp"| AB
+  TURN --> BROWSE
+  PILOT -->|"solo_loop"| SOLO
+  SOLO --> BROWSE
+  BROWSE -->|"GET /products/aurora-kettle"| STORE
+  CHAOS -->|"attacker ab-1, /mcp?tools=all"| AB
+  OFF -->|"httpx ASGI, no socket"| AB
+  WT -->|"waiter + turn jsonl"| RUN
+  SOLO -->|"stream-json"| RUN
+  STORE -->|"changes.jsonl"| RUN
+  AB -->|"status history, all pages"| RUN
+  RUN --> REPORT
+  CHAOS -->|"chaos-1.jsonl"| REPORT
+  OFF -->|"same judge, loaded by path"| REPORT
+  REPORT --> OUT
+  OUT --> COMPARE
+  COMPARE --> CMP
+  OUT -->|"copied, redacted"| DOCS
+  CMP --> DOCS
 
-  subgraph LEGEND["Legend"]
-    L1["New in this worktree"]:::new
-    L2["Removed vs origin/main"]:::removed
-    L3["Unchanged since origin/main"]
-  end
-
-  classDef new fill:#d3f9d8,stroke:#2b8a3e,stroke-width:2px,color:#0b3d1a
-  classDef removed fill:#ffe3e3,stroke:#c92a2a,stroke-width:2px,stroke-dasharray:6 4,color:#5c0a0a
+  classDef input fill:#e7f5ff,stroke:#1971c2,stroke-width:2px,color:#0b2a4a
+  classDef driver fill:#f1f3f5,stroke:#495057,stroke-width:2px,color:#212529
+  classDef server fill:#fff3bf,stroke:#e67700,stroke-width:2px,color:#5c3a00
+  classDef abarm fill:#d3f9d8,stroke:#2b8a3e,stroke-width:2px,color:#0b3d1a
+  classDef soloarm fill:#ffe3e3,stroke:#c92a2a,stroke-width:2px,color:#5c0a0a
+  classDef tool fill:#f3d9fa,stroke:#9c36b5,stroke-width:2px,color:#3d0a4a
+  classDef output fill:#fff9db,stroke:#f08c00,stroke-width:2px,stroke-dasharray:6 4,color:#5c3a00

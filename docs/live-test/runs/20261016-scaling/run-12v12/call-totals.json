@@ -1,0 +1,108 @@
+{
+  "arms": {
+    "AgentBoard": {
+      "agents": 12,
+      "totals": {
+        "model_calls": 65,
+        "tool_calls": 56,
+        "mcp_tool_calls": 14,
+        "browser_calls": 28,
+        "other_tool_calls": 14
+      },
+      "per_agent": {
+        "model_calls": 5.416666666666667,
+        "tool_calls": 4.666666666666667,
+        "mcp_tool_calls": 1.1666666666666667,
+        "browser_calls": 2.3333333333333335,
+        "other_tool_calls": 1.1666666666666667
+      },
+      "waiter_polls": 59,
+      "waiter_polls_per_agent": {
+        "ab-1": 4,
+        "ab-2": 5,
+        "ab-3": 5,
+        "ab-4": 5,
+        "ab-5": 5,
+        "ab-6": 5,
+        "ab-7": 4,
+        "ab-8": 4,
+        "ab-9": 6,
+        "ab-10": 5,
+        "ab-11": 6,
+        "ab-12": 5
+      },
+      "cost_usd_total": 0.07613434000000001,
+      "claude_code_cost_usd_total": 1.9173859500000001,
+      "priced_from": {
+        "price_table": 14
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 40814,
+        "cache_write_5m": 0,
+        "cache_write_1h": 162953,
+        "cache_read": 3375484,
+        "output": 11415
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.004081400000000001,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.0325906,
+        "cache_read": 0.03375484,
+        "output": 0.0057075
+      }
+    },
+    "independent": {
+      "agents": 12,
+      "totals": {
+        "model_calls": 588,
+        "tool_calls": 515,
+        "mcp_tool_calls": 0,
+        "browser_calls": 342,
+        "other_tool_calls": 173
+      },
+      "per_agent": {
+        "model_calls": 49.0,
+        "tool_calls": 42.916666666666664,
+        "mcp_tool_calls": 0.0,
+        "browser_calls": 28.5,
+        "other_tool_calls": 14.416666666666666
+      },
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "solo-1": 0,
+        "solo-2": 0,
+        "solo-3": 0,
+        "solo-4": 0,
+        "solo-5": 0,
+        "solo-6": 0,
+        "solo-7": 0,
+        "solo-8": 0,
+        "solo-9": 0,
+        "solo-10": 0,
+        "solo-11": 0,
+        "solo-12": 0
+      },
+      "cost_usd_total": 0.59947302,
+      "claude_code_cost_usd_total": 14.774934599999998,
+      "priced_from": {
+        "price_table": 171
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 481002,
+        "cache_write_5m": 0,
+        "cache_write_1h": 1426336,
+        "cache_read": 18836762,
+        "output": 155476
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.04810020000000001,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.2852672,
+        "cache_read": 0.18836762000000004,
+        "output": 0.077738
+      }
+    }
+  }
+}
