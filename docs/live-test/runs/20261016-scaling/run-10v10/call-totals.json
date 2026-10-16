@@ -1,0 +1,104 @@
+{
+  "arms": {
+    "AgentBoard": {
+      "agents": 10,
+      "totals": {
+        "model_calls": 62,
+        "tool_calls": 56,
+        "mcp_tool_calls": 14,
+        "browser_calls": 28,
+        "other_tool_calls": 14
+      },
+      "per_agent": {
+        "model_calls": 6.2,
+        "tool_calls": 5.6,
+        "mcp_tool_calls": 1.4,
+        "browser_calls": 2.8,
+        "other_tool_calls": 1.4
+      },
+      "waiter_polls": 51,
+      "waiter_polls_per_agent": {
+        "ab-1": 5,
+        "ab-2": 5,
+        "ab-3": 5,
+        "ab-4": 5,
+        "ab-5": 5,
+        "ab-6": 5,
+        "ab-7": 5,
+        "ab-8": 5,
+        "ab-9": 5,
+        "ab-10": 6
+      },
+      "cost_usd_total": 0.07414166,
+      "claude_code_cost_usd_total": 1.85864955,
+      "priced_from": {
+        "price_table": 14
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 40808,
+        "cache_write_5m": 0,
+        "cache_write_1h": 162489,
+        "cache_read": 3216606,
+        "output": 10794
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.004080800000000001,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.0324978,
+        "cache_read": 0.032166059999999996,
+        "output": 0.005397
+      }
+    },
+    "independent": {
+      "agents": 10,
+      "totals": {
+        "model_calls": 478,
+        "tool_calls": 411,
+        "mcp_tool_calls": 0,
+        "browser_calls": 274,
+        "other_tool_calls": 137
+      },
+      "per_agent": {
+        "model_calls": 47.8,
+        "tool_calls": 41.1,
+        "mcp_tool_calls": 0.0,
+        "browser_calls": 27.4,
+        "other_tool_calls": 13.7
+      },
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "solo-1": 0,
+        "solo-2": 0,
+        "solo-3": 0,
+        "solo-4": 0,
+        "solo-5": 0,
+        "solo-6": 0,
+        "solo-7": 0,
+        "solo-8": 0,
+        "solo-9": 0,
+        "solo-10": 0
+      },
+      "cost_usd_total": 0.4803734700000001,
+      "claude_code_cost_usd_total": 11.84493735,
+      "priced_from": {
+        "price_table": 137
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 385378,
+        "cache_write_5m": 0,
+        "cache_write_1h": 1140563,
+        "cache_read": 15315757,
+        "output": 121131
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.03853780000000001,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.22811260000000003,
+        "cache_read": 0.15315757000000002,
+        "output": 0.06056550000000001
+      }
+    }
+  }
+}

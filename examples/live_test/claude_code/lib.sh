@@ -46,6 +46,13 @@ key_file() {  # <label>
   [ "${#key}" -ge 16 ] || die "the API key for $1 is shorter than 16 characters"
 }
 
+# The server's other default-profile tools (CORE_TOOL_NAMES in src/agentboard/mcp_server/server.py).
+# A turn session denies them so that, with tool search off, only publish_status's schema is loaded.
+TURN_EXTRA_DENY=(
+  mcp__agentboard__wait_for_change mcp__agentboard__whoami mcp__agentboard__create_queue
+  mcp__agentboard__get_latest_status mcp__agentboard__leave_queue
+)
+
 # The turn program of one agent: one `claude -p` session per turn, stdout appended to the agent's
 # log. No key in it: the session reads its MCP config, and the waiter gives the program no key.
 turn_wrapper() {  # <label>
@@ -61,9 +68,16 @@ turn_wrapper() {  # <label>
      printf 'MCP_CONFIG=%q\nTURN_DIR=%q\nPAGE=%q\n' \
        "$W/mcp-$1.json" "$W/abt" "$STORE/products/$SLUG"
      printf 'export BROWSE_STATE_FILE=%q\n' "$W/browse/$1/.gstack/browse.json"
+     # AB_TOOL_PRELOAD=1 (default): MCP tool search off, so the one allowed MCP tool's schema is in
+     # the first request and the session spends no model call on ToolSearch. 0 keeps the default.
+     if [ "${AB_TOOL_PRELOAD:-1}" = 1 ]; then
+       echo 'export ENABLE_TOOL_SEARCH=false'
+     else
+       echo 'unset ENABLE_TOOL_SEARCH'  # not the operator's shell value
+     fi
      printf 'PLATFORM_DEFAULT=%q\n' "$PLATFORM"
      printf 'ALLOW=('; printf ' %q' "${TURN_ALLOW[@]}"; printf ' )\n'
-     printf 'DENY=('; printf ' %q' "${DENY[@]}"; printf ' )\n'
+     printf 'DENY=('; printf ' %q' "${DENY[@]}" "${TURN_EXTRA_DENY[@]}"; printf ' )\n'
      cat <<'BODY'
 cd "$TURN_DIR"
 printf '\n' >> "$RUN_OUT"  # a blank line first: a killed earlier turn may have left a partial line
@@ -94,7 +108,7 @@ BODY
 start_waiter() {  # <label> <agent name> <turn program>
   "$REPO/.venv/bin/python" -m examples.waiter --base-url "$BASE" --agent "$2" \
     --key-file "$W/key-$1" --on-turn "$3" --until-epoch "$END" --log "$RUN/$1.jsonl" \
-    --timeout-seconds 300 --min-lease-seconds 8 --kill-grace-seconds 5 \
+    --timeout-seconds 300 --min-lease-seconds 8 --kill-grace-seconds 5 --log-polls \
     < /dev/null > /dev/null 2>> "$RUN/$1.err" &
   echo $! >> "$RUN/pids"
   echo "$1 $!" >> "$RUN/waiters"

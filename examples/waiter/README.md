@@ -19,7 +19,7 @@ uv run python -m examples.waiter \
   --on-turn ~/bin/shopper-turn.sh \
   [--queue-id QUEUE_ID] [--timeout-seconds 50] [--until-epoch UNIX_TIME] \
   [--log ~/logs/shopper.jsonl] [--on-goal-met ~/bin/shopper-done.sh] \
-  [--min-lease-seconds 0] [--kill-grace-seconds 15]
+  [--min-lease-seconds 0] [--kill-grace-seconds 15] [--log-polls]
 ```
 
 | Flag | Meaning |
@@ -35,6 +35,7 @@ uv run python -m examples.waiter \
 | `--on-goal-met` | The program started when a membership exits with its goal met. A single executable. |
 | `--min-lease-seconds` | Do not start a turn with at most this many seconds of lease left (default 0). |
 | `--kill-grace-seconds` | Kill a turn hook this many seconds after its lease ends (default 15). |
+| `--log-polls` | Write a `poll` line for every request to the wait endpoint (default: off). |
 
 The key can also come from the environment variable `AGENTBOARD_API_KEY`, if `--key-file` is
 absent. The environment is the less safe source: anything that can read this process's environment
@@ -135,6 +136,7 @@ line that says so, and the waiter goes on.
 | `your_turn` | after the turn hook ends | `hook_exit`, `hook_seconds`; a killed hook has a negative `hook_exit` |
 | `goal_met` | after the goal hook ends (or at once without one) | `text` is `GOAL_MET <queue_id> <price or -> <server time>` |
 | `left` | a membership left | `queue_id` |
+| `poll` | only with `--log-polls`: before each HTTP request to `GET /v1/me/wait` (retries included) | `text` is `state` (no cursor) or `wait` (a long poll) |
 | `retry` | a 429, a 5xx, a network error, an invalid cursor, or a wait answered early | `text` says why and how long the waiter sleeps |
 | `warning` | a turn was skipped (`lease_too_short`, `no_lease`, `already_started`), a server value was not in its format, a hook could not start, a log line went to stderr | `text` |
 | `error` | the waiter exits with an error | `text` (the code, never the key) |

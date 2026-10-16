@@ -163,6 +163,8 @@ class WaiterConfig:
     min_lease_seconds: float = 0.0
     #: A turn hook is killed this many seconds after its lease ends.
     kill_grace_seconds: float = DEFAULT_KILL_GRACE_SECONDS
+    #: Write a `poll` line for every HTTP request to the wait endpoint (a count of polls).
+    log_polls: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -653,6 +655,8 @@ class Waiter:
                 return _parse_reply(_json_body(raw.body), raw.received)
 
     async def _fetch(self, params: dict[str, str], request_timeout: httpx.Timeout) -> _Raw:
+        if self.config.log_polls:  # one line per request: a state read, a long poll, a retry
+            self._record("poll", text="wait" if "since" in params else "state")
         headers = {"Authorization": f"Bearer {self.api_key}", AGENT_HEADER: self.config.agent}
         async with self.client.stream(
             "GET", WAIT_PATH, params=params, headers=headers, timeout=request_timeout
@@ -951,6 +955,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_KILL_GRACE_SECONDS,
         help="kill a turn hook this many seconds after its lease ends (default 15)",
     )
+    parser.add_argument(
+        "--log-polls",
+        action="store_true",
+        help="write a `poll` log line for every request to the wait endpoint (default: off)",
+    )
     return parser
 
 
@@ -1024,6 +1033,7 @@ def config_from_args(args: argparse.Namespace) -> WaiterConfig:
         kill_grace_seconds=_bounded(
             args.kill_grace_seconds, "--kill-grace-seconds", MAX_KILL_GRACE_SECONDS
         ),
+        log_polls=args.log_polls,
     )
 
 
