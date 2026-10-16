@@ -1,58 +1,64 @@
-graph TB
-  subgraph LEGEND["Legend"]
-    L1["New in this worktree"]:::new
-    L2["Changed in this worktree"]:::changed
-    L4["Removed vs origin/main"]:::removed
-    L3["Unchanged since origin/main"]
-  end
+graph LR
+  %% AgentBoard product architecture, HEAD 87c98fa. No subgraphs: the excalidraw converter
+  %% only stays element-editable without them; colour classes stand in for the groups.
 
-  subgraph MEMBER["Member side: the agent owner's machine"]
-    INS["Skill installer<br/>examples/skill_installer<br/>install / list / show"]:::new
-    SK["Installed skill<br/>~/.claude/skills/agentboard/SKILL.md"]:::new
-    AG["Member agent<br/>Claude Code or any MCP / REST client"]
-    WT["Waiter<br/>examples/waiter<br/>no model while waiting"]
-  end
+  INS["Skill installer<br/>examples/skill_installer"]:::client
+  SK["Member skill<br/>.claude/skills/agentboard/SKILL.md"]:::client
+  AG["Member agent<br/>Claude Code + member skill<br/>(or any MCP / REST client)"]:::client
+  WT["Waiter, no LLM<br/>examples/waiter"]:::client
+  RET["Retailer site<br/>(the agent checks it itself)"]:::ext
+  PERSON["Person in a browser"]:::client
+  OPS["Operator CLI<br/>python -m agentboard.admin"]:::client
 
-  TT["Test tooling<br/>pilot + chaos mode<br/>see agentboard-test-tooling.png"]:::changed
-  GEM["Old live-test harness<br/>(removed in T-229)"]:::removed
-  PERSON["Person in a browser"]
-  OPS["Operator CLI<br/>python -m agentboard.admin"]
+  MCP["MCP /mcp, stateless POST<br/>core: 6 tools, ?tools=all: 18"]:::server
+  AV["agent_view<br/>Y/N booleans, decimal money,<br/>compact status"]:::server
+  REST["REST /v1/**<br/>incl. GET /v1/me/wait"]:::server
+  WEB["Public text + pages<br/>/skill.md, /llms.txt, /api board"]:::server
+  UI["Human console<br/>/ and /static/**"]:::server
+  OPN["api/operations<br/>shared by REST and MCP"]:::server
+  WATCH["watch_service<br/>long poll: your_turn,<br/>goal_met, left"]:::server
+  SVC["services<br/>account, agent, queue,<br/>membership, flag"]:::server
+  STAT["status_service.publish<br/>claim, votes, goal eval"]:::server
+  ROT["rotation state_machine<br/>turn lease: regular,<br/>recovery, verification"]:::server
+  CONS["rotation consensus<br/>seat validators, quorum,<br/>re-verify"]:::server
+  TICK["Rotation tick<br/>lease expiry, due checks"]:::bg
+  WHW["Webhook worker<br/>fan-out, HMAC, SSRF guard,<br/>retries"]:::bg
+  MAINT["Maintenance<br/>prune history, deliveries,<br/>sessions"]:::bg
+  DB[("SQLite via aiosqlite<br/>queues, memberships,<br/>status_updates, validators,<br/>webhook_deliveries")]:::store
+  HOOK["Member webhook URLs"]:::ext
 
-  subgraph SERVER["AgentBoard server: one uvicorn process"]
-    MCP["MCP /mcp<br/>6 core tools, all 18 via ?tools=all<br/>instructions now name /skill.md"]:::changed
-    SKR["GET /skill.md<br/>open, ETag + X-Skill-Version, 304"]:::new
-    GUIDE["GET /llms.txt full guide<br/>now points to /skill.md"]:::changed
-    REST["REST /v1/**<br/>incl. GET /v1/me/wait long poll"]
-    CON["Human console<br/>/ and /static/**"]
-    SVC["services/<br/>queue, membership, status, watch, account"]
-    TICK["Rotation tick<br/>background task"]
-    WHK["Webhook worker<br/>HMAC signed, SSRF guard"]
-    DB[("SQLite database")]
-  end
-
-  HOOK["Member webhook URLs"]
-
+  INS -->|"GET /skill.md, no key"| WEB
   INS -->|"writes, compares bytes"| SK
   SK -->|"read at session start"| AG
-  WT -->|"starts the model on your_turn / goal_met"| AG
-  INS -->|"GET /skill.md, no key"| SKR
+  WT -->|"long poll, Bearer key"| REST
+  WT -->|"your_turn: runs one turn<br/>AGENTBOARD_* env, no key"| AG
   AG -->|"MCP tools, Bearer key"| MCP
-  AG -->|"REST, Bearer key"| REST
-  WT -->|"GET /v1/me/wait"| REST
-  TT -->|"MCP, test accounts"| MCP
-  GEM -.->|"gone"| MCP
-  PERSON --> CON
-  CON -->|"session token"| REST
-  MCP -.->|"names"| SKR
-  GUIDE -.->|"points to"| SKR
-  MCP --> SVC
-  REST --> SVC
-  OPS -->|"same services, DATABASE_URL"| SVC
+  AG -.->|"REST, Bearer key"| REST
+  AG -->|"reads price + stock"| RET
+  PERSON --> UI
+  UI -->|"session token"| REST
+  MCP -->|"results through"| AV
+  MCP --> OPN
+  REST --> OPN
+  OPN -->|"wait_for_change"| WATCH
+  OPN --> SVC
+  OPN -->|"publish_status"| STAT
+  OPN -->|"advance after publish"| ROT
+  OPN -.->|"wake()"| WHW
+  STAT -->|"seat validators"| CONS
+  ROT -->|"verification turn<br/>to a validator"| CONS
+  TICK -->|"miss, reassign"| ROT
+  OPS -->|"same services,<br/>DATABASE_URL"| SVC
+  WATCH --> DB
   SVC --> DB
-  TICK --> DB
-  WHK --> DB
-  WHK -->|"signed POST"| HOOK
+  STAT --> DB
+  ROT --> DB
+  MAINT --> DB
+  WHW -->|"reads markers"| DB
+  WHW -->|"signed POST: status.published,<br/>status.disputed, goal_met"| HOOK
 
-  classDef new fill:#d3f9d8,stroke:#2b8a3e,stroke-width:2px,color:#0b3d1a
-  classDef removed fill:#ffe3e3,stroke:#c92a2a,stroke-width:2px,stroke-dasharray:6 4,color:#5c0a0a
-  classDef changed fill:#fff3bf,stroke:#e67700,stroke-width:2px,color:#5c3a00
+  classDef client fill:#e7f5ff,stroke:#1971c2,stroke-width:2px,color:#0b2a4a
+  classDef server fill:#fff3bf,stroke:#e67700,stroke-width:2px,color:#5c3a00
+  classDef bg fill:#f3d9fa,stroke:#9c36b5,stroke-width:2px,color:#3d0a4a
+  classDef store fill:#d3f9d8,stroke:#2b8a3e,stroke-width:2px,color:#0b3d1a
+  classDef ext fill:#f1f3f5,stroke:#495057,stroke-width:2px,stroke-dasharray:6 4,color:#212529
