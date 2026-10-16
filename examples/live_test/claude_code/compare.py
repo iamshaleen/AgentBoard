@@ -71,8 +71,8 @@ CSV_NAMES = {
     "agents_detected": "agents_that_saw_the_price_drop",
     "wrong_statuses": "wrong_published_statuses", "boundary_statuses": "boundary_published_statuses",
     "early_stopped_agents": "agents_stopped_early_by_the_harness_bug",
-    "full_length_agents": "agents_that_ran_the_full_10_minutes",
-    "full_length_cost_per_agent_usd": "cost_per_agent_that_ran_the_full_10_minutes_usd",
+    "full_length_agents": "agents_that_ran_until_they_saw_the_goal",
+    "full_length_cost_per_agent_usd": "cost_per_agent_that_ran_until_it_saw_the_goal_usd",
 }  # fmt: skip
 #: CSV header of each derived column; the values are percentages (a ratio times 100).
 CSV_DERIVED = {
@@ -391,7 +391,7 @@ def write_md(path: Path, rows: list[Row], dr: list[Row]) -> None:
         "Median time to detect the price drop (agents that saw it)",
         "Wrong readings / boundary readings", "Wrong published statuses / boundary statuses",
         "Agents stopped early by the harness bug",
-        "Cost per agent that ran the full 10 minutes (USD)",
+        "Cost per agent that ran until it saw the goal (USD)",
     ]  # fmt: skip
     body = [
         [
@@ -443,7 +443,7 @@ def write_md(path: Path, rows: list[Row], dr: list[Row]) -> None:
         "before it loaded, so it is not counted as a real mistake. Waiter polls are HTTP "
         "requests, not LLM or MCP calls. Agents stopped early by the harness bug are independent "
         "agents whose loop stopped on a GOAL_MET that no GOAL_MET line backs; the cost per agent "
-        "that ran the full 10 minutes excludes them.",
+        "that ran until it saw the goal excludes them.",
         "",
         *md_table(head, body),
         "",
@@ -652,7 +652,7 @@ def grouped_bars(
             y = f.y(marks[n])
             f.add(
                 f'<line x1="{cx + 1 + bw - 2:.1f}" x2="{cx + 1 + bw + 8:.1f}" y1="{y:.1f}" y2="{y:.1f}" '
-                f'stroke="var(--ink)" stroke-width="2"><title>Independent agents that ran the full 10 minutes: '
+                f'stroke="var(--ink)" stroke-width="2"><title>Independent agents that ran until they saw the goal: '
                 f"mean ${marks[n]:.3f}</title></line>"
             )
         if ratio_note and n in ratio_note:
@@ -741,7 +741,7 @@ def build_charts(rows: list[Row], dr: list[Row], out: Path) -> list[Path]:
     full_sub = {
         r["agents"]: [
             f"Black tick: ${r['full_length_cost_per_agent_usd']:.3f}",
-            f"({r['full_length_agents']} of {r['agents']} ran 10 min)",
+            f"({r['full_length_agents']} of {r['agents']} saw the goal)",
         ]
         for r in rows
         if r["full_length_cost_per_agent_usd"] is not None
@@ -760,7 +760,7 @@ def build_charts(rows: list[Row], dr: list[Row], out: Path) -> list[Path]:
         ),
         "cost-per-agent.svg": grouped_bars(
             "Cost per agent",
-            "USD, Haiku 5.5 list price. Black tick: independent agents that ran the full 10 minutes",
+            "USD, Haiku 5.5 list price. Black tick: independent agents that ran until they saw the goal",
             f"cost per agent ({COST_UNIT})",
             rows,
             lambda r: r["cost_per_agent_usd"],
@@ -776,6 +776,15 @@ def build_charts(rows: list[Row], dr: list[Row], out: Path) -> list[Path]:
             rows,
             "model_calls",
             " calls",
+            False,
+        ),
+        "store-visits.svg": line_chart(
+            "Product page visits by number of agents in each group",
+            "visits to the store page = Claude Code sessions, whole 10-minute run, both groups",
+            "page visits",
+            rows,
+            "store_visits",
+            " visits",
             False,
         ),
         "calls-per-agent.svg": small_multiples(

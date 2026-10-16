@@ -52,8 +52,8 @@ the same per agent. "Saving with AgentBoard" is 100% minus that share.
 works per turn, so the number of turns (14 per run) depends on the run length, not on how many agents share
 the queue. The independent arm grew linearly at about $0.052 per full-length agent ($0.050 averaged over all
 agents, three of which a harness bug stopped early), so AgentBoard's cost fell from 34.9% to 12.7% of
-the independent cost (65% → 87% saved; 31% → 12% of the cost of an independent agent that ran the full
-10 minutes). The price is detection latency:
+the independent cost (65% → 87% saved; 31% → 12% of the cost of an independent agent that ran until it saw the
+goal). The price is detection latency:
 86–98 s versus 12–17 s. Accuracy held: 0 wrong readings or statuses once boundary readings are separated.
 Five of seven preregistered hypotheses hit; H4 is partial; H5 misses as preregistered and passes only under
 the amended boundary rule. Series spend: **$2.04** at Haiku 5.5 list prices (Claude Code's own estimate,
@@ -72,6 +72,10 @@ used for the $65 cap during the runs, was $50.43).
 **Total model (LLM) calls per run:**
 
 ![Model calls vs N](charts/model-calls.svg)
+
+**Product page visits** (visits to the store page, which equals the number of Claude Code sessions):
+
+![Store visits vs N](charts/store-visits.svg)
 
 **Tool, MCP and browser calls per agent:**
 

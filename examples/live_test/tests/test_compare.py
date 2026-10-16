@@ -243,13 +243,27 @@ def test_every_chart_is_written_and_is_valid_xml(tmp_path: Path) -> None:
     assert compare.main(["compare.py", str(tmp_path)]) == 0
     names = {
         "cost-total.svg", "cost-per-agent.svg", "model-calls.svg", "calls-per-agent.svg",
-        "detection-delay.svg", "waiter-polls.svg",
+        "detection-delay.svg", "waiter-polls.svg", "store-visits.svg",
     }  # fmt: skip
     for name in names:
         root = ET.parse(tmp_path / "charts" / name).getroot()  # noqa: S314
         assert root.tag.endswith("svg")
     assert (tmp_path / "metrics.csv").exists()
     assert (tmp_path / "metrics.md").exists()
+
+
+def test_the_store_visits_chart_plots_store_visits(tmp_path: Path) -> None:
+    run = make_run(tmp_path, 8, status_at=100)
+    metrics = json.loads((run / "metrics.json").read_text())
+    metrics["arms"]["AgentBoard"]["store_visits"] = 14
+    metrics["arms"]["independent"]["store_visits"] = 137
+    for a in metrics["arms"].values():
+        a["sessions"] = 999
+    (run / "metrics.json").write_text(json.dumps(metrics))
+    assert compare.main(["compare.py", str(tmp_path)]) == 0
+    svg = (tmp_path / "charts" / "store-visits.svg").read_text()
+    assert "Independent group, 8 agents in each group: 137 visits" in svg
+    assert "999" not in svg
 
 
 def test_nice_max_has_the_finer_steps() -> None:
@@ -299,6 +313,7 @@ def test_the_cost_charts_say_the_unit_and_scale_to_the_small_costs(tmp_path: Pat
     per_agent = (tmp_path / "charts" / "cost-per-agent.svg").read_text()
     assert "% of independent</text>" in per_agent
     assert "x</text>" not in per_agent
-    assert (
-        "Black tick: independent agents that ran the full 10 minutes" in per_agent
-    )  # the y axis ends just above the data, not at a dollar
+    assert "Black tick: independent agents that ran until they saw the goal" in per_agent
+    assert "full 10 minutes" not in per_agent
+    assert "ran 10 min" not in per_agent
+    # the y axis ends just above the data, not at a dollar
