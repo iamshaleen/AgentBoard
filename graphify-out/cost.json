@@ -74,6 +74,13 @@
       "output_tokens": 0,
       "files": 99,
       "note": "T-230/T-231 refresh; 3 haiku chunk agents (48 docs), subagent total 829593 tokens (245502+343247+240844), no in/out split; 10 images skipped"
+    },
+    {
+      "date": "2026-10-16T18:47:37.804235+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 31,
+      "note": "T-232/T-233 refresh; 1 haiku chunk agent (16 docs), subagent total 214152 tokens, no in/out split; 11 images skipped"
     }
   ],
   "total_input_tokens": 0,
