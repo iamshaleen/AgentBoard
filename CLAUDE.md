@@ -24,3 +24,11 @@ Rules:
 - The orchestrator AND every sub-agent use gstack skills for each stage of work they cover; the process-to-skill table is in the global `~/.claude/CLAUDE.md` ("Use gstack for every process"). In this repo the usual mapping is: planning/architect `/autoplan` or `/plan-eng-review`; investigator `/investigate`; reviewer `/review` (+ `/codex` second opinion); security `/cso`; verifier/QA `/qa-only` or `/qa`, `/test-audit`; perf `/benchmark`; docs `/document-release`, `/diagram`; browsing `/browse` only; push/PR `/ship` only when the user asked.
 - The orchestrator names the gstack skill to use in every sub-agent prompt. Each agent says in its log which gstack skill it ran, or why none fit.
 - gstack and graphify work together: graphify for codebase orientation, gstack for the workflow. Repo rules (no new branches, no push/PR/merge unless asked, graphify-out only via a graphify-runner, never `pkill -f`) override any skill step.
+
+## Model roles and concurrency (USER DIRECTIVE 2026-10-16, binding, NON-NEGOTIABLE)
+- Applies to every task, the orchestrator AND every sub-agent it spawns. Set the model explicitly on every Agent call (`model: "opus" | "sonnet" | "haiku"`); never rely on the inherited default. This section supersedes any earlier model split (e.g. "code = Haiku, review = Sonnet").
+- **Opus 5.5 (`claude-opus-5-5`, `model: "opus"`):** planning, architecture creation and architecture review, orchestration / task delegation, and review of shipped or built items (code review, release review, verification of finished work).
+- **Sonnet 5.5 (`claude-sonnet-5-5`, `model: "sonnet"`):** implementation, code builds, and fixes.
+- **Haiku 5.5 (`claude-haiku-5-5`, `model: "haiku"`):** quick answers, summaries, simple extraction; anything that should be done instantly.
+- **One task at a time.** No parallel sub-agents working on multiple tasks, unless the tasks have no correlation or dependency on each other AND the files they ship or modify are fully disjoint. When in doubt, run them sequentially.
+- Each agent states in its log which model it ran as and, if it ran alongside another agent, why the tasks were independent.
