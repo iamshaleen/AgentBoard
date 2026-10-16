@@ -204,6 +204,11 @@ else
 fi
 
 # --- independent agents: a fresh one-check session every EVERY seconds, staggered -------------
+# A solo goal line (skills/solo/SKILL.md step 4): GOAL_MET <queue> <price> <ISO 8601 time>.
+# Price 64.99, $64.99 or 6499 (cents); time from `date -u +%Y-%m-%dT%H:%M:%SZ`, each field in
+# range (offsets and fractional seconds allowed); trailing blanks or CR allowed. Prose that
+# names GOAL_MET does not match. Pinned by tests/test_claude_code_contract.py (T-233).
+GOAL_LINE_ERE='^GOAL_MET [A-Za-z0-9_-]+ \$?[0-9]+(\.[0-9]+)? [0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):?[0-5][0-9])[[:space:]]*$'
 solo_loop() {
   local name=$1 offset=$2 started cur
   sleep "$offset"
@@ -216,7 +221,7 @@ solo_loop() {
       --no-session-persistence --output-format stream-json --verbose \
       < /dev/null > "$cur" 2>> "$RUN/$name.err") || true
     cat "$cur" >> "$RUN/$name.jsonl"
-    if jq -Rr 'fromjson? | select(.type == "result") | .result // ""' "$cur" | grep -qE '^GOAL_MET '; then
+    if jq -Rr 'fromjson? | select(.type == "result") | .result // ""' "$cur" | grep -E "$GOAL_LINE_ERE" > /dev/null; then
       echo "$name: GOAL_MET, stopping" >> "$RUN/events.log"
       break
     fi
