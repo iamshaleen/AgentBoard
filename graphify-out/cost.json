@@ -67,6 +67,13 @@
       "files": 178,
       "subagent_total_tokens_reported": 1401249,
       "note": "T-229 graphify-runner --update: AST 77 changed code files; 4 chunk agents over 84 changed docs/papers (0 cache hits), subagent totals 274993+249601+596572+280083 (total tokens only, no in/out split). 53 deleted sources pruned; 1 file (docs/PLAN_T226_member_cost.md) is a paper. Labels auto-generated (top-degree member) instead of hand-written. Shrink guard overridden with force=True after verifying all dropped nodes came from changed or deleted sources."
+    },
+    {
+      "date": "2026-10-16T17:21:44.146255+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 99,
+      "note": "T-230/T-231 refresh; 3 haiku chunk agents (48 docs), subagent total 829593 tokens (245502+343247+240844), no in/out split; 10 images skipped"
     }
   ],
   "total_input_tokens": 0,
