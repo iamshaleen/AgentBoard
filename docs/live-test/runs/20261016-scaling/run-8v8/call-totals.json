@@ -1,0 +1,100 @@
+{
+  "arms": {
+    "AgentBoard": {
+      "agents": 8,
+      "totals": {
+        "model_calls": 64,
+        "tool_calls": 57,
+        "mcp_tool_calls": 15,
+        "browser_calls": 28,
+        "other_tool_calls": 14
+      },
+      "per_agent": {
+        "model_calls": 8.0,
+        "tool_calls": 7.125,
+        "mcp_tool_calls": 1.875,
+        "browser_calls": 3.5,
+        "other_tool_calls": 1.75
+      },
+      "waiter_polls": 39,
+      "waiter_polls_per_agent": {
+        "ab-1": 4,
+        "ab-2": 5,
+        "ab-3": 6,
+        "ab-4": 5,
+        "ab-5": 4,
+        "ab-6": 5,
+        "ab-7": 6,
+        "ab-8": 4
+      },
+      "cost_usd_total": 0.07604898,
+      "claude_code_cost_usd_total": 1.9133109,
+      "priced_from": {
+        "price_table": 14
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 40812,
+        "cache_write_5m": 0,
+        "cache_write_1h": 163626,
+        "cache_read": 3328958,
+        "output": 11906
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.0040812,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.0327252,
+        "cache_read": 0.03328958,
+        "output": 0.005952999999999999
+      }
+    },
+    "independent": {
+      "agents": 8,
+      "totals": {
+        "model_calls": 410,
+        "tool_calls": 357,
+        "mcp_tool_calls": 0,
+        "browser_calls": 238,
+        "other_tool_calls": 119
+      },
+      "per_agent": {
+        "model_calls": 51.25,
+        "tool_calls": 44.625,
+        "mcp_tool_calls": 0.0,
+        "browser_calls": 29.75,
+        "other_tool_calls": 14.875
+      },
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "solo-1": 0,
+        "solo-2": 0,
+        "solo-3": 0,
+        "solo-4": 0,
+        "solo-5": 0,
+        "solo-6": 0,
+        "solo-7": 0,
+        "solo-8": 0
+      },
+      "cost_usd_total": 0.41695671999999995,
+      "claude_code_cost_usd_total": 10.275488849999999,
+      "priced_from": {
+        "price_table": 119
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 334734,
+        "cache_write_5m": 0,
+        "cache_write_1h": 992539,
+        "cache_read": 13128702,
+        "output": 107377
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.03347340000000001,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.19850780000000004,
+        "cache_read": 0.13128701999999998,
+        "output": 0.05368849999999999
+      }
+    }
+  }
+}

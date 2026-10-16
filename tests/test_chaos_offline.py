@@ -335,7 +335,7 @@ async def test_the_real_server_yields_no_findings_and_every_call_is_recorded(
     for actor in world.actors.values():
         assert actor.api_key not in text
 
-    assert report.cost(report.load(run / "chaos-1.jsonl"), None)[0] == 0
+    assert report.price_agent(report.load(run / "chaos-1.jsonl"), None, "").usd == 0
     assert "US$ 0.000" in text
     for name in ("chaos-calls.jsonl", "findings.jsonl"):
         assert stat.S_IMODE((run / name).stat().st_mode) == PRIVATE_MODE

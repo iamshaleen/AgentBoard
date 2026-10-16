@@ -15,6 +15,39 @@
         "mcp_tool_calls": 1.4,
         "browser_calls": 2.8,
         "other_tool_calls": 2.8
+      },
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "ab-1": 0,
+        "ab-2": 0,
+        "ab-3": 0,
+        "ab-4": 0,
+        "ab-5": 0,
+        "ab-6": 0,
+        "ab-7": 0,
+        "ab-8": 0,
+        "ab-9": 0,
+        "ab-10": 0
+      },
+      "cost_usd_total": 0.10686017,
+      "claude_code_cost_usd_total": 2.3982396,
+      "priced_from": {
+        "price_table": 14
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 48387,
+        "cache_write_5m": 0,
+        "cache_write_1h": 358918,
+        "cache_read": 2326987,
+        "output": 13936
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.0048387000000000005,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.07178359999999999,
+        "cache_read": 0.02326987,
+        "output": 0.006968000000000001
       }
     },
     "independent": {
@@ -32,6 +65,39 @@
         "mcp_tool_calls": 0.0,
         "browser_calls": 28.0,
         "other_tool_calls": 14.1
+      },
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "solo-1": 0,
+        "solo-2": 0,
+        "solo-3": 0,
+        "solo-4": 0,
+        "solo-5": 0,
+        "solo-6": 0,
+        "solo-7": 0,
+        "solo-8": 0,
+        "solo-9": 0,
+        "solo-10": 0
+      },
+      "cost_usd_total": 0.49478208,
+      "claude_code_cost_usd_total": 12.174510150000001,
+      "priced_from": {
+        "price_table": 140
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 393818,
+        "cache_write_5m": 0,
+        "cache_write_1h": 1186201,
+        "cache_read": 15669508,
+        "output": 122930
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.0393818,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.23724019999999998,
+        "cache_read": 0.15669508000000004,
+        "output": 0.061465
       }
     }
   }
