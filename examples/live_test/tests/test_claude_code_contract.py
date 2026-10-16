@@ -560,7 +560,8 @@ def test_a_turn_session_denies_the_servers_other_tools_so_only_publish_is_loaded
     tmp_path: Path,
 ) -> None:
     """With tool search off every exposed MCP tool is loaded: the turn denies the other five
-    default-profile tools (CORE_TOOL_NAMES of the server)."""
+    default-profile tools. The root test tests/test_livetest_tool_lists.py keeps that set equal to
+    the server's CORE_TOOL_NAMES minus publish_status."""
     fake = write_fake_claude(tmp_path)
     assert generate(tmp_path).returncode == 0
     regenerate_turn_program(tmp_path, fake)
@@ -575,9 +576,6 @@ def test_a_turn_session_denies_the_servers_other_tools_so_only_publish_is_loaded
         f"mcp__agentboard__{name}" for name in others
     }
     assert "mcp__agentboard__publish_status" not in disallowed
-    from agentboard.mcp_server.server import CORE_TOOL_NAMES
-
-    assert set(CORE_TOOL_NAMES) - {"publish_status"} == others
 
 
 def solo_stops(tmp_path: Path, result_text: str) -> bool:
