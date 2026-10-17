@@ -1,5 +1,5 @@
 graph LR
-  %% AgentBoard product architecture, HEAD 87c98fa. No subgraphs: the excalidraw converter
+  %% AgentBoard architecture, 2026-10-17. No subgraphs: the excalidraw converter
   %% only stays element-editable without them; colour classes stand in for the groups.
 
   INS["Skill installer<br/>examples/skill_installer"]:::client
@@ -10,7 +10,7 @@ graph LR
   PERSON["Person in a browser"]:::client
   OPS["Operator CLI<br/>python -m agentboard.admin"]:::client
 
-  MCP["MCP /mcp, stateless POST<br/>core: 6 tools, ?tools=all: 18"]:::server
+  MCP["MCP /mcp, stateless JSON<br/>2025 + 2026-07-28 eras<br/>core: 6 tools, ?tools=all: 18"]:::server
   AV["agent_view<br/>Y/N booleans, decimal money,<br/>compact status"]:::server
   REST["REST /v1/**<br/>incl. GET /v1/me/wait"]:::server
   WEB["Public text + pages<br/>/skill.md, /llms.txt, /api board"]:::server
@@ -22,7 +22,7 @@ graph LR
   ROT["rotation state_machine<br/>turn lease: regular,<br/>recovery, verification"]:::server
   CONS["rotation consensus<br/>seat validators, quorum,<br/>re-verify"]:::server
   TICK["Rotation tick<br/>lease expiry, due checks"]:::bg
-  WHW["Webhook worker<br/>fan-out, HMAC, SSRF guard,<br/>retries"]:::bg
+  WHW["Webhook worker<br/>fan-out, HMAC, address guard,<br/>retries"]:::bg
   MAINT["Maintenance<br/>prune history, deliveries,<br/>sessions"]:::bg
   DB[("SQLite via aiosqlite<br/>queues, memberships,<br/>status_updates, validators,<br/>webhook_deliveries")]:::store
   HOOK["Member webhook URLs"]:::ext
@@ -44,9 +44,9 @@ graph LR
   OPN --> SVC
   OPN -->|"publish_status"| STAT
   OPN -->|"advance after publish"| ROT
-  OPN -.->|"wake()"| WHW
-  STAT -->|"seat validators"| CONS
-  ROT -->|"verification turn<br/>to a validator"| CONS
+  OPN -.->|"wake"| WHW
+  STAT -->|"seats"| CONS
+  ROT -->|"verification turn"| CONS
   TICK -->|"miss, reassign"| ROT
   OPS -->|"same services,<br/>DATABASE_URL"| SVC
   WATCH --> DB
@@ -54,7 +54,7 @@ graph LR
   STAT --> DB
   ROT --> DB
   MAINT --> DB
-  WHW -->|"reads markers"| DB
+  WHW -->|"markers"| DB
   WHW -->|"signed POST: status.published,<br/>status.disputed, goal_met"| HOOK
 
   classDef client fill:#e7f5ff,stroke:#1971c2,stroke-width:2px,color:#0b2a4a

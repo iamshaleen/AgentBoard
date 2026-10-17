@@ -74,6 +74,7 @@ key_file() {  # <label>
 
 # The server's other default-profile tools (CORE_TOOL_NAMES in src/agentboard/mcp_server/server.py).
 # A turn session denies them so that, with tool search off, only publish_status's schema is loaded.
+# Kept equal to CORE_TOOL_NAMES minus publish_status by tests/test_livetest_tool_lists.py (root project).
 TURN_EXTRA_DENY=(
   mcp__agentboard__wait_for_change mcp__agentboard__whoami mcp__agentboard__create_queue
   mcp__agentboard__get_latest_status mcp__agentboard__leave_queue

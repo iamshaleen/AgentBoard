@@ -3,37 +3,44 @@
 webhook tools `remove_webhook` and `get_webhook_deliveries`.
 
 Tool calls are raw JSON-RPC over `httpx.ASGITransport` (the server is stateless, so every
-POST is self-contained); one test drives the real `mcp` SDK client end to end. The MCP
-session manager is entered explicitly because ASGI transports do not run lifespans.
+POST is self-contained); one test drives the real `mcp` SDK v2 client end to end, in both
+protocol eras. The MCP session manager is entered explicitly because ASGI transports do not
+run lifespans.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, cast
 
 import httpx
+import httpx2
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from httpx import AsyncClient
-from mcp import ClientSession
+from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import agentboard
+import agentboard.mcp_server.server as server_module
 from agentboard.api import operations as ops
 from agentboard.api import webhook_bridge
 from agentboard.config import get_settings
 from agentboard.db import utcnow
 from agentboard.mcp_server import CORE_TOOL_NAMES, TOOL_NAMES, agent_view
 from agentboard.mcp_server.agent_view import CONTENT_NOTICE_SHORT
+from agentboard.mcp_server.server import McpEndpoint
 from agentboard.models import Agent, StatusUpdate, User, WebhookDelivery
 from agentboard.schemas.money import format_amount
 from agentboard.webhooks import sender
@@ -65,6 +72,8 @@ GOAL_PRICE_OUT = {
     "target": {"amount": "300.00", "currency": "USD"},
 }
 TWO = 2
+MODERN_VERSION = "2026-07-28"
+METHOD_NOT_FOUND = -32601
 #: The tools a default `tools/list` shows (T-219 B.3). `wait_for_change` is listed once registered.
 CORE = tuple(name for name in TOOL_NAMES if name in CORE_TOOL_NAMES)  # registration order
 
@@ -130,8 +139,23 @@ class Mcp:
         *,
         path: str = "/mcp",
         extra_headers: dict[str, str] | None = None,
+        era: Literal["legacy", "modern"] = "legacy",
     ) -> httpx.Response:
+        """One JSON-RPC POST. `era="modern"` sends what a 2026-07-28 client sends: the protocol
+        version and `Mcp-Method` / `Mcp-Name` headers, and the two `_meta` envelope keys."""
         headers = dict(self.HEADERS)
+        if era == "modern":
+            headers["MCP-Protocol-Version"] = MODERN_VERSION
+            headers["Mcp-Method"] = method
+            if method == "tools/call":
+                headers["Mcp-Name"] = str(params["name"])
+            params = {
+                **params,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            }
         if actor is not None:
             headers.update(actor.headers)
         headers.update(extra_headers or {})
@@ -1033,30 +1057,40 @@ class TestLifecycleAndPreferenceTools:
 
 # ------------------------------------------------------------------ real SDK client
 class TestRealMcpClient:
-    async def test_official_sdk_client_can_use_the_server(self, app: FastAPI, alice: Actor) -> None:
-        http = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test", headers=alice.headers
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_official_sdk_client_can_use_the_server(
+        self, app: FastAPI, alice: Actor, mode: Literal["legacy", "auto"]
+    ) -> None:
+        """`legacy` is the 2025 handshake; `auto` probes `server/discover` (2026-07-28)."""
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test", headers=alice.headers
         )
         async with (
             http,
-            streamable_http_client("http://test/mcp", http_client=http) as (read, write, _),
-            ClientSession(read, write) as session,
+            Client(
+                streamable_http_client("http://test/mcp", http_client=http), mode=mode
+            ) as client,
         ):
-            init = await session.initialize()
-            assert init.serverInfo.name == "AgentBoard"
-            listed = await session.list_tools()
+            if mode == "auto":
+                assert client.protocol_version == MODERN_VERSION
+            else:
+                assert client.protocol_version != MODERN_VERSION
+            assert client.server_info is not None
+            assert client.server_info.name == "AgentBoard"
+            assert "untrusted_fields" in (client.instructions or "")
+            listed = await client.list_tools()
             assert [tool.name for tool in listed.tools] == list(CORE)
-            created = await session.call_tool(
+            created = await client.call_tool(
                 "create_queue",
                 {"task_type": "price_watch", "title": "t", "gtin": GTIN_A},
             )
-            assert not created.isError
-            assert created.structuredContent is not None
-            assert created.structuredContent["created"] == "Y"
-            failure = await session.call_tool("get_queue", {"queue_id": "nope"})
-            assert failure.isError
-            assert failure.structuredContent is not None
-            assert failure.structuredContent["error"]["code"] == "queue_not_found"
+            assert not created.is_error
+            assert created.structured_content is not None
+            assert created.structured_content["created"] == "Y"
+            failure = await client.call_tool("get_queue", {"queue_id": "nope"})
+            assert failure.is_error
+            assert failure.structured_content is not None
+            assert failure.structured_content["error"]["code"] == "queue_not_found"
 
 
 # ----------------------------------------------------------------- WP-EMAIL: gate and T-183
@@ -1194,3 +1228,240 @@ class TestReadToolsDoNotCreateAgents:
             "set_preferences", {"queue_id": queue, "check_interval_seconds": 600}, writer
         )
         assert await _agent_names(db_sessionmaker, alice.user_id) == before | {"writer"}
+
+
+# ------------------------------------------------- both protocol eras (T-230, MCP SDK v2)
+async def _era_call(
+    mcp: Mcp,
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    actor: Actor | None = None,
+    *,
+    era: Literal["legacy", "modern"] = "modern",
+    path: str = "/mcp",
+) -> tuple[httpx.Response, dict[str, Any]]:
+    response = await mcp.rpc(
+        "tools/call", {"name": name, "arguments": arguments or {}}, actor, path=path, era=era
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+    result: dict[str, Any] = response.json()["result"]
+    return response, result
+
+
+async def _names(mcp: Mcp, era: Literal["legacy", "modern"], **kwargs: Any) -> list[str]:
+    response = await mcp.rpc("tools/list", {}, era=era, **kwargs)
+    assert response.status_code == HTTPStatus.OK, response.text
+    return [tool["name"] for tool in response.json()["result"]["tools"]]
+
+
+class TestProtocolEras:
+    """The same `/mcp` serves the 2025 handshake and the 2026-07-28 stateless era; every
+    contract (listing profiles, open methods, auth, envelope) holds in both."""
+
+    async def test_discover_is_open_and_carries_the_instructions(
+        self, mcp: Mcp, alice: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        legacy = await mcp.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "1"},
+            },
+        )
+        instructions = legacy.json()["result"]["instructions"]
+        bad = Actor("", "ab_live_nope", "default", alice.user_id)
+        session_actor = Actor(
+            "", await make_session_token(db_sessionmaker, alice), "default", alice.user_id
+        )
+        for actor in (None, bad, session_actor):
+            response = await mcp.rpc("server/discover", {}, actor, era="modern")
+            assert response.status_code == HTTPStatus.OK, response.text
+            result = response.json()["result"]
+            assert result["instructions"] == instructions
+            assert MODERN_VERSION in result["supportedVersions"]
+            assert result["capabilities"]["tools"]["listChanged"] is False
+
+    async def test_modern_listing_profiles(
+        self, mcp: Mcp, alice: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        bad = Actor("", "ab_live_nope", "default", alice.user_id)
+        session_actor = Actor(
+            "", await make_session_token(db_sessionmaker, alice), "default", alice.user_id
+        )
+        for actor in (None, alice, session_actor, bad):
+            headers = actor.headers if actor else {}
+            assert await _names(mcp, "modern", extra_headers=headers) == list(CORE)
+            assert await _names(mcp, "modern", path="/mcp?tools=all") == list(TOOL_NAMES)
+            assert await _names(mcp, "modern", path="/mcp?tools=everything") == list(CORE)
+        by_header = await _names(mcp, "modern", extra_headers={"X-AgentBoard-Tools": "all"})
+        assert by_header == list(TOOL_NAMES)
+
+    async def test_listing_profile_does_not_leak_between_concurrent_requests(
+        self, mcp: Mcp
+    ) -> None:
+        async def listing(index: int) -> tuple[int, list[str]]:
+            era: Literal["legacy", "modern"] = "modern" if index % 4 < TWO else "legacy"
+            path = "/mcp?tools=all" if index % 2 else "/mcp"
+            return index, await _names(mcp, era, path=path)
+
+        for index, names in await asyncio.gather(*(listing(i) for i in range(10))):
+            assert names == list(TOOL_NAMES if index % 2 else CORE), index
+        assert await _names(mcp, "legacy") == list(
+            CORE
+        )  # a plain listing after the gather is still core
+
+    async def test_modern_tools_call_without_initialize(self, mcp: Mcp, alice: Actor) -> None:
+        _, whoami = await _era_call(mcp, "whoami", None, alice)
+        assert not whoami.get("isError")
+        _, created = await _era_call(
+            mcp, "create_queue", {"task_type": "price_watch", "title": "t", "gtin": GTIN_A}, alice
+        )
+        assert not created.get("isError")
+        qid = created["structuredContent"]["queue_id"]
+        _, waited = await _era_call(mcp, "wait_for_change", {"timeout_seconds": 0}, alice)
+        assert not waited.get("isError")
+        for tool, arguments in (
+            ("get_queue", {"queue_id": qid}),
+            ("get_latest_status", {"queue_id": qid}),
+        ):
+            _, modern = await _era_call(mcp, tool, arguments, alice)
+            _, legacy = await _era_call(mcp, tool, arguments, alice, era="legacy")
+            assert not modern.get("isError"), modern
+            data = modern["structuredContent"]
+            assert _without_ages(data) == _without_ages(legacy["structuredContent"])
+            assert modern["content"][0]["text"] == json.dumps(data)
+
+    async def test_modern_errors_use_the_envelope(self, mcp: Mcp, alice: Actor) -> None:
+        _, missing = await _era_call(mcp, "get_queue", {"queue_id": "nope"}, alice)
+        assert missing["isError"]
+        error = missing["structuredContent"]["error"]
+        assert error["code"] == "queue_not_found"
+        assert error["request_id"]
+        _, anonymous = await _era_call(mcp, "whoami")
+        assert anonymous["isError"]
+        assert anonymous["structuredContent"]["error"]["code"] == "unauthenticated"
+        _, extra = await _era_call(mcp, "get_queue", {"queue_id": "x", "bogus": 1}, alice)
+        assert extra["isError"]
+        invalid = extra["structuredContent"]["error"]
+        assert invalid["code"] == "invalid_request"
+        assert invalid["details"]["errors"][0]["type"] == "extra_forbidden"
+        _, money = await _era_call(
+            mcp, "set_goal", {"queue_id": "x", "goal_type": "watch_only", "amount_minor": 1}, alice
+        )
+        assert money["isError"]
+        assert money["structuredContent"]["error"]["code"] == "invalid_request"
+
+    async def test_legacy_client_with_a_protocol_header(self, mcp: Mcp, alice: Actor) -> None:
+        header = {"MCP-Protocol-Version": "2025-06-18"}
+        assert await _names(mcp, "legacy", extra_headers=header) == list(CORE)
+        response = await mcp.rpc(
+            "tools/call", {"name": "whoami", "arguments": {}}, alice, extra_headers=header
+        )
+        assert response.status_code == HTTPStatus.OK, response.text
+        result = response.json()["result"]
+        plain = await mcp.call("whoami", None, alice)
+        assert not result.get("isError")
+        assert {**result["structuredContent"], "server_time": ""} == {
+            **plain.data,
+            "server_time": "",
+        }
+
+    async def test_subscriptions_listen_is_not_served(self, mcp: Mcp, alice: Actor) -> None:
+        response = await mcp.rpc(
+            "subscriptions/listen",
+            {"notifications": {"toolsListChanged": True}},
+            alice,
+            era="modern",
+        )
+        assert response.status_code == HTTPStatus.NOT_FOUND, response.text
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["error"]["code"] == METHOD_NOT_FOUND
+        legacy = await mcp.rpc(
+            "subscriptions/listen", {"notifications": {"toolsListChanged": True}}, alice
+        )
+        assert legacy.status_code == HTTPStatus.OK, legacy.text
+        assert legacy.json()["error"]["code"] == METHOD_NOT_FOUND
+
+    async def test_unknown_method_answers_method_not_found(self, mcp: Mcp) -> None:
+        legacy = await mcp.rpc("bogus/method", {})
+        assert legacy.status_code == HTTPStatus.OK, legacy.text
+        assert legacy.json()["error"]["code"] == METHOD_NOT_FOUND
+        modern = await mcp.rpc("bogus/method", {}, era="modern")
+        assert modern.status_code == HTTPStatus.NOT_FOUND, modern.text
+        assert modern.json()["error"]["code"] == METHOD_NOT_FOUND
+
+    async def test_endpoint_clears_the_listing_request_even_on_error(self) -> None:
+        """`McpEndpoint` resets the per-request variable in `finally`. Called in this test's own
+        task, a missing reset stays visible (a request task would hide it)."""
+        seen: list[Any] = []
+
+        class Stub:
+            def __init__(self, fail: bool) -> None:
+                self.fail = fail
+
+            async def handle_request(self, scope: Any, receive: Any, send: Any) -> None:
+                seen.append(server_module._LISTING_REQUEST.get())
+                if self.fail:
+                    raise RuntimeError("boom")
+
+        scope: Any = {
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp",
+            "query_string": b"tools=all",
+            "headers": [],
+        }
+
+        async def receive() -> Any:
+            return {}
+
+        async def send(_message: Any) -> None:
+            return None
+
+        failing = McpEndpoint(cast(StreamableHTTPSessionManager, Stub(fail=True)))
+        with pytest.raises(RuntimeError):
+            await failing(scope, receive, send)
+        assert seen[0].query_params["tools"] == "all"
+        assert server_module._LISTING_REQUEST.get() is None
+        fine = McpEndpoint(cast(StreamableHTTPSessionManager, Stub(fail=False)))
+        await fine(scope, receive, send)
+        assert seen[1].query_params["tools"] == "all"
+        assert server_module._LISTING_REQUEST.get() is None
+
+    async def test_no_session_and_no_dns_rebinding_check(self, mcp: Mcp, alice: Actor) -> None:
+        hostile = {"Host": "evil.example", "Origin": "http://evil.example"}
+        for era in ("legacy", "modern"):
+            response = await mcp.rpc(
+                "tools/list",
+                {},
+                alice,
+                extra_headers=hostile,
+                era=era,
+            )
+            assert response.status_code == HTTPStatus.OK, (era, response.text)
+            assert "mcp-session-id" not in response.headers
+
+    async def test_modern_get_is_still_405(self, client: AsyncClient) -> None:
+        response = await client.get("/mcp", headers={"MCP-Protocol-Version": MODERN_VERSION})
+        assert response.status_code == HTTPStatus.METHOD_NOT_ALLOWED
+
+    async def test_server_identity_and_transport_options(self, mcp: Mcp, app: FastAPI) -> None:
+        response = await mcp.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "1"},
+            },
+        )
+        info = response.json()["result"]["serverInfo"]
+        assert info == {"name": "AgentBoard", "version": agentboard.__version__}
+        capabilities = response.json()["result"]["capabilities"]
+        assert "experimental" not in capabilities
+        assert capabilities["tools"]["listChanged"] is False
+        manager = app.state.mcp_server.session_manager
+        assert manager.stateless is True
+        assert manager.json_response is True
+        assert manager.max_request_body_size == get_settings().max_request_body_bytes
+        assert manager.security_settings.enable_dns_rebinding_protection is False

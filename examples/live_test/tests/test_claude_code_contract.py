@@ -28,6 +28,7 @@ from types import ModuleType
 from typing import Any
 
 import httpx
+import pytest
 
 from examples.live_test.store.schedule import load_schedule
 from examples.waiter import waiter
@@ -560,7 +561,8 @@ def test_a_turn_session_denies_the_servers_other_tools_so_only_publish_is_loaded
     tmp_path: Path,
 ) -> None:
     """With tool search off every exposed MCP tool is loaded: the turn denies the other five
-    default-profile tools (CORE_TOOL_NAMES of the server)."""
+    default-profile tools. The root test tests/test_livetest_tool_lists.py keeps that set equal to
+    the server's CORE_TOOL_NAMES minus publish_status."""
     fake = write_fake_claude(tmp_path)
     assert generate(tmp_path).returncode == 0
     regenerate_turn_program(tmp_path, fake)
@@ -575,22 +577,29 @@ def test_a_turn_session_denies_the_servers_other_tools_so_only_publish_is_loaded
         f"mcp__agentboard__{name}" for name in others
     }
     assert "mcp__agentboard__publish_status" not in disallowed
-    from agentboard.mcp_server.server import CORE_TOOL_NAMES
-
-    assert set(CORE_TOOL_NAMES) - {"publish_status"} == others
 
 
 def solo_stops(tmp_path: Path, result_text: str) -> bool:
-    """Run the solo loop's stop test (the jq | grep line of run_pilot.sh) on one result."""
-    line = next(
+    """Run the solo loop's stop test (the pattern and the jq | grep line of run_pilot.sh) on one result.
+
+    Runs under run_pilot.sh's own `set -euo pipefail`.
+    """
+    lines = RUN_PILOT.read_text().splitlines()
+    stop_lines = [
         ln.strip()
-        for ln in RUN_PILOT.read_text().splitlines()
-        if ln.strip().startswith("if jq -Rr") and "GOAL_MET" in ln
-    )
+        for ln in lines
+        if ln.strip().startswith("if jq -Rr") and ("GOAL_LINE_ERE" in ln or "GOAL_MET" in ln)
+    ]
+    assert len(stop_lines) == 1
+    assignments = [ln for ln in lines if ln.startswith("GOAL_LINE_ERE=")]
+    assert len(assignments) <= 1
     cur = tmp_path / "cur.jsonl"
     cur.write_text(json.dumps({"type": "result", "result": result_text}) + "\n")
+    script = "\n".join(
+        ["set -euo pipefail", *assignments, f'cur="{cur}"', stop_lines[0], " echo stop; fi"]
+    )
     out = subprocess.run(  # noqa: S603
-        ["bash", "-c", f'cur="{cur}"; {line}\n echo stop; fi'],  # noqa: S607
+        ["bash", "-c", script],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
@@ -608,3 +617,95 @@ def test_the_solo_loop_stops_on_a_goal_line_not_on_prose_that_names_it(tmp_path:
         "CHECK 64.99 Y MET 2026-10-16T05:07:00Z\nGOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z"
     )
     assert solo_stops(tmp_path, real)
+
+
+GOAL_LINES = (
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z", id="real"),
+    pytest.param("GOAL_MET aurora-kettle 6499 2026-10-16T05:51:07Z", id="cents"),
+    pytest.param("GOAL_MET aurora-kettle $64.99 2026-10-16T05:41:33Z", id="dollar"),
+    pytest.param(
+        "CHECK 64.99 Y MET 2026-10-16T05:07:00Z\r\n"
+        "GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z\r\n",
+        id="crlf",
+    ),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z \t", id="trailing-blanks"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00.123Z", id="fraction"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T13:07:00+08:00", id="offset-colon"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00+0000", id="offset-plain"),
+    pytest.param(
+        "GOAL_MET 0b6f1c2e-7d3a-4c1e-9f00-1234567890ab 64.99 2026-10-16T05:07:00Z", id="queue-id"
+    ),
+)
+
+NOT_GOAL_LINES = (
+    pytest.param("GOAL_MET was not reached", id="prose-1"),
+    pytest.param("GOAL_MET was not reached, the item is out of stock.", id="prose-2"),
+    pytest.param("The price is out of stock, so no GOAL_MET line is printed.", id="prose-names-it"),
+    pytest.param(
+        "GOAL_MET not met: price 74.99 above the 69.99 target at 2026-10-16T05:07:00Z",
+        id="prose-with-time",
+    ),
+    pytest.param("GOAL_MET aurora-kettle", id="no-price-no-time"),
+    pytest.param("GOAL_MET aurora-kettle 64.99", id="no-time"),
+    pytest.param("GOAL_MET aurora-kettle 2026-10-16T05:07:00Z", id="no-price"),
+    pytest.param("GOAL_MET aurora-kettle sixty 2026-10-16T05:07:00Z", id="price-not-number"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 soon", id="time-not-time"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16", id="date-only"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00", id="no-zone"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T05:07Z", id="no-seconds"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 Wed Oct 14 00:34:23 UTC 2026", id="date-u-form"),
+    pytest.param(
+        "GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z and stopping", id="trailing-words"
+    ),
+    pytest.param("`GOAL_MET aurora-kettle 64.99 2026-10-16T05:07:00Z`", id="backticks"),
+    pytest.param("GOAL_MET  aurora-kettle 64.99 2026-10-16T05:07:00Z", id="two-spaces"),
+    pytest.param("GOAL_MET q1 - 2026-10-16T05:07:00Z", id="dash-price"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-13-16T05:07:00Z", id="month-13"),
+    pytest.param("GOAL_MET aurora-kettle 64.99 2026-10-16T25:07:00Z", id="hour-25"),
+)
+
+NOT_GOAL_PREFIX = "CHECK 59.99 N NOT_MET 2026-10-16T05:00:00Z\n"
+
+
+@pytest.mark.parametrize("text", GOAL_LINES)
+def test_the_solo_loop_stops_on_every_goal_line_form(tmp_path: Path, text: str) -> None:
+    assert solo_stops(tmp_path, text)
+
+
+@pytest.mark.parametrize("text", NOT_GOAL_LINES)
+def test_the_solo_loop_does_not_stop_on_prose_or_a_partial_line(tmp_path: Path, text: str) -> None:
+    assert not solo_stops(tmp_path, NOT_GOAL_PREFIX + text)
+
+
+def test_every_line_that_stops_the_solo_loop_counts_as_a_goal_in_the_report(
+    tmp_path: Path,
+) -> None:
+    stopped_goal_lines = 0
+    for param in (*GOAL_LINES, *NOT_GOAL_LINES):
+        text = str(param.values[0])
+        is_goal = param in GOAL_LINES
+        full = text if is_goal else NOT_GOAL_PREFIX + text
+        if solo_stops(tmp_path, full):
+            stopped_goal_lines += is_goal
+            agent = report.Agent("solo-1")
+            agent.texts.append(full)
+            assert report.first_goal(agent) is not None, text
+    assert stopped_goal_lines == len(GOAL_LINES) == 9
+
+
+def test_a_huge_result_with_a_goal_line_still_stops_the_solo_loop(tmp_path: Path) -> None:
+    text = str(GOAL_LINES[0].values[0]) + "\n" + "filler line of prose\n" * 8000
+    assert solo_stops(tmp_path, text)
+
+
+def test_the_solo_skill_prints_the_line_the_loop_stops_on(tmp_path: Path) -> None:
+    skill = (HERE / "skills" / "solo" / "SKILL.md").read_text()
+    assert "date -u +%Y-%m-%dT%H:%M:%SZ" in skill
+    assert "GOAL_MET <slug> <price> <the time from step 1>" in skill
+    lines = RUN_PILOT.read_text().splitlines()
+    assert sum(ln.startswith("GOAL_LINE_ERE=") for ln in lines) == 1
+    stop = [ln for ln in lines if ln.strip().startswith("if jq -Rr") and "GOAL_LINE_ERE" in ln]
+    assert len(stop) == 1
+    assert '"$GOAL_LINE_ERE"' in stop[0]
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert solo_stops(tmp_path, f"GOAL_MET aurora-kettle 64.99 {now}")

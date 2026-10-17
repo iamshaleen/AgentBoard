@@ -50,8 +50,8 @@ Per 10-minute run, Haiku 5.5 list price:
 Independent agents make no MCP calls.
 
 - **AgentBoard cost is flat** at about $0.07–0.08 per run at every size, because only one member works per
-  turn (14 turns per run). **Independent cost grows linearly**, about $0.05 per agent that ran the full
-  10 minutes.
+  turn (14 turns per run). **Independent cost grows linearly**, about $0.05 per agent that ran until it saw the
+  goal.
 - **The trade-off is detection time**: AgentBoard confirms the drop 86–98 s after it happens (one regular turn
   plus two verification turns in a row); independent agents see it in 12–17 s.
 - **ToolSearch calls: 0** in every run. Against the 2026-10-14 run at 10 agents (different day, so

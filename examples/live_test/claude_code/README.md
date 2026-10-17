@@ -9,7 +9,7 @@ page (a script-gated mode was measured and then removed; see Results).
 | Arm | What each agent does |
 |---|---|
 | **AgentBoard** (`ab-N`) | In `AB_MODE=session` (the default): one long session. Reads `/llms.txt`, calls `whoami`, then loops on `wait_for_change`. Only on its turn (or a verification turn) does it open the store page and `publish_status`. Stops on `goal_met` or at the end time. In `AB_MODE=waiter-llm` the waiter waits without a model and starts one turn session per turn; see [Modes](#modes-ab_mode). |
-| **Independent** (`solo-N`) | A fresh one-check session every `EVERY` seconds (a cron-style agent: no memory, the cheapest independent design). Opens the store page, prints a `CHECK` line, stops. The loop ends at the first `GOAL_MET`. |
+| **Independent** (`solo-N`) | A fresh one-check session every `EVERY` seconds (a cron-style agent: no memory, the cheapest independent design). Opens the store page, prints a `CHECK` line, stops. The loop ends at the first full `GOAL_MET <slug> <price> <ISO time>` line (`GOAL_LINE_ERE` in `run_pilot.sh`). |
 
 Defaults: 10 + 10 agents, 10 minutes, one check every 30 s, product `aurora-kettle`, target
 $69.99. The store schedule (`schedules/schedule-pilot-10min.json`):
@@ -275,7 +275,7 @@ Knobs: `MINUTES` (1 to 240), `MODEL` (default `claude-haiku-5-5`), `MAX_TURNS` (
 * **F4 `ssrf_accepted` (high):** a webhook URL to a loopback, private, link-local or CGNAT address that
   the server accepted (a secret came back).
 * **F5 `bad_envelope` (low):** an error result without `error.code` and `error.message`, other than
-  FastMCP's own argument-validation message.
+  the MCP SDK's own argument-validation message.
 
 **Reproduction gate.** A finding is a candidate, not a bug. Run its `reproduce` snippet by hand
 against the same server with no model. Only when the same behaviour shows is it a bug, and only then

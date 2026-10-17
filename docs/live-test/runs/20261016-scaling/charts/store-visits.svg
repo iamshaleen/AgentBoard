@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 400" width="720" height="400" role="img" aria-label="Product page visits by number of agents in each group">
+<title>Product page visits by number of agents in each group</title>
+
+<style>
+:root{--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;--axis:#c3c2b7;--ab:#2a78d6;--solo:#eb6834}
+@media (prefers-color-scheme:dark){:root{--surface:#1a1a19;--ink:#fff;--ink2:#c3c2b7;--grid:#2c2c2a;--axis:#383835;--ab:#3987e5;--solo:#d95926}}
+text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--ink2);font-size:12px}
+.title{font-size:15px;font-weight:600;fill:var(--ink)}.sub{fill:var(--muted)}.muted{fill:var(--muted)}
+.val{fill:var(--ink)}.grid{stroke:var(--grid);stroke-width:1}.axis{stroke:var(--axis);stroke-width:1}
+.ab{fill:var(--ab);stroke:var(--ab)}.solo{fill:var(--solo);stroke:var(--solo)}
+.line{fill:none;stroke-width:2}.dot{stroke:var(--surface);stroke-width:2}.bar{stroke:none}
+</style>
+
+<rect width="720" height="400" fill="var(--surface)"/>
+<text class="title" x="24" y="28">Product page visits by number of agents in each group</text>
+<text class="sub" x="24" y="46">visits to the store page = Claude Code sessions, whole 10-minute run, both groups</text>
+<line class="axis" x1="64" x2="696" y1="316.0" y2="316.0"/>
+<text class="muted" x="56" y="320.0" text-anchor="end">0</text>
+<line class="grid" x1="64" x2="696" y1="258.0" y2="258.0"/>
+<text class="muted" x="56" y="262.0" text-anchor="end">50</text>
+<line class="grid" x1="64" x2="696" y1="200.0" y2="200.0"/>
+<text class="muted" x="56" y="204.0" text-anchor="end">100</text>
+<line class="grid" x1="64" x2="696" y1="142.0" y2="142.0"/>
+<text class="muted" x="56" y="146.0" text-anchor="end">150</text>
+<line class="grid" x1="64" x2="696" y1="84.0" y2="84.0"/>
+<text class="muted" x="56" y="88.0" text-anchor="end">200</text>
+<text class="muted" x="24" y="200" transform="rotate(-90 24 200)" text-anchor="middle">page visits</text>
+<text class="muted" x="122.5" y="334" text-anchor="middle">5</text>
+<text class="muted" x="329.5" y="334" text-anchor="middle">8</text>
+<text class="muted" x="467.5" y="334" text-anchor="middle">10</text>
+<text class="muted" x="605.5" y="334" text-anchor="middle">12</text>
+<text class="muted" x="380" y="386" text-anchor="middle">Agents in each group</text>
+<rect class="ab bar" x="24" y="57" width="12" height="12" rx="2"/>
+<text x="42" y="67">AgentBoard group</text>
+<rect class="solo bar" x="164" y="57" width="12" height="12" rx="2"/>
+<text x="182" y="67">Independent group</text>
+<polyline class="ab line" points="122.5,299.8 329.5,299.8 467.5,299.8 605.5,299.8"/>
+<circle class="ab dot" cx="122.5" cy="299.8" r="5"><title>AgentBoard group, 5 agents in each group: 14 visits</title></circle>
+<circle class="ab dot" cx="329.5" cy="299.8" r="5"><title>AgentBoard group, 8 agents in each group: 14 visits</title></circle>
+<circle class="ab dot" cx="467.5" cy="299.8" r="5"><title>AgentBoard group, 10 agents in each group: 14 visits</title></circle>
+<circle class="ab dot" cx="605.5" cy="299.8" r="5"><title>AgentBoard group, 12 agents in each group: 14 visits</title></circle>
+<text class="val" x="615.5" y="303.8">14</text>
+<text class="val" x="122.5" y="287.8" text-anchor="middle">14</text>
+<polyline class="solo line" points="122.5,239.4 329.5,178.0 467.5,157.1 605.5,117.6"/>
+<circle class="solo dot" cx="122.5" cy="239.4" r="5"><title>Independent group, 5 agents in each group: 66 visits</title></circle>
+<circle class="solo dot" cx="329.5" cy="178.0" r="5"><title>Independent group, 8 agents in each group: 119 visits</title></circle>
+<circle class="solo dot" cx="467.5" cy="157.1" r="5"><title>Independent group, 10 agents in each group: 137 visits</title></circle>
+<circle class="solo dot" cx="605.5" cy="117.6" r="5"><title>Independent group, 12 agents in each group: 171 visits</title></circle>
+<text class="val" x="615.5" y="121.6">171</text>
+<text class="val" x="122.5" y="227.4" text-anchor="middle">66</text>
+</svg>

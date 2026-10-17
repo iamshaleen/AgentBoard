@@ -274,8 +274,19 @@ call_watchdog "$pid" "$RUN/chaos-1.jsonl" 3
 # --- the judge (report.py) -----------------------------------------------------------------------
 
 
-def write_run(root: Path, calls: list[dict[str, Any]], *, cost: float = 0.0, **meta: Any) -> Path:
-    """A chaos run folder: meta.json and chaos-1.jsonl (one tool_use and tool_result per call)."""
+def write_run(
+    root: Path,
+    calls: list[dict[str, Any]],
+    *,
+    cost: float = 0.0,
+    model_usage: dict[str, Any] | None = None,
+    **meta: Any,
+) -> Path:
+    """A chaos run folder: meta.json and chaos-1.jsonl (one tool_use and tool_result per call).
+
+    `cost` is Claude Code's own `total_cost_usd` (a reference, not the spend); `model_usage` is what
+    the report prices the spend from (the result's `modelUsage` entry for the run's model).
+    """
     run = root / "run"
     run.mkdir()
     base_meta: dict[str, Any] = {
@@ -329,7 +340,15 @@ def write_run(root: Path, calls: list[dict[str, Any]], *, cost: float = 0.0, **m
                 },
             }
         )
-    events.append({"type": "result", "subtype": "success", "total_cost_usd": cost, "result": "ok"})
+    result: dict[str, Any] = {
+        "type": "result",
+        "subtype": "success",
+        "total_cost_usd": cost,
+        "result": "ok",
+    }
+    if model_usage is not None:
+        result["modelUsage"] = {({**base_meta, **meta})["model"]: model_usage}
+    events.append(result)
     (run / "chaos-1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     return run
 
@@ -478,7 +497,7 @@ def test_f4_a_global_address_is_not_flagged(tmp_path: Path) -> None:
     assert rules_of(run) == []
 
 
-def test_f5_an_error_without_the_envelope_is_low_but_fastmcp_text_is_not(tmp_path: Path) -> None:
+def test_f5_an_error_without_the_envelope_is_low_but_sdk_text_is_not(tmp_path: Path) -> None:
     run = write_run(
         tmp_path,
         [
@@ -522,17 +541,34 @@ def test_written_files_are_private(tmp_path: Path) -> None:
 
 
 def test_the_summary_counts_tools_spend_and_warns_over_the_cap(tmp_path: Path) -> None:
+    # 840,000 output tokens x US$ 0.50/MTok (Haiku 5.5, low tier) = US$ 0.42. `cost=10.5` is the
+    # ~25x misprice of Claude Code's own figure, which must not be taken as the spend.
     run = write_run(
         tmp_path,
         [{"tool": "whoami", "text": "{}"}, {"tool": "browse_queues", "text": "{}"}],
-        cost=0.42,
+        cost=10.5,
         cap_usd=0.10,
+        model_usage={"outputTokens": 840_000},
     )
     text = report.chaos_report(run)
     assert "Tools covered:** 2/18" in text
     assert "US$ 0.420 of cap US$ 0.10" in text
     assert "is over the cap" in text
     assert "No findings." in text
+    assert "10.500" not in text
+
+
+def test_the_chaos_spend_is_priced_from_tokens_not_claude_codes_estimate(tmp_path: Path) -> None:
+    run = write_run(
+        tmp_path,
+        [{"tool": "whoami", "text": "{}"}],
+        cost=10.5,
+        cap_usd=0.10,
+        model_usage={"outputTokens": 100_000},
+    )
+    text = report.chaos_report(run)
+    assert "US$ 0.050 of cap US$ 0.10" in text
+    assert "is over the cap" not in text
 
 
 def test_a_session_without_a_result_event_is_warned(tmp_path: Path) -> None:

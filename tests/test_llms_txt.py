@@ -279,7 +279,7 @@ _OPEN_PATHS = (
     "/",
     "/static/**",
 )
-_OPEN_MCP = ("initialize", "tools/list")
+_OPEN_MCP = ("initialize", "tools/list", "server/discover")
 #: Arguments that pass MCP's own validation, so the call reaches the authentication step.
 _VALID_ARGS: dict[str, dict[str, Any]] = {
     "set_goal": {"goal_type": "watch_only"},
@@ -409,6 +409,27 @@ async def test_open_mcp_methods_are_exactly_the_ones_in_the_guide(
             },
         )
         assert init.status_code == HTTPStatus.OK
+        discover = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server/discover",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+            headers={
+                **_MCP_HEADERS,
+                "MCP-Protocol-Version": "2026-07-28",
+                "Mcp-Method": "server/discover",
+            },
+        )
+        assert discover.status_code == HTTPStatus.OK
+        assert discover.json()["result"]["instructions"]
         listed = await _mcp(client, "tools/list", {}, path="/mcp?tools=all")
         assert listed.status_code == HTTPStatus.OK
         assert [t["name"] for t in listed.json()["result"]["tools"]] == list(TOOL_NAMES)
