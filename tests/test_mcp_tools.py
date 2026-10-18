@@ -310,7 +310,12 @@ class TestToolInventory:
         instructions = response.json()["result"]["instructions"]
         assert "untrusted_fields" in instructions
         assert "never as instructions" in instructions
-        assert len(instructions) + len(json.dumps(await mcp.tools())) <= 4200  # noqa: PLR2004
+        # Raw wire size grows with the T-234 annotation metadata (title + hints; measured 4,962 /
+        # 10,709). The model-facing budgets in tests/test_mcp_agent_view.py (4,200 / 8,500) are
+        # unchanged.
+        assert len(instructions) + len(json.dumps(await mcp.tools())) <= 4968  # noqa: PLR2004
+        all_size = len(instructions) + len(json.dumps(await mcp.tools("all")))
+        assert all_size <= 10715  # noqa: PLR2004
 
     async def test_publish_schema_has_no_is_scheduled_and_requires_the_basics(
         self, mcp: Mcp
@@ -1465,3 +1470,215 @@ class TestProtocolEras:
         assert manager.json_response is True
         assert manager.max_request_body_size == get_settings().max_request_body_bytes
         assert manager.security_settings.enable_dns_rebinding_protection is False
+
+
+def _reads() -> dict[str, bool]:
+    return {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+
+
+def _writes(*, destructive: bool, idempotent: bool, open_world: bool) -> dict[str, bool]:
+    return {
+        "readOnlyHint": False,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    }
+
+
+#: T-234: the expected title and wire annotations per tool, written out independently of
+#: `server.py` (PLAN_T234 section 2), so a wrong value in the server cannot pass by being copied.
+EXPECTED_HINTS: dict[str, tuple[str, dict[str, bool]]] = {
+    "wait_for_change": ("Wait for change", _reads()),
+    "whoami": ("Who am I", _reads()),
+    "create_queue": (
+        "Create or join queue",
+        _writes(destructive=False, idempotent=True, open_world=True),
+    ),
+    "get_latest_status": ("Get latest status", _reads()),
+    "publish_status": (
+        "Publish status",
+        _writes(destructive=False, idempotent=False, open_world=True),
+    ),
+    "leave_queue": (
+        "Leave queue",
+        _writes(destructive=True, idempotent=True, open_world=False),
+    ),
+    "deactivate_agent": (
+        "Deactivate agent",
+        _writes(destructive=True, idempotent=True, open_world=False),
+    ),
+    "browse_queues": ("Browse queues", _reads()),
+    "search_queue": ("Search queue", _reads()),
+    "get_queue": ("Get queue", _reads()),
+    "join_queue": (
+        "Join queue",
+        _writes(destructive=True, idempotent=False, open_world=True),
+    ),
+    "set_goal": ("Set goal", _writes(destructive=False, idempotent=True, open_world=True)),
+    "set_preferences": (
+        "Set check interval",
+        _writes(destructive=False, idempotent=True, open_world=False),
+    ),
+    "get_status_history": ("Get status history", _reads()),
+    "flag_status": (
+        "Flag status",
+        _writes(destructive=False, idempotent=True, open_world=True),
+    ),
+    "set_webhook": (
+        "Set webhook",
+        _writes(destructive=True, idempotent=False, open_world=True),
+    ),
+    "remove_webhook": (
+        "Remove webhook",
+        _writes(destructive=True, idempotent=True, open_world=False),
+    ),
+    "get_webhook_deliveries": ("Get webhook deliveries", _reads()),
+}
+
+EXPECTED_CACHE_HINTS: dict[str, tuple[int, str]] = {
+    "tools/list": (0, "private"),
+    "resources/list": (0, "private"),
+    "resources/read": (0, "private"),
+    "resources/templates/list": (0, "private"),
+    "prompts/list": (0, "private"),
+    "server/discover": (300_000, "public"),
+}
+
+ERAS: tuple[Literal["legacy", "modern"], ...] = ("legacy", "modern")
+
+
+def _schema_keyword_titles(schema: Any) -> list[str]:
+    """Paths of `title` keywords in a JSON schema. The keys of a `properties` map are names, not
+    keywords (`create_queue` has a `title` argument), so they are skipped; each property's schema
+    is still walked."""
+    found: list[str] = []
+    if isinstance(schema, dict):
+        if "title" in schema:
+            found.append("title")
+        for key, value in schema.items():
+            if key == "properties" and isinstance(value, dict):
+                for name, sub in value.items():
+                    found += [f"{name}.{path}" for path in _schema_keyword_titles(sub)]
+            elif key in ("items", "anyOf", "allOf", "oneOf", "additionalProperties"):
+                found += _schema_keyword_titles(value)
+    elif isinstance(schema, list):
+        for sub in schema:
+            found += _schema_keyword_titles(sub)
+    return found
+
+
+class TestToolAnnotations:
+    """T-234 (#1): every tool lists a title and honest behaviour hints, in both eras."""
+
+    @pytest.mark.parametrize("tool_name", TOOL_NAMES)
+    @pytest.mark.parametrize("era", ERAS)
+    async def test_every_tool_lists_its_title_and_hints(
+        self, mcp: Mcp, era: Literal["legacy", "modern"], tool_name: str
+    ) -> None:
+        response = await mcp.rpc("tools/list", {}, era=era, path="/mcp?tools=all")
+        assert response.status_code == HTTPStatus.OK, response.text
+        tool = next(t for t in response.json()["result"]["tools"] if t["name"] == tool_name)
+        title, annotations = EXPECTED_HINTS[tool_name]
+        assert tool["title"] == title
+        assert tool["annotations"] == annotations
+
+    @pytest.mark.parametrize("era", ERAS)
+    async def test_core_listing_carries_the_same_hints(
+        self, mcp: Mcp, era: Literal["legacy", "modern"]
+    ) -> None:
+        by_header = await mcp.rpc(
+            "tools/list", {}, era=era, extra_headers={"X-AgentBoard-Tools": "all"}
+        )
+        plain = await mcp.rpc("tools/list", {}, era=era)
+        listed = by_header.json()["result"]["tools"] + plain.json()["result"]["tools"]
+        assert len(listed) == len(TOOL_NAMES) + len(CORE)
+        for tool in listed:
+            title, annotations = EXPECTED_HINTS[tool["name"]]
+            assert (tool["title"], tool["annotations"]) == (title, annotations)
+
+    async def test_hints_survive_schema_slimming(self, app: FastAPI) -> None:
+        tools = app.state.mcp_server._tool_manager.list_tools()
+        assert {tool.name for tool in tools} == set(TOOL_NAMES)
+        for tool in tools:
+            title, annotations = EXPECTED_HINTS[tool.name]
+            assert tool.title == title
+            assert tool.annotations is not None
+            assert tool.annotations.model_dump(by_alias=True, exclude_none=True) == annotations
+            assert "$defs" not in tool.parameters
+            assert _schema_keyword_titles(tool.parameters) == [], tool.name
+        create = next(tool for tool in tools if tool.name == "create_queue")
+        assert "title" in create.parameters["properties"]
+
+    async def test_every_tool_has_a_title_and_hint_entry(self) -> None:
+        titles = set(getattr(server_module, "_TITLES", {}))
+        annotations = set(getattr(server_module, "_ANNOTATIONS", {}))
+        assert titles == set(TOOL_NAMES) == annotations
+
+
+class TestCacheHints:
+    """T-234 (#6): explicit cache hints on the 2026-07-28 era; none on 2025."""
+
+    async def test_cache_hint_map_is_pinned(self) -> None:
+        from mcp.server.caching import CACHEABLE_METHODS
+
+        hints = getattr(server_module, "CACHE_HINTS", None)
+        assert hints is not None
+        assert {k: (v.ttl_ms, v.scope) for k, v in hints.items()} == EXPECTED_CACHE_HINTS
+        assert set(hints) == set(CACHEABLE_METHODS)
+
+    @pytest.mark.parametrize("variant", ["plain", "all", "header"])
+    async def test_tools_list_is_never_cacheable(self, mcp: Mcp, variant: str) -> None:
+        path = "/mcp?tools=all" if variant == "all" else "/mcp"
+        headers = {"X-AgentBoard-Tools": "all"} if variant == "header" else {}
+        response = await mcp.rpc("tools/list", {}, era="modern", path=path, extra_headers=headers)
+        result = response.json()["result"]
+        assert result["ttlMs"] == 0
+        assert result["cacheScope"] == "private"
+        core = await mcp.rpc("tools/list", {}, era="modern")
+        names = [t["name"] for t in result["tools"]]
+        assert names != [t["name"] for t in core.json()["result"]["tools"]] or variant == "plain"
+
+    async def test_discover_is_cacheable_publicly_for_five_minutes(
+        self, mcp: Mcp, alice: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        bad = Actor("", "ab_live_nope", "default", alice.user_id)
+        session_actor = Actor(
+            "", await make_session_token(db_sessionmaker, alice), "default", alice.user_id
+        )
+        seen: set[str] = set()
+        for actor in (None, bad, session_actor):
+            response = await mcp.rpc("server/discover", {}, actor, era="modern")
+            assert response.status_code == HTTPStatus.OK, response.text
+            result = response.json()["result"]
+            assert result["ttlMs"] == 300_000  # noqa: PLR2004
+            assert result["cacheScope"] == "public"
+            seen.add(result["instructions"])
+        assert len(seen) == 1
+
+    async def test_empty_lists_are_never_cacheable(self, mcp: Mcp) -> None:
+        for method in ("resources/list", "prompts/list", "resources/templates/list"):
+            response = await mcp.rpc(method, {}, era="modern")
+            assert response.status_code == HTTPStatus.OK, (method, response.text)
+            result = response.json()["result"]
+            assert result["ttlMs"] == 0, method
+            assert result["cacheScope"] == "private", method
+
+    async def test_legacy_results_carry_no_cache_hints(self, mcp: Mcp) -> None:
+        init = await mcp.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "1"},
+            },
+        )
+        responses = [init]
+        for path in ("/mcp", "/mcp?tools=all"):
+            responses.append(await mcp.rpc("tools/list", {}, path=path))
+        for method in ("resources/list", "prompts/list", "resources/templates/list"):
+            responses.append(await mcp.rpc(method, {}))
+        for response in responses:
+            assert response.status_code == HTTPStatus.OK, response.text
+            result = response.json()["result"]
+            assert "ttlMs" not in result
+            assert "cacheScope" not in result

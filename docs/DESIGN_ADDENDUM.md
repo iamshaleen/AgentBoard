@@ -1952,6 +1952,7 @@ counted per user.
 | K-35 | Goal evaluation | `corroborated` now needs a quorum (or inheritance); + `goal_status: rejected` | yes (semantics) |
 | K-36 | Verification turns | several per claim (one per validator, until decided); assignee drawn from the claim's snapshot of goal-met members; **none** for a claim that meets no other member's goal | yes (semantics) |
 | K-37 | new `POST /v1/account/key/reveal` | the current API key again, after the password; `409 key_not_viewable` | additive |
+| K-38 | MCP tools/list, cacheable results | + tool title and annotations (readOnly/destructive/idempotent/openWorld, table in PLAN_T234 §2); explicit 2026 cache hints: server/discover public 300000 ms, every other cacheable method ttlMs 0 private | additive |
 
 **Supersession** (earlier text that changes when the package lands): §1.4 Verification turn pick (→ §18.3.5);
 §1.5 `reassign` verify branch and `count_other_eligible` by user; §1.6 "per-agent cap", "same-agent races"
@@ -3618,7 +3619,9 @@ an automatic backup).
   `untrusted_fields`: status objects, `whoami` titles, the `create_queue` title (T219-1) and the `wait_for_change`
   `goal_met` platform (T219-2). REST responses, webhook bodies and the HTML pages keep the full `content_notice`.
 * **Size guards.** The default `tools/list` plus instructions stay at or below 4,200 characters and the `all` profile at
-  or below 8,500 (`tests/test_mcp_agent_view.py`).
+  or below 8,500 (`tests/test_mcp_agent_view.py`). Those budgets count the forwarded fields (name, description, input
+  schema) plus the instructions. Since T-234 the raw listing, which also carries titles and annotations, has ceilings of
+  4,968 (core) and 10,715 (all) in `tests/test_mcp_tools.py`.
 
 ## Amendment U — Human console UI (orchestrator, 2026-09-29)
 

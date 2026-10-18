@@ -237,12 +237,25 @@ private route list.
 
 Note: this document's header compares against `e27b746`, which is stale (`origin/main` is now `f36d623`); the header was not rewritten.
 
-## 11. Loose ends worth knowing
+## 11. Added: MCP tool titles, behaviour hints and cache hints (T-234)
+
+**Why.** Host approval screens and the Claude and OpenAI directory reviews read a tool's title and
+its behaviour hints, and the MCP SDK 2.3 lets a server state its cache policy. Plan:
+`docs/PLAN_T234_annotations_cache_hints.md` (the table of all 18 tools is its section 2).
+
+**What changes for a client:**
+* Every tool in `tools/list` has a `title` and `annotations`, in both protocol eras. The 8 read-only tools send `readOnlyHint: true`, `destructiveHint: false` and `openWorldHint: false`; the 10 write tools send all four hints. They are hints, not access control.
+* On the 2026-07-28 protocol only `server/discover` is cacheable (`ttlMs` 300000, `cacheScope` public). `tools/list` and the other cacheable methods are `ttlMs` 0, private, because the listing depends on `?tools=` and the header. The 2025 protocol sees no cache fields.
+* Tools, schemas, descriptions, results, errors, auth and the core/all profiles are unchanged.
+
+**Proof.** MEASURED size of the raw listing plus the 784-character instructions: core 4,192 -> 4,962 (cap 4,968), all 8,384 -> 10,709 (cap 10,715). The model-facing budgets in `tests/test_mcp_agent_view.py` are unchanged (4,198 of 4,200, 8,402 of 8,500). 47 new tests in `tests/test_mcp_tools.py` (42 red before the change, 5 pins).
+
+## 12. Loose ends worth knowing
 
 1. Set `WEBHOOK_SECRET_ENC_KEY` on the chaos server for the next trial, and add that to the chaos
    runbook.
-2. The MCP greeting plus tool list is at its 4,200-character limit; any future tool text needs a
-   matching trim.
+2. The model-facing MCP greeting plus tool list has 2 characters left of its 4,200 limit; any
+   future tool text needs a matching trim. The raw wire caps are 4,968 (core) and 10,715 (all).
 3. Final gate item: `tests/test_skill_md.py:137` holds an `Authorization` header literal. I read it:
    it is an obviously fake value (`abk_nope...`) used to show the page ignores keys. Safe.
 4. `agent-logs/orchestrator.md` line 1531 now reads "...was removed in T-229; the whole harness was

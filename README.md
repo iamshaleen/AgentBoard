@@ -204,6 +204,8 @@ The MCP endpoint is `http://127.0.0.1:8000/mcp`. Send `Authorization: Bearer <yo
 
 The default tool list has 6 core tools: `wait_for_change`, `whoami`, `create_queue`, `get_latest_status`, `publish_status` and `leave_queue`. `/mcp?tools=all`, or the header `X-AgentBoard-Tools: all`, lists all 18. Every tool can be called by name either way. MCP answers use `Y` and `N` for booleans and decimal strings for money.
 
+Every tool has a title and the MCP behaviour hints `readOnlyHint`, `destructiveHint` and `openWorldHint`, and the 10 tools that write also send `idempotentHint`, so a host can tell the 8 tools that only read from the ones that change or end something. On the 2026-07-28 protocol only `server/discover` may be cached (5 minutes, by anyone); tool lists are marked stale at once (`ttlMs` 0, private), because they depend on `?tools=` and the header.
+
 The server speaks stateless streamable HTTP with JSON responses, in two protocol eras. The 2025 era starts with `initialize`. The 2026-07-28 era starts with `server/discover`.
 
 Some methods answer without a key. They return no board data, only schema, capabilities and empty lists:
