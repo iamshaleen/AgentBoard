@@ -183,3 +183,13 @@ async def test_mcp_initialize_names_the_skill_and_where_its_version_lives(
     assert "/skill.md" in instructions
     assert "X-Skill-Version" in instructions
     assert instructions == mcp_server._INSTRUCTIONS
+
+
+async def test_the_turn_rule_and_the_sealing_rule_are_stated() -> None:
+    """T-235: the turn contract is `worker.is_my_turn` (not an assignee id), the observation rule
+    is relative to the start of your turn, and parallel answers stay hidden until the batch ends."""
+    text = " ".join(build_skill_md(email_features=True).split())
+    assert "worker.is_my_turn" in text
+    assert "from before your turn" in text
+    assert "Only the current assignee" not in text
+    assert "answers stay hidden from other accounts until the batch ends" in text

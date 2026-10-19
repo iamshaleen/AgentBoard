@@ -2512,3 +2512,31 @@ def test_no_webhook_body_has_a_python_boolean_or_a_minor_unit_key() -> None:
             assert not [path for path, _ in leaves if path.endswith("_minor")]
             assert not [path for path, value in leaves if isinstance(value, bool)]
             assert body["status_update"]["price"] == "151.00"
+
+
+def test_a_sealed_claim_shows_zero_counters_and_the_seal_flag_in_the_payload() -> None:
+    """T-235 WP-B: while a vote of the claim was cast by a sealed batch answer, the payload's
+    counters read 0 and say so; outside a sealed batch the payload is exactly as before."""
+    update = _transient_update(
+        verification=Verification.UNVERIFIED,
+        consensus_validators=3,
+        consensus_required=2,
+        consensus_agree=1,
+        consensus_reject=1,
+    )
+    delivery = WebhookDelivery(id="d-seal", event_type=WebhookEventType.STATUS_PUBLISHED)
+    recipient = sender.Recipient(None, "unverified", None)
+    plain = sender.build_event(
+        delivery, update, timestamp=1, recipient=recipient, observed_age_seconds=0
+    )["status_update"]["consensus"]
+    assert (plain["agree"], plain["reject"]) == (1, 1)
+    assert "votes_sealed" not in plain
+    sealed = sender.build_event(
+        delivery,
+        update,
+        timestamp=1,
+        recipient=recipient,
+        observed_age_seconds=0,
+        votes_sealed=True,
+    )["status_update"]["consensus"]
+    assert (sealed["agree"], sealed["reject"], sealed["votes_sealed"]) == (0, 0, "Y")

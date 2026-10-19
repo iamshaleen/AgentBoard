@@ -44,6 +44,7 @@ CONSENSUS_KEYS = {
     "decided_at",
     "attempt",
     "rechecking",
+    "votes_sealed",
 }
 ROUND_KEYS = {
     "status_id",
@@ -56,6 +57,7 @@ ROUND_KEYS = {
     "reject",
     "active",
     "current_evaluator",
+    "current_evaluators",
     "next_evaluator",
     "votes",
     "round_ends_at",
@@ -63,6 +65,7 @@ ROUND_KEYS = {
     "attempt",
     "rechecking",
     "earlier_attempts",
+    "votes_sealed",
 }
 VOTE_KEYS = {
     "position",
@@ -138,8 +141,15 @@ async def test_a_fresh_queue_has_no_round_and_lists_carry_no_prediction(
 
 
 async def test_status_consensus_and_round_shape_then_the_outcome(
-    client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: async_sessionmaker[AsyncSession]
+    client: AsyncClient,
+    alice: Actor,
+    bob: Actor,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # pins the flag-off (rollback) path, T-235: two validators one after the other; the parallel
+    # flow is `test_a_parallel_batch_names_every_evaluator`
+    monkeypatch.setattr(get_settings(), "consensus_parallel_verification", False)
     queue_id = await _two_users(client, alice, bob)
     carol = await make_actor(db_sessionmaker, "carol")
     joined = await client.post(
@@ -166,6 +176,7 @@ async def test_status_consensus_and_round_shape_then_the_outcome(
         "decided_at": None,
         "attempt": 1,
         "rechecking": False,
+        "votes_sealed": False,
     }
     assert status["consensus"]["state"] == "pending"
     assert status["verification"] == "unverified"
@@ -222,6 +233,49 @@ async def test_status_consensus_and_round_shape_then_the_outcome(
     assert decided["consensus"]["decided_at"] is not None
 
 
+@pytest.mark.parallel_rounds
+async def test_a_parallel_batch_names_every_evaluator(
+    client: AsyncClient,
+    mcp: Mcp,
+    alice: Actor,
+    bob: Actor,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """T-235: with two validators both are asked at once. There is no single assignee, the round
+    lists every evaluator in seat order (`current_evaluator` is the first), nobody is "next", and
+    the
+    MCP view of the same documents agrees."""
+    queue_id = await _two_users(client, alice, bob)
+    carol = await make_actor(db_sessionmaker, "carol")
+    await client.post(
+        f"/v1/queues/{queue_id}/join",
+        json={"goal": {"goal_type": "in_stock"}},
+        headers=carol.headers,
+    )
+    await client.post(f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers)
+    await force_due(db_sessionmaker, queue_id)
+    rest = (await client.get(f"/v1/queues/{queue_id}", headers=bob.headers)).json()
+
+    worker = rest["worker"]
+    assert (worker["state"], worker["turn_kind"]) == ("ASSIGNED", "verification")
+    assert worker["current_assignee_agent_id"] is None
+    assert worker["current_assignee_name"] is None
+    assert worker["next_assignee"] is None
+    round_ = rest["consensus_round"]
+    assert round_["active"] is True
+    assert {e["agent_id"] for e in round_["current_evaluators"]} == {bob.agent_id, carol.agent_id}
+    seat_order = [v["agent_id"] for v in round_["votes"]]
+    assert [e["agent_id"] for e in round_["current_evaluators"]] == seat_order
+    assert round_["current_evaluator"] == round_["current_evaluators"][0]
+    assert round_["next_evaluator"] is None
+    assert "consensus_round.current_evaluators[].agent_name" in rest["untrusted_fields"]
+
+    over_mcp = await mcp.ok("get_queue", {"queue_id": queue_id}, bob)
+    view = agent_view.generic(rest)
+    assert over_mcp["consensus_round"] == view["consensus_round"]
+    assert over_mcp["worker"] == view["worker"]
+
+
 async def test_rest_and_mcp_return_the_same_consensus_documents(
     client: AsyncClient, mcp: Mcp, alice: Actor, bob: Actor
 ) -> None:
@@ -276,10 +330,13 @@ async def test_latest_keeps_the_proposers_evidence_after_a_non_deciding_vote(
     alice: Actor,
     bob: Actor,
     db_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """§18.13 (T-219): after a non-deciding agreeing vote the proposer still reads `met`, with its
     own (older) update as the evidence, identically over REST and MCP; a seat holder that has not
-    voted reads `unverified`."""
+    voted reads `unverified`. Pins the flag-off (serial) path, T-235: in a parallel batch the vote
+    is sealed and the proposer's `met` is withheld, see the next test."""
+    monkeypatch.setattr(get_settings(), "consensus_parallel_verification", False)
     queue_id = await _two_users(client, alice, bob)
     carol = await make_actor(db_sessionmaker, "carol")
     joined = await client.post(
@@ -335,3 +392,57 @@ async def test_latest_keeps_the_proposers_evidence_after_a_non_deciding_vote(
         await client.get(f"/v1/queues/{queue_id}/status/latest", headers=order[0].headers)
     ).json()
     assert (voter["goal_status"], voter["goal_evidence_status_id"]) == ("met", vote_status["id"])
+
+
+@pytest.mark.parallel_rounds
+async def test_a_sealed_batch_answer_withholds_met_and_says_why(
+    client: AsyncClient,
+    mcp: Mcp,
+    alice: Actor,
+    bob: Actor,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """T-235 WP-B (RR-5): while another account's parallel-batch answer is sealed, the proposer's
+    `met` reads `unverified` with `sealed_pending` (REST) / `Y` (MCP); the account that published
+    answer sees nothing different about the others' seal; after the batch ends it is `met` again."""
+    queue_id = await _two_users(client, alice, bob)
+    carol = await make_actor(db_sessionmaker, "carol")
+    await client.post(
+        f"/v1/queues/{queue_id}/join",
+        json={"goal": {"goal_type": "in_stock"}},
+        headers=carol.headers,
+    )
+    await client.put(
+        f"/v1/queues/{queue_id}/goal", json={"goal_type": "in_stock"}, headers=alice.headers
+    )
+    await client.post(f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers)
+    await force_due(db_sessionmaker, queue_id)
+    first = (await client.get(f"/v1/queues/{queue_id}", headers=bob.headers)).json()
+    holders = {e["agent_id"] for e in first["consensus_round"]["current_evaluators"]}
+    assert holders == {bob.agent_id, carol.agent_id}
+    voted = await client.post(
+        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=bob.headers
+    )
+    assert voted.status_code == HTTPStatus.CREATED, voted.text
+
+    latest = (
+        await client.get(f"/v1/queues/{queue_id}/status/latest", headers=alice.headers)
+    ).json()
+    assert (latest["goal_status"], latest["goal_reached"], latest["sealed_pending"]) == (
+        "unverified",
+        None,
+        True,
+    )
+    over_mcp = await mcp.ok("get_latest_status", {"queue_id": queue_id}, alice)
+    assert (over_mcp["goal_status"], over_mcp["sealed_pending"]) == ("unverified", "Y")
+    # the answer's own publisher is not withheld by its sibling's silence, only by others' seals
+    own = (await client.get(f"/v1/queues/{queue_id}/status/latest", headers=bob.headers)).json()
+    assert own["status_update"]["id"] == voted.json()["status_update"]["id"]
+
+    done = await client.post(
+        f"/v1/queues/{queue_id}/status", json=publish_body(), headers=carol.headers
+    )
+    assert done.status_code == HTTPStatus.CREATED, done.text
+    after = (await client.get(f"/v1/queues/{queue_id}/status/latest", headers=alice.headers)).json()
+    assert after["sealed_pending"] is False
+    assert after["goal_status"] == "met"

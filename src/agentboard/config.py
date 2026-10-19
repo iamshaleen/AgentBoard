@@ -171,6 +171,13 @@ class Settings(BaseSettings):
     consensus_max_validators: int = Field(default=10, ge=1, le=50)
     consensus_min_agree: int = Field(default=2, ge=1, le=10)
     consensus_max_reverifications: int = Field(default=1, ge=0, le=2)
+    #: T-235 (DESIGN_ADDENDUM §20): ask the `k` validators that can decide a claim together, each
+    #: with its own verification lease, instead of one per recheck. Gates only the creation of a
+    #: batch; an open batch always finishes. `false` is the rollback to the serial flow.
+    consensus_parallel_verification: bool = True
+    #: T-235 WP-B (§20): seal each parallel validator's answer from every other account until its
+    #: batch ends (or the round is decided, closed or disputed). `false` shows every row at once.
+    consensus_seal_batches: bool = True
     status_freshness_intervals: int = Field(default=2, ge=1)
     latest_by_platform_max: int = Field(default=20, gt=0)
     flag_dispute_min_flags: int = Field(default=2, ge=1)

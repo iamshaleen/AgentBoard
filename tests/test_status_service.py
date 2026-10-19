@@ -1085,23 +1085,37 @@ class TestReads:
             for i in range(5)
         ]
         async with file_sessionmaker() as session:
-            first = await status_service.history(session, queue_id=world.queue_id, limit=2)
+            first = await status_service.history(
+                session, queue_id=world.queue_id, viewer=status_service.EVERYTHING, limit=2
+            )
             assert [u.id for u in first.items] == ids[::-1][:2]
             assert first.next_cursor is not None
             second = await status_service.history(
-                session, queue_id=world.queue_id, limit=2, cursor=first.next_cursor
+                session,
+                queue_id=world.queue_id,
+                viewer=status_service.EVERYTHING,
+                limit=2,
+                cursor=first.next_cursor,
             )
             assert [u.id for u in second.items] == ids[::-1][2:4]
             last = await status_service.history(
-                session, queue_id=world.queue_id, limit=2, cursor=second.next_cursor
+                session,
+                queue_id=world.queue_id,
+                viewer=status_service.EVERYTHING,
+                limit=2,
+                cursor=second.next_cursor,
             )
             assert [u.id for u in last.items] == ids[:1]
             assert last.next_cursor is None
-            newest = await status_service.latest(session, queue_id=world.queue_id)
+            newest = await status_service.latest(
+                session, queue_id=world.queue_id, viewer=status_service.EVERYTHING
+            )
             assert newest is not None
             assert newest.id == ids[-1]
             with pytest.raises(InvalidCursor):
-                await status_service.history(session, queue_id=world.queue_id, cursor="!!!")
+                await status_service.history(
+                    session, queue_id=world.queue_id, viewer=status_service.EVERYTHING, cursor="!!!"
+                )
 
     async def test_publishers_24h_counts_distinct_agents(
         self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings

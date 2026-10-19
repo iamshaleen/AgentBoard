@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from fastapi import FastAPI
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -51,6 +52,7 @@ from tests.api_harness import (
     running_mcp,
 )
 from tests.factories import make_agent, make_membership, make_queue
+from tests.test_consensus import advance, batch_world, due_at
 from tests.test_goal_met_exit import QUORUM_GOALS, corroborate, exit_at
 from tests.test_mcp_tools import Mcp
 from tests.test_status_service import LEASE, T0, make_world
@@ -228,6 +230,54 @@ async def test_your_turn_wakes_a_waiting_member(
     assert entry.turn_kind == "regular"
     assert entry.lease_expires_at == at(2 + LEASE)
     assert clock.sleeps == [POLL]
+
+
+async def test_both_leaseholders_of_a_parallel_batch_get_their_turn(
+    db_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """T-235: each leaseholder is woken for its own verification turn, with the batch deadline;
+    the validator that is not in the batch is not."""
+    world, claim, order = await batch_world(db_sessionmaker, settings)
+    due = await due_at(world)
+    await advance(world, due)
+    seen: dict[str, Any] = {}
+    for name in order:
+        principal = await principal_of(db_sessionmaker, world.actors[name].agent_id)
+        out = await wait_for_change(
+            db_sessionmaker, principal, settings=settings, now=due + timedelta(seconds=5)
+        )
+        seen[name] = only(out)
+    assert [seen[n].is_my_turn for n in order] == [True, True, False]
+    assert {seen[n].turn_kind for n in order[:2]} == {"verification"}
+    assert {seen[n].verify_platform for n in order[:2]} == {"amazon"}
+    assert seen[order[0]].lease_expires_at == seen[order[1]].lease_expires_at
+    assert seen[order[2]].turn_kind is None
+
+
+#: statements of one `wait_for_change` snapshot (no `since`) for a one-queue account, counted
+#: before T-235 (R-6): the batch lookup runs only for a queue that is in a batch.
+WAIT_SNAPSHOT_STATEMENTS_PRE_T235 = 7
+
+
+async def test_the_statement_count_of_a_wait_snapshot_outside_a_batch_is_unchanged(
+    db_engine: AsyncEngine,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    world = await make_world(db_sessionmaker, settings, ["alice", "bob"])
+    await world.start_turn("alice", at=T0)
+    principal = await principal_of(db_sessionmaker, world.actors["bob"].agent_id)
+    seen: list[str] = []
+
+    def record(*args: Any) -> None:
+        seen.append(str(args[2]))
+
+    event.listen(db_engine.sync_engine, "before_cursor_execute", record)
+    try:
+        await wait_for_change(db_sessionmaker, principal, settings=settings, now=at(5))
+    finally:
+        event.remove(db_engine.sync_engine, "before_cursor_execute", record)
+    assert len(seen) == WAIT_SNAPSHOT_STATEMENTS_PRE_T235
 
 
 async def test_a_turn_already_pending_returns_at_once(

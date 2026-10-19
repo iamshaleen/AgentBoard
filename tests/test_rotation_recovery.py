@@ -45,6 +45,7 @@ from tests.api_harness import (
     rest_create_queue,
 )
 from tests.factories import make_agent, make_membership, make_queue
+from tests.test_consensus import advance, batch_world, due_at, leases, vote_payload
 
 T = datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC)
 DOWNTIME = 600
@@ -484,3 +485,44 @@ class TestLifespanOrdering:
             pass  # the server started anyway
         # (the app's JSON logging owns the root handlers, so read the structured line from stderr)
         assert "rotation.recovery_failed" in capsys.readouterr().err
+
+
+class TestParallelBatch:
+    async def test_a_batch_is_paused_for_the_downtime(
+        self,
+        file_sessionmaker: async_sessionmaker[AsyncSession],
+        settings_factory: Callable[..., Settings],
+    ) -> None:
+        """T-235: the leases of a parallel batch have no deadline of their own; extending the
+        queue's `lease_expires_at` pauses them all. No miss is charged and both validators can still
+        publish an observation made before the outage."""
+        settings = settings_factory(goal_met_auto_leave=False)
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        before = await _queue(file_sessionmaker, world.queue_id)
+        await write_heartbeat(file_sessionmaker, due + timedelta(seconds=20))
+
+        result = await recover_after_downtime(
+            file_sessionmaker, settings=settings, now=due + timedelta(seconds=20 + DOWNTIME)
+        )
+
+        assert result == RecoveryResult(downtime_seconds=DOWNTIME, leases_extended=1)
+        after = await _queue(file_sessionmaker, world.queue_id)
+        assert before.lease_expires_at is not None
+        assert after.lease_expires_at == before.lease_expires_at + timedelta(seconds=DOWNTIME)
+        assert after.assigned_at == before.assigned_at  # the batch identity does not move
+        assert after.current_assignee_id is None
+        assert [state for _, state in await leases(world, claim)] == [None, None]
+
+        tick_at = due + timedelta(seconds=21 + DOWNTIME)
+        await run_tick_once(file_sessionmaker, settings=settings, now=tick_at)
+        for name in order:
+            assert (await world.membership(name)).consecutive_misses == 0
+
+        now = due + timedelta(seconds=30 + DOWNTIME)
+        await asyncio.gather(
+            world.publish_raw(order[0], now=now, payload=vote_payload(due)),
+            world.publish_raw(order[1], now=now, payload=vote_payload(due, observed_after=4)),
+        )
+        assert (await world.update(claim)).consensus_agree == 2

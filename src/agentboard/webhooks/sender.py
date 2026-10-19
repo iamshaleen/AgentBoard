@@ -43,6 +43,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentboard import policy
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
 from agentboard.errors import (
@@ -207,6 +208,7 @@ def build_event(
     recipient: Recipient,
     observed_age_seconds: int,
     root_disputed: bool = False,
+    votes_sealed: bool = False,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """The webhook body (ARCHITECTURE §14.1 + DESIGN_ADDENDUM §6.3 / §5.2).
@@ -231,6 +233,10 @@ def build_event(
         root_disputed=root_disputed,
     )
     decided_at = view["decided_at"]
+    if votes_sealed:  # WP-B: the counters are derived from a batch answer that is still sealed
+        view = {**view, "agree": 0, "reject": 0}
+        if _enum_value(view["state"]) == "debated":  # defence in depth: the label shows the vote
+            view = {**view, "state": "pending", "rechecking": False}
     consensus = {
         "state": _enum_value(view["state"]),
         "validators": view["validators"],
@@ -244,6 +250,8 @@ def build_event(
         "attempt": view["attempt"],
         "rechecking": _yn(view["rechecking"]),
     }
+    if votes_sealed:  # present only while true: a payload outside a sealed batch is unchanged
+        consensus["votes_sealed"] = "Y"
     recipient_view: dict[str, Any] = {
         "goal_reached": _yn(recipient.goal_reached),
         "goal_status": recipient.goal_status,
@@ -275,7 +283,11 @@ def build_event(
             "source_url": status_update.source_url,
             "observed_at": _iso(status_update.observed_at),
             "created_at": _iso(status_update.created_at),
-            "verification": _enum_value(status_update.verification),
+            "verification": (
+                "unverified"
+                if votes_sealed and _enum_value(status_update.verification) == "debated"
+                else _enum_value(status_update.verification)
+            ),
             "corroborated_by": status_update.corroborated_by_status_id,
             "consensus": consensus,
             "flags_count": status_update.flags_count,
@@ -683,8 +695,16 @@ async def fan_out_pending(
     moment = now or utcnow()
     updates = 0
     deliveries = 0
+    # WP-B: a row sealed from other accounts is not announced until it is revealed (its
+    # `fanned_out_at` stays NULL); the worker polls, and the reveal wakes it
+    unsealed: sa.ColumnElement[bool] = (
+        ~policy.sealed_exists(moment) if settings.consensus_seal_batches else sa.true()
+    )
     plans = (
-        (WebhookEventType.STATUS_PUBLISHED, StatusUpdate.fanned_out_at.is_(None)),
+        (
+            WebhookEventType.STATUS_PUBLISHED,
+            sa.and_(StatusUpdate.fanned_out_at.is_(None), unsealed),
+        ),
         (
             WebhookEventType.STATUS_DISPUTED,
             sa.and_(

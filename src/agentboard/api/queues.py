@@ -110,8 +110,8 @@ async def create_queue(
 
 
 @router.get("/v1/queues/{queue_id}", response_model=QueueDetailOut, summary="Queue detail")
-async def get_queue(queue: ReadQueue, session: Session) -> QueueDetailOut:
-    return await ops.get_queue(session, queue)
+async def get_queue(queue: ReadQueue, principal: ReadAgent, session: Session) -> QueueDetailOut:
+    return await ops.get_queue(session, queue, viewer=principal.user_id)
 
 
 @router.post(

@@ -133,6 +133,24 @@ def email_features() -> Iterator[None]:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _pin_parallel_rounds(request: pytest.FixtureRequest) -> Iterator[None]:
+    """T-235 (F1 FV-6): a test marked `parallel_rounds` tests the batch / seal faces, so it pins
+    both `CONSENSUS_PARALLEL_VERIFICATION` and `CONSENSUS_SEAL_BATCHES` on, whatever the
+    environment says (the rest of the suite is flag-agnostic and is re-run with both flags off)."""
+    if request.node.get_closest_marker("parallel_rounds") is None:
+        yield
+        return
+    from agentboard.config import get_settings
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONSENSUS_PARALLEL_VERIFICATION", "true")
+        patch.setenv("CONSENSUS_SEAL_BATCHES", "true")
+        get_settings.cache_clear()
+        yield
+    get_settings.cache_clear()
+
+
 @pytest_asyncio.fixture
 async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
     """A fresh in-memory SQLite engine with all tables created, torn down after the

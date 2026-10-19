@@ -450,6 +450,40 @@ class TestLatestStatusBudget:
         assert len(json.dumps(view)) <= LATEST_BUDGET, len(json.dumps(view))
 
 
+class TestSealedFlags:
+    """T-235 WP-B: the two flags mean something only when true, so a read outside a sealed batch
+    is exactly as large as before."""
+
+    def test_sealed_pending_appears_only_when_true_and_changes_the_etag(self) -> None:
+        plain = agent_view.latest_status(_latest())
+        assert "sealed_pending" not in plain
+        withheld = agent_view.latest_status(
+            _latest(sealed_pending=True, goal_status="unverified", goal_reached=None)
+        )
+        assert withheld["sealed_pending"] == "Y"
+        assert withheld["etag"] != plain["etag"]
+        off = agent_view.latest_status(_latest(sealed_pending=False))
+        assert "sealed_pending" not in off
+        assert off["etag"] == plain["etag"]
+
+    def test_votes_sealed_appears_in_the_compact_consensus_only_when_true(self) -> None:
+        sealed = _status(consensus={**_status()["consensus"], "votes_sealed": True, "agree": 0})
+        view = agent_view.latest_status(_latest(status_update=sealed))
+        assert view["status_update"]["consensus"]["votes_sealed"] == "Y"
+        quiet = _status(consensus={**_status()["consensus"], "votes_sealed": False})
+        assert (
+            "votes_sealed"
+            not in agent_view.latest_status(_latest(status_update=quiet))["status_update"][
+                "consensus"
+            ]
+        )
+
+    def test_the_generic_view_drops_false_flags(self) -> None:
+        out = agent_view.generic({"votes_sealed": False, "sealed_pending": False, "active": False})
+        assert out == {"active": "N"}
+        assert agent_view.generic({"votes_sealed": True})["votes_sealed"] == "Y"
+
+
 @pytest.mark.asyncio
 class TestSizeGuards:
     async def test_default_tools_list_and_instructions_fit_the_budget(self, mcp: Mcp) -> None:

@@ -47,6 +47,7 @@ from tests.api_harness import (
     GTIN_C,
     Actor,
     build_app,
+    force_due,
     make_actor,
     make_client,
     membership_id_of,
@@ -342,6 +343,7 @@ async def test_pages_show_the_v1_1_read_model(client: AsyncClient, alice: Actor)
         "worker.next_assignee.agent_name",
         "consensus_round.proposer.agent_name",
         "consensus_round.current_evaluator.agent_name",
+        "consensus_round.current_evaluators[].agent_name",
         "consensus_round.next_evaluator.agent_name",
         "consensus_round.votes[].agent_name",
     ]
@@ -769,3 +771,34 @@ async def test_every_link_in_the_pages_points_under_api_or_to_the_unmoved_paths(
         assert page.by_id["link-ui"]["href"] == "/"  # the human console
     board = Page((await client.get("/api", headers=alice.headers)).text)
     assert f"/api/queues/{queue_id}" in [a["href"] for t, a in board.attrs_of if t == "a"]
+
+
+@pytest.mark.parallel_rounds
+async def test_every_leaseholder_of_a_parallel_batch_is_told_it_is_its_turn_to_check(
+    client: AsyncClient,
+    alice: Actor,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """R-4 a (T-235): during a parallel verification batch `worker.current_assignee_agent_id` is
+    null, yet the agent-facing queue page says "Your turn to check" to each of the two leaseholders
+    and not to the validator that was not asked, nor to the proposer."""
+    queue_id = str((await rest_create_queue(client, alice)).json()["id"])
+    others = {name: await make_actor(db_sessionmaker, name) for name in ("bob", "carol", "dave")}
+    for actor in others.values():
+        joined = await client.post(
+            f"/v1/queues/{queue_id}/join",
+            json={"goal": {"goal_type": "in_stock"}},
+            headers=actor.headers,
+        )
+        assert joined.status_code == HTTPStatus.CREATED, joined.text
+    await client.post(f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers)
+    await force_due(db_sessionmaker, queue_id)
+    assert (await client.get(f"/v1/queues/{queue_id}", headers=alice.headers)).is_success
+
+    marks: dict[str, str] = {}
+    for name, actor in {"alice": alice, **others}.items():
+        response = await client.get(f"/api/queues/{queue_id}", headers=actor.headers)
+        assert response.status_code == HTTPStatus.OK
+        marks[name] = Page(response.text).by_id["viewer"]["data-viewer-is-assignee"]
+    assert marks["alice"] == "N"
+    assert sorted(marks[n] for n in others) == ["N", "Y", "Y"]

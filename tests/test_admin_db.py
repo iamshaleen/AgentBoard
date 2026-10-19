@@ -24,6 +24,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from agentboard import admin
 from agentboard.config import Settings
+from agentboard.db import Base, init_models
+from agentboard.models import VerificationLease
 from agentboard.schema_check import find_drift
 from tests.mail_helpers import PROD_MAIL_SETTINGS
 from tests.old_schema import (
@@ -102,7 +104,7 @@ class TestDbCheck:
         code, out, err = await _run(settings, "db-check", capsys=capsys)
         assert code == 1
         lines = out.splitlines()
-        assert lines[0] == "schema drift: 79 difference(s)"
+        assert lines[0] == "schema drift: 81 difference(s)"
         assert len(lines) == 1 + len(OLD_V1_EXPECTED_DRIFT)
         assert "agents.disabled_at: column is missing from the database" in out
         assert "db-reset-dev" in err  # the remedy goes to stderr, stdout stays the report
@@ -121,6 +123,39 @@ class TestDbCheck:
         assert code == 1
         assert _digest(path) == before
         assert sorted(p.name for p in tmp_path.iterdir()) == ["old.db"]
+
+    async def test_a_pre_t235_database_reports_the_missing_lease_table_until_the_first_start(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """R-8 (T-235): `db-check` before the first start of the new server reports
+        `verification_leases` as missing; one start (`init_models`, which runs `create_all`) adds
+        the table and `db-check` is clean: no `db-reset-dev` is needed."""
+        path = tmp_path / "pre235.db"
+        settings = settings_factory(database_url=_url(path))
+        engine = create_async_engine(_url(path))
+        try:
+            old_tables = [
+                table
+                for name, table in Base.metadata.tables.items()
+                if name != VerificationLease.__tablename__
+            ]
+            async with engine.begin() as conn:
+                await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=old_tables))
+            code, out, _ = await _run(settings, "db-check", capsys=capsys)
+            assert code == 1
+            assert out.splitlines()[0] == "schema drift: 1 difference(s)"
+            assert "verification_leases" in out
+            assert "missing" in out
+
+            await init_models(engine)  # what the first start of the new server does
+
+            code, out, _ = await _run(settings, "db-check", capsys=capsys)
+            assert (code, out.strip()) == (0, "schema OK")
+        finally:
+            await engine.dispose()
 
     async def test_missing_file_is_unreachable_exit_2_and_is_not_created(
         self,

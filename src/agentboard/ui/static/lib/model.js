@@ -65,12 +65,23 @@ export function readConsensus(raw) {
     // 18.11.1: absent on older servers -> today's rendering
     attempt: Math.max(1, n(raw.attempt) ?? 1),
     rechecking: raw.rechecking === true,
+    // T-235 WP-B: the counts are 0 while a batch answer that cast a vote is still sealed
+    votesSealed: raw.votes_sealed === true,
   };
 }
 
 /** @param {unknown} raw @returns {{agentId:string|null, agentName:string|null}|null} */
 function person(raw) {
   return isObj(raw) ? { agentId: nonEmpty(raw.agent_id), agentName: str(raw.agent_name) ?? str(raw.name) } : null;
+}
+
+/** @param {Record<string, unknown>} raw @returns {{agentId:string|null, agentName:string|null}[]} */
+function readEvaluators(raw) {
+  if (Array.isArray(raw.current_evaluators)) {
+    return raw.current_evaluators.map(person).filter((p) => p !== null).slice(0, 50);
+  }
+  const single = person(raw.current_evaluator);
+  return single === null ? [] : [single];
 }
 
 /**
@@ -108,6 +119,8 @@ export function readRound(raw) {
     reject: n(raw.reject) ?? 0,
     active: raw.active === true,
     currentEvaluator: person(raw.current_evaluator),
+    // T-235: every validator of an open parallel verification batch; older servers send only `current_evaluator`
+    currentEvaluators: readEvaluators(raw),
     nextEvaluator: person(raw.next_evaluator),
     votes: votes.slice(0, 50),
     votesSkipped,
@@ -115,6 +128,7 @@ export function readRound(raw) {
     votesUntil: time(raw.votes_until),
     attempt: Math.max(1, n(raw.attempt) ?? 1),
     rechecking: raw.rechecking === true,
+    votesSealed: raw.votes_sealed === true,
     earlierAttempts: (Array.isArray(raw.earlier_attempts) ? raw.earlier_attempts : []).filter(isObj).slice(0, 5).map((a) => ({ validators: n(a.validators), agree: n(a.agree) ?? 0, reject: n(a.reject) ?? 0 })),
   };
 }
@@ -260,6 +274,8 @@ export function readLatest(raw) {
     goalReached: bool(raw.goal_reached),
     goalStatus: str(raw.goal_status),
     goalEvidenceStatusId: str(raw.goal_evidence_status_id),
+    // T-235 WP-B: `met` is withheld only because another account's parallel-batch answer is sealed
+    sealedPending: raw.sealed_pending === true,
     contentNotice: str(raw.content_notice),
   };
 }
@@ -545,6 +561,7 @@ export function goalView(latest, o = {}) {
     // S14: only say "others are re-checking it" while a round is really pending for the evidence result.
     const ec = evidence && evidence.consensus;
     if (status === 'unverified' && ec && (ec.state === 'pending' || (ec.state === 'debated' && ec.rechecking)) && !(ec.required > ec.validators)) parts.push(' ', e.rechecking);
+    if (status === 'unverified' && latest.sealedPending === true) parts.push(' ', S.consensus.sealedPending);
     v = { key: status, tone, icon, title: e.title, parts, recheck: status === 'met' || status === 'unverified' };
   } else if (status !== null) {
     v = {
@@ -570,11 +587,17 @@ export function rotationView(queue, o) {
   const w = queue.worker;
   const archived = queue.archived === true;
   const ids = o.meAgentIds ?? o.meAgentId;
-  const isMe = isOwnAgent(ids, w.assigneeId);
+  // T-235: during a parallel verification batch nobody is "the" assignee (`current_assignee_*` is null) and
+  // the round lists every validator that is checking; the turn is never derived from the assignee id there.
+  const round = queue.consensusRound;
+  const batch = w.state === 'ASSIGNED' && w.assigneeId === null && w.turnKind === 'verification';
+  const evaluators = batch && round && round.active ? round.currentEvaluators : [];
+  const isMe = batch ? evaluators.some((e) => isOwnAgent(ids, e.agentId)) : isOwnAgent(ids, w.assigneeId);
   const nextIsMe = w.nextAssignee ? isOwnAgent(ids, w.nextAssignee.agentId) : false;
   const base = {
     archived, membersCount: queue.membersCount, verifyPlatform: w.verifyPlatform, isMe, assigneeId: w.assigneeId, assignedAt: w.assignedAt, leaseSeconds: queue.leaseSeconds,
     assigneeName: w.assigneeName, turnKind: w.turnKind, nextAssignee: w.nextAssignee, nextIsMe,
+    batch, evaluators,
   };
   if (w.state === 'ASSIGNED') {
     const remaining = w.leaseExpiresAt === null ? null : w.leaseExpiresAt - o.now;

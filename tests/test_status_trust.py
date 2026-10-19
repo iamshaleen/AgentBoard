@@ -14,20 +14,26 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import Settings
+from agentboard.errors import StaleObservation
 from agentboard.models import (
+    Agent,
     FlagReason,
     GoalStatus,
     GoalType,
     Membership,
+    StatusUpdate,
     TaskQueue,
     Verification,
     WorkerState,
 )
 from agentboard.rotation import state_machine
 from agentboard.services import flag_service, status_service
+from tests.factories import make_status_update
+from tests.test_consensus import advance, batch_world, due_at, vote_payload
 from tests.test_status_service import (
     INTERVAL,
     LEASE,
@@ -492,3 +498,99 @@ class TestEveryGoalStatus:
         assert (result.reached, result.status) == expected
         if expected[1] in {GoalStatus.NO_STATUS, GoalStatus.NOT_A_MEMBER, GoalStatus.WATCH_ONLY}:
             assert result.evidence_status_id is None
+
+
+# --- T-235: the DR-9 floor for a parallel verification batch (ADDENDUM §20, 2.13) -----------
+
+
+class TestBatchObservationFloor:
+    async def test_a_sibling_observed_earlier_but_published_later_is_accepted(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        first = await world.publish_raw(
+            order[0], now=due + timedelta(seconds=8), payload=vote_payload(due, observed_after=5)
+        )
+        # observed before the sibling's row, published after it: not_newer must not fire
+        second = await world.publish_raw(
+            order[1], now=due + timedelta(seconds=12), payload=vote_payload(due, observed_after=4)
+        )
+        assert not first.replayed
+        assert not second.replayed
+        row = await world.update(claim)
+        assert (row.consensus_agree, row.verification) == (2, Verification.CORROBORATED)
+
+    async def test_a_replay_from_before_the_batch_is_still_rejected(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        # the claim was observed 100 s into the future of its turn, so the batch must not accept
+        # an observation that is not newer than it, whoever its sibling is
+        await set_observed(world, claim, T0 + timedelta(seconds=100))
+        due = await due_at(world)
+        await advance(world, due)
+        with pytest.raises(StaleObservation) as exc:
+            await world.publish_raw(
+                order[0],
+                now=due + timedelta(seconds=10),
+                payload=vote_payload(T0, observed_after=90),
+            )
+        assert exc.value.reason == "not_newer"
+
+    async def test_latest_per_platform_is_tie_safe(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """Two rows of one platform with the same `observed_at` (siblings of a batch) count once;
+        the tie goes to the larger id, like `policy.latest_by_platform`."""
+        world = await make_world(file_sessionmaker, settings, ["p", "q"])
+        at = T0 + timedelta(seconds=30)
+        async with file_sessionmaker() as session:
+            queue = await session.get(TaskQueue, world.queue_id)
+            assert queue is not None
+            for name, row_id in (("p", "aaaa"), ("q", "bbbb")):
+                member = await session.get(Membership, world.actors[name].membership_id)
+                assert member is not None
+                agent = await session.get(Agent, member.agent_id)
+                assert agent is not None
+                await make_status_update(
+                    session,
+                    queue=queue,
+                    membership=member,
+                    agent=agent,
+                    id=row_id,
+                    platform="amazon",
+                    observed_at=at,
+                    created_at=at,
+                )
+            other_member = await session.get(Membership, world.actors["p"].membership_id)
+            assert other_member is not None
+            other_agent = await session.get(Agent, other_member.agent_id)
+            assert other_agent is not None
+            await make_status_update(
+                session,
+                queue=queue,
+                membership=other_member,
+                agent=other_agent,
+                id="cccc",
+                platform="other",
+                observed_at=at - timedelta(seconds=5),
+                created_at=at,
+            )
+            await session.commit()
+        async with file_sessionmaker() as session:
+            rows = await status_service._latest_per_platform_rows(
+                session, queue_id=world.queue_id, limit=2
+            )
+        assert sorted(r.id for r in rows) == ["bbbb", "cccc"]  # one row for "amazon", not two
+
+
+async def set_observed(world: World, status_id: str, observed_at: Any) -> None:
+    async with world.sm() as session:
+        await session.execute(
+            sa.update(StatusUpdate)
+            .where(StatusUpdate.id == status_id)
+            .values(observed_at=observed_at)
+        )
+        await session.commit()

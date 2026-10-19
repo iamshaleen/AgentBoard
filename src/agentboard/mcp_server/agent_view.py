@@ -34,6 +34,9 @@ PAGE_CONTENT_NOTICE: Final = (
 )
 
 _DROP_KEYS: Final = frozenset({"price_minor", "amount_minor"})
+#: Flags that mean something only when true (T-235 WP-B): absent means N, so a read outside a sealed
+#: batch is exactly as large as before.
+_ABSENT_WHEN_FALSE: Final = frozenset({"sealed_pending", "votes_sealed"})
 _KEEP_NULL: Final = frozenset({"status_update", "goal_reached", "next_cursor", "queue"})
 _STATUS_FIELDS: Final = (
     "id",
@@ -79,6 +82,8 @@ def _clean_map(node: dict[str, Any]) -> dict[str, Any]:
             continue
         if value is None and key not in _KEEP_NULL:
             continue
+        if key in _ABSENT_WHEN_FALSE and value is False:
+            continue
         if key == "content_notice":
             out[key] = CONTENT_NOTICE_SHORT
             continue
@@ -100,6 +105,8 @@ def _status(status: dict[str, Any]) -> dict[str, Any]:
         out["flags_count"] = status["flags_count"]
     consensus = status.get("consensus") or {}
     out["consensus"] = {key: consensus.get(key) for key in ("state", "agree", "required")}
+    if consensus.get("votes_sealed"):  # WP-B: the counts are 0 because a vote is still sealed
+        out["consensus"]["votes_sealed"] = yn(True)
     publisher = status.get("publisher") or {}
     out["publisher"] = publisher.get("display_name")
     out["untrusted_fields"] = [
@@ -218,6 +225,8 @@ def latest_status(payload: dict[str, Any], *, since: str | None = None) -> dict[
         view["goal_evidence_status_id"] = evidence
     if payload.get("left_reason"):
         view["left_reason"] = payload["left_reason"]
+    if payload.get("sealed_pending"):  # WP-B: `unverified` only until a parallel batch ends
+        view["sealed_pending"] = yn(True)
     etag = fingerprint(view)
     if since is not None and since == etag:
         return {

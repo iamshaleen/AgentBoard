@@ -74,10 +74,12 @@ from tests.api_harness import (
     GTIN_B,
     Actor,
     build_app,
+    force_due,
     force_lease_expired,
     make_actor,
     make_agent_actor,
     membership_id_of,
+    publish_body,
     rest_create_queue,
 )
 
@@ -526,6 +528,57 @@ async def test_a_second_agent_of_the_account_starts_only_its_own_turns(
     assert call.env["AGENTBOARD_QUEUE_ID"] == second_queue
     assert call.env["AGENTBOARD_MEMBERSHIP_ID"] == second_membership
     assert_auth_headers([seen.request for seen in served.recorder.waits()], alice.api_key, "second")
+
+
+@pytest.mark.parallel_rounds
+async def test_two_waiters_of_one_parallel_batch_each_start_a_verification_session(
+    served: Served, fake_time: FakeTime
+) -> None:
+    """T-235: with three validators two votes decide, so two of them are asked at once. Each of
+    the two waiters starts one verification session with the same lease; the third starts none."""
+    alice = await make_actor(served.sessions, "alice")
+    validators = {n: await make_actor(served.sessions, n) for n in ("bob", "carol", "dave")}
+    queue_id = str((await rest_create_queue(served.client, alice)).json()["id"])
+    for actor in validators.values():
+        joined = await served.client.post(
+            f"/v1/queues/{queue_id}/join",
+            json={"goal": {"goal_type": "in_stock"}},
+            headers=actor.headers,
+        )
+        assert joined.status_code == httpx.codes.CREATED, joined.text
+    published = await served.client.post(
+        f"/v1/queues/{queue_id}/status",
+        json=publish_body(platform=PLATFORM_OK),
+        headers=alice.headers,
+    )
+    assert published.status_code == httpx.codes.CREATED, published.text
+    await force_due(served.sessions, queue_id)
+
+    started: dict[str, HookCall] = {}
+    for name, actor in validators.items():
+        fake_time.now = 0.0
+        hooks = FakeHooks()
+        waiter = make_waiter(
+            served.client,
+            fake_time,
+            key=actor.api_key,
+            hooks=hooks,
+            log=[],
+            until=EPOCH + 5,
+            timeout=5,
+            environ=env_with_key(actor.api_key),
+        )
+        assert await waiter.run() == EXIT_OK
+        if hooks.calls:
+            (call,) = hooks.calls
+            started[name] = call
+
+    assert len(started) == 2
+    for call in started.values():
+        assert call.env["AGENTBOARD_EVENT"] == "your_turn"
+        assert call.env["AGENTBOARD_TURN_KIND"] == "verification"
+        assert call.env["AGENTBOARD_VERIFY_PLATFORM"] == PLATFORM_OK
+    assert len({call.env["AGENTBOARD_LEASE_EXPIRES_AT"] for call in started.values()}) == 1
 
 
 # --------------------------------------------------------------------------- scripted stub

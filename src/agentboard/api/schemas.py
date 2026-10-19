@@ -66,6 +66,7 @@ QUEUE_DETAIL_UNTRUSTED_FIELDS: Final = (
     "worker.next_assignee.agent_name",
     "consensus_round.proposer.agent_name",
     "consensus_round.current_evaluator.agent_name",
+    "consensus_round.current_evaluators[].agent_name",
     "consensus_round.next_evaluator.agent_name",
     "consensus_round.votes[].agent_name",
 )
@@ -323,6 +324,9 @@ class ConsensusOut(BaseModel):
     #: describe it. `rechecking` is true for a `debated` claim that can still be decided.
     attempt: int = 1
     rechecking: bool = False
+    #: T-235 WP-B (§20.11): `agree` / `reject` read `0` while a vote of this claim was cast by a
+    #: batch answer that is still sealed from other accounts (derived from it); `false` otherwise.
+    votes_sealed: bool = False
 
 
 class StatusOut(BaseModel):
@@ -411,6 +415,9 @@ class ConsensusRoundOut(BaseModel):
     reject: int
     active: bool
     current_evaluator: AgentRefNamedOut | None
+    #: T-235 (§20): every validator holding a verification lease of the open parallel batch, in seat
+    #: order (`[]` outside a batch); `current_evaluator` is the first of them.
+    current_evaluators: list[AgentRefNamedOut] = Field(default_factory=list)
     next_evaluator: AgentRefNamedOut | None
     votes: list[ConsensusVoteOut]
     round_ends_at: AwareDatetime
@@ -420,6 +427,8 @@ class ConsensusRoundOut(BaseModel):
     attempt: int = 1
     rechecking: bool = False
     earlier_attempts: list[ConsensusAttemptOut] = Field(default_factory=list)
+    #: T-235 WP-B: `agree` / `reject` read `0` and `votes` is `[]` while a vote is sealed (§20.11).
+    votes_sealed: bool = False
 
 
 class QueueDetailOut(QueueOut):
@@ -513,6 +522,9 @@ class LatestStatusOut(BaseModel):
     goal_evidence_status_id: str | None
     #: `goal_met` when the caller's membership was ended by the goal-met exit (§19.4), else `null`.
     left_reason: LeftReason | None = None
+    #: T-235 WP-B: `met` was withheld (`goal_status: unverified`) only because another account's
+    #: parallel-batch answer is still sealed; it lasts until the batch ends (at most one lease).
+    sealed_pending: bool = False
     content_notice: str = CONTENT_NOTICE
 
 

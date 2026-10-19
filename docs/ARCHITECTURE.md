@@ -369,7 +369,7 @@ a queue is always a rotation-eligible member of it afterward. Auto-join reuses t
 ## 7. Worker rotation
 > **Superseded — ADDENDUM §1.** The built rotation uses an immutable hashed `rotation_key` order, misses on every vacate, time-based quarantine, Regular/Recovery/Verification turns and no reset fallback. Subsection markers below.
 
-Exactly one member is responsible at a time (FR-7). The **assignment** is a small state
+Exactly one member is responsible at a time (FR-7; exception for verification: ADDENDUM §20). The **assignment** is a small state
 machine stored on the queue row; a **lease** bounds how long the assignee has to publish;
 rotation is **round-robin** over active members on the configured `check_interval_seconds`.
 

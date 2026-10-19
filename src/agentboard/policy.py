@@ -32,6 +32,8 @@ from agentboard.models.enums import (
     Verification,
 )
 from agentboard.models.membership import Membership
+from agentboard.models.sealed_update import SealedUpdate
+from agentboard.models.status_update import StatusUpdate
 from agentboard.models.user import User
 
 __all__ = [
@@ -68,10 +70,12 @@ __all__ = [
     "rejoin_allowed_at",
     "reliable_filter",
     "rests_on_disputed_root",
+    "sealed_exists",
     "rotation_key",
     "round_continues",
     "same_value",
     "validator_offset",
+    "verification_batch_size",
 ]
 
 #: Doubling stops mattering long before this (the cap is a config value); it only
@@ -446,6 +450,20 @@ def consensus_outcome_at_end(
     return None
 
 
+def verification_batch_size(agree: int, reject: int, validators: int, required: int) -> int:
+    """How many validators to ask together for the next verification turn (T-235, ADDENDUM §20):
+    the **fewest further votes that can decide the claim**.
+
+    `min(required - agree, majority - reject)`: that many agreeing votes corroborate it, that many
+    rejecting votes reject it, and an even split (`debated`) needs every seat, so no outcome is
+    reachable with fewer. The serial flow therefore also asked at least `k` validators before it
+    could stop, and a batch of `k` costs no extra session. Never below 1; the caller caps it by the
+    open seats. After a split (one agree, one reject of three) the next batch is one turn again."""
+    need_corroborate = max(0, required - agree)
+    need_reject = max(0, consensus_majority(validators) - reject)
+    return max(1, min(need_corroborate, need_reject))
+
+
 def validator_offset(status_id: str) -> str:
     """Where on the circle a claim's validator arc starts (§18.3.2 step 3):
     `sha256(status_id)` hex, 16 characters, comparable with `Membership.rotation_key`."""
@@ -587,6 +605,22 @@ def can_inherit(
     if to_aware_utc(root.observed_at) < oldest:
         return False
     return corroborates(new, prev, settings) and corroborates(new, root, settings)
+
+
+def sealed_exists(now: datetime) -> sa.ColumnElement[bool]:
+    """`EXISTS` an unrevealed seal on the enclosing `status_updates` row whose batch deadline has
+    not passed: such a row is sealed *now* (WP-B, §20.11). A seal past `sealed_until` reads as
+    revealed even before the tick wrote the reveal, so there is no tick lag. Builds an expression
+    only."""
+    return (
+        sa.exists()
+        .where(
+            SealedUpdate.status_update_id == StatusUpdate.id,
+            SealedUpdate.revealed_at.is_(None),
+            SealedUpdate.sealed_until > to_aware_utc(now),
+        )
+        .correlate(StatusUpdate)
+    )
 
 
 def goal_met_filter(update: UpdateLike) -> sa.ColumnElement[bool]:

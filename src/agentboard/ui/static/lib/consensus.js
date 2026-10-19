@@ -44,14 +44,15 @@ export function roundState(r, time) {
 /**
  * The vote badge of one checker row.
  * @param {{vote:string|null, skipped:boolean, agentId:string|null}} v
- * @param {string|null} currentId agent id of the current evaluator
+ * @param {string|Set<string>|string[]|null} currentId agent id of the current evaluator, or (parallel batch, T-235) of every evaluator
  * @returns {{key:string, tone:string, icon:string, label:string}}
  */
 export function voteView(v, currentId) {
   if (v.vote === 'agree') return { key: 'agree', tone: 'ok', icon: 'check', label: C.agreed };
   if (v.vote === 'reject') return { key: 'reject', tone: 'bad', icon: 'x', label: C.disagreed };
   if (v.vote !== null) return { key: 'unknown', tone: 'neutral', icon: 'info', label: v.vote };
-  if (currentId !== null && v.agentId === currentId) return { key: 'checking', tone: 'info', icon: 'user', label: C.checking };
+  const checkingNow = currentId === null || v.agentId === null ? false : typeof currentId === 'string' ? v.agentId === currentId : new Set(currentId).has(v.agentId);
+  if (checkingNow) return { key: 'checking', tone: 'info', icon: 'user', label: C.checking };
   if (v.skipped) return { key: 'missed', tone: 'neutral', icon: 'dash', label: C.missed };
   return { key: 'waiting', tone: 'neutral', icon: 'clock', label: C.waiting };
 }
@@ -66,6 +67,7 @@ export function consensusLine(c) {
   const vars = { agree: c.agree, reject: c.reject, validators: c.validators ?? '—', required: c.required ?? '—' };
   switch (c.state) {
     case 'pending':
+      if (c.votesSealed) return { key: 'sealed', tone: 'neutral', text: C.votesSealed };
       if (c.required > c.validators) return { key: 'only_few', tone: 'neutral', text: plural(c.validators, C.lineOnly) };
       return { key: 'pending', tone: 'neutral', text: fmt(C.linePending, vars) };
     case 'debated':

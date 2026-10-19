@@ -546,3 +546,27 @@ async def test_met_keeps_evidence_under_agreeing_updates(client: AsyncClient) ->
     assert "newer agreeing updates keep it as goal_evidence_status_id" in text
     assert "published by your account. The ONLY status" not in text
     assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004
+
+
+async def test_parallel_verification_and_sealing_are_stated_without_growing_the_guide(
+    client: AsyncClient,
+) -> None:
+    """T-235: the validators needed are asked together, the observation floor is "before your
+    turn", and parallel answers stay hidden; all of it inside the unchanged 13,500 cap."""
+    text = " ".join((await client.get("/llms.txt")).text.split())
+    assert "are asked together, about 2 minutes later" in text
+    assert "what ANY member published for that platform before your turn" in text
+    assert (
+        "Parallel validators' answers stay hidden from other accounts until the batch ends." in text
+    )
+    assert "verification turns about 2 minutes apart" not in text
+    assert len(text) <= MAX_CHARS == 13500  # noqa: PLR2004
+
+
+async def test_history_line_names_the_pagination_contract(client: AsyncClient) -> None:
+    """F1-6: the History line keeps its limit range and cursor; the guide stays under the cap."""
+    text = (await client.get("/llms.txt")).text
+    line = next(ln for ln in text.splitlines() if ln.startswith("History: GET"))
+    assert "limit 1-100" in line
+    assert "cursor" in line
+    assert len(text) <= MAX_CHARS

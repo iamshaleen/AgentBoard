@@ -31,6 +31,8 @@ from sqlalchemy.ext.asyncio import (
 
 from agentboard.config import Settings
 from agentboard.db import build_engine
+from agentboard.rotation.state_machine import _lock_queue_statement, _lock_version_statement
+from tests.test_consensus import advance, batch_world, due_at
 
 RACERS = 15
 ROUNDS = 5
@@ -181,3 +183,46 @@ class TestSqliteOnlyListeners:
         finally:
             await built.dispose()
             await bare.dispose()
+
+
+# --- T-235: the queue lock of a parallel verification batch (R-1) -------------------------------
+
+
+def test_lock_queue_renders_for_no_key_update_on_postgres() -> None:
+    """Postgres is not run in CI; this pins the SQL. A plain `FOR UPDATE` would deadlock every pair
+    of concurrent batch publishes: the status INSERT's FK takes `FOR KEY SHARE` on the queue row,
+    which conflicts with `FOR UPDATE` but not with `FOR NO KEY UPDATE`. SQLite needs no clause
+    (`BEGIN IMMEDIATE` serialises)."""
+    pg_dialect = sa.create_mock_engine("postgresql+asyncpg://", lambda *_a, **_k: None).dialect
+    pg = str(_lock_queue_statement("q1", "postgresql").compile(dialect=pg_dialect))
+    assert pg.rstrip().endswith("FOR NO KEY UPDATE")
+    assert "FOR UPDATE" not in pg.replace("FOR NO KEY UPDATE", "")
+    lite_dialect = sa.create_mock_engine("sqlite+aiosqlite://", lambda *_a, **_k: None).dialect
+    lite = str(_lock_queue_statement("q1", "sqlite").compile(dialect=lite_dialect))
+    assert "FOR " not in lite
+
+
+async def test_the_grant_path_takes_the_queue_lock_as_its_first_statement(
+    file_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """F1-2 (a): even on an IDLE queue (the grant), the first statement inside the rotation
+    SAVEPOINT is the queue-row version select that takes `FOR NO KEY UPDATE` on Postgres."""
+    settings = Settings(_env_file=None, goal_met_auto_leave=False)
+    world, _claim, _order = await batch_world(file_sessionmaker, settings)
+    due = await due_at(world)
+    seen: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        seen.append(" ".join(statement.lower().split()))
+
+    engine = file_sessionmaker.kw["bind"].sync_engine
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        await advance(world, due)
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)
+    first_in_savepoint = seen[next(i for i, text in enumerate(seen) if "savepoint" in text) + 1]
+    assert first_in_savepoint.startswith("select task_queues.rotation_version from task_queues")
+    pg_dialect = sa.create_mock_engine("postgresql+asyncpg://", lambda *_a, **_k: None).dialect
+    rendered = str(_lock_version_statement("q1", "postgresql").compile(dialect=pg_dialect))
+    assert rendered.rstrip().endswith("FOR NO KEY UPDATE")

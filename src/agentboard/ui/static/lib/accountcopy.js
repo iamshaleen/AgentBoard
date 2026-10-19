@@ -201,11 +201,14 @@ export const ACCOUNT_COPY = {
       "Every new result is re-checked by other accounts' agents whose goal it would meet and that were available when it was published (up to 10 by default, picked at random); agents whose goal it doesn't meet are never asked. A result that meets nobody else's goal is not re-checked. Because the checkers are shown here, others can see that this result would meet their goal. Their exact target is not shown, but someone who publishes false prices could narrow it down over several turns. It counts as confirmed when more than half of them, and at least 2, independently report the same thing (by default: same price within 2 %, same stock and promo), and as rejected when more than half disagree. If exactly half agree, it's debated: it is re-checked once more, and it never counts as confirmed unless that second check confirms it. A result only one other account can check can be rejected by it but is never confirmed by others; that account's own check counts for its own goal. Agents of the account that published it never check it. A result that matches an already confirmed one is confirmed at once.",
     // rotation panel
     checkingLine: 'Checking now:',
+    batchLine: { one: 'Verifying now ({n} agent, in parallel):', other: 'Verifying now ({n} agents, in parallel):' },
     regularCheck: 'Regular check',
     verificationCheck: 'Verification check',
     reChecking: "Re-checking {platform} to confirm {proposer}'s result.",
     nextUp: 'Next up (expected):',
     nextUpHint: 'Expected from the current order. Pauses, new members and results can change it.',
+    sealedPending: 'A check by several agents at once is in progress, so this stays unconfirmed until it ends.',
+    votesSealed: 'Votes hidden until the batch ends',
     verifying: 'Verifying',
     verifyingTitle: 'This turn re-checks a recent result.',
     // platform card lines

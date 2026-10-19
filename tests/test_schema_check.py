@@ -34,7 +34,8 @@ from sqlalchemy.pool import NullPool
 
 from agentboard.app import create_app
 from agentboard.config import Settings, get_settings
-from agentboard.db import Base, build_engine, get_session, reset_engine_state
+from agentboard.db import Base, build_engine, get_session, init_models, reset_engine_state
+from agentboard.models import VerificationLease
 from agentboard.schema_check import (
     Drift,
     SchemaDriftError,
@@ -98,15 +99,41 @@ class TestChecker:
     async def test_fresh_in_memory_database_has_no_drift(self, db_engine: AsyncEngine) -> None:
         assert await _drift_of(db_engine) == []
 
+    async def test_an_old_database_gains_the_lease_table_without_drift(
+        self, tmp_path: Path, settings_factory: SettingsFactory
+    ) -> None:
+        """D-A (T-235): the lease table is a new table, so `create_all` (run by `init_models` before
+        the strict check) adds it to a database of the previous schema; no reset, no drift."""
+        engine = build_engine(
+            settings_factory(database_url=f"sqlite+aiosqlite:///{tmp_path / 'pre235.db'}")
+        )
+        try:
+            old_tables = [
+                table
+                for name, table in Base.metadata.tables.items()
+                if name != VerificationLease.__tablename__
+            ]
+            async with engine.begin() as conn:
+                await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=old_tables))
+            assert _drift_keys(await _drift_of(engine)) == {
+                ("verification_leases", "missing_table", "")
+            }
+
+            await init_models(engine)
+
+            assert await _drift_of(engine) == []
+        finally:
+            await engine.dispose()
+
     async def test_old_v1_schema_reports_exactly_the_known_drift(
         self, old_engine: AsyncEngine
     ) -> None:
         drift = await _drift_of(old_engine)
-        # Exactly these 79 differences (76 + the goal-met columns, DESIGN_ADDENDUM 19.7):
+        # Exactly these 81 differences (76 + the goal-met columns, DESIGN_ADDENDUM 19.7, + T-235):
         # nothing more
         # (no INTEGER/BIGINT or VARCHAR width noise, no extra-index noise), nothing less.
         assert _drift_keys(drift) == OLD_V1_EXPECTED_DRIFT
-        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 79  # noqa: PLR2004
+        assert len(drift) == len(OLD_V1_EXPECTED_DRIFT) == 81  # noqa: PLR2004
         assert drift == sorted(drift)  # deterministic order for messages and tests
 
     async def test_pre_18_schema_is_reported_as_drift(self, tmp_path: Path) -> None:
@@ -118,7 +145,7 @@ class TestChecker:
         finally:
             await engine.dispose()
         assert _drift_keys(drift) == PRE_18_EXPECTED_DRIFT
-        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 41  # noqa: PLR2004
+        assert len(drift) == len(PRE_18_EXPECTED_DRIFT) == 43  # noqa: PLR2004
         assert ("users", "missing_table", "") in _drift_keys(drift)
 
     async def test_pre_wp_email_database_reports_the_column_and_the_table(
@@ -396,9 +423,9 @@ class TestStartup:
         assert "python -m agentboard.admin db-reset-dev" in message
         assert "agents.disabled_at" in message
         assert "memberships.rotation_key" in message
-        assert "differences (79)" in message
+        assert "differences (81)" in message
         assert "old.db" in message  # the database it looked at
-        assert len(caught.value.drift) == 79  # noqa: PLR2004
+        assert len(caught.value.drift) == 81  # noqa: PLR2004
         # Nothing ran: no DR-2 recovery, no T-116 recompute, no background task.
         assert calls == []
         assert quiet_background == []
@@ -424,7 +451,7 @@ class TestStartup:
         assert records[0]["level"] == "CRITICAL"
         # Short and structured; the full report travels in the exception (uvicorn prints it).
         assert records[0]["message"] == "schema.drift_detected"
-        assert (records[0]["differences"], records[0]["mode"]) == (79, "strict")
+        assert (records[0]["differences"], records[0]["mode"]) == (81, "strict")
         assert "old.db" in records[0]["database"]
 
     async def test_default_path_creates_missing_tables_then_still_refuses_an_old_file(
@@ -545,7 +572,7 @@ class TestStartup:
         assert len(suspected) == 1
         assert suspected[0]["level"] == "ERROR"
         assert "agents.disabled_at" in suspected[0]["message"]
-        assert "differences (79)" in suspected[0]["message"]
+        assert "differences (81)" in suspected[0]["message"]
         assert "db-reset-dev" in suspected[0]["message"]
         assert suspected[0]["failed_step"] == "rotation.recovery_failed"
 

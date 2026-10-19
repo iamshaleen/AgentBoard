@@ -61,12 +61,16 @@ from agentboard.models import (
     ConsensusDecidedBy,
     ConsensusVote,
     GoalStatus,
+    LeaseEndReason,
     LeftReason,
     Membership,
+    RevealReason,
+    SealedUpdate,
     StatusUpdate,
     StatusValidator,
     TaskQueue,
     Verification,
+    VerificationLease,
     WebhookDelivery,
     WorkerState,
 )
@@ -95,6 +99,38 @@ _SECONDS_PER_DAY: Final = 86400
 _PRUNE_BATCH: Final = 500
 
 
+class _Everything:
+    """The operator / internal view: nothing is hidden (`Viewer`)."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "EVERYTHING"
+
+
+#: Pass as `viewer` for a read that must see sealed rows too (operator tools, tests). Every
+#: transport passes the reader's user id instead, so a face that forgets the viewer is a type
+#: error (T-235 WP-B).
+EVERYTHING: Final = _Everything()
+#: Who a read is for: an account's user id (rows sealed by other accounts are hidden), or
+#: `EVERYTHING`.
+type Viewer = str | _Everything
+
+
+def effective_viewer(viewer: Viewer, settings: Settings) -> Viewer:
+    """`CONSENSUS_SEAL_BATCHES=false` is the rollback lever of WP-B: every row that was sealed is
+    shown at once, so a read ignores the seals (§20.11.9)."""
+    return viewer if settings.consensus_seal_batches else EVERYTHING
+
+
+def visible_filter(viewer: Viewer, now: datetime) -> sa.ColumnElement[bool]:
+    """Rows `viewer` may see: its own, and every row that is not sealed now (WP-B, §20.11.2). The
+    whole row is hidden, including its existence in `latest` and `history`."""
+    if isinstance(viewer, _Everything):
+        return sa.true()
+    return sa.or_(StatusUpdate.user_id == viewer, ~policy.sealed_exists(now))
+
+
 class _VoteNotCounted(Exception):
     """Raised inside a vote's nested SAVEPOINT to roll it back (CR-15)."""
 
@@ -103,6 +139,12 @@ class _PublishGuardLost(Exception):
     """Raised inside the publish SAVEPOINT to trigger its rollback when the
     `rotation_version` guard is lost (§3.8): the lease was reassigned between our read
     and the write, so the status insert must not survive."""
+
+
+class _LeaseGone(Exception):
+    """Raised inside the publish SAVEPOINT of a batch leaseholder when its lease is no longer
+    open (a concurrent duplicate consumed it, or the tick ended the batch): the SAVEPOINT rolls
+    back, insert included (T-235)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +198,9 @@ class GoalEvaluation:
     status: GoalStatus
     evidence_status_id: str | None
     latest_by_platform: list[StatusUpdate]
+    #: WP-B: `met` was withheld (`unverified`) only because another account's batch answer is still
+    #: sealed. Never depends on the content of that answer.
+    sealed_pending: bool = False
 
 
 # --- ingress normalisation (pure) -----------------------------------------------------
@@ -275,11 +320,20 @@ def _resolve_keyed(existing: StatusUpdate, request_hash: str) -> PublishResult:
 
 
 async def _max_observed_at(
-    session: AsyncSession, *, queue_id: str, platform: str
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    platform: str,
+    created_before: datetime | None = None,
 ) -> datetime | None:
+    """Newest `observed_at` of the `(queue, platform)`. `created_before` limits it to updates
+    published before that instant: the DR-9 floor of a parallel batch lease, which excludes its
+    siblings (§20.13); every other turn passes `None` (nobody else publishes during it)."""
     stmt = sa.select(sa.func.max(StatusUpdate.observed_at)).where(
         StatusUpdate.queue_id == queue_id, StatusUpdate.platform == platform
     )
+    if created_before is not None:
+        stmt = stmt.where(StatusUpdate.created_at < created_before)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
@@ -412,6 +466,10 @@ async def _finalise(
         required=claim.consensus_required,
         queue_id=claim.queue_id,
     )
+    # WP-B (RR-3 a): a decided claim has nothing left to protect, and a sealed row that cast the
+    # deciding vote (or that this decision corroborates) must be revealed before the publish-time
+    # goal-met exit can name it as evidence: same SAVEPOINT, before `_goal_met_exits`.
+    revealed_ids = [attestation.id]
     if outcome == Verification.CORROBORATED:
         # Every update that cast an `agree` on this claim and is still unverified is now
         # corroborated by this claim's quorum (their own open snapshots stop counting).
@@ -429,6 +487,7 @@ async def _finalise(
             .scalars()
             .all()
         )
+        revealed_ids.extend(a for a in agreeing if a is not None)
         if agreeing:
             await session.execute(
                 sa.update(StatusUpdate)
@@ -445,16 +504,26 @@ async def _finalise(
                 )
                 .execution_options(synchronize_session="fetch")
             )
+    await consensus_rules.reveal_for_decision(session, claim_id, revealed_ids, now=now)
     return decision
 
 
 async def _cast_votes(
-    session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
+    session: AsyncSession,
+    update: StatusUpdate,
+    *,
+    now: datetime,
+    settings: Settings,
+    vote_only_on: str | None = None,
 ) -> list[_Decision]:
     """§18.3.2 step 1: `update` is a vote on every open claim of the same `(queue, platform)`
     that seated its publisher's user as a validator and has not heard from it yet. Newest first,
     at most `CORROBORATION_SCAN_LIMIT`. The vote row is written with a conditional UPDATE and the
-    counter is bumped only when it matched one row (S3, INV-10)."""
+    counter is bumped only when it matched one row (S3, INV-10).
+
+    `vote_only_on` (T-235 F1, Q-F1-1): a sealed parallel-batch answer votes only on the claim it
+    verifies. A sealed vote on any other claim would be visible through that claim's decision, its
+    debate or the deferred slot, which depend on what the answer says (§20.11.1)."""
     window = timedelta(seconds=settings.corroboration_window_seconds)
     stmt = (
         sa.select(StatusUpdate.id, StatusValidator.membership_id, StatusValidator.attempt)
@@ -475,6 +544,8 @@ async def _cast_votes(
         .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
         .limit(settings.corroboration_scan_limit)
     )
+    if vote_only_on is not None:
+        stmt = stmt.where(StatusUpdate.id == vote_only_on)
     open_claims = [(row[0], row[1], row[2]) for row in (await session.execute(stmt)).all()]
     decisions: list[_Decision] = []
     for claim_id, membership_id, attempt in open_claims:
@@ -659,17 +730,28 @@ async def _snapshot_validators(
 
 
 async def _consensus_on_publish(
-    session: AsyncSession, update: StatusUpdate, *, now: datetime, settings: Settings
+    session: AsyncSession,
+    update: StatusUpdate,
+    *,
+    now: datetime,
+    settings: Settings,
+    sealed: bool = False,
+    vote_only_on: str | None = None,
 ) -> list[_Decision]:
-    """The three consensus steps of §18.3.2, in order, for the new update `update`."""
-    decisions = await _cast_votes(session, update, now=now, settings=settings)
+    """The three consensus steps of §18.3.2, in order, for the new update `update`. A row published
+    under a sealed batch lease does not inherit (RR-3 b): its previous row is the unverified claim
+    being verified, so nothing is lost, and a sealed row never becomes corroborated by copying."""
+    decisions = await _cast_votes(
+        session, update, now=now, settings=settings, vote_only_on=vote_only_on
+    )
     refreshed = await _reload(session, update.id)
     if refreshed is not None and refreshed.verification == Verification.CORROBORATED:
         return decisions  # step 1 flipped `update` itself: it agreed with a claim that decided
-    inherited = await _try_inherit(session, update, now=now, settings=settings)
-    if inherited is not None:
-        decisions.append(inherited)
-        return decisions
+    if not sealed:
+        inherited = await _try_inherit(session, update, now=now, settings=settings)
+        if inherited is not None:
+            decisions.append(inherited)
+            return decisions
     await _snapshot_validators(session, update, now=now, settings=settings)
     return decisions
 
@@ -808,6 +890,104 @@ async def _rotate_after_publish(  # noqa: PLR0912, PLR0915  # round / debates / 
     return held, logs
 
 
+async def _rotate_after_batch_publish(
+    session: AsyncSession,
+    *,
+    queue: TaskQueue,
+    publisher_user_id: str,
+    update: StatusUpdate,
+    debated_ids: Sequence[str],
+    left_ids: Sequence[str],
+    now: datetime,
+    settings: Settings,
+) -> tuple[bool, list[consensus_rules.LogRecord]]:
+    """The queue transition after a publish under a parallel batch lease (§20.7). The publisher's
+    own lease is already consumed. Its unvoted seat on another platform is skipped (S16), the leases
+    of members the goal-met exit removed in this publish end without a miss (T219-9), and:
+
+    - **other leases still open**: only `deferred_round_status_id` (a debate this publish caused on
+      another claim) and the version change; the pointer, the deadline and the state stay;
+    - **this was the last open lease**: exactly the serial rule, `_rotate_after_publish` (recheck vs
+      interval, next batch, re-verification, deferred slot).
+
+    Leases are never cancelled by a sibling's publish, a decision or a dispute: a validator in the
+    middle of its check can always finish."""
+    pointer = queue.pending_verification_status_id
+    assert pointer is not None  # noqa: S101  # the caller checked `is_batch` under the queue lock
+    await session.execute(
+        sa.update(StatusValidator)
+        .where(
+            StatusValidator.status_update_id == pointer,
+            StatusValidator.user_id == publisher_user_id,
+            StatusValidator.vote.is_(None),
+            StatusValidator.skipped_at.is_(None),
+        )
+        .values(skipped_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if left_ids:
+        await state_machine.end_leases(session, queue, left_ids, LeaseEndReason.GOAL_MET, now=now)
+    open_leases = len(await state_machine.open_batch_leases(session, queue))
+    if open_leases == 0:
+        if queue.assigned_at is not None:
+            # WP-B: the last lease ended - every validator of the batch has published (or left by a
+            # goal-met exit) - so every sealed answer of the batch is revealed in this very commit
+            ended_early = (
+                left_ids
+                or (
+                    await session.execute(
+                        sa.select(VerificationLease.membership_id)
+                        .where(
+                            VerificationLease.queue_id == queue.id,
+                            VerificationLease.status_update_id == pointer,
+                            VerificationLease.granted_at == to_aware_utc(queue.assigned_at),
+                            VerificationLease.end_reason.in_(
+                                [LeaseEndReason.VACATED, LeaseEndReason.GOAL_MET]
+                            ),
+                        )
+                        .limit(1)
+                    )
+                ).first()
+            )
+            await consensus_rules.reveal_batch(
+                session,
+                queue.id,
+                queue.assigned_at,
+                reason=RevealReason.BATCH_ENDED if ended_early else RevealReason.ALL_PUBLISHED,
+                now=now,
+                round_status_id=pointer,
+            )
+        return await _rotate_after_publish(
+            session,
+            queue=queue,
+            publisher_user_id=publisher_user_id,
+            update=update,
+            debated_ids=debated_ids,
+            now=now,
+            settings=settings,
+        )
+    freshness = policy.freshness_seconds(
+        queue.check_interval_seconds, queue.lease_seconds, settings
+    )
+    slot = queue.deferred_round_status_id
+    logs: list[consensus_rules.LogRecord] = []
+    slot_args: dict[str, Any] = {"settings": settings, "now": now, "freshness_seconds": freshness}
+    for claim_id in debated_ids:
+        if claim_id == pointer:
+            continue  # the round's own claim is handled when the batch ends
+        claim = await _reload(session, claim_id)
+        if claim is None or not consensus_rules.is_open(claim):
+            continue
+        await consensus_rules.mark_debated(session, claim, now=now)
+        waiting = await _reload(session, claim.id) or claim
+        slot, offered = await consensus_rules.offer_slot(session, slot, waiting, **slot_args)
+        logs.extend(offered)
+    held = await state_machine.guarded_queue_update(
+        session, queue, {"deferred_round_status_id": slot}
+    )
+    return held, logs
+
+
 async def publish(
     session: AsyncSession,
     *,
@@ -936,7 +1116,116 @@ async def _publish(
         raise
 
 
-async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, consensus, exits, rotation)
+async def _holds_open_lease(session: AsyncSession, queue: TaskQueue, membership_id: str) -> bool:
+    """Whether `membership_id` holds an open lease of `queue`'s batch (the pre-check, outside the
+    SAVEPOINT; the authoritative test is `_consume_lease`)."""
+    stmt = (
+        sa.select(sa.literal(1))
+        .select_from(VerificationLease)
+        .where(
+            *state_machine.batch_lease_filter(queue),
+            VerificationLease.membership_id == membership_id,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
+async def _consume_lease(
+    session: AsyncSession,
+    queue_id: str,
+    membership_id: str,
+    batch_start: datetime,
+    *,
+    now: datetime,
+) -> None:
+    """Inside the publish SAVEPOINT, after the INSERT: lock the queue row (`FOR NO KEY UPDATE`,
+    R-1), re-validate that the same batch is still open, and consume this member's lease with a
+    conditional UPDATE that must match exactly one row. Otherwise `_LeaseGone`: the SAVEPOINT rolls
+    back, insert included, and the caller maps it to `NotYourTurn` (a concurrent duplicate of the
+    same validator) or `LeaseExpired` (the tick won)."""
+    locked = await state_machine.lock_queue(session, queue_id)
+    if (
+        not state_machine.is_batch(locked)
+        or locked.assigned_at is None
+        or to_aware_utc(locked.assigned_at) != batch_start
+    ):
+        raise _LeaseGone
+    consumed = await session.execute(
+        sa.update(VerificationLease)
+        .where(
+            *state_machine.batch_lease_filter(locked),
+            VerificationLease.membership_id == membership_id,
+        )
+        .values(ended_at=now, end_reason=LeaseEndReason.PUBLISHED)
+        .execution_options(synchronize_session=False)
+    )
+    if _rowcount(consumed) != 1:
+        raise _LeaseGone
+
+
+async def _lease_gone_error(
+    session: AsyncSession, queue_id: str, membership_id: str, batch_start: datetime | None
+) -> DomainError:
+    """`NotYourTurn` when this member's lease of the batch was already consumed by a publish (a
+    duplicate), else `LeaseExpired` (the batch ended under it)."""
+    reason = None
+    if batch_start is not None:
+        reason = (
+            await session.execute(
+                sa.select(VerificationLease.end_reason)
+                .where(
+                    VerificationLease.queue_id == queue_id,
+                    VerificationLease.membership_id == membership_id,
+                    VerificationLease.granted_at == batch_start,
+                )
+                .order_by(VerificationLease.ended_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return NotYourTurn() if reason == LeaseEndReason.PUBLISHED else LeaseExpired()
+
+
+async def _seal_row(
+    session: AsyncSession,
+    update: StatusUpdate,
+    queue: TaskQueue,
+    batch_start: datetime,
+    *,
+    now: datetime,
+) -> None:
+    """Seal `update` (published under a parallel batch lease) until its batch is revealed (WP-B,
+    §20.11). Written already revealed when the batch was revealed before (the reveal is sticky
+    per batch, RR-2) or when the round of the claim is over (decided, closed, disputed): a late
+    sibling's answer has nothing left to protect. Inside the publish SAVEPOINT, after the lease is
+    consumed (INV-13: leases -> `sealed_updates` -> seats -> counters -> memberships)."""
+    claim_id = queue.pending_verification_status_id
+    assert claim_id is not None  # noqa: S101  # a batch has a round pointer
+    reason = await consensus_rules.batch_reveal_reason(session, queue.id, batch_start)
+    if reason is None:
+        claim = await _reload(session, claim_id)
+        if claim is not None:
+            reason = consensus_rules.round_over_reason(claim)
+    assert queue.lease_expires_at is not None  # noqa: S101
+    session.add(
+        SealedUpdate(
+            status_update_id=update.id,
+            queue_id=queue.id,
+            round_status_id=claim_id,
+            batch_started_at=batch_start,
+            sealed_until=to_aware_utc(queue.lease_expires_at),
+            revealed_at=None if reason is None else now,
+            reveal_reason=reason,
+        )
+    )
+    await session.flush()
+    logger.info(
+        "status.sealed",
+        extra={"queue_id": queue.id, "status_update_id": update.id, "revealed": reason is not None},
+    )
+
+
+async def _publish_new(  # noqa: PLR0912, PLR0915  # the publish SAVEPOINT (insert, consensus, ...)
     session: AsyncSession,
     *,
     queue_id: str,
@@ -952,7 +1241,16 @@ async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, conse
     fresh_queue = await session.get(TaskQueue, queue_id, populate_existing=True)
     if fresh_queue is None:
         raise QueueNotFound
-    if (
+    # T-235: a queue in a parallel verification batch has no single assignee; the caller's turn is
+    # an open lease of the batch. `batch_start` (the batch identity) is also the DR-9 floor bound.
+    batch_start: datetime | None = None
+    if state_machine.is_batch(fresh_queue):
+        if fresh_queue.assigned_at is None or not await _holds_open_lease(
+            session, fresh_queue, membership_id
+        ):
+            raise NotYourTurn
+        batch_start = to_aware_utc(fresh_queue.assigned_at)
+    elif (
         fresh_queue.worker_state != WorkerState.ASSIGNED
         or fresh_queue.current_assignee_id != membership_id
     ):
@@ -976,7 +1274,7 @@ async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, conse
         normalised.observed_at,
         queue=fresh_queue,
         latest_observed=await _max_observed_at(
-            session, queue_id=queue_id, platform=normalised.platform
+            session, queue_id=queue_id, platform=normalised.platform, created_before=batch_start
         ),
         now=moment,
         settings=settings,
@@ -1012,7 +1310,22 @@ async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, conse
         async with session.begin_nested():
             session.add(update)
             await session.flush()
-            decisions = await _consensus_on_publish(session, update, now=moment, settings=settings)
+            if batch_start is not None:
+                # INV-13: queue row -> lease rows -> (seals) -> seats -> counters -> memberships.
+                # The INSERT above stays the first statement (SQLite's write lock); the lock below
+                # re-validates the batch under the queue lock and consumes this lease atomically.
+                await _consume_lease(session, queue_id, membership_id, batch_start, now=moment)
+            sealed = batch_start is not None and settings.consensus_seal_batches
+            if sealed and batch_start is not None:
+                await _seal_row(session, update, fresh_queue, batch_start, now=moment)
+            decisions = await _consensus_on_publish(
+                session,
+                update,
+                now=moment,
+                settings=settings,
+                sealed=sealed,
+                vote_only_on=fresh_queue.pending_verification_status_id if sealed else None,
+            )
             await session.execute(
                 sa.update(Membership)
                 .where(Membership.id == membership_id)
@@ -1022,22 +1335,37 @@ async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, conse
             # §19.2 step 4: corroborated evidence ends every watch whose goal it meets, inside the
             # same SAVEPOINT as the insert, so a lost rotation guard rolls the exits back too.
             left_ids = await _goal_met_exits(session, update.id, now=moment, settings=settings)
-            held, round_logs = await _rotate_after_publish(
-                session,
-                queue=fresh_queue,
-                publisher_user_id=user_id,
-                update=update,
-                debated_ids=[
-                    d.status_update_id for d in decisions if d.outcome == Verification.DEBATED.value
-                ],
-                now=moment,
-                settings=settings,
-            )
+            debated_ids = [
+                d.status_update_id for d in decisions if d.outcome == Verification.DEBATED.value
+            ]
+            if batch_start is None:
+                held, round_logs = await _rotate_after_publish(
+                    session,
+                    queue=fresh_queue,
+                    publisher_user_id=user_id,
+                    update=update,
+                    debated_ids=debated_ids,
+                    now=moment,
+                    settings=settings,
+                )
+            else:
+                held, round_logs = await _rotate_after_batch_publish(
+                    session,
+                    queue=fresh_queue,
+                    publisher_user_id=user_id,
+                    update=update,
+                    debated_ids=debated_ids,
+                    left_ids=left_ids,
+                    now=moment,
+                    settings=settings,
+                )
             if not held:
                 raise _PublishGuardLost
             await session.flush()
     except _PublishGuardLost:
         raise LeaseExpired from None
+    except _LeaseGone:
+        raise await _lease_gone_error(session, queue_id, membership_id, batch_start) from None
     except IntegrityError:
         # A concurrent publish with the same idempotency key won the UNIQUE race (§3.7).
         if key is not None:
@@ -1100,11 +1428,20 @@ async def _publish_new(  # noqa: PLR0912  # the publish SAVEPOINT (insert, conse
 # --- reads --------------------------------------------------------------------------------
 
 
-async def latest(session: AsyncSession, *, queue_id: str) -> StatusUpdate | None:
-    """Most recently published status update for a queue (FR-9), or None."""
+async def latest(
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    viewer: Viewer,
+    now: datetime | None = None,
+) -> StatusUpdate | None:
+    """Most recently published status update for a queue (FR-9) that `viewer` may see, or None.
+    A batch answer sealed by another account (WP-B) is not seen: the newest visible row is the
+    claim being verified."""
+    moment = to_aware_utc(now) if now is not None else utcnow()
     stmt = (
         sa.select(StatusUpdate)
-        .where(StatusUpdate.queue_id == queue_id)
+        .where(StatusUpdate.queue_id == queue_id, visible_filter(viewer, moment))
         .order_by(StatusUpdate.created_at.desc(), StatusUpdate.id.desc())
         .limit(1)
     )
@@ -1118,11 +1455,22 @@ class HistoryPage:
 
 
 async def history(
-    session: AsyncSession, *, queue_id: str, limit: int = 50, cursor: str | None = None
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    viewer: Viewer,
+    limit: int = 50,
+    cursor: str | None = None,
+    now: datetime | None = None,
 ) -> HistoryPage:
-    """Paginated status history for a queue (FR-9), newest-first, stable
-    `(created_at, id)` keyset cursor. A malformed cursor raises `InvalidCursor`."""
-    stmt = sa.select(StatusUpdate).where(StatusUpdate.queue_id == queue_id)
+    """Paginated status history for a queue (FR-9), newest-first, stable `(created_at, id)` keyset
+    cursor, without the rows sealed by other accounts (filtered in SQL, WP-B). A revealed row keeps
+    its original `created_at`: a fresh read shows it in place, a page already fetched is not amended
+    (RR-6). A malformed cursor raises `InvalidCursor`."""
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    stmt = sa.select(StatusUpdate).where(
+        StatusUpdate.queue_id == queue_id, visible_filter(viewer, moment)
+    )
     if cursor:
         cursor_created_at, cursor_id = decode_cursor(cursor)
         stmt = stmt.where(
@@ -1142,21 +1490,31 @@ async def history(
 
 
 async def _latest_per_platform_rows(
-    session: AsyncSession, *, queue_id: str, limit: int
+    session: AsyncSession,
+    *,
+    queue_id: str,
+    limit: int,
+    viewer: Viewer = EVERYTHING,
+    now: datetime | None = None,
 ) -> list[StatusUpdate]:
-    """The newest update of each platform of the queue (any age), newest platform first,
-    at most `limit` platforms."""
+    """The newest update of each platform of the queue (any age) that `viewer` may see, newest
+    platform first, at most `limit` platforms. One row per platform even when siblings of a parallel
+    batch share an `observed_at` (the larger id wins, like `policy.latest_by_platform`)."""
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    visible = visible_filter(viewer, moment)
     newest = (
         sa.select(
             StatusUpdate.platform.label("platform"),
             sa.func.max(StatusUpdate.observed_at).label("observed_at"),
         )
-        .where(StatusUpdate.queue_id == queue_id)
+        .where(StatusUpdate.queue_id == queue_id, visible)
         .group_by(StatusUpdate.platform)
         .subquery()
     )
-    stmt = (
-        sa.select(StatusUpdate)
+    # Tie-safe (T-235): siblings of a parallel batch may share an `observed_at`; one row per
+    # platform, the larger id, like `policy.latest_by_platform`, so no `limit` slot is spent twice.
+    winners = (
+        sa.select(sa.func.max(StatusUpdate.id).label("id"))
         .join(
             newest,
             sa.and_(
@@ -1164,7 +1522,13 @@ async def _latest_per_platform_rows(
                 StatusUpdate.observed_at == newest.c.observed_at,
             ),
         )
-        .where(StatusUpdate.queue_id == queue_id)
+        .where(StatusUpdate.queue_id == queue_id, visible)
+        .group_by(StatusUpdate.platform)
+        .subquery()
+    )
+    stmt = (
+        sa.select(StatusUpdate)
+        .join(winners, winners.c.id == StatusUpdate.id)
         .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
         .limit(limit)
     )
@@ -1178,10 +1542,14 @@ async def _agreeing_run_rows(
     platforms: Sequence[str],
     since: datetime,
     per_platform: int,
+    viewer: Viewer = EVERYTHING,
+    now: datetime | None = None,
 ) -> list[StatusUpdate]:
     """The newest `per_platform` updates (observed at or after `since`) of each of `platforms`
-    (§18.13.3): one window-function query over `ix_status_updates_queue_id_platform_observed_at`.
-    Read-only; rows beyond the bound are simply not considered (the safe, `unverified` side)."""
+    (§18.13.3) that `viewer` may see: one window-function query over
+    `ix_status_updates_queue_id_platform_observed_at`. Read-only; rows beyond the bound are simply
+    not considered (the safe, `unverified` side)."""
+    moment = to_aware_utc(now) if now is not None else utcnow()
     ranked = (
         sa.select(
             StatusUpdate.id.label("id"),
@@ -1196,6 +1564,7 @@ async def _agreeing_run_rows(
             StatusUpdate.queue_id == queue_id,
             StatusUpdate.platform.in_(list(platforms)),
             StatusUpdate.observed_at >= since,
+            visible_filter(viewer, moment),
         )
         .subquery()
     )
@@ -1257,8 +1626,15 @@ async def evaluate_goal(
     settings: Settings | None = None,
     count_own_claims: bool = True,
     include_goal_met_left: bool = False,
+    hide_sealed: bool = False,
 ) -> GoalEvaluation:
     """Per-reader goal evaluation over the queue's latest-per-platform updates (§3.6, §18.13).
+
+    `hide_sealed=True` is the **reader-facing** evaluation (WP-B, §20.11.4): rows sealed by other
+    accounts are not evidence, and a result of `met` while another account's batch answer is still
+    sealed is returned as `unverified` with `sealed_pending` (it depends only on the existence of
+    the seal, never on what it says). The default is the internal evaluation over every row, used
+    where a sealed row cannot yet be evidence (the publish-time exit follows a reveal).
 
     All rules live in `policy.evaluate_goal`; this only loads the evidence
     (at most `LATEST_BY_PLATFORM_MAX` platforms, plus, for a platform whose newest update reads
@@ -1278,8 +1654,14 @@ async def evaluate_goal(
         and _reads_as_member(membership, include_goal_met_left=include_goal_met_left)
         else None
     )
+    hide_sealed = hide_sealed and settings.consensus_seal_batches
+    viewer: Viewer = reader_user_id if hide_sealed else EVERYTHING
     rows = await _latest_per_platform_rows(
-        session, queue_id=queue.id, limit=settings.latest_by_platform_max
+        session,
+        queue_id=queue.id,
+        limit=settings.latest_by_platform_max,
+        viewer=viewer,
+        now=moment,
     )
     freshness = policy.freshness_seconds(
         queue.check_interval_seconds, queue.lease_seconds, settings
@@ -1313,6 +1695,8 @@ async def evaluate_goal(
                 platforms=run_platforms,
                 since=moment - timedelta(seconds=freshness),
                 per_platform=settings.corroboration_scan_limit + 1,
+                viewer=viewer,
+                now=moment,
             )
             disputed_roots |= await disputed_root_ids(session, extra)
             evidence_rows.extend(extra)
@@ -1326,7 +1710,98 @@ async def evaluate_goal(
         disputed_root_ids=disputed_roots,
         count_own_claims=count_own_claims,
     )
+    if (
+        hide_sealed
+        and result.status == GoalStatus.MET
+        and await _other_seal_pending(session, queue.id, reader_user_id, moment)
+    ):
+        return GoalEvaluation(None, GoalStatus.UNVERIFIED, result.evidence_status_id, fresh, True)
     return GoalEvaluation(result.reached, result.status, result.evidence_status_id, fresh)
+
+
+async def _other_seal_pending(
+    session: AsyncSession, queue_id: str, reader_user_id: str, now: datetime
+) -> bool:
+    """Whether a batch answer of **another account** is sealed on `queue_id` now (a reader's own
+    sealed row never withholds its own `met`, RR-5 a)."""
+    stmt = (
+        sa.select(sa.literal(1))
+        .select_from(SealedUpdate)
+        .join(StatusUpdate, StatusUpdate.id == SealedUpdate.status_update_id)
+        .where(
+            SealedUpdate.queue_id == queue_id,
+            SealedUpdate.revealed_at.is_(None),
+            SealedUpdate.sealed_until > to_aware_utc(now),
+            StatusUpdate.user_id != reader_user_id,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
+async def sealed_vote_claim_ids(
+    session: AsyncSession, claims: Iterable[StatusUpdate], *, now: datetime | None = None
+) -> set[str]:
+    """The claims among `claims` that hold a vote cast by a still-sealed row: their counts and vote
+    list are derived from a sealed answer, so every reader sees them as `0` / `[]` with
+    `votes_sealed` (WP-B, §20.11.1). Only a claim with a counted vote can qualify, so the query
+    runs only for those."""
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    # defence in depth (F1): any claim with a counted vote qualifies whatever its state; since a
+    # sealed row votes only on its own claim (`vote_only_on`) that claim is the round's `T`
+    candidates = [c.id for c in claims if c.consensus_agree + c.consensus_reject > 0]
+    if not candidates:
+        return set()
+    stmt = (
+        sa.select(StatusValidator.status_update_id)
+        .join(SealedUpdate, SealedUpdate.status_update_id == StatusValidator.attestation_status_id)
+        .where(
+            StatusValidator.status_update_id.in_(candidates),
+            StatusValidator.vote.is_not(None),
+            SealedUpdate.revealed_at.is_(None),
+            SealedUpdate.sealed_until > to_aware_utc(moment),
+        )
+        .distinct()
+    )
+    return set((await session.execute(stmt)).scalars().all())
+
+
+async def batch_has_seal(
+    session: AsyncSession, queue_id: str, batch_started_at: datetime, *, now: datetime | None = None
+) -> bool:
+    """Whether the batch that started at `batch_started_at` still has a sealed answer now."""
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    stmt = (
+        sa.select(sa.literal(1))
+        .select_from(SealedUpdate)
+        .where(
+            SealedUpdate.queue_id == queue_id,
+            SealedUpdate.batch_started_at == to_aware_utc(batch_started_at),
+            SealedUpdate.revealed_at.is_(None),
+            SealedUpdate.sealed_until > moment,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
+async def is_sealed_from(
+    session: AsyncSession, update: StatusUpdate, viewer_user_id: str, *, now: datetime | None = None
+) -> bool:
+    """`update` is sealed now and `viewer_user_id` is not its publisher's account (WP-B, RR-4)."""
+    if update.user_id == viewer_user_id:
+        return False
+    moment = to_aware_utc(now) if now is not None else utcnow()
+    stmt = (
+        sa.select(sa.literal(1))
+        .select_from(SealedUpdate)
+        .where(
+            SealedUpdate.status_update_id == update.id,
+            SealedUpdate.revealed_at.is_(None),
+            SealedUpdate.sealed_until > moment,
+        )
+    )
+    return (await session.execute(stmt)).first() is not None
 
 
 def _reads_as_member(membership: Membership, *, include_goal_met_left: bool) -> bool:
@@ -1356,6 +1831,7 @@ async def _goal_met_evidence(
         now=now,
         settings=settings,
         count_own_claims=False,
+        hide_sealed=True,  # RR-3 c: a join / set-goal exit is a reader action: no seal is evidence
     )
     if evaluation.status != GoalStatus.MET or evaluation.evidence_status_id is None:
         return None
@@ -1385,13 +1861,35 @@ async def exit_member_if_goal_met(
         return False
     queue_id = queue.id
     membership_id = membership.id
-    queue_now = await session.get(TaskQueue, queue_id, populate_existing=True)
-    if queue_now is None:  # pragma: no cover - the caller holds the queue
-        return False
-    was_assignee = (
+    # RR-1: the queue row is locked before the first membership write (INV-13 lock order)
+    queue_now = await state_machine.lock_queue(session, queue_id)
+    batch_lease = (
+        state_machine.is_batch(queue_now)
+        and queue_now.assigned_at is not None
+        and await _holds_open_lease(session, queue_now, membership_id)
+    )
+    was_assignee = batch_lease or (
         queue_now.worker_state == WorkerState.ASSIGNED
         and queue_now.current_assignee_id == membership_id
     )
+    if batch_lease:
+        # T-235: a leaseholder of a parallel batch ends only its own lease (`goal_met`, no miss,
+        # seat skipped), before the membership write (INV-13 lock order). The last one to end
+        # reveals the batch's sealed answers (WP-B).
+        await state_machine.end_leases(
+            session, queue_now, [membership_id], LeaseEndReason.GOAL_MET, now=moment
+        )
+        if queue_now.assigned_at is not None and not await state_machine.open_batch_leases(
+            session, queue_now
+        ):
+            await consensus_rules.reveal_batch(
+                session,
+                queue_id,
+                queue_now.assigned_at,
+                reason=RevealReason.BATCH_ENDED,
+                now=moment,
+                round_status_id=queue_now.pending_verification_status_id,
+            )
     left = await membership_service.exit_goal_met(
         session,
         queue_id=queue_id,
@@ -1404,7 +1902,12 @@ async def exit_member_if_goal_met(
     if membership_id not in left:  # pragma: no cover - the filter matches what evaluate_goal met
         await session.rollback()
         return False
-    if was_assignee and not await _release_lease(
+    if batch_lease and await state_machine.open_batch_leases(session, queue_now):
+        # other leases of the batch are still running: it stays, only the version changes
+        if not await state_machine.guarded_queue_update(session, queue_now, {}):
+            await session.rollback()
+            return False
+    elif was_assignee and not await _release_lease(
         session, queue_now, membership_id=membership_id, settings=settings, now=moment
     ):
         await session.rollback()

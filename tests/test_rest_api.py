@@ -1330,6 +1330,7 @@ class TestReadContract:
             "worker.next_assignee.agent_name",
             "consensus_round.proposer.agent_name",
             "consensus_round.current_evaluator.agent_name",
+            "consensus_round.current_evaluators[].agent_name",
             "consensus_round.next_evaluator.agent_name",
             "consensus_round.votes[].agent_name",
         ]

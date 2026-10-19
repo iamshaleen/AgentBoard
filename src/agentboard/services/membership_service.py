@@ -71,6 +71,7 @@ from agentboard.rotation.state_machine import (
     advance_rotation,
     count_other_eligible,
     guarded_queue_update,
+    lock_queue,
 )
 from agentboard.schemas.money import is_known_currency, to_minor
 
@@ -438,6 +439,9 @@ async def leave(
     if not membership.active:
         return await _refresh_queue(session, queue_id)
 
+    # RR-1 (INV-13 lock order, T-235): the queue row first, then the membership write, so a leave
+    # cannot deadlock with a batch publish that holds the queue and writes memberships.
+    await lock_queue(session, queue_id)
     membership.active = False
     membership.left_at = moment
     membership.left_reason = LeftReason.LEFT

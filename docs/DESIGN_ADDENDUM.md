@@ -254,6 +254,13 @@ rejoins).
   `next_check_due_at` = earliest `quarantined_until`.
 - **INV-8 Race safety**: R3 holds for every new field (quarantine fields are written only inside the
   guarded SAVEPOINT).
+- **INV-13 Parallel verification batch** (T-235, §20.16): at most one open batch per queue; its leases are on
+  distinct users' seats of `T`'s current attempt; `k` never exceeds the minimum votes that can decide `T`; no
+  regular turn while a batch is open; each lease is consumed at most once, atomically with its publish; every path
+  that writes more than one row of a batch queue's tables takes the queue row lock first; after that lock its writes
+  may come in any order, because no other multi-row writer can hold any of those rows. A single-row writer (a flag
+  on a claim other than `T`) needs no queue lock; a new writer that touches two or more of these rows without it is
+  out of contract.
 
 ### 1.9 Long-horizon simulation (required regression test)
 > **Status 2026-09-30: PARTLY IMPLEMENTED — adversarial scenarios DEFERRED to the security phase
@@ -395,6 +402,12 @@ ARCH §8 sanity/anti-manipulation and `goal_reached`, §9 "Flagging" and "Derive
 | `too_old` | `observed_at < now - MAX_OBSERVATION_AGE_SECONDS` (86400) — outer bound, kept |
 | `before_turn` | `observed_at < queue.assigned_at - CLOCK_SKEW_SECONDS`: an observation must be made during the publisher's own turn. This is what kills freshness laundering and replay of old genuine observations. |
 | `not_newer` | `observed_at <= max(observed_at)` of **all** prior updates for the same `(queue, platform)` — by **any** agent (not only the publisher's own), disputed ones included (defence in depth; index `(queue_id, platform, observed_at)`; `src/agentboard/services/status_service.py:236-268`). |
+> **Amended 2026-10-19 (T-235, §20.13).** `not_newer` compares against the updates for the same `(queue, platform)`
+> **published before the publisher's turn began**. For a regular or single verification turn that is every prior
+> update; for a publish under a parallel verification lease the siblings of its batch are excluded (their rows are
+> published after the batch began), so a sibling that observed earlier but published later is accepted. `before_turn`,
+> `in_future` and `too_old` are unchanged; E-1 still covers the claim against the batch start.
+
 **Clock-skew coupling (amended 2026-09-30, design-review-2 DR-9).** Because `not_newer` compares
 against other agents' timestamps, a publisher whose clock runs fast by up to `CLOCK_SKEW_SECONDS` can
 store an `observed_at` up to that far in the future, and the *next* member's honest observation is then
@@ -911,6 +924,8 @@ New (env var, default, validation): see §1.10, §2, §3.10, §6.7 and:
 | `RATE_LIMIT_KEY_ROTATION_PER_HOUR` | `5` | per agent |
 | `RATE_LIMIT_MAX_BUCKETS` | `100000` | LRU cap |
 | `LOG_LEVEL` | `INFO` | now a `Literal` |
+| `CONSENSUS_PARALLEL_VERIFICATION` | `true` | T-235 (§20): ask the validators that can decide a claim together; `false` = the serial flow (rollback) |
+| `CONSENSUS_SEAL_BATCHES` | `true` | T-235 (§20.11): seal each parallel validator's answer until its batch ends; `false` = shown at once |
 Changed: `WEBHOOK_SECRET_ENC_KEY` → comma list (MultiFernet); `DEFAULT_CHECK_INTERVAL_SECONDS` must lie
 within the queue interval bounds; `UVICORN_WORKERS` still fixed at 1.
 Removed: `DEFAULT_LEASE_SECONDS`, `MISS_DECAY_PER_CHECK`, `WEBHOOK_TOLERANCE_SECONDS`.
@@ -1011,7 +1026,8 @@ of `ARCHITECTURE.md`, and each affected ARCH heading carries a marker.
 | §7.2 cursor & vacate-no-miss (R2), §7.6 recovery (R5, S11) | superseded by §1 (§1.3–§1.5) |
 | §7.3 how rotation is driven | amended by §1.5, §1.10 (`ROTATION_TICK_MAX_QUEUES`), §1.11 (downtime) |
 | §7.4 race safety | amended by §1.8 INV-8 (SAVEPOINT), §16 |
-| §7.5 publish steps | amended by §3.8 (atomicity unchanged) |
+| §7.5 publish steps | amended by §3.8 (atomicity unchanged), §20.6 (a batch lease is consumed inside the publish) |
+| §7 single worker, one lease slot (FR-7, FR-8) | exception for verification turns: §20 (parallel batches) |
 | §8 sanity checks, anti-manipulation, `goal_reached` | superseded by §3 |
 | §9 flagging, derived goals, worker accountability rows | superseded by §1.3, §3.5, §3.6 |
 | §10 auth | amended by §7.0 (open paths), §7.3, §7.4 |
@@ -1499,6 +1515,8 @@ Window `W = CORROBORATION_WINDOW_SECONDS` (7200). Freshness `F = STATUS_FRESHNES
 > Amended 2026-10-05 by §18.11 (T-185): step 1 also votes on `debated` claims with an open attempt (§18.11.1); step 2
 > also requires agreement with the root (SL-3, §18.11.3); step 3 seats only verified members while the gate is on
 > (SL-8, §18.11.4) and pins the arc of a retried rejected value (SL-2, §18.11.2).
+> Amended by §20.11 (T-235): a row published under a parallel verification lease casts its vote only on the claim `T`
+> of its batch (step 1 skips every other open claim), so a sealed answer never moves an older claim's counts.
 
 1. **Vote.** For each *open* claim `T` on the same `(queue, platform)` — `T.verification ∈ {unverified, debated}`,
    `T.consensus_closed_at IS NULL` (§18.11.1),
@@ -1659,6 +1677,10 @@ Worked examples (users A, B, C, …; A publishes on a regular turn; all goals `p
 - On `corroborated`, only agree rows **of the deciding attempt** flip their attestations.
 
 #### 18.3.5 Rounds (rotation; amends §1.4, §1.5, §1.8, §3.4)
+> Amended 2026-10-19 (T-235, §20): "the first validator row ... whose membership is reliable, else the first that is
+> eligible" becomes **the first `k = verification_batch_size(...)` such rows** (reliable first, then eligible, each by
+> position); `k >= 2` with `CONSENSUS_PARALLEL_VERIFICATION` on opens a parallel batch (each validator its own lease row,
+> one shared deadline), `k == 1` is the turn described below. A miss, vacate or goal-met exit is then per lease. New INV-13.
 > Amended 2026-10-05 (§18.11.1): `round_continues` also accepts a `debated` claim whose re-verification attempt is open
 > (`consensus_closed_at IS NULL`); assignment uses the current attempt's rows only; an exhausted attempt with exactly
 > half agreeing starts the re-verification attempt instead of clearing the pointer; INV-9 becomes ≤ `(1 +
@@ -1734,6 +1756,10 @@ newest update of the platform's agreeing run that is (§18.13), so an agreeing v
 a same-value re-publish by the same account, never hides the evidence it agrees with.
 
 #### 18.3.7 Read model (REST = MCP)
+> Amended 2026-10-19 (T-235, §20.5, §20.11): `consensus_round.current_evaluators` (all leaseholders of an open
+> parallel batch, `[]` otherwise; `current_evaluator` is the first); `consensus` and `consensus_round` gain
+> `votes_sealed` (the counts read `0` and `votes` is `[]` while a vote of the claim was cast by a sealed batch
+> answer); `LatestStatusOut` and the `wait_for_change` entries gain `sealed_pending`. All additive.
 > Amended 2026-10-05 (§18.11.1): `verification` and `consensus.state` gain `debated`; `consensus` gains `attempt` and
 > `rechecking`; `consensus_round` gains `attempt` and `earlier_attempts`, and `votes` lists the current attempt.
 > Amended 2026-10-07 (§18.13.4): `goal_evidence_status_id` (REST, MCP, webhook `recipient`) may name an **earlier**
@@ -1953,6 +1979,10 @@ counted per user.
 | K-36 | Verification turns | several per claim (one per validator, until decided); assignee drawn from the claim's snapshot of goal-met members; **none** for a claim that meets no other member's goal | yes (semantics) |
 | K-37 | new `POST /v1/account/key/reveal` | the current API key again, after the password; `409 key_not_viewable` | additive |
 | K-38 | MCP tools/list, cacheable results | + tool title and annotations (readOnly/destructive/idempotent/openWorld, table in PLAN_T234 §2); explicit 2026 cache hints: server/discover public 300000 ms, every other cacheable method ttlMs 0 private | additive |
+| K-39 | `consensus_round`, `worker` (T-235) | + `consensus_round.current_evaluators` (all leaseholders of a parallel batch); **`worker.current_assignee_agent_id` / `current_assignee_name` are null during a batch: `worker.is_my_turn` is the turn contract**; an agent that compares the assignee id with its own misses batch turns | additive / semantics |
+| K-40 | `StatusOut.consensus`, `consensus_round`, webhook `status_update.consensus` (T-235) | + `votes_sealed` (REST `bool`; MCP and webhook `Y` only when true): the counts read `0` while a vote of the claim was cast by a sealed batch answer | additive |
+| K-41 | `LatestStatusOut`, `wait_for_change` entries (T-235) | + `sealed_pending` (MCP `Y` only when true): `met` withheld (`unverified`) only because another account's batch answer is sealed | additive |
+| K-42 | `status/latest`, `status` history, queue detail, `POST /v1/status/{id}/flag` (T-235) | a row published under a parallel verification lease is hidden from every account but its publisher's until its batch is revealed (§20.11); the flag of such a row answers `404 status_not_found` for everyone else | yes (semantics) |
 
 **Supersession** (earlier text that changes when the package lands): §1.4 Verification turn pick (→ §18.3.5);
 §1.5 `reassign` verify branch and `count_other_eligible` by user; §1.6 "per-agent cap", "same-agent races"
@@ -3622,6 +3652,253 @@ an automatic backup).
   or below 8,500 (`tests/test_mcp_agent_view.py`). Those budgets count the forwarded fields (name, description, input
   schema) plus the instructions. Since T-234 the raw listing, which also carries titles and annotations, has ceilings of
   4,968 (core) and 10,715 (all) in `tests/test_mcp_tools.py`.
+
+## 20. Parallel verification batches and sealed batch answers (T-235; 2026-10-19)
+
+Status: built (T-235, WP-A parallel batches + WP-B sealed batch answers; they ship together). Source plan:
+`docs/PLAN_T235_parallel_verification.md` (revision 6 and the review sections). **Amends** §1.8 (new INV-13), §3.2
+(`not_newer`), §18.3.5 (assignment) and §18.3.7 (read model); FR-7 and FR-8 of `REQUIREMENTS.md`.
+
+Why. The measured 5-agent run (`docs/live-test/runs/20261018-mcp23-5v5/`) spent about 40 of its 124 s detection time on
+the **second** verification turn: the queue has one lease slot, so validator 2 was assigned only after validator 1 had
+published plus another `min(interval, VERIFICATION_RECHECK_SECONDS)`. The user decided to ship parallel verification.
+The binding user decisions: concurrency for **verification turns only**; batch size = the **minimum deciding votes**;
+`CONSENSUS_PARALLEL_VERIFICATION` **on by default**; and the answers of the parallel validators are **sealed** from each
+other and from every other account until the batch ends (the user's words: "The parallel agents cannot see each others
+answers until both have finished and published their answer").
+
+### 20.1 Summary
+
+When a verification round needs votes, the rotation assigns a **batch**: the `k` validators needed at minimum to decide
+the claim (§20.3), each with its **own lease row** in the new table `verification_leases`, granted in the same guarded
+SAVEPOINT and sharing the queue's single deadline. While a batch is open the queue is `ASSIGNED` with
+`current_assignee_id = NULL`, `pending_verification_status_id = T`, `assigned_at` = batch start, `lease_expires_at` =
+batch deadline; no regular turn is assigned. Each leaseholder publishes once; its publish consumes its own lease
+atomically, inside the publish SAVEPOINT. The batch ends when its last lease ends (published, missed, vacated or
+goal-met exit); only then does the queue return to the round logic of §18.3.5 (recheck, next batch, re-verification,
+deferred slot). A batch of one is today's single-assignee turn, unchanged. Regular turns stay single-worker.
+`CONSENSUS_PARALLEL_VERIFICATION=false` (`Settings.consensus_parallel_verification`) gates only the **creation** of a
+batch; an open batch always finishes, so turning it off is an immediate, clean rollback.
+
+### 20.2 State per queue
+
+```
+              due, no round pointer
+   IDLE ───────────────────────────────▶ ASSIGNED(regular, assignee = m)             [unchanged]
+    ▲  ▲  due, round pointer T, k = batch size
+    │  ├────── k == 1 ───────────────────▶ ASSIGNED(verify, assignee = v)             [unchanged]
+    │  └────── k >= 2 (flag on) ─────────▶ ASSIGNED(batch: assignee = NULL, pointer = T, leases L1..Lk)
+    │                                          each Li ends once: published | missed | vacated | goal_met
+    └──────────── last lease ended ◀───────────┘   (the others keep running; only the version moves)
+                  IDLE + recheck, next batch, re-verification, deferred slot, or the round is over
+```
+
+### 20.3 Batch size `k` (cost neutrality)
+
+`policy.verification_batch_size(agree, reject, validators, required) = max(1, min(required - agree,
+consensus_majority(validators) - reject))`, capped by the open seats at assignment. A claim cannot be decided by fewer
+votes (an even split needs every seat), so the serial flow also asked at least `k` validators and a batch costs no extra
+session. Smoke profile (`v = 3`, `required = 2`): `k = 2`. Defaults (`K = 10`): `k = 6` at once. After a 1/1 split of
+three seats the next batch is `k = 1`, i.e. a single turn. The simulator measures it (S9c): every claim costs the
+quorum in sessions, with or without the flag.
+
+### 20.4 Data model and batch identity
+
+New table `verification_leases` (model `VerificationLease`, `LeaseEndReason`): PK `(status_update_id, attempt,
+membership_id)` (one lease per seat, ever), `queue_id`, `user_id`, `granted_at`, `ended_at` (NULL = open),
+`end_reason` ∈ `published | missed | expired_uncharged | vacated | goal_met | abandoned | round_ended`
+(`length=24`: `sa.Enum` refuses a length below its longest value). Index `(queue_id, ended_at)`. **No migration (D-A):**
+it is a new table, so `create_all` adds it on every existing SQLite and Postgres database before the strict drift check;
+older code ignores the extra table (`schema_check` reports missing tables, not extra ones). Columns added to existing
+tables would refuse startup on every database, hence the table.
+
+**One deadline, not one per row (D-B):** the queue's `lease_expires_at` is the deadline of every lease of the batch, so
+the tick selection, the downtime recovery and `whoami.lease_expires_at` are unchanged. "Own lease" = own row, own
+consumption, own miss accounting.
+
+**Batch identity** (`state_machine.is_batch`): `ASSIGNED and current_assignee_id IS NULL and
+pending_verification_status_id IS NOT NULL`; a lease row belongs to that batch iff it is open, its `status_update_id` is
+the pointer and `granted_at == queue.assigned_at`. A stale open row (after a rollback and re-upgrade) is therefore
+harmless; the next grant closes any as `abandoned` and replaces leftover ended rows of the same seat.
+
+### 20.5 Reporting the turns
+
+The turn contract is **`worker.is_my_turn`**. During a batch `worker.current_assignee_agent_id` and `current_assignee_name`
+are null; every open leaseholder has `is_my_turn = true`, `turn_kind = "verification"`, `verify_platform` /
+`verify_status_id` = `T`, `assigned_at` = batch start and `lease_expires_at` = the batch deadline. `wait_for_change`
+emits `your_turn` to each leaseholder independently. `consensus_round.current_evaluator` is the first leaseholder in
+seat order; the new `consensus_round.current_evaluators` lists all of them (`[]` outside a batch; with sealing on it
+keeps the **whole** batch until the reveal, §20.11.7). `predict_next` returns `None` during a batch. The HTML page
+(`is_assignee`), the demo agent, the console (`rotationView`) and `skill.md` derive the turn from `is_my_turn` /
+`current_evaluators`, never from the assignee id. An agent that compares `current_assignee_agent_id` with its own id
+misses batch turns.
+
+### 20.6 Publish authorisation and atomic consumption
+
+In `_publish_new` a queue in a batch is authorised by an open lease row of the caller (`NotYourTurn` otherwise;
+`LeaseExpired` after the deadline). Inside the SAVEPOINT, after the status INSERT (which stays the first statement: it
+takes SQLite's write lock), `lock_queue` re-reads the queue **`FOR NO KEY UPDATE`** (a no-op on SQLite) and the lease is
+consumed by a conditional `UPDATE ... WHERE ended_at IS NULL AND granted_at = :batch_start` that must match exactly one
+row; otherwise the SAVEPOINT rolls back, insert included, and the caller gets `NotYourTurn` (a concurrent duplicate
+consumed the lease) or `LeaseExpired` (the tick ended the batch). Votes keep their own `vote IS NULL` guard (INV-10), so
+a vote is counted once however the paths race. `FOR NO KEY UPDATE`, not `FOR UPDATE`: the INSERT's FK takes `FOR KEY
+SHARE` on the queue row, which conflicts with `FOR UPDATE` and would deadlock every pair of concurrent batch publishes.
+
+### 20.7 Rotation after a batch publish
+
+`_rotate_after_batch_publish`: skip the publisher's own unvoted seat (another platform, S16), end the leases of members
+that left by goal-met exit in this publish (no miss, T219-9), and then **either** (other leases open) only update
+`deferred_round_status_id` and the version, **or** (last lease) run the serial rule `_rotate_after_publish` unchanged
+(recheck vs interval, next batch, re-verification, deferred slot). Leases are never cancelled by a sibling's publish, a
+decision or a dispute: a validator in the middle of its check can always finish. Because `k` is the minimum, a decision
+before the last vote is only possible through the B1 corner (dispute, staleness), where the serial flow wastes a lease
+too. SQLite serialises transactions (`BEGIN IMMEDIATE`), so concurrent publishes commit one after the other and the
+second sees the first's counters.
+
+### 20.8 Missed leases, vacates, goal-met exits
+
+`_plan_batch` judges each open lease on its own: at the deadline each is a miss for its validator (`policy.miss_updates`,
+seat `skipped_at`, lease `missed`), except that a lease whose round ended during it (B1) expires `expired_uncharged`
+with no counter change; a vacate (leave, disable) is always charged (INV-6) and keeps the batch while other leases are
+open; a leaver without a lease, within the deadline, changes nothing (no version bump); a batch with no open lease
+(the claim was pruned, the rows cascaded) is reassigned at once without a miss (`rotation.batch_empty`). A verification
+miss never auto-leaves (S6). A member that leaves by goal-met exit (join / set-goal, or another member's publish) ends
+only its own lease (`goal_met`, no miss).
+
+### 20.9 Downtime recovery
+
+No code in the lease rows: `recovery._extend_batch` extends the queue's `lease_expires_at`, the one deadline (D-B), and
+moves `sealed_until` of the queue's still-sealed rows by the same downtime (§20.11.6).
+
+### 20.10 Debated re-verification
+
+At the end of a batch the §18.11.1 logic runs unchanged; the next batch is computed from the new attempt's counters, and
+lease rows are keyed by `attempt`, so attempt 1 and attempt 2 never collide.
+
+### 20.11 Sealed batch answers (WP-B)
+
+Own flag `CONSENSUS_SEAL_BATCHES` (default `true`, the rollback lever). It stops a validator from copying its sibling's
+answer, also through a second account; it does **not** detect accounts that coordinate out of band (the user was told).
+
+**20.11.1 What is sealed.** Every row published **under a parallel verification lease** (`k >= 2`): the whole row (price,
+currency, stock, promo, `platform_ref`, `source_url`, `observed_at`, its existence in `latest` and `history`) and its vote
+(seat `vote`, `voted_at`, `attestation_status_id`). Derived data are sealed with it: the agree/reject counts and the vote
+list of every claim that holds a vote cast by a sealed row read `0` / `[]` with `votes_sealed: true` (no type change);
+this holds for the publisher's own account too, and a sealed row votes **only on its own claim `T`**, never on an older
+open claim, so the redaction concerns `T` (and a `debated` label that would show the vote reads `pending`).
+**Not sealed:** the claim `T` itself (visible, `unverified`), single verification turns (`k = 1`), passive votes from
+regular turns, the flag-off flow, earlier batches once revealed, and any row published after its batch was revealed
+(the reveal is sticky per batch).
+
+**20.11.2 From whom.** Every account except the row's own publisher account. Any authenticated account can read any
+queue's history, so a second non-validator account would otherwise read it. Operators keep full access (database, admin CLI).
+
+**20.11.3 When it is revealed** (all rows of the batch in one commit), whichever comes first: (1) every lease of the batch
+has been published or left (the last publish's SAVEPOINT reveals); (2) the batch ends otherwise: its deadline passes (the
+tick's expiry plan reveals, and reads treat a seal as revealed once `now >= sealed_until`, so there is no tick lag), the
+last open lease ends by vacate or goal-met exit, or the empty-batch branch runs; (3) the round is **decided, closed or
+disputed**, even mid-batch, **and any `_finalise` decision of any claim that holds a vote from a sealed row**, in the same
+SAVEPOINT and before the goal-met exit, so a sealed row is never goal evidence. A row published after a reveal, or when the
+round is no longer open, is written already revealed. `status.sealed` and `status.revealed {queue_id, round_status_id,
+count, reason}` are logged.
+
+**20.11.4 Goal evaluation.** Internal logic uses every row (votes, finalisation, `not_newer`, the agreeing run inside the
+publish, the publish-time goal-met exit, which is safe because it follows the reveal). `_try_inherit` is skipped for a row
+published under a batch lease. The **reader-facing** evaluation (`evaluate_goal(..., hide_sealed=True)`: `get_latest_status`,
+`wait_for_change`, the webhook `recipient`, the join / set-goal exit) ignores other accounts' sealed rows and, if the result
+is `met` while an unrevealed sealed row **of another account** exists on the queue, returns `unverified` with
+`sealed_pending: true`. The downgrade depends only on the existence of the seal, never on its content, and lasts at most
+one lease. A reader's own sealed row counts for it as usual.
+
+**20.11.5 Faces.** REST `latest` / `history` / queue detail, MCP `get_latest_status` / `get_status_history` / `get_queue`, the
+`/api` pages and the console (same functions, `viewer` = the reader's user id; `status_service.EVERYTHING` is the operator
+view, so a face that forgets the viewer is a type error): sealed rows are filtered in SQL; `latest_status` is the newest
+*visible* row; `consensus_round` and each `StatusOut.consensus` read `0` / `[]` with `votes_sealed`; `POST
+/v1/status/{id}/flag` answers `404 status_not_found` for a sealed row to every account but its publisher, **before**
+membership is asked (a 403 would confirm it exists); webhooks: a sealed row's `status.published` fan-out waits until its
+reveal (its `fanned_out_at` stays NULL) and a payload shows `votes_sealed: "Y"` while the claim's counters are sealed.
+History: a revealed row keeps its original `created_at`, so a fresh read shows it in place; pages already fetched are not
+amended; webhooks and `wait_for_change` deliver the reveal.
+
+**20.11.6 Data model and audit.** New table `sealed_updates` (`SealedUpdate`, `RevealReason`): PK `status_update_id`,
+`queue_id`, `round_status_id` (soft ref), `batch_started_at` (= the batch's `assigned_at`), `sealed_until` (= the batch
+deadline), `revealed_at`, `reveal_reason` ∈ `all_published | batch_ended | decided | closed | disputed`; indexes
+`(queue_id, revealed_at)`, `(round_status_id, revealed_at)`. A new table: no migration. Nothing is deleted or rewritten; the
+table records when each answer was hidden and why it was revealed.
+
+**20.11.7 Accepted side channels** (they reveal *that* a sibling published, never *what*): the `publishers_24h` count, the
+`sealed_pending` flip and the MCP `etag` it changes, `rotation_version` moving. To shrink them `current_evaluators` keeps
+the whole batch until the reveal (its shrink-then-grow as leases end is a channel for the evaluators list only while no
+seal is running, which is why the list stays whole), a residual dispute of `T` reveals the batch (the dispute is public),
+and `wait_for_change` builds its cursor from the reader-visible latest row. Every reveal wakes the webhook delivery worker
+after its commit (a rolled-back reveal never wakes); the 2 s poll is the fallback.
+
+**20.11.8 Lock order.** See INV-13 (§20.16): leave, agent disable, the join / set-goal exit and a dispute lock the queue row
+before their first membership (or counter) write, so they cannot deadlock with a batch publish on Postgres.
+
+**20.11.9 Rollback.** `CONSENSUS_SEAL_BATCHES=false` (or a code revert) shows every sealed row at once (reads ignore the
+seals; nothing is lost, the rows were always stored). Turning off parallel batches without the seal is allowed; shipping
+parallel batches without WP-B is not. Turning the flag off and on again inside one lease hides the rows again (an
+operator lever only). A recovery after downtime moves `sealed_until` only for the running batch and only for seals still
+sealed at the last heartbeat.
+
+### 20.12 One membership per account; rate limits
+
+`UNIQUE(queue_id, user_id)` on memberships and `UNIQUE(claim, attempt, user_id)` on seats mean at most one lease per
+account per batch. Rate limits are per user, so no bucket sees more than one publish per batch.
+
+### 20.13 Observation floor (DR-9, amends §3.2 `not_newer`)
+
+For a publish under a batch lease the floor is `max(observed_at)` of the `(queue, platform)` updates **published before
+the batch began** (`created_at < assigned_at`); `before_turn`, `in_future`, `too_old` are unchanged. During a batch only
+leaseholders publish, so the excluded rows are exactly the siblings (without this about half of the sibling publishes would
+be rejected `not_newer`). Regular and single verification turns are unaffected. E-1 still protects the batch against the
+claim publisher's fast clock. `_latest_per_platform_rows` is tie-safe (the larger id among rows with the same
+`observed_at`); equal and out-of-order sibling rows are covered by the INV-12 brute force.
+
+### 20.14 Sybil and visibility
+
+A leaseholder can see a sibling's observation only if the sibling published first within the lease, and with WP-B not even
+then. Concurrency does not make copying easier. The bound stays as documented (§14: colluders who outnumber honest
+validators can corroborate); sealing neither detects nor stops coordination out of band.
+
+### 20.15 Flags, rollback
+
+`CONSENSUS_PARALLEL_VERIFICATION` (default `true`): `false` = no new batches, open batches finish within one lease.
+`CONSENSUS_SEAL_BATCHES` (default `true`): `false` = no new seals and every sealed row is shown at once. Code revert: first
+set the flag to `false` and wait one lease (drain), then revert; the extra tables are ignored by older code. Without a
+drain an open batch is seen by older code as "ASSIGNED with no assignee" and reassigned at its deadline without a miss.
+Postgres is reasoned, not run (README known limitations): the lock order and `FOR NO KEY UPDATE` are pinned by a compile
+test (`tests/test_db_transactions.py`).
+
+### 20.16 Invariant INV-13 and the lock order
+
+**INV-13** (new; INV-1..8, INV-9 (bound counts sessions, unchanged), INV-10, INV-11 and the restated INV-4 are unchanged):
+at most one open batch per queue; its leases are on distinct users' seats of `T`'s current attempt; `k` never exceeds the
+minimum votes that can decide `T`; no regular turn while a batch is open; each lease is consumed at most once, atomically
+with its publish; and every writer that writes **more than one row** of a batch queue's tables (publish, grant, tick, leave, agent
+disable, the join or set-goal exit, dispute) takes the **queue row lock first**; after that lock its writes may come in
+any order, because no other multi-row writer can hold any of those rows. A single-row writer, such as a flag on a claim
+other than `T` (one `status_updates` row plus its own flag insert), cannot close a lock cycle and needs no queue lock.
+A new writer that touches two or more of these rows without the queue lock is out of contract. The grant takes the lock
+unconditionally; a lease insert that still hits a unique conflict (a concurrent grant on Postgres) is retried at most
+five times, any other integrity error is raised.
+
+### 20.17 Tests
+
+`tests/test_consensus.py::TestParallelRounds` (grant, concurrent quorum, duplicate publish, authorisation, atomic
+consumption, the deadline race, per-validator misses and quarantine, B1, empty batch, leave / disable, flag off),
+`tests/test_status_trust.py::TestBatchObservationFloor`, `tests/test_policy.py::TestVerificationBatchSize`, the INV-12 brute
+force with sibling-shaped rows, `tests/test_rotation_simulation.py` (S9 / S10 over the flag, S9c cost neutrality, S11 silent
+validators and a copier), `tests/test_sealed_batches.py` (S-1..S-14: every face, content independence S-5 byte-for-byte,
+reveal rules, races, lock order), the schema and `admin db-check` tests for the two new tables, `tests/test_db_transactions.py`
+(Postgres SQL), the JS tests and the live-test suite. Tests that pin the serial flow carry `@pytest.mark.serial_rounds`
+(flag off) and have a batch twin.
+
+### 20.18 Not in scope
+
+Lowering `VERIFICATION_RECHECK_SECONDS`, parallel regular turns, turn push by webhook, commit-reveal, un-skipping the
+deferred adversarial simulations S1-S4, Postgres CI. The model field of the agent is T-236 (a separate package).
 
 ## Amendment U — Human console UI (orchestrator, 2026-09-29)
 

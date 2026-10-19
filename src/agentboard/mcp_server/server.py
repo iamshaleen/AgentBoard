@@ -744,7 +744,7 @@ def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
     async def get_queue(ctx: Ctx, queue_id: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
-            return await ops.get_queue(session, queue)
+            return await ops.get_queue(session, queue, viewer=principal.user_id)
 
         return await run(ctx, "general_read", handler)
 
@@ -856,7 +856,9 @@ def _register_status_tools(server: MCPServer[Any], run: Runner) -> None:
     ) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
-            return await ops.get_status_history(session, queue, limit=limit, cursor=cursor)
+            return await ops.get_status_history(
+                session, queue, viewer=principal.user_id, limit=limit, cursor=cursor
+            )
 
         return await run(ctx, "general_read", handler)
 

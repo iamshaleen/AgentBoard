@@ -5,6 +5,7 @@ engine, like `tests/test_consensus.py`, whose helpers are reused."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import timedelta
@@ -35,12 +36,14 @@ from tests.test_consensus import (
     act,
     advance,
     due_at,
+    leases,
     name_of,
     price_goal,
     seat_names,
     seats,
     set_fields,
     set_membership,
+    vote_payload,
 )
 from tests.test_status_service import LEASE, T0, World, make_world
 
@@ -48,10 +51,12 @@ pytestmark = pytest.mark.usefixtures("email_features")
 
 
 @pytest.fixture
-def settings(settings_factory: Callable[..., Settings]) -> Settings:
+def settings(settings_factory: Callable[..., Settings], request: pytest.FixtureRequest) -> Settings:
     # The goal-met exit (DESIGN_ADDENDUM §19) is covered by tests/test_goal_met_exit.py; these
     # tests pin consensus / trust rules, where members must keep publishing after a quorum.
-    return settings_factory(goal_met_auto_leave=False)
+    # Parallel verification (§20, T-235) is on by default; `serial_rounds` pins the rollback path.
+    serial = request.node.get_closest_marker("serial_rounds") is not None
+    return settings_factory(goal_met_auto_leave=False, consensus_parallel_verification=not serial)
 
 
 async def both_met(sm: Any, settings: Settings) -> tuple[World, str]:
@@ -102,6 +107,7 @@ class TestDebate:
         events = {r.getMessage() for r in caplog.records}
         assert "status.consensus_reverify" in events and "status.consensus_decided" in events
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_debated_claim_is_not_met_and_the_round_asks_attempt_two(
         self, file_sessionmaker: Any, settings: Settings
     ) -> None:
@@ -112,7 +118,13 @@ class TestDebate:
         async with world.sm() as session:
             q = await session.get(TaskQueue, world.queue_id)
             assert q is not None
-            detail = await ops.get_queue(session, q, now=queue.assigned_at, settings=settings)
+            detail = await ops.get_queue(
+                session,
+                q,
+                viewer=status_service.EVERYTHING,
+                now=queue.assigned_at,
+                settings=settings,
+            )
         rnd = detail.consensus_round
         assert rnd is not None
         assert (rnd.state, rnd.attempt, rnd.rechecking, rnd.active) == ("debated", 2, True, True)
@@ -120,6 +132,35 @@ class TestDebate:
             {"attempt": 1, "validators": 2, "agree": 1, "reject": 1}
         ]
         assert [v.vote for v in rnd.votes] == [None, None]
+
+    async def test_a_batch_split_in_half_reverifies_with_a_new_batch(
+        self, file_sessionmaker: Any, settings: Settings
+    ) -> None:
+        """T-235: the two validators of a parallel batch split one agree / one reject. The claim is
+        debated, attempt 2 is seated from fresh counters and asked as a new batch; the lease rows
+        are keyed by attempt, so attempt 1 and attempt 2 never collide."""
+        world, claim = await both_met(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        first, second = await seat_names(world, claim)
+        now = due + timedelta(seconds=10)
+        await asyncio.gather(
+            world.publish_raw(first, now=now, payload=vote_payload(due, observed_after=5)),
+            world.publish_raw(
+                second, now=now, payload=vote_payload(due, observed_after=4, price_minor=30000)
+            ),
+        )
+        row = await world.update(claim)
+        assert (row.verification, row.consensus_attempt) == (Verification.DEBATED, 2)
+        assert (row.consensus_agree, row.consensus_reject) == (0, 0)  # the new attempt's counters
+        queue = await advance(world, await due_at(world))
+        assert queue.current_assignee_id is None  # a batch again (v = 2, required = 2, k = 2)
+        assert queue.pending_verification_status_id == claim
+        assert await leases(world, claim, attempt=1) == [
+            (first, "published"),
+            (second, "published"),
+        ]
+        assert [state for _, state in await leases(world, claim, attempt=2)] == [None, None]
 
     async def test_second_debate_is_final(
         self, file_sessionmaker: Any, settings: Settings, caplog: pytest.LogCaptureFixture
@@ -297,6 +338,7 @@ class TestDebate:
         row = await world.update(claim_id)
         assert (row.consensus_agree, row.consensus_reject) == (0, 0)
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_reverification_assigns_from_attempt_two_rows(
         self, file_sessionmaker: Any, settings: Settings
     ) -> None:
@@ -350,6 +392,7 @@ class TestSybilSplit:
         assert row.verification == Verification.DEBATED
         assert row.consensus_closed_at is not None
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_honest_silent_is_still_not_corroborated(
         self, file_sessionmaker: Any, settings: Settings
     ) -> None:
@@ -556,6 +599,7 @@ class TestDebateAtTheEndOfAnAttempt:
         assert len(await seats(world, claim, 2)) == row.consensus_validators >= 1
         assert second in await seat_names(world, claim, 1)
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_no_miss_for_the_closed_attempt(
         self, file_sessionmaker: Any, settings: Settings
     ) -> None:
@@ -599,7 +643,11 @@ class TestRechecking:
             async with world.sm() as session:
                 q = await session.get(TaskQueue, world.queue_id)
                 assert q is not None
-                return (await ops.get_queue(session, q, now=now, settings=settings)).consensus_round
+                return (
+                    await ops.get_queue(
+                        session, q, viewer=status_service.EVERYTHING, now=now, settings=settings
+                    )
+                ).consensus_round
 
         rnd = await round_at(T0 + 8 * MINUTE)
         assert rnd is not None and (rnd.active, rnd.rechecking) == (True, True)

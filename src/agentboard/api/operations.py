@@ -86,6 +86,7 @@ from agentboard.errors import (
 )
 from agentboard.models import (
     Agent,
+    ConsensusState,
     ConsensusVote,
     LeftReason,
     Membership,
@@ -93,11 +94,13 @@ from agentboard.models import (
     StatusValidator,
     TaskQueue,
     User,
+    Verification,
     WebhookDelivery,
     WebhookSubscription,
     WorkerState,
 )
 from agentboard.policy import PollInput
+from agentboard.rotation import state_machine
 from agentboard.rotation.state_machine import advance_rotation, predict_next
 from agentboard.schemas.money import MoneyOut, format_amount
 from agentboard.security.auth import Principal, resolve_membership
@@ -248,17 +251,27 @@ async def queue_out(session: AsyncSession, queue: TaskQueue) -> QueueOut:
 
 
 def consensus_out(
-    update: StatusUpdate, *, now: datetime, settings: Settings, root_disputed: bool
+    update: StatusUpdate,
+    *,
+    now: datetime,
+    settings: Settings,
+    root_disputed: bool,
+    votes_sealed: bool = False,
 ) -> ConsensusOut:
-    """`StatusOut.consensus` of one row (§18.3.7); `root_disputed` comes from a batched lookup."""
-    return ConsensusOut(
-        **policy.consensus_view(
-            update,
-            now=now,
-            window_seconds=settings.corroboration_window_seconds,
-            root_disputed=root_disputed,
-        )
+    """`StatusOut.consensus` of one row (§18.3.7); `root_disputed` comes from a batched lookup.
+    While a vote of the claim was cast by a still-sealed batch answer (`votes_sealed`, WP-B) the
+    counters read `0`: they are derived from the sealed answer."""
+    view = policy.consensus_view(
+        update,
+        now=now,
+        window_seconds=settings.corroboration_window_seconds,
+        root_disputed=root_disputed,
     )
+    if votes_sealed:
+        view = {**view, "agree": 0, "reject": 0}
+        if view["state"] == ConsensusState.DEBATED:  # defence in depth: the label shows the vote
+            view = {**view, "state": ConsensusState.PENDING, "rechecking": False}
+    return ConsensusOut(**view, votes_sealed=votes_sealed)
 
 
 async def statuses_out(
@@ -277,6 +290,11 @@ async def statuses_out(
     settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
     disputed_roots = await status_service.disputed_root_ids(session, rows)
+    sealed_votes = (
+        await status_service.sealed_vote_claim_ids(session, rows, now=moment)
+        if settings.consensus_seal_batches
+        else set()
+    )
     agent_ids = {row.agent_id for row in rows}
     user_ids = {row.user_id for row in rows}
     agents = {
@@ -322,13 +340,18 @@ async def statuses_out(
             flags_count=row.flags_count,
             disputed=row.disputed_at is not None,
             disputed_at=row.disputed_at,
-            verification=row.verification,
+            verification=(
+                Verification.UNVERIFIED
+                if row.id in sealed_votes and row.verification == Verification.DEBATED
+                else row.verification
+            ),
             corroborated_by=row.corroborated_by_status_id,
             consensus=consensus_out(
                 row,
                 now=moment,
                 settings=settings,
                 root_disputed=policy.rests_on_disputed_root(row, disputed_roots),
+                votes_sealed=row.id in sealed_votes,
             ),
             publisher=PublisherOut(
                 agent_id=row.agent_id,
@@ -367,6 +390,8 @@ async def _exit_if_goal_met(session: AsyncSession, queue_id: str, membership_id:
         return
     await status_service.exit_member_if_goal_met(session, queue=queue, membership=membership)
     await session.refresh(membership)
+    if not membership.active:  # WP-B: an exit that ended the last lease revealed sealed answers
+        webhook_bridge.wake()
 
 
 def membership_out(membership: Membership) -> MembershipOut:
@@ -457,21 +482,18 @@ def _membership_worker(
     now: datetime,
     *,
     held_by_me: bool,
+    batch: Mapping[str, set[str]] | None = None,
 ) -> MembershipWorkerOut:
     """The turn signal of one active membership (DR-1); pure over already-loaded rows.
 
     `is_my_turn` needs a lease that is still running: an expired but not yet processed lease
     is not your turn (a publish would get `409 lease_expired`), **and** the calling agent must
     be the membership's holder (§18.1.5: a non-holder bot never acts on a turn). For a console
-    session (`held_by_me` is passed as `True`) it is simply "the membership holds the turn"."""
+    session (`held_by_me` is passed as `True`) it is simply "the membership holds the turn". In a
+    parallel verification batch (T-235) there is no single assignee: every open leaseholder
+    (`batch`, from `state_machine.batch_members`) holds the turn with the batch deadline."""
     lease_expires_at = queue.lease_expires_at
-    is_my_turn = (
-        held_by_me
-        and queue.worker_state == WorkerState.ASSIGNED
-        and queue.current_assignee_id == membership.id
-        and lease_expires_at is not None
-        and to_aware_utc(lease_expires_at) > now
-    )
+    is_my_turn = held_by_me and state_machine.holds_turn(queue, membership.id, batch, now)
     verify_id = queue.pending_verification_status_id
     verify_platform = verify_platforms.get(verify_id or "")
     verification = is_my_turn and verify_platform is not None
@@ -580,13 +602,15 @@ async def get_me(
         )
         queues = {row.id: row for row in rows}
     my_turn_verify_ids: set[str] = set()
+    # T-235: one query for the queues that are in a parallel batch, none when there are none (R-6)
+    batch = await state_machine.batch_members(session, list(queues.values()))
     for m in memberships:
         held = queues.get(m.queue_id)
         if (
             m.active
             and held is not None
-            and held.current_assignee_id == m.id
             and held.pending_verification_status_id is not None
+            and state_machine.holds_assignment(held, m.id, batch)
         ):
             my_turn_verify_ids.add(held.pending_verification_status_id)
     verify_platforms: dict[str, str] = {}
@@ -607,7 +631,12 @@ async def get_me(
         held_by_me = principal.agent_id is not None and m.agent_id == principal.agent_id
         worker = (
             _membership_worker(
-                m, queue, verify_platforms, moment, held_by_me=held_by_me or principal.is_session
+                m,
+                queue,
+                verify_platforms,
+                moment,
+                held_by_me=held_by_me or principal.is_session,
+                batch=batch,
             )
             if m.active and queue is not None
             else None
@@ -938,11 +967,45 @@ async def _consensus_round(
     current = (
         queue.current_assignee_id if active and queue.worker_state == WorkerState.ASSIGNED else None
     )
+    batch_ids: list[str] = []
+    if active and state_machine.is_batch(queue):
+        # T-235: no single evaluator in a batch; all open leaseholders, in seat order, and the
+        # first of them as `current_evaluator` (keeps the field meaningful for older readers).
+        # WP-B: while the batch has a sealed answer the list stays the WHOLE batch, so it does not
+        # shrink as validators publish (who published is not shown before the reveal).
+        whole = (
+            settings.consensus_seal_batches
+            and queue.assigned_at is not None
+            and await status_service.batch_has_seal(session, queue.id, queue.assigned_at, now=now)
+        )
+        batch_ids = [
+            lease.membership_id
+            for lease in await state_machine.open_batch_leases(session, queue, include_ended=whole)
+        ]
+        current = batch_ids[0] if batch_ids else None
+    evaluators: list[AgentRefNamedOut] = []
+    if batch_ids:  # one query for the whole batch (k <= 10), in lease order
+        named = {
+            m_id: AgentRefNamedOut(agent_id=a_id, agent_name=a_name)
+            for m_id, a_id, a_name in (
+                await session.execute(
+                    sa.select(Membership.id, Agent.id, Agent.name)
+                    .join(Agent, Membership.agent_id == Agent.id)
+                    .where(Membership.id.in_(batch_ids))
+                )
+            ).all()
+        }
+        evaluators = [named[m] for m in batch_ids if m in named]
     freshness = policy.freshness_seconds(
         queue.check_interval_seconds, queue.lease_seconds, settings
     )
     observed = to_aware_utc(claim.observed_at)
     state = policy.consensus_state(claim, now=now, window_seconds=window).value
+    votes_sealed = settings.consensus_seal_batches and claim.id in (
+        await status_service.sealed_vote_claim_ids(session, [claim], now=now)
+    )
+    if votes_sealed:  # WP-B: the counts and the vote list are derived from a sealed answer
+        votes = []
     return ConsensusRoundOut(
         status_id=claim.id,
         platform=claim.platform,
@@ -950,10 +1013,12 @@ async def _consensus_round(
         state=state,
         validators=claim.consensus_validators,
         required=claim.consensus_required,
-        agree=claim.consensus_agree,
-        reject=claim.consensus_reject,
+        agree=0 if votes_sealed else claim.consensus_agree,
+        reject=0 if votes_sealed else claim.consensus_reject,
+        votes_sealed=votes_sealed,
         active=active,
         current_evaluator=await agent_ref(current),
+        current_evaluators=evaluators,
         next_evaluator=await agent_ref(next_verifier if active else None),
         votes=votes,
         round_ends_at=observed + timedelta(seconds=min(freshness, window)),
@@ -968,15 +1033,23 @@ async def get_queue(
     session: AsyncSession,
     queue: TaskQueue,
     *,
+    viewer: status_service.Viewer,
     now: datetime | None = None,
     settings: Settings | None = None,
 ) -> QueueDetailOut:
     """`GET /v1/queues/{id}` / MCP `get_queue`: the queue, its latest status, the predicted
-    `worker.next_assignee` and the `consensus_round` (§18.3.7, §18.4)."""
+    `worker.next_assignee` and the `consensus_round` (§18.3.7, §18.4). `viewer` is the reader's
+    user id (a batch answer sealed by another account is not its `latest_status`, WP-B) or
+    `status_service.EVERYTHING` for an operator view."""
     settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
     built = await queue_out(session, queue)
-    latest = await status_service.latest(session, queue_id=queue.id)
+    latest = await status_service.latest(
+        session,
+        queue_id=queue.id,
+        viewer=status_service.effective_viewer(viewer, settings),
+        now=moment,
+    )
     latest_out = (
         (await statuses_out(session, [latest], now=moment, settings=settings))[0]
         if latest is not None
@@ -1044,7 +1117,10 @@ async def join_queue(
 
 
 async def leave_queue(session: AsyncSession, queue: TaskQueue, membership: Membership) -> OkOut:
+    in_batch = state_machine.is_batch(queue)
     await membership_service.leave(session, queue=queue, membership=membership)
+    if in_batch:  # WP-B: the last lease of the batch may have ended, revealing its answers
+        webhook_bridge.wake()
     return OkOut()
 
 
@@ -1090,8 +1166,13 @@ async def get_latest_status(
         reader_user_id=principal.user_id,
         settings=get_settings(),
         include_goal_met_left=True,  # §19.4: a goal-met-left caller still learns its outcome
+        hide_sealed=True,  # WP-B: other accounts' sealed answers are not evidence for this reader
     )
-    latest = await status_service.latest(session, queue_id=queue.id)
+    latest = await status_service.latest(
+        session,
+        queue_id=queue.id,
+        viewer=status_service.effective_viewer(principal.user_id, get_settings()),
+    )
     rows = ([latest] if latest is not None else []) + list(evaluation.latest_by_platform)
     built = await statuses_out(session, rows)
     return LatestStatusOut(
@@ -1101,14 +1182,26 @@ async def get_latest_status(
         goal_status=evaluation.status,
         goal_evidence_status_id=evaluation.evidence_status_id,
         left_reason=_left_reason(membership),
+        sealed_pending=evaluation.sealed_pending,
     )
 
 
 async def get_status_history(
-    session: AsyncSession, queue: TaskQueue, *, limit: int = 50, cursor: str | None = None
+    session: AsyncSession,
+    queue: TaskQueue,
+    *,
+    viewer: status_service.Viewer,
+    limit: int = 50,
+    cursor: str | None = None,
 ) -> HistoryOut:
     check_limit(limit)
-    page = await status_service.history(session, queue_id=queue.id, limit=limit, cursor=cursor)
+    page = await status_service.history(
+        session,
+        queue_id=queue.id,
+        viewer=status_service.effective_viewer(viewer, get_settings()),
+        limit=limit,
+        cursor=cursor,
+    )
     return HistoryOut(items=await statuses_out(session, page.items), next_cursor=page.next_cursor)
 
 
@@ -1146,7 +1239,12 @@ async def flag_status(
     belongs to (derived server-side, never client-supplied). A flag that newly disputes the
     update wakes the webhook worker so `status.disputed` goes out."""
     update = await session.get(StatusUpdate, status_update_id)
-    if update is None:
+    if update is None or (
+        get_settings().consensus_seal_batches
+        and await status_service.is_sealed_from(session, update, principal.user_id)
+    ):
+        # a row sealed by another account does not exist for the caller (WP-B, RR-4): the same 404
+        # for a member and a non-member, before membership is asked, so 403 never confirms it
         raise StatusNotFound(details={"status_update_id": status_update_id})
     membership = await require_membership(session, update.queue_id, principal)
     result = await flag_service.flag(

@@ -1018,6 +1018,64 @@ class TestConsensusOutcome:
             )
 
 
+def _min_further_votes(agree: int, reject: int, validators: int, required: int) -> int | None:
+    """Brute force: the fewest further votes (each agree or reject) after which
+    `consensus_outcome` is decided, or `None` when no sequence of the remaining seats decides."""
+    frontier = {(agree, reject)}
+    for votes in range(1, validators - agree - reject + 1):
+        frontier = {
+            (a + da, r + dr)
+            for a, r in frontier
+            for da, dr in ((1, 0), (0, 1))
+            if a + r < validators
+        }
+        if any(
+            policy.consensus_outcome(a, r, validators, required) is not None for a, r in frontier
+        ):
+            return votes
+    return None
+
+
+class TestVerificationBatchSize:
+    """T-235 (ADDENDUM §20): `k` = the fewest further votes that can decide the claim."""
+
+    @pytest.mark.parametrize(
+        ("agree", "reject", "validators", "required", "k"),
+        [
+            (0, 0, 3, 2, 2),  # the smoke profile: v=3, required=2, majority=2
+            (0, 0, 10, 6, 6),  # the defaults: K=10
+            (0, 0, 2, 2, 2),
+            (0, 0, 1, 2, 1),  # a lone validator: required unreachable, a reject decides
+            (1, 1, 3, 2, 1),  # after a split the next batch is one turn
+            (1, 0, 3, 2, 1),
+            (0, 1, 3, 2, 1),
+            (2, 0, 4, 3, 1),
+            (0, 0, 4, 3, 3),
+            (1, 1, 4, 3, 2),  # corroborate needs 2 more agrees, reject needs 2 more rejects
+            (0, 0, 0, 0, 1),  # never 0
+        ],
+    )
+    def test_table(self, agree: int, reject: int, validators: int, required: int, k: int) -> None:
+        assert policy.verification_batch_size(agree, reject, validators, required) == k
+
+    def test_never_zero_and_equal_to_the_brute_force_minimum(self) -> None:
+        for validators in range(1, 11):
+            required = policy.consensus_required(validators, _pct(50))
+            for agree in range(validators + 1):
+                for reject in range(validators + 1 - agree):
+                    if policy.consensus_outcome(agree, reject, validators, required) is not None:
+                        continue  # already decided: no round
+                    if agree + reject == validators:
+                        continue  # every seat voted: nobody is left to ask
+                    k = policy.verification_batch_size(agree, reject, validators, required)
+                    assert k >= 1
+                    brute = _min_further_votes(agree, reject, validators, required)
+                    assert brute is not None
+                    # no outcome is reachable with fewer than `k` votes, and `k` votes can decide
+                    # (the batch is never larger than the minimum, so it asks no extra validator)
+                    assert k == brute, (agree, reject, validators, required)
+
+
 class TestValidatorOffset:
     def test_deterministic_sixteen_hex_characters(self) -> None:
         offset = policy.validator_offset("claim-1")
@@ -1561,11 +1619,13 @@ class TestAgreeingRun:
         )
         assert result.status == GoalStatus.UNVERIFIED
 
-    def test_agreeing_observation_never_lowers_met(self) -> None:
+    @pytest.mark.parametrize("position", ["newest", "tie_with_newest", "just_before_newest"])
+    def test_agreeing_observation_never_lowers_met(self, position: str) -> None:
         """INV-12, brute force: appending an undisputed, goal-meeting update (not on a disputed
         root) that agrees with the evidence row and every newer row never lowers `met`; and `met`
         always rests on a trusted row (the reader's own, or corroborated and not on a disputed
-        root)."""
+        root). T-235: the appended row may also be a sibling of a parallel batch, i.e. tie the
+        newest row's `observed_at` (the larger id wins) or sit just before it."""
         users = ("reader", "x", "y")
         prices = (4000, 4050, 4600)
 
@@ -1626,8 +1686,16 @@ class TestAgreeingRun:
                     and not policy.rests_on_disputed_root(evidence, disputed)
                 )
                 newer = [r for r in rows if r.observed_at >= evidence.observed_at]
+                newest_minutes = 20 - (len(rows) - 1) * 3
+                new_minutes = {
+                    "newest": 1.0,
+                    "tie_with_newest": float(newest_minutes),
+                    "just_before_newest": newest_minutes + 1.0,
+                }[position]
                 for u, k, p in pool:
-                    new = shape(u, k, p, "new", 1)
+                    new = shape(u, k, p, "new", new_minutes)
+                    if new.observed_at < evidence.observed_at:
+                        continue  # older than the evidence: not part of its run
                     if policy.rests_on_disputed_root(new, disputed):
                         continue  # a row on a disputed root ends the run (SEC-T219-2)
                     if not all(corroborates(r, new, POLICY_SETTINGS) for r in newer):

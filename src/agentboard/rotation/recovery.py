@@ -27,7 +27,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
-from agentboard.models import ROTATION_HEARTBEAT, ServerHeartbeat, TaskQueue, WorkerState
+from agentboard.models import (
+    ROTATION_HEARTBEAT,
+    SealedUpdate,
+    ServerHeartbeat,
+    TaskQueue,
+    WorkerState,
+)
 
 __all__ = ["RecoveryResult", "read_heartbeat", "recover_after_downtime", "write_heartbeat"]
 
@@ -72,7 +78,12 @@ async def _extend_batch(
     `state_machine.guarded_queue_update` (a queue someone else advanced in the meantime is
     skipped), so the pass does not depend on the rest of the row."""
     stmt = (
-        sa.select(TaskQueue.id, TaskQueue.rotation_version, TaskQueue.lease_expires_at)
+        sa.select(
+            TaskQueue.id,
+            TaskQueue.rotation_version,
+            TaskQueue.lease_expires_at,
+            TaskQueue.assigned_at,
+        )
         .where(
             TaskQueue.id > after_id,
             TaskQueue.archived_at.is_(None),
@@ -85,7 +96,7 @@ async def _extend_batch(
     )
     rows = (await session.execute(stmt)).all()
     extended = 0
-    for queue_id, version, expires_at in rows:
+    for queue_id, version, expires_at, assigned_at in rows:
         result = await session.execute(
             sa.update(TaskQueue)
             .where(TaskQueue.id == queue_id, TaskQueue.rotation_version == version)
@@ -94,9 +105,43 @@ async def _extend_batch(
                 rotation_version=TaskQueue.rotation_version + 1,
             )
         )
-        extended += int(cast(CursorResult[Any], result).rowcount == 1)
+        if cast(CursorResult[Any], result).rowcount == 1:
+            extended += 1
+            await _extend_seals(session, queue_id, assigned_at, last_seen, downtime)
     await session.commit()
     return extended, (rows[-1][0] if rows else None)
+
+
+async def _extend_seals(
+    session: AsyncSession,
+    queue_id: str,
+    assigned_at: datetime | None,
+    last_seen: datetime,
+    downtime: timedelta,
+) -> None:
+    """A batch's sealed answers stay sealed for exactly as long as its lease: when the lease is
+    paused for the downtime, `sealed_until` of the queue's still-sealed rows moves by the same
+    amount (T-235 WP-B, §20.11.6). Only the running batch's seals that were still sealed at the last
+    heartbeat move: an older batch's, or an already expired one, may have been read since and must
+    not become hidden again. One small statement per running seal; usually none."""
+    if assigned_at is None:
+        return
+    seals = (
+        await session.execute(
+            sa.select(SealedUpdate.status_update_id, SealedUpdate.sealed_until).where(
+                SealedUpdate.queue_id == queue_id,
+                SealedUpdate.revealed_at.is_(None),
+                SealedUpdate.batch_started_at == to_aware_utc(assigned_at),
+                SealedUpdate.sealed_until > to_aware_utc(last_seen),
+            )
+        )
+    ).all()
+    for status_update_id, sealed_until in seals:
+        await session.execute(
+            sa.update(SealedUpdate)
+            .where(SealedUpdate.status_update_id == status_update_id)
+            .values(sealed_until=to_aware_utc(sealed_until) + downtime)
+        )
 
 
 async def recover_after_downtime(
