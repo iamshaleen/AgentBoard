@@ -128,7 +128,9 @@ async def test_an_unverified_account_can_create_join_and_publish(
     created = await client.post("/v1/queues", headers=owner.headers, json=create_body())
     assert created.status_code in (200, 201), created.text
     queue_id = created.json()["id"]
-    joined = await client.post(f"/v1/queues/{queue_id}/join", headers=other.headers, json={})
+    joined = await client.post(
+        f"/v1/queues/{queue_id}/join", headers=other.headers, json={"ai_model": "test-model"}
+    )
     assert joined.status_code == 201, joined.text  # noqa: PLR2004
     async with db_sessionmaker() as session:
         assert (

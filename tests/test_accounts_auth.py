@@ -521,7 +521,12 @@ class TestReadOnlyIsNotClientControlled:
         assert read.status_code == 200  # noqa: PLR2004
         assert await agents() == before
         # a write with `read_only=true` behaves as without the parameter: it creates the agent
-        body = {"task_type": "price_watch", "title": "t", "identifiers": {"gtin": "0027242920262"}}
+        body = {
+            "task_type": "price_watch",
+            "title": "t",
+            "identifiers": {"gtin": "0027242920262"},
+            "ai_model": "test-model",
+        }
         write = await client.post(
             "/v1/queues?read_only=true", headers=named(alice, "ghost-write"), json=body
         )

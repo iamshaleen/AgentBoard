@@ -160,6 +160,7 @@ def _membership(membership: dict[str, Any]) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "queue_id": membership.get("queue_id"),
         "active": membership.get("active"),
+        "ai_model": membership.get("ai_model"),
         "goal": membership.get("goal"),
     }
     if membership.get("left_reason"):
@@ -257,6 +258,7 @@ def publish(payload: dict[str, Any]) -> dict[str, Any]:
 def _membership_brief(membership: dict[str, Any]) -> dict[str, Any]:
     return {
         "active": membership.get("active"),
+        "ai_model": membership.get("ai_model"),
         "left_reason": membership.get("left_reason"),
         "goal_met_status_id": membership.get("goal_met_status_id"),
         "goal": membership.get("goal"),

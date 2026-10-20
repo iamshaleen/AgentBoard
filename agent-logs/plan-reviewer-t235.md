@@ -124,3 +124,37 @@ the slot, inheritance or goal evidence; only the accepted timing channels remain
 Notes for the code re-review: N-1 clear the after_commit wake on rollback; N-2 driver-neutral SQLSTATE
 detection; N-3 S-18 includes members seated on the sealed row's own snapshot.
 Graph: stale for docs only.
+
+## Re-review of Revision 7 (2026-10-19)
+Model: Opus 5.5. Ran alone. A spot check by grep of the plan body (section 12, 5.4, section 7, section 13)
+and source (`queue_service.py:71, 180`, `membership_service.py:272, 405`). Appended "### Re-review
+(revision 7)".
+Verdict: CHANGES REQUIRED, text-only. Stale AI-`model` identifiers remain:
+* RV7-1: 5.4 `model_required`.
+* RV7-2: the 12.3 CHECK `length(model)`; also name the CHECK.
+* RV7-3: the 12.3 log key `model`.
+* RV7-4: the section 13 harness sentence.
+* RV7-5: add explicit create_or_get auto-join (existing queue) and product-model-without-ai_model tests on
+  REST and MCP.
+Graph: stale for docs only.
+
+## Re-review of Revision 7a (2026-10-19)
+Model: Opus 5.5. A spot check by grep of the five RV7 points. Verdict: APPROVED. Nits: name the CHECK;
+assert no queue row on a 422 for a brand-new create. Graph: stale for docs only.
+
+## Review of T236-F1 (2026-10-20)
+Model: Opus 5.5. Ran alone. gstack `/plan-eng-review`. No graphify (known files). Reads: `app.py` validation
+handler, MCP `ToolError` mapping, schemas, `_pick_validators` / `spread_validators`, `reviewer-t236.md`
+minors. I measured the guides (13,830 / 4,089) and confirmed that every re-run file exists.
+Verdict: CHANGES REQUIRED, small.
+* TV-1: map to the typed codes only when all validation errors are at `ai_model` (REST and MCP); add the
+  mixed-error regression tests.
+* TV-2: trim target = the old caps (13,500 / 4,000) with a protected-line stop rule and a trim log.
+* TV-3: db-check prints the hint plus the generic remedy for unhinted drift; check the output stream.
+* TV-4: add `test_error_format` / `test_errors` to the re-run list.
+The folded query stays deterministic.
+Graph: stale for docs only.
+
+## Re-review of T236-F1 r2 (2026-10-20)
+Model: Opus 5.5. A spot check of TV-1..TV-4. Verdict: APPROVED. Nit: assert the db-check output on the
+stream it is written to. Graph: stale for docs only.

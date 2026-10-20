@@ -396,6 +396,7 @@ async def make_foreign_queue(http: httpx.AsyncClient) -> None:
         "/v1/queues",
         headers=headers,
         json={
+            "ai_model": "test-model",
             "task_type": "price_watch",
             "title": "Real Espresso Machine (https://shop.example/espresso)",
             "identifiers": {"brand": "Acme", "mpn": "ESP-1"},
@@ -803,7 +804,7 @@ async def test_split_refuses_a_membership_outside_the_group(
             "Authorization": f"Bearer {intruder['api_key']}",
             AGENT_HEADER: intruder["agent_name"],
         },
-        json={"goal": seed._goal(PRODUCTS[1])},
+        json={"ai_model": "test-model", "goal": seed._goal(PRODUCTS[1])},
     )
     assert joined.status_code in (200, 201), joined.text
 

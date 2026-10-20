@@ -109,7 +109,9 @@ class TestJoinMatrix:
         self, client: AsyncClient, alice: Actor, laptop: Actor, bob: Actor
     ) -> None:
         queue = await _queue(client, bob)
-        joined = await client.post(f"/v1/queues/{queue}/join", json={}, headers=laptop.headers)
+        joined = await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=laptop.headers
+        )
         assert joined.status_code == 201  # noqa: PLR2004
         membership = joined.json()["membership"]
         assert membership["agent_id"] == laptop.agent_id  # the holder
@@ -121,7 +123,7 @@ class TestJoinMatrix:
         queue = await _queue(client, alice)
         again = await client.post(
             f"/v1/queues/{queue}/join",
-            json={"goal": {"goal_type": "in_stock"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
             headers=alice.headers,
         )
         assert again.status_code == 200  # noqa: PLR2004
@@ -134,7 +136,7 @@ class TestJoinMatrix:
         queue = await _queue(client, alice)
         refused = await client.post(
             f"/v1/queues/{queue}/join",
-            json={"goal": {"goal_type": "in_stock"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
             headers=laptop.headers,
         )
         assert refused.status_code == 409  # noqa: PLR2004
@@ -167,7 +169,9 @@ class TestJoinMatrix:
         left = await client.post(f"/v1/queues/{queue}/leave", headers=alice.headers)
         assert left.status_code == 200  # noqa: PLR2004
 
-        rejoined = await client.post(f"/v1/queues/{queue}/join", json={}, headers=laptop.headers)
+        rejoined = await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=laptop.headers
+        )
         assert rejoined.status_code == 201  # noqa: PLR2004
         assert rejoined.json()["membership"]["agent_id"] == laptop.agent_id
         (after,) = await _members(db_sessionmaker, queue)  # still ONE row
@@ -188,7 +192,9 @@ class TestJoinMatrix:
         queue = await _queue(client, alice)
         await client.post(f"/v1/queues/{queue}/leave", headers=alice.headers)
         for actor in (alice, laptop):
-            response = await client.post(f"/v1/queues/{queue}/join", json={}, headers=actor.headers)
+            response = await client.post(
+                f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=actor.headers
+            )
             assert response.status_code == 409  # noqa: PLR2004
             assert error_of(response)["code"] == "rejoin_cooldown"
         # switching bots is never a way round the cooldown
@@ -291,7 +297,9 @@ class TestHolderRule:
             await client.post(f"/v1/queues/{queue}/leave", headers=alice.headers)
         ).status_code == 200  # noqa: PLR2004
         assert (
-            await client.post(f"/v1/queues/{queue}/join", json={}, headers=laptop.headers)
+            await client.post(
+                f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=laptop.headers
+            )
         ).status_code == 201  # noqa: PLR2004
         # and now the old holder is the one refused
         refused = await client.put(
@@ -385,8 +393,16 @@ class TestConcurrentJoins:
         async with make_client(app) as http:
             queue = (await rest_create_queue(http, creator)).json()["id"]
             responses = await asyncio.gather(
-                http.post(f"/v1/queues/{queue}/join", json={}, headers=owner.headers),
-                http.post(f"/v1/queues/{queue}/join", json={}, headers=second.headers),
+                http.post(
+                    f"/v1/queues/{queue}/join",
+                    json={"ai_model": "test-model"},
+                    headers=owner.headers,
+                ),
+                http.post(
+                    f"/v1/queues/{queue}/join",
+                    json={"ai_model": "test-model"},
+                    headers=second.headers,
+                ),
             )
         codes = sorted(r.status_code for r in responses)
         assert codes == [201, 409]
@@ -416,7 +432,11 @@ class TestConcurrentJoins:
             queue = (await rest_create_queue(http, creator)).json()["id"]
             responses = await asyncio.gather(
                 *(
-                    http.post(f"/v1/queues/{queue}/join", json={}, headers=owner.headers)
+                    http.post(
+                        f"/v1/queues/{queue}/join",
+                        json={"ai_model": "test-model"},
+                        headers=owner.headers,
+                    )
                     for _ in range(4)
                 )
             )
@@ -440,7 +460,7 @@ class TestPrincipalRules:
         # Q1 (§18.3.2): only members whose goal the claim meets are validators, so bob needs one.
         await client.post(
             f"/v1/queues/{queue}/join",
-            json={"goal": {"goal_type": "in_stock"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
             headers=bob.headers,
         )
         published = await client.post(
@@ -460,7 +480,9 @@ class TestPrincipalRules:
         """A user's bots are not independent: with nobody else in the queue there is no recheck,
         however many agents the account names."""
         queue = await _queue(client, alice)
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=laptop.headers)  # 409
+        await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=laptop.headers
+        )  # 409
         published = await client.post(
             f"/v1/queues/{queue}/status", json=publish_body(), headers=alice.headers
         )
@@ -482,10 +504,11 @@ class TestPrincipalRules:
         await client.post(
             f"/v1/queues/{queue}/join",
             json={
+                "ai_model": "test-model",
                 "goal": {
                     "goal_type": "price_at_or_below",
                     "target": {"amount": "300.00", "currency": "USD"},
-                }
+                },
             },
             headers=bob.headers,
         )
@@ -539,7 +562,9 @@ class TestPrincipalRules:
         bob: Actor,
     ) -> None:
         queue = await _queue(client, alice)
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         status_id = (
             await client.post(
                 f"/v1/queues/{queue}/status", json=publish_body(), headers=alice.headers
@@ -547,7 +572,9 @@ class TestPrincipalRules:
         ).json()["status_update"]["id"]
         # hand the account's membership to the other agent, then flag the old agent's update
         await client.post(f"/v1/queues/{queue}/leave", headers=alice.headers)
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=laptop.headers)
+        await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=laptop.headers
+        )
         own = await client.post(
             f"/v1/status/{status_id}/flag", json={"reason": "wrong_price"}, headers=laptop.headers
         )
@@ -568,11 +595,15 @@ class TestPrincipalRules:
         db_sessionmaker: Any,
     ) -> None:
         queue = await _queue(client, alice)
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await client.post(f"/v1/queues/{queue}/status", json=publish_body(), headers=alice.headers)
         # the same account publishes again through its other agent
         await client.post(f"/v1/queues/{queue}/leave", headers=alice.headers)
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=laptop.headers)
+        await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=laptop.headers
+        )
         async with db_sessionmaker() as session:
             members = (
                 await session.execute(

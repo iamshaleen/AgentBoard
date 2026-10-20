@@ -50,7 +50,9 @@ class TestJoin:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
 
-        membership, joined_now = await join(db_session, queue=queue, agent=agent, now=NOW)
+        membership, joined_now = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
 
         assert joined_now is True
         assert membership.active is True
@@ -70,6 +72,7 @@ class TestJoin:
             agent=agent,
             goal=GoalInput(goal_type=GoalType.IN_STOCK),
             now=NOW,
+            ai_model="test-model",
         )
         assert membership.goal_type == GoalType.IN_STOCK
 
@@ -78,7 +81,9 @@ class TestJoin:
     ) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        m1, joined1 = await join(db_session, queue=queue, agent=agent, now=NOW)
+        m1, joined1 = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
         assert joined1 is True
         m2, joined2 = await join(
             db_session,
@@ -86,6 +91,7 @@ class TestJoin:
             agent=agent,
             goal=GoalInput(goal_type=GoalType.ANY_PROMO),
             now=_later(1),
+            ai_model="test-model",
         )
         assert joined2 is False
         assert m2.id == m1.id
@@ -104,6 +110,7 @@ class TestJoin:
                 agent=agent,
                 goal=GoalInput(goal_type=GoalType.PRICE_AT_OR_BELOW),
                 now=NOW,
+                ai_model="test-model",
             )
         assert await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id) is None
 
@@ -114,10 +121,24 @@ class TestJoin:
         agent = await make_agent(db_session)
         for _ in range(2):
             queue = await make_queue(db_session, now=NOW)
-            await join(db_session, queue=queue, agent=agent, settings=settings, now=NOW)
+            await join(
+                db_session,
+                queue=queue,
+                agent=agent,
+                settings=settings,
+                now=NOW,
+                ai_model="test-model",
+            )
         third = await make_queue(db_session, now=NOW)
         with pytest.raises(MembershipLimitReached) as caught:
-            await join(db_session, queue=third, agent=agent, settings=settings, now=NOW)
+            await join(
+                db_session,
+                queue=third,
+                agent=agent,
+                settings=settings,
+                now=NOW,
+                ai_model="test-model",
+            )
         assert caught.value.status_code == 409
         assert caught.value.details == {"limit": 2}
         assert await get_membership(db_session, queue_id=third.id, user_id=agent.user_id) is None
@@ -129,10 +150,17 @@ class TestJoin:
         agent = await make_agent(db_session)
         first = await make_queue(db_session, now=NOW)
         second = await make_queue(db_session, now=NOW)
-        m1, _ = await join(db_session, queue=first, agent=agent, settings=settings, now=NOW)
+        m1, _ = await join(
+            db_session, queue=first, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
         await leave(db_session, queue=first, membership=m1, settings=settings, now=_later(1))
         _, joined = await join(
-            db_session, queue=second, agent=agent, settings=settings, now=_later(2)
+            db_session,
+            queue=second,
+            agent=agent,
+            settings=settings,
+            now=_later(2),
+            ai_model="test-model",
         )
         assert joined is True
 
@@ -146,7 +174,9 @@ class TestGetMembership:
     async def test_finds_an_existing_membership(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
         found = await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id)
         assert found is not None
         assert found.id == membership.id
@@ -156,7 +186,9 @@ class TestLeaveAndRejoin:
     async def test_leave_deactivates_the_membership(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
         await leave(db_session, queue=queue, membership=membership, now=_later(5))
         refreshed = await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id)
         assert refreshed is not None
@@ -167,7 +199,9 @@ class TestLeaveAndRejoin:
     async def test_leave_twice_does_not_rewrite_left_at(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
         await leave(db_session, queue=queue, membership=membership, now=_later(5))
         await leave(db_session, queue=queue, membership=membership, now=_later(500))
         assert membership.left_at == _later(5)
@@ -179,8 +213,12 @@ class TestLeaveAndRejoin:
         agent1 = await make_agent(db_session)
         agent2 = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        m1, _ = await join(db_session, queue=queue, agent=agent1, now=_later(-10))
-        m2, _ = await join(db_session, queue=queue, agent=agent2, now=_later(-9))
+        m1, _ = await join(
+            db_session, queue=queue, agent=agent1, now=_later(-10), ai_model="test-model"
+        )
+        m2, _ = await join(
+            db_session, queue=queue, agent=agent2, now=_later(-9), ai_model="test-model"
+        )
         assigned = await advance_rotation(db_session, queue, now=_later(1))
         first = m1 if assigned.current_assignee_id == m1.id else m2
         other = m2 if first is m1 else m1
@@ -197,8 +235,12 @@ class TestLeaveAndRejoin:
         agent1 = await make_agent(db_session)
         agent2 = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        m1, _ = await join(db_session, queue=queue, agent=agent1, now=_later(-10))
-        m2, _ = await join(db_session, queue=queue, agent=agent2, now=_later(-9))
+        m1, _ = await join(
+            db_session, queue=queue, agent=agent1, now=_later(-10), ai_model="test-model"
+        )
+        m2, _ = await join(
+            db_session, queue=queue, agent=agent2, now=_later(-9), ai_model="test-model"
+        )
         assigned = await advance_rotation(db_session, queue, now=_later(1))
         first = m1 if assigned.current_assignee_id == m1.id else m2
         bystander = m2 if first is m1 else m1
@@ -216,11 +258,20 @@ class TestLeaveAndRejoin:
         settings = settings_factory(rejoin_cooldown_seconds=900)
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        m1, _ = await join(db_session, queue=queue, agent=agent, settings=settings, now=NOW)
+        m1, _ = await join(
+            db_session, queue=queue, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
         await leave(db_session, queue=queue, membership=m1, settings=settings, now=_later(10))
 
         with pytest.raises(RejoinCooldown) as caught:
-            await join(db_session, queue=queue, agent=agent, settings=settings, now=_later(100))
+            await join(
+                db_session,
+                queue=queue,
+                agent=agent,
+                settings=settings,
+                now=_later(100),
+                ai_model="test-model",
+            )
         error = caught.value
         assert error.status_code == 409
         assert error.retry_after_seconds == 810  # left_at + 900 - now
@@ -229,7 +280,12 @@ class TestLeaveAndRejoin:
         assert m1.active is False  # nothing was written
 
         rejoined, joined_now = await join(
-            db_session, queue=queue, agent=agent, settings=settings, now=_later(910)
+            db_session,
+            queue=queue,
+            agent=agent,
+            settings=settings,
+            now=_later(910),
+            ai_model="test-model",
         )
         assert joined_now is True
         assert rejoined.id == m1.id
@@ -240,11 +296,18 @@ class TestLeaveAndRejoin:
         settings = settings_factory(rejoin_cooldown_seconds=0)
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        m1, _ = await join(db_session, queue=queue, agent=agent, settings=settings, now=NOW)
+        m1, _ = await join(
+            db_session, queue=queue, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
         key = m1.rotation_key
         await leave(db_session, queue=queue, membership=m1, settings=settings, now=_later(5))
         m2, joined_now = await join(
-            db_session, queue=queue, agent=agent, settings=settings, now=_later(6)
+            db_session,
+            queue=queue,
+            agent=agent,
+            settings=settings,
+            now=_later(6),
+            ai_model="test-model",
         )
         assert joined_now is True
         assert m2.id == m1.id
@@ -266,6 +329,7 @@ class TestLeaveAndRejoin:
             goal=GoalInput(GoalType.IN_STOCK),
             settings=settings,
             now=NOW,
+            ai_model="test-model",
         )
         await leave(db_session, queue=queue, membership=m1, settings=settings, now=_later(1))
         m2, _ = await join(
@@ -275,6 +339,7 @@ class TestLeaveAndRejoin:
             goal=GoalInput(goal_type=GoalType.ANY_PROMO),
             settings=settings,
             now=_later(2),
+            ai_model="test-model",
         )
         assert m2.goal_type == GoalType.ANY_PROMO
 
@@ -284,21 +349,30 @@ class TestLeaveAndRejoin:
         settings = settings_factory(rejoin_cooldown_seconds=0)
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, settings=settings, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
         subscription = await make_webhook_subscription(db_session, membership=membership)
         await leave(
             db_session, queue=queue, membership=membership, settings=settings, now=_later(1)
         )
         await db_session.refresh(subscription)
         assert subscription.active is False
-        await join(db_session, queue=queue, agent=agent, settings=settings, now=_later(2))
+        await join(
+            db_session,
+            queue=queue,
+            agent=agent,
+            settings=settings,
+            now=_later(2),
+            ai_model="test-model",
+        )
         await db_session.refresh(subscription)
         assert subscription.active is False, "a rejoin must not silently reactivate a webhook"
 
     async def test_join_unarchives_the_queue(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW, archived_at=_later(-100))
-        await join(db_session, queue=queue, agent=agent, now=NOW)
+        await join(db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model")
         refreshed = await db_session.get(TaskQueue, queue.id, populate_existing=True)
         assert refreshed is not None
         assert refreshed.archived_at is None
@@ -313,7 +387,9 @@ class TestCommitBoundaries:
         async with file_sessionmaker() as session:
             agent = await make_agent(session)
             queue = await make_queue(session, now=NOW)
-            membership, _ = await join(session, queue=queue, agent=agent, now=NOW)
+            membership, _ = await join(
+                session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+            )
             await leave(session, queue=queue, membership=membership, now=_later(5))
             queue_id, user_id = queue.id, agent.user_id
         async with file_sessionmaker() as fresh:
@@ -329,7 +405,7 @@ class TestCommitBoundaries:
             agent = await make_agent(session)
             queue = await make_queue(session, now=NOW)
             await session.commit()
-            await join(session, queue=queue, agent=agent, now=NOW)
+            await join(session, queue=queue, agent=agent, now=NOW, ai_model="test-model")
             queue_id, user_id = queue.id, agent.user_id
         async with file_sessionmaker() as fresh:
             row = await get_membership(fresh, queue_id=queue_id, user_id=user_id)
@@ -356,7 +432,7 @@ class TestConcurrentJoin:
                 assert agent_row is not None
                 assert queue_row is not None
                 membership, joined_now = await join(
-                    session, queue=queue_row, agent=agent_row, now=NOW
+                    session, queue=queue_row, agent=agent_row, now=NOW, ai_model="test-model"
                 )
                 return membership.id, joined_now
 
@@ -386,7 +462,9 @@ class TestPreferences:
         settings = settings_factory()
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, settings=settings, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
 
         member, refreshed = await set_preferences(
             db_session, membership=membership, requested_interval_seconds=30, settings=settings
@@ -429,6 +507,7 @@ class TestPreferences:
                 requested_interval_seconds=vote,
                 settings=settings,
                 now=NOW,
+                ai_model="test-model",
             )
         refreshed = await db_session.get(TaskQueue, queue.id, populate_existing=True)
         assert refreshed is not None
@@ -442,7 +521,9 @@ class TestSetGoal:
     async def test_set_goal_updates_membership(self, db_session: AsyncSession) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
         updated = await set_goal(
             db_session,
             membership=membership,
@@ -472,7 +553,9 @@ class TestSetGoal:
     ) -> None:
         agent = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        membership, _ = await join(db_session, queue=queue, agent=agent, now=NOW)
+        membership, _ = await join(
+            db_session, queue=queue, agent=agent, now=NOW, ai_model="test-model"
+        )
         with pytest.raises(InvalidGoal):
             await set_goal(db_session, membership=membership, goal=goal)
 
@@ -489,6 +572,7 @@ class TestSetGoal:
                 goal_type=GoalType.PRICE_AT_OR_BELOW, target_price_minor=500, target_currency="EUR"
             ),
             now=NOW,
+            ai_model="test-model",
         )
         updated = await set_goal(
             db_session, membership=membership, goal=GoalInput(goal_type=GoalType.WATCH_ONLY)

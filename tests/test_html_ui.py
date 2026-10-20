@@ -273,7 +273,9 @@ async def test_goal_reached_is_derived_per_reader(
         "target": {"amount_minor": 10000, "currency": "USD"},
     }
     joined = await client.post(
-        f"/v1/queues/{queue_id}/join", json={"goal": tight}, headers=bob.headers
+        f"/v1/queues/{queue_id}/join",
+        json={"ai_model": "test-model", "goal": tight},
+        headers=bob.headers,
     )
     assert joined.status_code == HTTPStatus.CREATED
     alice_page = Page((await client.get(f"/api/queues/{queue_id}", headers=alice.headers)).text)
@@ -374,7 +376,9 @@ async def test_a_reader_who_did_not_publish_sees_unverified(
     `unverified` (reached empty) for another member until someone else confirms it."""
     queue_id, _ = await make_queue_with_status(client, alice)
     joined = await client.post(
-        f"/v1/queues/{queue_id}/join", json={"goal": GOAL_PRICE}, headers=bob.headers
+        f"/v1/queues/{queue_id}/join",
+        json={"ai_model": "test-model", "goal": GOAL_PRICE},
+        headers=bob.headers,
     )
     assert joined.status_code == HTTPStatus.CREATED
     bob_page = Page((await client.get(f"/api/queues/{queue_id}", headers=bob.headers)).text)
@@ -710,7 +714,9 @@ async def test_other_members_private_data_is_not_rendered(
         "target": {"amount_minor": PRIVATE_TARGET, "currency": "USD"},
     }
     joined = await client.post(
-        f"/v1/queues/{queue_id}/join", json={"goal": private_goal}, headers=bob.headers
+        f"/v1/queues/{queue_id}/join",
+        json={"ai_model": "test-model", "goal": private_goal},
+        headers=bob.headers,
     )
     assert joined.status_code == HTTPStatus.CREATED
     membership_id = await membership_id_of(db_sessionmaker, queue_id, bob.agent_id)
@@ -787,7 +793,7 @@ async def test_every_leaseholder_of_a_parallel_batch_is_told_it_is_its_turn_to_c
     for actor in others.values():
         joined = await client.post(
             f"/v1/queues/{queue_id}/join",
-            json={"goal": {"goal_type": "in_stock"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
             headers=actor.headers,
         )
         assert joined.status_code == HTTPStatus.CREATED, joined.text

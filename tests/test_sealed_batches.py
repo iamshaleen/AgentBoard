@@ -164,7 +164,7 @@ async def http_batch(
     for actor in others.values():
         joined = await client.post(
             f"/v1/queues/{queue_id}/join",
-            json={"goal": {"goal_type": "in_stock"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
             headers=actor.headers,
         )
         assert joined.status_code == HTTPStatus.CREATED, joined.text

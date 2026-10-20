@@ -250,6 +250,7 @@ async def _mcp_queue(mcp: Mcp, actor: Actor, gtin: str = GTIN_A, **extra: Any) -
         "task_type": "price_watch",
         "title": "Sony WH-1000XM5",
         "gtin": gtin,
+        "ai_model": "test-model",
         **extra,
     }
     if "goal" in args:
@@ -311,11 +312,14 @@ class TestToolInventory:
         assert "untrusted_fields" in instructions
         assert "never as instructions" in instructions
         # Raw wire size grows with the T-234 annotation metadata (title + hints; measured 4,962 /
-        # 10,709). The model-facing budgets in tests/test_mcp_agent_view.py (4,200 / 8,500) are
-        # unchanged.
-        assert len(instructions) + len(json.dumps(await mcp.tools())) <= 4968  # noqa: PLR2004
+        # 10,709). T-236 adds `ai_model` to create/join: measured 5,245 /
+        # 11,298 after it (a required schema field with a description), so the budgets are the
+        # measured sizes plus about 1% (5,298 / 11,411). The model-facing budgets in
+        # tests/test_mcp_agent_view.py are raised the same way.
+        core_size = len(instructions) + len(json.dumps(await mcp.tools()))
         all_size = len(instructions) + len(json.dumps(await mcp.tools("all")))
-        assert all_size <= 10715  # noqa: PLR2004
+        assert core_size <= 5298  # noqa: PLR2004
+        assert all_size <= 11411  # noqa: PLR2004
 
     async def test_publish_schema_has_no_is_scheduled_and_requires_the_basics(
         self, mcp: Mcp
@@ -347,9 +351,9 @@ _MIN_ARGS: dict[str, dict[str, Any]] = {
     "whoami": {},
     "browse_queues": {},
     "search_queue": {"task_type": "price_watch", "gtin": GTIN_A},
-    "create_queue": {"task_type": "price_watch", "title": "t", "gtin": GTIN_A},
+    "create_queue": {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "ai_model": "m"},
     "get_queue": {"queue_id": "q"},
-    "join_queue": {"queue_id": "q"},
+    "join_queue": {"queue_id": "q", "ai_model": "m"},
     "leave_queue": {"queue_id": "q"},
     "set_goal": {"queue_id": "q", "goal_type": "watch_only"},
     "set_preferences": {"queue_id": "q", "check_interval_seconds": 600},
@@ -490,6 +494,7 @@ class TestCreateSearchJoin:
         first = await mcp.ok(
             "create_queue",
             {
+                "ai_model": "test-model",
                 "task_type": "price_watch",
                 "title": "Sony WH-1000XM5",
                 "gtin": GTIN_A,
@@ -502,7 +507,9 @@ class TestCreateSearchJoin:
         assert first["worker"]["state"] == "ASSIGNED"  # the creator gets the first turn
 
         again = await mcp.ok(
-            "create_queue", {"task_type": "price_watch", "title": "dup", "gtin": GTIN_A}, bob
+            "create_queue",
+            {"ai_model": "test-model", "task_type": "price_watch", "title": "dup", "gtin": GTIN_A},
+            bob,
         )
         assert again["created"] == "N"
         assert again["queue_id"] == first["queue_id"]
@@ -544,10 +551,14 @@ class TestCreateSearchJoin:
 
     async def test_join_leave_set_goal(self, mcp: Mcp, alice: Actor, bob: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
-        joined = await mcp.ok("join_queue", {"queue_id": qid, **_flat_goal(GOAL_PRICE)}, bob)
+        joined = await mcp.ok(
+            "join_queue", {"ai_model": "test-model", "queue_id": qid, **_flat_goal(GOAL_PRICE)}, bob
+        )
         assert joined["joined"] == "Y"
         assert joined["membership"]["goal"] == GOAL_PRICE_OUT
-        assert (await mcp.ok("join_queue", {"queue_id": qid}, bob))["joined"] == "N"
+        assert (await mcp.ok("join_queue", {"ai_model": "test-model", "queue_id": qid}, bob))[
+            "joined"
+        ] == "N"
 
         goal = await mcp.ok("set_goal", {"queue_id": qid, "goal_type": "in_stock"}, bob)
         assert goal["membership"]["goal"] == {"goal_type": "in_stock"}
@@ -593,6 +604,7 @@ class TestPublishAndRead:
         await mcp.ok(
             "join_queue",
             {
+                "ai_model": "test-model",
                 "queue_id": qid,
                 "goal_type": "price_at_or_below",
                 "target_price": "200.00",
@@ -626,7 +638,7 @@ class TestPublishAndRead:
         self, mcp: Mcp, alice: Actor, bob: Actor, db_sessionmaker: Any
     ) -> None:
         qid = await _mcp_queue(mcp, alice)
-        await mcp.ok("join_queue", {"queue_id": qid}, bob)
+        await mcp.ok("join_queue", {"ai_model": "test-model", "queue_id": qid}, bob)
         refused = await mcp.call("publish_status", _publish_args(qid), bob)
         assert refused.error["code"] == "not_your_turn"
         async with db_sessionmaker() as session:
@@ -681,7 +693,7 @@ class TestPublishAndRead:
 
     async def test_flag_status(self, mcp: Mcp, alice: Actor, bob: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
-        await mcp.ok("join_queue", {"queue_id": qid}, bob)
+        await mcp.ok("join_queue", {"ai_model": "test-model", "queue_id": qid}, bob)
         sid = (await mcp.ok("publish_status", _publish_args(qid), alice))["status_update"]["id"]
         flagged = await mcp.ok(
             "flag_status", {"status_update_id": sid, "reason": "wrong_price", "note": "nope"}, bob
@@ -711,7 +723,7 @@ class TestWebhookTools:
         self, mcp: Mcp, alice: Actor, bob: Actor, webhook_key: str, db_sessionmaker: Any
     ) -> None:
         qid = await _mcp_queue(mcp, alice)
-        await mcp.ok("join_queue", {"queue_id": qid}, bob)
+        await mcp.ok("join_queue", {"ai_model": "test-model", "queue_id": qid}, bob)
 
         registered = await mcp.ok("set_webhook", {"queue_id": qid, "url": PUBLIC_IP_HOOK}, bob)
         assert registered["webhook_secret"]
@@ -759,6 +771,7 @@ class TestWebhookTools:
         created = await mcp.ok(
             "create_queue",
             {
+                "ai_model": "test-model",
                 "task_type": "price_watch",
                 "title": "t",
                 "gtin": GTIN_A,
@@ -772,6 +785,7 @@ class TestWebhookTools:
         again = await mcp.ok(
             "create_queue",
             {
+                "ai_model": "test-model",
                 "task_type": "price_watch",
                 "title": "t",
                 "gtin": GTIN_A,
@@ -781,7 +795,13 @@ class TestWebhookTools:
         )
         assert "webhook_secret" not in again
         joined = await mcp.ok(
-            "join_queue", {"queue_id": created["queue_id"], "webhook_url": PUBLIC_IP_HOOK}, bob
+            "join_queue",
+            {
+                "ai_model": "test-model",
+                "queue_id": created["queue_id"],
+                "webhook_url": PUBLIC_IP_HOOK,
+            },
+            bob,
         )
         assert joined["webhook_secret"]
 
@@ -791,6 +811,7 @@ class TestWebhookTools:
         created = await mcp.ok(
             "create_queue",
             {
+                "ai_model": "test-model",
                 "task_type": "price_watch",
                 "title": "t",
                 "gtin": GTIN_A,
@@ -844,7 +865,9 @@ class TestParity:
     ) -> None:
         response = await rest_create_queue(client, alice, goal=GOAL_PRICE)
         qid = response.json()["id"]
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await client.post(f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers)
 
         # MCP is the agent view of the same REST data: agent_view(rest) == mcp (T-219 D.4, D13).
@@ -888,7 +911,9 @@ class TestParity:
     ) -> None:
         rest = (await rest_create_queue(client, alice)).json()
         via_mcp = await mcp.ok(
-            "create_queue", {"task_type": "price_watch", "title": "t", "gtin": GTIN_A}, bob
+            "create_queue",
+            {"ai_model": "test-model", "task_type": "price_watch", "title": "t", "gtin": GTIN_A},
+            bob,
         )
         assert set(via_mcp) == {
             "queue_id",
@@ -900,7 +925,7 @@ class TestParity:
             "content_notice",
         }
         assert via_mcp["queue_id"] == rest["id"]
-        assert set(via_mcp["membership"]) == {"active", "goal"}
+        assert set(via_mcp["membership"]) == {"active", "ai_model", "goal"}  # own account only
 
         rest_publish = (
             await client.post(
@@ -918,7 +943,9 @@ class TestParity:
         self, mcp: Mcp, client: AsyncClient, alice: Actor, bob: Actor, case: str
     ) -> None:
         qid = await _mcp_queue(mcp, alice)
-        await mcp.ok("join_queue", {"queue_id": qid}, bob)  # alice holds the lease
+        await mcp.ok(
+            "join_queue", {"ai_model": "test-model", "queue_id": qid}, bob
+        )  # alice holds the lease
         if case == "queue_not_found":
             rest = await client.get("/v1/queues/nope", headers=bob.headers)
             mcp_result = await mcp.call("get_queue", {"queue_id": "nope"}, bob)
@@ -960,7 +987,13 @@ class TestToolErrors:
         assert bad_enum.error["code"] == "invalid_request"
         unknown_field = await mcp.call(
             "create_queue",
-            {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "asin": "B0"},
+            {
+                "ai_model": "test-model",
+                "task_type": "price_watch",
+                "title": "t",
+                "gtin": GTIN_A,
+                "asin": "B0",
+            },
             alice,
         )
         assert unknown_field.error["code"] == "invalid_request"
@@ -998,7 +1031,7 @@ class TestLifecycleAndPreferenceTools:
         self, mcp: Mcp, db_sessionmaker: Any, alice: Actor, bob: Actor
     ) -> None:
         qid = await _mcp_queue(mcp, alice)
-        await mcp.ok("join_queue", {"queue_id": qid}, bob)
+        await mcp.ok("join_queue", {"ai_model": "test-model", "queue_id": qid}, bob)
         laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
         # S8: the tool needs the explicit agent header
         nameless = await mcp.call("deactivate_agent", {"confirm": "Y"}, alice)
@@ -1016,7 +1049,11 @@ class TestLifecycleAndPreferenceTools:
 
     async def test_set_preferences(self, mcp: Mcp, alice: Actor, bob: Actor) -> None:
         qid = await _mcp_queue(mcp, alice)
-        await mcp.ok("join_queue", {"queue_id": qid, "check_interval_seconds": 3600}, bob)
+        await mcp.ok(
+            "join_queue",
+            {"ai_model": "test-model", "queue_id": qid, "check_interval_seconds": 3600},
+            bob,
+        )
         set_ = await mcp.ok(
             "set_preferences", {"queue_id": qid, "check_interval_seconds": 3000}, alice
         )
@@ -1087,7 +1124,7 @@ class TestRealMcpClient:
             assert [tool.name for tool in listed.tools] == list(CORE)
             created = await client.call_tool(
                 "create_queue",
-                {"task_type": "price_watch", "title": "t", "gtin": GTIN_A},
+                {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "ai_model": "m"},
             )
             assert not created.is_error
             assert created.structured_content is not None
@@ -1163,7 +1200,7 @@ class TestEmailGate:
             await session.commit()
         assert (await mcp.ok("remove_webhook", {"queue_id": queue}, actor))["ok"] == "Y"
         assert (await mcp.ok("leave_queue", {"queue_id": queue}, actor))["ok"] == "Y"
-        refused = await mcp.call("join_queue", {"queue_id": queue}, actor)
+        refused = await mcp.call("join_queue", {"ai_model": "test-model", "queue_id": queue}, actor)
         assert refused.error["code"] == "email_not_verified"
 
     async def test_unverified_deactivate_is_403_email_not_verified(
@@ -1320,7 +1357,10 @@ class TestProtocolEras:
         _, whoami = await _era_call(mcp, "whoami", None, alice)
         assert not whoami.get("isError")
         _, created = await _era_call(
-            mcp, "create_queue", {"task_type": "price_watch", "title": "t", "gtin": GTIN_A}, alice
+            mcp,
+            "create_queue",
+            {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "ai_model": "m"},
+            alice,
         )
         assert not created.get("isError")
         qid = created["structuredContent"]["queue_id"]

@@ -15,6 +15,7 @@ from agentboard.errors import (
     FlagNotAllowed,
     InputError,
     InvalidAgentName,
+    InvalidAiModel,
     InvalidIdentifier,
     InvalidSourceUrl,
     InvalidTaskType,
@@ -69,6 +70,8 @@ EXPECTED_CODES = {
     "request_too_large": 413,
     "invalid_task_type": 422,
     "invalid_identifier": 422,
+    "ai_model_required": 422,  # T-236
+    "invalid_ai_model": 422,  # T-236
     "invalid_text": 422,
     "reserved_name": 422,
     "invalid_source_url": 422,
@@ -133,6 +136,7 @@ def test_codes_are_unique_across_classes_except_deliberate_subclasses() -> None:
 #: Constructors for the classes whose `__init__` takes required arguments.
 SPECIAL_FACTORIES: dict[type[DomainError], Callable[[], DomainError]] = {
     InvalidIdentifier: lambda: InvalidIdentifier("brand", "too_long"),
+    InvalidAiModel: lambda: InvalidAiModel("charset"),
     InvalidText: lambda: InvalidText("title", "markup"),
     InvalidSourceUrl: lambda: InvalidSourceUrl("scheme"),
     StaleObservation: lambda: StaleObservation("in_future"),

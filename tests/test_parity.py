@@ -173,9 +173,15 @@ class TestErrorParity:
             "task_type": "price_watch",
             "title": f"<b>{MARKER}</b>",
             "identifiers": {"gtin": GTIN_A},
+            "ai_model": "test-model",
         }
         response = await client.post("/v1/queues", json=payload, headers=alice.headers)
-        flat = {"task_type": "price_watch", "title": f"<b>{MARKER}</b>", "gtin": GTIN_A}
+        flat = {
+            "task_type": "price_watch",
+            "title": f"<b>{MARKER}</b>",
+            "gtin": GTIN_A,
+            "ai_model": "test-model",
+        }
         result = await mcp.call("create_queue", flat, alice)
         assert response.json()["error"]["code"] == result.error["code"] == "invalid_text"
         assert response.json()["error"]["details"] == result.error["details"]

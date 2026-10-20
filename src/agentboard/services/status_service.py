@@ -9,7 +9,9 @@ Trust rules, in one place (the numbers live in `agentboard.policy`, never here):
 
 - Time is UTC everywhere; `observed_at` must fall inside the publisher's own turn and be
   strictly newer than the last one for that `(queue, platform)` (§3.2), which is what
-  kills freshness laundering and replay of old genuine observations.
+  kills freshness laundering and replay of old genuine observations. The stored value is
+  `min(observed_at, receipt time)`, so no stored observation is later than its publish
+  (§21, INV-15).
 - Every new update is a **claim** (§18.3): it is `unverified` until a quorum of the validators
   snapshotted at publish (available members of *other users* whose goal it meets) vote on it
   with their own later observations, or it inherits another user's corroborated update. An
@@ -344,8 +346,10 @@ def _check_observation(
     latest_observed: datetime | None,
     now: datetime,
     settings: Settings,
-) -> None:
-    """The four `stale_observation` rules of §3.2 (typed by `details.reason`)."""
+) -> datetime:
+    """The four `stale_observation` rules of §3.2 (typed by `details.reason`), on the sent
+    value; returns the value to store, `min(observed_at, now)` (§21, INV-15). `not_newer`
+    compares the stored value."""
     skew = timedelta(seconds=settings.clock_skew_seconds)
     if observed_at > now + skew:
         raise StaleObservation("in_future")
@@ -359,8 +363,10 @@ def _check_observation(
     )
     if observed_at < turn_start - skew:
         raise StaleObservation("before_turn")
-    if latest_observed is not None and observed_at <= to_aware_utc(latest_observed):
+    stored = min(to_aware_utc(observed_at), to_aware_utc(now))
+    if latest_observed is not None and stored <= to_aware_utc(latest_observed):
         raise StaleObservation("not_newer")
+    return stored
 
 
 @dataclass(frozen=True, slots=True)
@@ -1270,7 +1276,7 @@ async def _publish_new(  # noqa: PLR0912, PLR0915  # the publish SAVEPOINT (inse
         raise NotAMember
     fresh_membership: Membership = member_row[0]
 
-    _check_observation(
+    stored_observed_at = _check_observation(
         normalised.observed_at,
         queue=fresh_queue,
         latest_observed=await _max_observed_at(
@@ -1293,7 +1299,7 @@ async def _publish_new(  # noqa: PLR0912, PLR0915  # the publish SAVEPOINT (inse
         promo_description=normalised.promo_description,
         platform_ref=normalised.platform_ref,
         source_url=normalised.source_url,
-        observed_at=normalised.observed_at,
+        observed_at=stored_observed_at,
         is_scheduled=True,  # R12: server-set, never accepted from a client
         flags_count=0,
         verification=Verification.UNVERIFIED,
@@ -1402,6 +1408,12 @@ async def _publish_new(  # noqa: PLR0912, PLR0915  # the publish SAVEPOINT (inse
             "status_update_id": update.id,
             "platform": update.platform,
             "verification": update.verification.value,
+            "observed_at_clamped_s": round(
+                (
+                    to_aware_utc(normalised.observed_at) - to_aware_utc(update.observed_at)
+                ).total_seconds(),
+                3,
+            ),
         },
     )
     for decision in decisions:

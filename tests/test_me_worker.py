@@ -98,7 +98,9 @@ class TestWorkerBlock:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        joined = await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        joined = await client.post(
+            f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         assert joined.status_code == HTTPStatus.CREATED, joined.text
         worker = _worker_for(await _me(client, bob), queue_id)
         assert worker is not None
@@ -118,7 +120,10 @@ class TestWorkerBlock:
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
         await client.post(
             f"/v1/queues/{queue_id}/join",
-            json={"goal": {"goal_type": "in_stock"}},  # a validator: the claim meets its goal
+            json={
+                "ai_model": "test-model",
+                "goal": {"goal_type": "in_stock"},
+            },  # a validator: the claim meets its goal
             headers=bob.headers,
         )
         published = await client.post(
@@ -179,7 +184,9 @@ class TestWorkerBlock:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         async with db_sessionmaker() as session:
             now = utcnow()
             queue = await session.get(TaskQueue, queue_id)
@@ -242,7 +249,9 @@ class TestInactiveAndPaging:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         first = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{first}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{first}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         second = (await rest_create_queue(client, bob, "0012345678905")).json()["id"]
         left = await client.post(f"/v1/queues/{first}/leave", headers=bob.headers)
         assert left.status_code == HTTPStatus.OK, left.text
@@ -366,7 +375,9 @@ class TestNoRotationSideEffects:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         async with db_sessionmaker() as session:
             queue = await session.get(TaskQueue, queue_id)
             assert queue is not None
@@ -468,7 +479,7 @@ class TestParallelBatchTurn:
         for actor in others:
             joined = await client.post(
                 f"/v1/queues/{queue_id}/join",
-                json={"goal": {"goal_type": "in_stock"}},
+                json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
                 headers=actor.headers,
             )
             assert joined.status_code == HTTPStatus.CREATED, joined.text
@@ -514,7 +525,9 @@ class TestMcpParity:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         first = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{first}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{first}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await rest_create_queue(client, bob, "0012345678905")
         await client.post(f"/v1/queues/{first}/leave", headers=bob.headers)
         frozen: datetime = utcnow()

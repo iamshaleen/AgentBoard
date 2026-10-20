@@ -261,6 +261,7 @@ rejoins).
   may come in any order, because no other multi-row writer can hold any of those rows. A single-row writer (a flag
   on a claim other than `T`) needs no queue lock; a new writer that touches two or more of these rows without it is
   out of contract.
+- **INV-15 Stored observation is not later than its publish** (T-237, §21): every status row published by T-237 or later code has `observed_at <= created_at` (the stored value is `min(observed_at, receipt time)`). Rows of a `(queue, platform)` therefore have stored `observed_at` strictly increasing in turn order, batch siblings excepted (§20.13). Rows written before T-237 may violate it (R3).
 
 ### 1.9 Long-horizon simulation (required regression test)
 > **Status 2026-09-30: PARTLY IMPLEMENTED — adversarial scenarios DEFERRED to the security phase
@@ -406,21 +407,11 @@ ARCH §8 sanity/anti-manipulation and `goal_reached`, §9 "Flagging" and "Derive
 > **published before the publisher's turn began**. For a regular or single verification turn that is every prior
 > update; for a publish under a parallel verification lease the siblings of its batch are excluded (their rows are
 > published after the batch began), so a sibling that observed earlier but published later is accepted. `before_turn`,
-> `in_future` and `too_old` are unchanged; E-1 still covers the claim against the batch start.
+> `in_future` and `too_old` are unchanged. The T-237 clamp (§21) keeps the claim's stored `observed_at` at or before its publish, which is before the batch began.
 
-**Clock-skew coupling (amended 2026-09-30, design-review-2 DR-9).** Because `not_newer` compares
-against other agents' timestamps, a publisher whose clock runs fast by up to `CLOCK_SKEW_SECONDS` can
-store an `observed_at` up to that far in the future, and the *next* member's honest observation is then
-rejected (`422 not_newer`) unless its turn starts later than that. The earliest next turn is
-`min(interval, VERIFICATION_RECHECK_SECONDS)` after the publish (§3.4). Honest publishing is therefore
-only guaranteed when `min(QUEUE_MIN_INTERVAL_SECONDS, VERIFICATION_RECHECK_SECONDS) >= CLOCK_SKEW_SECONDS`.
-With the defaults this holds with no margin (`VERIFICATION_RECHECK_SECONDS` = `CLOCK_SKEW_SECONDS` =
-120; the tick latency makes the next observation strictly later). T-115 built the startup check for
-the recheck half (E-1: `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS`, `SPECS_T115.md` §3) and
-a warning when `QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS`; the fast-demo settings
-(`QUEUE_MIN_INTERVAL_SECONDS=30`, `CLOCK_SKEW_SECONDS=30`) therefore run, and honest publishing is only
-guaranteed while publishers' clocks are within that skew. The validators (E-1..E-4) were built by T-115. Agents should run an NTP-synced
-clock; the old `/llms.txt` wording "newer than your last one" was wrong and was corrected (T-115).
+**Stored value (T-237, §21).** An accepted `observed_at` is stored (and returned) as `min(observed_at, now)`, `now` being the server's receipt time (= `created_at`). `not_newer` compares that stored value.
+
+**Amended 2026-10-20 (T-237, §21).** No stored observation is later than its own publish (INV-15), so a fast clock can no longer push the `not_newer` floor past the start of the next turn and no turn waits for it; E-1 and W-1 are retired. `CLOCK_SKEW_SECONDS` is only the acceptance tolerance (`in_future`, `before_turn`). A validator whose clock is slow must still stamp a time after the floor. Its margin on a verification turn is `R + λ + d` (R = `min(interval, VERIFICATION_RECHECK_SECONDS)`, λ = the assignment latency, d = the validator's time from its turn start to its look) when the claim was sent at `now + CLOCK_SKEW_SECONDS` (a liar or a fast clock), plus the publisher's look-to-publish time when the publisher was honest; agents that stamp whole seconds lose up to 1 s. A vote is guaranteed newer than the claim's stored observation, not newer than the claim's publish; `before_turn` keeps its ±`CLOCK_SKEW_SECONDS` tolerance. Agents keep NTP-synced clocks. (The 2026-09-30 text, which required `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS`, is superseded by this amendment.)
 
 Other publish validation errors become typed exceptions with fixed codes (CR-14):
 `currency_mismatch` (price/currency pairing), `invalid_currency` (unknown ISO code, previously
@@ -451,7 +442,7 @@ it simply cannot be acted on without corroboration.
 > **Amended by §18.3.5 (rounds of verification turns) (T-145/T-152, 2026-10-01; NOT BUILT yet — this text describes the running system until the package lands).**
 After a publish whose update is still `unverified`, if (a) this turn was **not** itself a
 verification turn and (b) at least one eligible member of another agent exists, set
-`next_check_due_at = now + min(interval, VERIFICATION_RECHECK_SECONDS)` (120) and
+`next_check_due_at = now + min(interval, VERIFICATION_RECHECK_SECONDS)` (10; T-237: no longer tied to `CLOCK_SKEW_SECONDS`) and
 `task_queues.pending_verification_status_id = <new id>`; otherwise `next_check_due_at = now +
 interval` and `pending_verification_status_id = NULL`. The next turn is a Verification turn (§1.4).
 Queue detail exposes `worker.verify_platform` / `worker.verify_status_id` so the assignee knows which
@@ -522,7 +513,7 @@ publisher `registered_at` and `queue_publish_count`, `untrusted_fields`. `Latest
 
 ### 3.10 Knobs and codes (C)
 `CLOCK_SKEW_SECONDS`=120, `MAX_OBSERVATION_AGE_SECONDS`=86400, `CORROBORATION_WINDOW_SECONDS`=7200,
-`CORROBORATION_TOLERANCE_PCT`=2, `CORROBORATION_SCAN_LIMIT`=10, `VERIFICATION_RECHECK_SECONDS`=120,
+`CORROBORATION_TOLERANCE_PCT`=2, `CORROBORATION_SCAN_LIMIT`=10, `VERIFICATION_RECHECK_SECONDS`=10,
 `STATUS_FRESHNESS_INTERVALS`=2, `LATEST_BY_PLATFORM_MAX`=20, `FLAG_DISPUTE_MIN_FLAGS`=2,
 `FLAG_DISPUTE_FRACTION_PCT`=25, `FLAG_WINDOW_SECONDS`=86400. Codes: `422 stale_observation`,
 `422 invalid_currency`, `409 idempotency_key_reused`, `403 cannot_flag_own_update`,
@@ -1163,6 +1154,7 @@ was not built. "Code ref" is the evidence the text was checked against (tree of 
 | 2026-09-30 | M-21 | §2, §7.4, §1.7 | Server's current settings are the single source of every queue's effective interval/lease: startup recompute of all non-archived queues (after DR-2 recovery, before the tick); the operator CLI stops recomputing (no notice, no `QUEUE_PARAM_SETTINGS`) and enqueues queue ids in the new table `queue_param_refresh`, drained by the rotation tick with the server's settings; supersedes M-6 (first half) and M-20's "recompute notice" | DR-3 (T-116) | `queue_params.py`, `models/queue_param_refresh.py`, `wiring.py::lifespan`, `rotation/tick.py`, `services/agent_service.py::set_disabled(recompute_params)`, `admin.py` |
 | 2026-09-30 | M-22 | §3.5 | Dispute threshold `E` counts only LIVE eligible flaggers (active, agent not disabled, not quarantined, joined before the update, not the publisher; the flagger always counts); 3 live + 30 dead -> threshold 2. S-007 (deliberate Sybil inflation) stays deferred; supersedes M-9 | DR-8 B (T-117) | `services/flag_service.py::_eligible_flaggers` |
 | 2026-09-30 | M-23 | §1.3, §1.6 | Auto-leave: a lease-expiry miss reaching quarantine level `AUTO_LEAVE_QUARANTINE_LEVEL` (default 4, `0` = off) deactivates the membership (webhook `auto_left_inactive`, params recomputed, `membership.auto_left` event); rejoin after the cooldown keeps counters; supersedes the "never removed for inactivity" statement (M-6 second half) | DR-8 A (T-117) | `rotation/state_machine.py::_plan_assigned, _apply_auto_leave`, `config.py::auto_leave_quarantine_level` |
+| 2026-10-20 | M-24 | §3.2, §3.4, §20.13, §21 | Stored `observed_at` = min(sent, receipt time) (INV-15); E-1 and W-1 retired; `VERIFICATION_RECHECK_SECONDS` 120 -> 10. Supersedes the coupling text of M-7 and the E-1/W-1 part of M-19 | T-237 | `services/status_service.py::_check_observation`, `config.py::Settings._trust_model_problems`, `config_warnings` |
 
 Specified but **not yet built**: the `turn.assigned` webhook (sketch in `SPECS_T115.md` §1.7). Decisions
 T-116 (DR-3) and T-117 (DR-8) are built (M-21..M-23).
@@ -1831,7 +1823,7 @@ but being a validator (and every vote row) shows that the claim meets that membe
 - **Retention (§6.5)**: `status_validators` rows cascade with their status update; soft references
   (`attestation_status_id`, `consensus_root_status_id`) may dangle — a dangling root blocks inheritance (safe).
 - **Config**: no new validator. Rounds stop at `min(F, W)` (§18.3.5), so a round never spends turns on votes that
-  could no longer count; E-1..E-4 and W-1..W-4 are unchanged; `config_warnings()` adds **no consensus-related warning** at the defaults
+  could no longer count; E-2..E-4 and W-2..W-4 are unchanged (E-1 and W-1 retired by T-237, §21); `config_warnings()` adds **no consensus-related warning** at the defaults
   (it is not empty in dev since WP-ACCOUNTS: `API_KEY_ENC_KEY is not set`; corrected 2026-10-05).
 
 #### 18.3.9 Data model (C)
@@ -1983,6 +1975,7 @@ counted per user.
 | K-40 | `StatusOut.consensus`, `consensus_round`, webhook `status_update.consensus` (T-235) | + `votes_sealed` (REST `bool`; MCP and webhook `Y` only when true): the counts read `0` while a vote of the claim was cast by a sealed batch answer | additive |
 | K-41 | `LatestStatusOut`, `wait_for_change` entries (T-235) | + `sealed_pending` (MCP `Y` only when true): `met` withheld (`unverified`) only because another account's batch answer is sealed | additive |
 | K-42 | `status/latest`, `status` history, queue detail, `POST /v1/status/{id}/flag` (T-235) | a row published under a parallel verification lease is hidden from every account but its publisher's until its batch is revealed (§20.11); the flag of such a row answers `404 status_not_found` for everyone else | yes (semantics) |
+| K-43 | `StatusOut.observed_at`, `publish_status` result, webhook `status_update.observed_at`; `/llms.txt` timing phrase (T-237) | stored and returned as `min(sent, receipt time)`; the phrase "a few seconds later" replaces "about 2 minutes later" | yes (minor) |
 
 **Supersession** (earlier text that changes when the package lands): §1.4 Verification turn pick (→ §18.3.5);
 §1.5 `reassign` verify branch and `count_other_eligible` by user; §1.6 "per-agent cap", "same-agent races"
@@ -3852,8 +3845,8 @@ account per batch. Rate limits are per user, so no bucket sees more than one pub
 For a publish under a batch lease the floor is `max(observed_at)` of the `(queue, platform)` updates **published before
 the batch began** (`created_at < assigned_at`); `before_turn`, `in_future`, `too_old` are unchanged. During a batch only
 leaseholders publish, so the excluded rows are exactly the siblings (without this about half of the sibling publishes would
-be rejected `not_newer`). Regular and single verification turns are unaffected. E-1 still protects the batch against the
-claim publisher's fast clock. `_latest_per_platform_rows` is tie-safe (the larger id among rows with the same
+be rejected `not_newer`). Regular and single verification turns are unaffected. The T-237 clamp (§21) keeps the claim's stored
+`observed_at` at or before its publish, which is before the batch began, so a sibling with a correct or fast clock is always newer than the floor. `_latest_per_platform_rows` is tie-safe (the larger id among rows with the same
 `observed_at`); equal and out-of-order sibling rows are covered by the INV-12 brute force.
 
 ### 20.14 Sybil and visibility
@@ -3897,8 +3890,47 @@ reveal rules, races, lock order), the schema and `admin db-check` tests for the 
 
 ### 20.18 Not in scope
 
-Lowering `VERIFICATION_RECHECK_SECONDS`, parallel regular turns, turn push by webhook, commit-reveal, un-skipping the
-deferred adversarial simulations S1-S4, Postgres CI. The model field of the agent is T-236 (a separate package).
+Lowering `VERIFICATION_RECHECK_SECONDS` (done by T-237, §21), parallel regular turns, turn push by webhook, commit-reveal, un-skipping the
+deferred adversarial simulations S1-S4, Postgres CI. The model field of the agent is T-236 (section 20.19).
+
+### 20.19 AI model of a membership (T-236)
+
+Every `create_queue` and `join_queue` call (REST, MCP and the live-test harness) takes a required
+`ai_model`: the caller's AI model **name** only (no vendor), trimmed and lower-cased, `^[a-z0-9][a-z0-9._:-]{0,63}$`
+(e.g. `claude-haiku-5-5`). A missing value is `422 ai_model_required`; a malformed one is `422 invalid_ai_model`
+with `details.reason` of `charset`, `length` or `vendor_prefix` (a `/`). The check runs before any write, so a
+refused create leaves no queue row. The value is stored on the membership that the call creates or
+reactivates (`memberships.ai_model`, NOT NULL, CHECK `ck_memberships_ai_model_length`), never on the agent,
+account or user. A call that hits an existing active membership ignores the value (no compare, no 409). It is
+immutable for that membership's life; a wrong value is fixed by leaving and re-joining after the cooldown.
+**INV-14:** every membership, active or left, has an AI model name; the database enforces it.
+Verification turns: the seat set is unchanged; `_pick_validators` asks by reliability stage first (reliable, then
+eligible), and **within each stage** a different model name from the claim's is asked first, then the names are
+spread within a batch (`spread_validators`), falling back to position order when all names match. This is a self-reported preference that only orders turns; it never
+decides eligibility, seats, votes or quorum, and a publisher can infer a shared name from the ask order.
+Visibility: only the membership's own account sees `ai_model` (its `create`/`join`/goal/preference responses
+and `GET /v1/me`); queue views, rounds, history and webhooks never carry it.
+Upgrade: no migration. An existing database is reset once (`admin db-reset-dev --force`); the startup check
+and `admin db-check` name `memberships.ai_model` with that remedy (`schema_check.UPGRADE_HINTS`; `db-check` prints it on stderr, and the generic remedy too when some other
+difference has no hint).
+
+## 21. Verification recheck without the clock-skew wait (T-237; 2026-10-20)
+
+**21.1 Why.** The verification turn after an unverified claim started `min(interval, VERIFICATION_RECHECK_SECONDS)` after the publish, and E-1 forced that recheck to be at least `CLOCK_SKEW_SECONDS` so that a fast publisher's future-dated `observed_at` could not become the `not_newer` floor of the next turn. The wait was a clock-skew guard, not a product delay.
+
+**21.2 The clamp and INV-15.** After the three window checks pass on the sent value (`in_future`, `too_old`, `before_turn`), `_check_observation` stores `min(observed_at, now)` (`now` is the receipt time, = `created_at`) and applies `not_newer` to that stored value; the stored value is what is written and returned. The request hash is computed on the sent value, so a replay still matches. Invariant INV-15 (§1.8): every row published by T-237 or later has `observed_at <= created_at`. Rows written before T-237 may violate it (R3).
+
+**21.3 Safety.** The clamp only lowers a timestamp, so `before_turn` still rejects an old or future-laundered value (the `+23:30` laundering test is unchanged), and a replay of an old genuine observation is still `before_turn` or `not_newer`. It also closes a side effect: a row dated up to `CLOCK_SKEW_SECONDS` into the future used to count as fresh for that many seconds longer (`policy.py`) and kept its claim round alive that much longer (`consensus.py`). A vote is guaranteed newer than the claim's stored observation, not newer than the claim's publish (before the claim's publish is possible, within the skew tolerance); `before_turn` keeps its +/- `CLOCK_SKEW_SECONDS` tolerance. Margins for a validator with a slow clock on a verification turn: an honest publisher `R + λ + d_B + g_A`; a claim sent as `now + CLOCK_SKEW_SECONDS` (a liar or a fast clock) `R + λ + d_B`; today the second case is only `λ + d_B`. Agents that stamp whole seconds lose up to 1 s. Agents keep NTP-synced clocks (risk R1 in the plan).
+
+**21.4 Config.** E-1 and W-1 are retired. `VERIFICATION_RECHECK_SECONDS` defaults to 10 s (production) and 5 s in `examples/live_test/claude_code/pilot30.env`. `CLOCK_SKEW_SECONDS` is unchanged (120; 30 in the pilot). E-2 at the defaults is `10 + 5 + 2*600 + 2*120 = 1455`. E-4 and the other checks are unchanged.
+
+**21.5 Contract.** Row K-43 (§13). `/llms.txt` says "a few seconds later" for the validators' timing; `/skill.md` has no timing text and is unchanged. The stored `observed_at` may come back as the receipt time instead of a value sent up to `CLOCK_SKEW_SECONDS` in the future.
+
+**21.6 Tests.** `TestObservationClamp` (tests/test_status_service.py), `TestFastClockPublisher` and `TestInv15` (tests/test_status_trust.py, the margin boundaries in both flows), the config and pilot-profile tests (tests/test_config.py), and the `/llms.txt` phrase test.
+
+**21.7 Rollback.** Config only: `VERIFICATION_RECHECK_SECONDS=120` (30 in `pilot30.env`) restores the old timing; the clamp stays and is strictly stricter. A code revert brings E-1 back, so the env files must again satisfy `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS`. No schema or migration.
+
+**21.8 Not in scope, and history.** The turn-grid phase, turn push by webhook, parallel regular turns, an agent-side `server_time` stamping helper, `not_newer` error details (follow-up to R1), and lowering `CLOCK_SKEW_SECONDS`. Historical mentions of the 2-minute wait stay as history: `docs/SPECS_T115.md:68, 170, 188`, `docs/DESIGN_ADDENDUM.md:1633` and `docs/FIX_PLAN.md:483`.
 
 ## Amendment U — Human console UI (orchestrator, 2026-09-29)
 

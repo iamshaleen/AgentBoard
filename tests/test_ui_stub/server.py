@@ -274,6 +274,14 @@ def queue_detail(qid: str, token: str, now: float) -> dict[str, Any]:
 
 
 def me_payload(token: str, now: float, bearer: str = "") -> dict[str, Any]:
+    """`GET /v1/me` of the stub; every membership carries its account's AI model name (T-236)."""
+    payload = _me_payload(token, now, bearer)
+    for row in payload.get("memberships", []):
+        row.setdefault("ai_model", "test-model")
+    return payload
+
+
+def _me_payload(token: str, now: float, bearer: str = "") -> dict[str, Any]:
     if token == "stub-consensus":
         queues = all_queues(token, now)
         rows = [
@@ -385,6 +393,8 @@ def me_payload(token: str, now: float, bearer: str = "") -> dict[str, Any]:
     contact: str | None = "ops@example.com"
     if token == "stub-hostile":
         name, contact = sc.hostile("rlo"), sc.hostile("script_tag")
+    for row in mem:  # T-236: every membership carries its own account's AI model name
+        row.setdefault("ai_model", "test-model")
     if token in ACCOUNT_SCENARIOS:
         return account_me(bearer, now, mem)
     return {
@@ -398,6 +408,8 @@ def me_payload(token: str, now: float, bearer: str = "") -> dict[str, Any]:
 
 def account_me(bearer: str, now: float, mem: list[dict[str, Any]]) -> dict[str, Any]:
     """stub-account `/v1/me` (addendum 18.1.5): stub-ok memberships completed with the holder fields and the turn signal; a session has no calling agent."""
+    for row in mem:  # T-236: the stub's account memberships carry the AI model name too
+        row.setdefault("ai_model", "test-model")
     extras = accounts.me_extras(bearer, now)
     session = accounts.is_session(bearer)
     queues = sc.queue_objs(now)

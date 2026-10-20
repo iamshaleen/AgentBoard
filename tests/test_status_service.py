@@ -1211,3 +1211,76 @@ class TestPruneHistory:
                 )
                 == 0
             )
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+class TestObservationClamp:
+    """T-237: the stored `observed_at` is `min(sent, receipt time)` (INV-15, ADDENDUM §21)."""
+
+    async def test_a_future_observed_at_is_stored_as_the_receipt_time(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        result = await world.pub("a", at=T0, observed_after=60, publish_after=10)
+        row = await world.update(result.status_update.id)
+        assert _utc(row.observed_at) == T0 + timedelta(seconds=10)
+        assert _utc(row.created_at) == T0 + timedelta(seconds=10)
+
+    async def test_the_skew_boundary_is_unchanged(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        # observed_at = receipt + CLOCK_SKEW_SECONDS (120 s) is still accepted, stored as receipt
+        result = await world.pub("a", at=T0, observed_after=130, publish_after=10)
+        row = await world.update(result.status_update.id)
+        assert _utc(row.observed_at) == T0 + timedelta(seconds=10)
+        # one microsecond further is still rejected
+        beyond = await make_world(file_sessionmaker, settings, ["a"])
+        await beyond.start_turn("a", T0)
+        with pytest.raises(StaleObservation) as exc:
+            await beyond.publish_raw(
+                "a",
+                now=T0 + timedelta(seconds=10),
+                payload=payload(observed_at=T0 + timedelta(seconds=130, microseconds=1)),
+            )
+        assert exc.value.reason == "in_future"
+
+    async def test_a_past_observed_at_is_stored_as_sent(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        result = await world.pub("a", at=T0, observed_after=5, publish_after=10)
+        row = await world.update(result.status_update.id)
+        assert _utc(row.observed_at) == T0 + timedelta(seconds=5)
+
+    async def test_a_replayed_clamped_publish_returns_the_stored_row(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a"])
+        await world.start_turn("a", T0)
+        body = payload(observed_at=T0 + timedelta(seconds=70), idempotency_key="clamp-replay-01")
+        first = await world.publish_raw("a", now=T0 + timedelta(seconds=10), payload=body)
+        second = await world.publish_raw("a", now=T0 + timedelta(seconds=10), payload=body)
+        assert second.replayed
+        assert second.status_update.id == first.status_update.id
+
+    async def test_the_published_log_reports_the_clamp(
+        self,
+        file_sessionmaker: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        world = await make_world(file_sessionmaker, settings, ["a", "b"])
+        caplog.set_level(logging.INFO)
+        await world.pub("a", at=T0, observed_after=70, publish_after=10)
+        logged = [r for r in caplog.records if r.getMessage() == "status.published"]
+        assert logged
+        assert vars(logged[-1])["observed_at_clamped_s"] == 60.0  # noqa: PLR2004
+        caplog.clear()
+        await world.pub("b", at=T0 + timedelta(seconds=1000), observed_after=5, publish_after=10)
+        logged = [r for r in caplog.records if r.getMessage() == "status.published"]
+        assert logged
+        assert vars(logged[-1])["observed_at_clamped_s"] == 0.0

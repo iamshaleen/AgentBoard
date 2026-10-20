@@ -1,7 +1,7 @@
 """Demo agent tests (PLAN WP-F): the reference agents run end-to-end against the ASGI app with
 the MOCK retailer only, and never touch a non-local network.
 
-Time is not real here: the queue's "interval" (and the ~2 minute verification recheck) is
+Time is not real here: the queue's "interval" (and the ~10 s verification recheck) is
 advanced by `force_due` (the harness helper that makes an IDLE queue due), `sleep` is an
 instant coroutine, and the mock shop's price only moves when a test calls `advance()`.
 
@@ -222,7 +222,7 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
     checkers: list[tuple[str, bool]] = []  # (agent name, was a verification turn)
     # Three shop prices: two above the goal, then one below it. A claim that meets nobody's goal
     # gets no verification turn (§18.3.2); the price below the goal is checked twice (a regular
-    # turn and the verification turn the other agent takes ~2 minutes later).
+    # turn and the verification turn the other agent takes ~10 s later).
     for price_round in range(3):
         if price_round:
             retailer.advance()

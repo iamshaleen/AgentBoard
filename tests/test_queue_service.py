@@ -47,6 +47,7 @@ class TestQuotas:
                 creator=agent,
                 settings=settings,
                 now=NOW,
+                ai_model="test-model",
             )
         with pytest.raises(QueueQuotaExceeded) as caught:
             await create_or_get(
@@ -57,6 +58,7 @@ class TestQuotas:
                 creator=agent,
                 settings=settings,
                 now=NOW,
+                ai_model="test-model",
             )
         assert caught.value.status_code == 409
         assert caught.value.details == {"limit": 2}
@@ -73,6 +75,7 @@ class TestQuotas:
             creator=agent,
             settings=settings,
             now=NOW,
+            ai_model="test-model",
         )
         assert created is False
 
@@ -95,6 +98,7 @@ class TestQuotas:
             creator=agent,
             settings=settings,
             now=NOW,
+            ai_model="test-model",
         )
         assert created is True
 
@@ -111,6 +115,7 @@ class TestQuotas:
             creator=agent,
             settings=settings,
             now=NOW,
+            ai_model="test-model",
         )
         with pytest.raises(MembershipLimitReached):
             await create_or_get(
@@ -121,6 +126,7 @@ class TestQuotas:
                 creator=agent,
                 settings=settings,
                 now=NOW,
+                ai_model="test-model",
             )
         assert (
             await search(db_session, task_type="price_watch", identifiers={"gtin": _gtin(2)})
@@ -227,6 +233,7 @@ class TestArchiveIdleQueues:
             creator=agent,
             settings=settings,
             now=_days_ago(60),
+            ai_model="test-model",
         )
         member = await get_membership(db_session, queue_id=queue.id, user_id=agent.user_id)
         assert member is not None
@@ -251,7 +258,9 @@ class TestArchiveIdleQueues:
         await archive_idle_queues(db_session, now=NOW, settings=settings)
         assert (await browse(db_session)).items == []
         agent = await make_agent(db_session)
-        await join(db_session, queue=old, agent=agent, settings=settings, now=NOW)
+        await join(
+            db_session, queue=old, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
         listed = await browse(db_session)
         assert [q.id for q in listed.items] == [old.id]
         assert listed.items[0].archived_at is None

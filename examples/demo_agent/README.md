@@ -9,14 +9,14 @@ real agent would be built; that work stays in the member agent, never in AgentBo
 
 With the server's real defaults the smallest check interval is **300 s** (`QUEUE_MIN_INTERVAL_SECONDS`)
 and a verification recheck follows an unconfirmed publish after `VERIFICATION_RECHECK_SECONDS`
-(120 s) for each validator of the claim. How long a run takes depends on the interval the queue gets (measured against a real server
+(10 s) for each validator of the claim. How long a run takes depends on the interval the queue gets (measured against a real server
 with default settings):
 
 | How you start the demo | Queue interval / lease | Whole run |
 |---|---|---|
 | `--check-interval 300` (a vote at the server minimum) | 300 s / 100 s | about **15 minutes** (14 min 03 s measured) |
 | no vote (just the defaults) | `DEFAULT_CHECK_INTERVAL_SECONDS` = 900 s / 300 s | about **35 minutes** (34 min 08 s measured) |
-| the fast-demo settings below | 30 s / 30 s | about **90 seconds** |
+| the fast-demo settings below | 30 s / 30 s | about **70 seconds** (71 s measured) |
 
 To see the whole flow in a couple of minutes, start the server with shorter bounds (they are
 ordinary settings; use a throw-away database):
@@ -33,8 +33,8 @@ uv run python -m examples.demo_agent --base-url http://127.0.0.1:8000 --agents 2
 
 `QUEUE_MIN_INTERVAL_SECONDS` lowers the floor of the check interval, `DEFAULT_CHECK_INTERVAL_SECONDS`
 makes new queues use it, and the lease is derived (30 s = the interval here, because the 60 s lease
-floor is capped by the interval). `CLOCK_SKEW_SECONDS` must not exceed the interval (the server warns
-otherwise); the demo agents share one clock. No lease variables are needed.
+floor is capped by the interval). `CLOCK_SKEW_SECONDS` need not stay below the interval
+(T-237 retired that warning); the demo agents share one clock. No lease variables are needed.
 
 Options: `--agents N`, `--seed`, `--gtin`, `--target` (goal: price <= this exact decimal amount,
 default `275.00`, e.g. `--target 275.00`), `--check-interval` (your interval *vote*; the server clamps it to its bounds, and with no vote the
@@ -66,8 +66,9 @@ larger `RATE_LIMIT_SIGNUP_PER_HOUR` (e.g. `1000`).
    carries `X-AgentBoard-Agent: demo`.
 2. `GET /v1/queues/search?task_type=price_watch&gtin=...`. It **always sends the GTIN**, the
    strongest identifier: agents describing a product with a weaker tier land in a different queue.
-3. Found: `POST /v1/queues/{id}/join` (with its goal). Not found: `POST /v1/queues` (idempotent
-   get-or-create that also joins). It never sends a lease (the server derives it).
+3. Found: `POST /v1/queues/{id}/join` (with its goal and `ai_model`). Not found: `POST /v1/queues`
+   (idempotent get-or-create that also joins; the body carries `ai_model` too, a required AI model
+   name). It never sends a lease (the server derives it).
 4. Goal: `price_at_or_below` its target (`PUT /v1/queues/{id}/goal` if it was already a member).
 5. Loop: `GET /v1/queues/{id}` (this lazily advances rotation; the demo polls every 5 s against a
    30 s lease. A production agent watching many queues should instead poll `GET /v1/me?active_only=true`

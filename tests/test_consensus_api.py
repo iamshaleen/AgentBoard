@@ -120,7 +120,9 @@ async def _two_users(client: AsyncClient, alice: Actor, bob: Actor) -> str:
     assert created.status_code == HTTPStatus.CREATED, created.text
     queue_id = str(created.json()["id"])
     joined = await client.post(
-        f"/v1/queues/{queue_id}/join", json={"goal": {"goal_type": "in_stock"}}, headers=bob.headers
+        f"/v1/queues/{queue_id}/join",
+        json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
+        headers=bob.headers,
     )
     assert joined.status_code == HTTPStatus.CREATED, joined.text
     return queue_id
@@ -154,7 +156,7 @@ async def test_status_consensus_and_round_shape_then_the_outcome(
     carol = await make_actor(db_sessionmaker, "carol")
     joined = await client.post(
         f"/v1/queues/{queue_id}/join",
-        json={"goal": {"goal_type": "in_stock"}},
+        json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
         headers=carol.headers,
     )
     assert joined.status_code == HTTPStatus.CREATED, joined.text
@@ -249,7 +251,7 @@ async def test_a_parallel_batch_names_every_evaluator(
     carol = await make_actor(db_sessionmaker, "carol")
     await client.post(
         f"/v1/queues/{queue_id}/join",
-        json={"goal": {"goal_type": "in_stock"}},
+        json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
         headers=carol.headers,
     )
     await client.post(f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers)
@@ -306,7 +308,9 @@ async def test_a_claim_that_meets_nobody_is_no_validators(
 ) -> None:
     created = await rest_create_queue(client, alice)
     queue_id = str(created.json()["id"])
-    await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)  # watch_only
+    await client.post(
+        f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+    )  # watch_only
     published = await client.post(
         f"/v1/queues/{queue_id}/status", json=publish_body(), headers=alice.headers
     )
@@ -341,7 +345,7 @@ async def test_latest_keeps_the_proposers_evidence_after_a_non_deciding_vote(
     carol = await make_actor(db_sessionmaker, "carol")
     joined = await client.post(
         f"/v1/queues/{queue_id}/join",
-        json={"goal": {"goal_type": "in_stock"}},
+        json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
         headers=carol.headers,
     )
     assert joined.status_code == HTTPStatus.CREATED, joined.text
@@ -409,7 +413,7 @@ async def test_a_sealed_batch_answer_withholds_met_and_says_why(
     carol = await make_actor(db_sessionmaker, "carol")
     await client.post(
         f"/v1/queues/{queue_id}/join",
-        json={"goal": {"goal_type": "in_stock"}},
+        json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
         headers=carol.headers,
     )
     await client.put(

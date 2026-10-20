@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, cast
 
 import sqlalchemy as sa
@@ -642,8 +642,3 @@ def round_over_reason(claim: StatusUpdate) -> RevealReason | None:
     if claim.disputed_at is not None:
         return RevealReason.DISPUTED
     return None
-
-
-def recheck_timedelta(interval_seconds: int, settings: Settings) -> timedelta:
-    """`min(interval, VERIFICATION_RECHECK_SECONDS)` as a delta (the gap between two checks)."""
-    return timedelta(seconds=min(interval_seconds, settings.verification_recheck_seconds))

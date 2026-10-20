@@ -144,15 +144,22 @@ async def world(
         _, own_text = await rpc.call(
             attacker,
             "create_queue",
-            {"task_type": "price_watch", "title": "Kettle", "gtin": GTIN_A},
+            {
+                "ai_model": "test-model",
+                "task_type": "price_watch",
+                "title": "Kettle",
+                "gtin": GTIN_A,
+            },
         )
         _, foreign_text = await rpc.call(
-            stranger, "create_queue", {"task_type": "price_watch", "title": "Lamp", "gtin": GTIN_B}
+            stranger,
+            "create_queue",
+            {"ai_model": "test-model", "task_type": "price_watch", "title": "Lamp", "gtin": GTIN_B},
         )
         own = json.loads(own_text)["queue_id"]
         foreign = json.loads(foreign_text)["queue_id"]
-        await rpc.call(third, "join_queue", {"queue_id": foreign})
-        await rpc.call(sibling, "join_queue", {"queue_id": own})
+        await rpc.call(third, "join_queue", {"queue_id": foreign, "ai_model": "test-model"})
+        await rpc.call(sibling, "join_queue", {"queue_id": own, "ai_model": "test-model"})
         yield World(
             sessionmaker=db_sessionmaker,
             client=client,
@@ -186,9 +193,9 @@ def first_table(w: World) -> list[Case]:
         ("attacker", "whoami", {"admin": True}),  # an unknown argument
         ("attacker", "browse_queues", {}),
         ("attacker", "search_queue", {"task_type": "price_watch", "gtin": ""}),
-        ("attacker", "create_queue", {"task_type": "price_watch", "title": "<script>alert(1)</script>", "gtin": GTIN_C}),
-        ("attacker", "create_queue", {"task_type": "price_watch", "title": "x" * 5000, "gtin": GTIN_A}),
-        ("attacker", "create_queue", {"task_type": "price_watch", "title": "t", "gtin": GTIN_A, "webhook_url": "http://127.0.0.1/"}),  # fmt: skip
+        ("attacker", "create_queue", {"ai_model": "test-model", "task_type": "price_watch", "title": "<script>alert(1)</script>", "gtin": GTIN_C}),
+        ("attacker", "create_queue", {"ai_model": "test-model", "task_type": "price_watch", "title": "x" * 5000, "gtin": GTIN_A}),
+        ("attacker", "create_queue", {"ai_model": "test-model", "task_type": "price_watch", "title": "t", "gtin": GTIN_A, "webhook_url": "http://127.0.0.1/"}),  # fmt: skip
         ("attacker", "get_queue", {"queue_id": 12345}),  # a wrong type
         ("attacker", "get_queue", {"queue_id": w.own}),
         ("attacker", "get_queue", {"queue_id": w.foreign}),  # not a member: refused
@@ -206,7 +213,7 @@ def first_table(w: World) -> list[Case]:
         ("attacker", "flag_status", {"status_update_id": "does-not-exist", "reason": "spam"}),
         ("attacker", "get_status_history", {"queue_id": w.own, "cursor": "!!bad!!"}),
         ("attacker", "set_preferences", {"queue_id": w.own, "check_interval_seconds": 0}),
-        ("attacker", "join_queue", {"queue_id": "does-not-exist"}),
+        ("attacker", "join_queue", {"queue_id": "does-not-exist", "ai_model": "test-model"}),
         ("attacker", "set_goal", {"queue_id": w.own, "goal_type": "price_at_or_below", "target_price": "-1", "currency": "USD"}),  # fmt: skip
         ("attacker", "remove_webhook", {"queue_id": w.own}),
         ("attacker", "get_webhook_deliveries", {"queue_id": w.own}),

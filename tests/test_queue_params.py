@@ -40,6 +40,7 @@ async def _create(
         lease_seconds=lease_seconds,
         settings=settings,
         now=NOW,
+        ai_model="test-model",
     )
     return queue
 
@@ -61,9 +62,13 @@ async def test_squatter_params_are_one_vote(
         db_session, squatter, settings, check_interval_seconds=86400, lease_seconds=10
     )
     assert await _params(db_session, queue) == (3600, 600)  # alone: clamped, lease derived
-    await join(db_session, queue=queue, agent=honest1, settings=settings, now=NOW)
+    await join(
+        db_session, queue=queue, agent=honest1, settings=settings, now=NOW, ai_model="test-model"
+    )
     assert await _params(db_session, queue) == (900, 300)  # lower median of [900, 3600]
-    await join(db_session, queue=queue, agent=honest2, settings=settings, now=NOW)
+    await join(
+        db_session, queue=queue, agent=honest2, settings=settings, now=NOW, ai_model="test-model"
+    )
     assert await _params(db_session, queue) == (900, 300)
 
 
@@ -97,6 +102,7 @@ async def test_preferences_recompute_median(
             requested_interval_seconds=vote,
             settings=settings,
             now=NOW,
+            ai_model="test-model",
         )
         members.append(member)
     assert (await _params(db_session, queue))[0] == 1200
@@ -106,7 +112,16 @@ async def test_preferences_recompute_median(
     )
     assert refreshed.check_interval_seconds == 600  # lower median of [400, 600, 1200]
     # the sole low voter leaves: the median follows the remaining members
-    first = (await join(db_session, queue=queue, agent=agents[0], settings=settings, now=NOW))[0]
+    first = (
+        await join(
+            db_session,
+            queue=queue,
+            agent=agents[0],
+            settings=settings,
+            now=NOW,
+            ai_model="test-model",
+        )
+    )[0]
     await leave(db_session, queue=queue, membership=first, settings=settings, now=NOW)
     assert (await _params(db_session, queue))[0] == 400  # lower median of [400, 1200]
 
@@ -127,6 +142,7 @@ async def test_duplicate_create_by_member_ignores_params(
         lease_seconds=10,
         settings=settings,
         now=NOW,
+        ai_model="test-model",
     )
     assert (again.id, created, member_created) == (queue.id, False, False)
     assert again.title == "Sony WH-1000XM5"
@@ -149,6 +165,7 @@ async def test_duplicate_create_by_new_member_stores_that_callers_vote(
         check_interval_seconds=300,
         settings=settings,
         now=NOW,
+        ai_model="test-model",
     )
     assert member_created is True
     assert member.requested_interval_seconds == 300
@@ -191,6 +208,7 @@ async def test_sql_median_matches_the_policy_rule(
             requested_interval_seconds=vote,
             settings=settings,
             now=NOW,
+            ai_model="test-model",
         )
     expected = policy.effective_params(
         [policy.clamp_requested_interval(v, settings) for v in votes], settings

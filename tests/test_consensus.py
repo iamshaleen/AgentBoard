@@ -1464,7 +1464,9 @@ class TestRounds:
         assert queue.worker_state == WorkerState.IDLE
         assert queue.current_assignee_id is None
         assert queue.pending_verification_status_id is None
-        assert queue.next_check_due_at == due + timedelta(seconds=INTERVAL - 120)
+        assert queue.next_check_due_at == due + timedelta(
+            seconds=INTERVAL - settings.verification_recheck_seconds
+        )
         skipped = [r for r in caplog.records if r.getMessage() == "rotation.verification_skipped"]
         assert [r.reason for r in skipped] == ["disputed"]  # type: ignore[attr-defined]
         for name in order:
@@ -1570,7 +1572,9 @@ class TestRounds:
         world, claim, order = await self._round(file_sessionmaker, settings)
         queue = await world.queue()
         assert queue.pending_verification_status_id == claim
-        assert queue.next_check_due_at == T0 + timedelta(seconds=10 + 120)
+        assert queue.next_check_due_at == T0 + timedelta(
+            seconds=10 + settings.verification_recheck_seconds
+        )
 
     @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_verification_miss_never_auto_leaves(
@@ -2334,3 +2338,119 @@ async def test_rotation_prune_cascades_validators(file_sessionmaker: Any, settin
             await session.execute(sa.select(sa.func.count()).select_from(StatusValidator))
         ).scalar_one()
     assert count == 0
+
+
+# --- T-236: the declared AI model and the ask order (PLAN_T235 12.4, T236-F1-4, -7, -8) ----------
+
+CLAIM_MODEL = "claude-x"
+OTHER_MODEL = "gpt-y"
+
+
+async def asked(world: World, claim: str) -> list[str]:
+    return sorted(n for n, _ in await leases(world, claim))
+
+
+@pytest.mark.parallel_rounds
+class TestAskOrderByModel:
+    async def test_a_reliable_same_model_seat_is_asked_before_an_eligible_different_model_one(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """T236-F1-4 (user decision): reliability first, so diversity applies inside a stage."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, "u0", ai_model=CLAIM_MODEL)
+        await set_membership(world, order[0], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[1], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[2], ai_model=OTHER_MODEL, publish_count=0)
+        await advance(world, await due_at(world))
+        assert await asked(world, claim) == sorted(order[:2])
+
+    async def test_within_a_stage_a_different_model_is_asked_first(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, "u0", ai_model=CLAIM_MODEL)
+        await set_membership(world, order[0], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[1], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[2], ai_model=OTHER_MODEL)
+        await advance(world, await due_at(world))
+        assert await asked(world, claim) == sorted([order[0], order[2]])
+
+    async def test_the_names_are_spread_inside_a_batch(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """Three different names, two of them equal: the batch takes one of each name."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, "u0", ai_model=CLAIM_MODEL)
+        await set_membership(world, order[0], ai_model="gpt-a")
+        await set_membership(world, order[1], ai_model="gpt-a")
+        await set_membership(world, order[2], ai_model="gpt-b")
+        await advance(world, await due_at(world))
+        assert await asked(world, claim) == sorted([order[0], order[2]])
+
+    async def test_the_seat_set_does_not_depend_on_the_declared_models(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        import inspect
+
+        from agentboard.rotation.consensus import select_validators
+
+        assert not [p for p in inspect.signature(select_validators).parameters if "model" in p]
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        for index, name in enumerate(order):
+            await set_membership(world, name, ai_model=f"m-{index}")
+        await set_membership(world, "u0", ai_model=OTHER_MODEL)
+        await advance(world, await due_at(world))
+        assert await seat_names(world, claim) == order
+        assert set(await asked(world, claim)) <= set(order)
+
+
+def test_the_outcome_does_not_depend_on_the_vote_order() -> None:
+    """T236-F1-7 (c): the ask order (which a declared model can move) never changes the decision.
+    Every assignment of votes to seats, every order they arrive in, stop at the first decision."""
+    from itertools import permutations, product
+
+    def run(votes: tuple[str, ...], validators: int, required: int) -> Verification | None:
+        agree = reject = 0
+        for vote in votes:
+            agree += vote == "agree"
+            reject += vote == "reject"
+            outcome = policy.consensus_outcome(agree, reject, validators, required)
+            if outcome is not None:
+                return outcome
+        return policy.consensus_outcome_at_end(agree, reject, validators, required)
+
+    for validators in range(1, 6):
+        majority = policy.consensus_majority(validators)
+        for required in (max(2, majority), majority + 1):  # the real rule never goes below this
+            for assignment in product(("agree", "reject"), repeat=validators):
+                outcomes = {
+                    run(order, validators, required) for order in set(permutations(assignment))
+                }
+                assert len(outcomes) == 1, (validators, required, assignment, outcomes)
+
+
+async def test_picking_validators_issues_one_query_per_stage(
+    file_sessionmaker: Any, settings: Any
+) -> None:
+    """T236-F1-8: the claim's model rides in the stage query, not in a query of its own."""
+    from agentboard.rotation.state_machine import _pick_validators
+
+    world, claim, _ = await batch_world(file_sessionmaker, settings)
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        statements.append(statement.lower())
+
+    now = await due_at(world)
+    engine = world.sm.kw["bind"].sync_engine
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        async with world.sm() as session:
+            picked = await _pick_validators(
+                session, claim, 1, now=now, verified_only=False, limit=1
+            )
+        assert len(picked) == 1
+        selects = [stmt for stmt in statements if stmt.startswith("select")]
+        assert len(selects) == 1  # the reliable stage filled the limit: one query
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)

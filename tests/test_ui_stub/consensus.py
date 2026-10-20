@@ -599,6 +599,7 @@ def memberships(now: float) -> list[dict[str, Any]]:
     ) -> dict[str, Any]:
         row: dict[str, Any] = {
             "queue_id": qid,
+            "ai_model": "test-model",
             "active": active,
             "goal": {
                 "goal_type": goal_type,

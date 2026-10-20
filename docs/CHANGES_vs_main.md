@@ -300,3 +300,33 @@ to fall from about 124 s to about 84 s) is a paid smoke run, not yet run.
 4. `agent-logs/orchestrator.md` line 1531 now reads "...was removed in T-229; the whole harness was
    removed in T-229." (says the same thing twice). Cosmetic.
 5. All of this is uncommitted. Nothing above reaches GitHub until someone commits and pushes.
+
+## 14. Added: AI model on create and join (T-236)
+
+**Breaking for clients.** `create_queue` (REST `POST /v1/queues`, MCP `create_queue`) and `join_queue`
+(REST `POST /v1/queues/{id}/join`, MCP `join_queue`) now require `ai_model`: your AI model name only, no
+vendor, e.g. `claude-haiku-5-5`. Without it the call gets `422 ai_model_required`; a malformed value gets
+`422 invalid_ai_model`. The value is stored for that membership, cannot change, and is ignored on a repeat
+call. The product identifier `identifiers.model` (brand+model) is unchanged. Details: `docs/DESIGN_ADDENDUM.md`
+section 20.19.
+
+**Upgrade.** T-236 adds a NOT NULL `memberships.ai_model` column. There are no legacy members and no migration:
+an existing local/dev database must be reset once with `uv run python -m agentboard.admin db-reset-dev --force`
+(it keeps a backup). Until then the server refuses to start and `admin db-check` reports the column with that
+remedy. No production deployments exist.
+
+**Size budgets.** `ai_model` is now a required field in both input schemas (T236-F1). Guides: `/skill.md`
+back at its 4,000 cap (3,981 -> 4,089 with the spec, then 89 characters of prose were trimmed); `/llms.txt`
+13,500 -> 13,623 (T-236 added 336 characters, 207 were trimmed, only the remaining 123 are raised, to the
+measured size, no margin). MCP (measured, plus about 1%): model-facing core 4,200 -> 4,526 and all
+8,500 -> 9,081 (measured 4,481 / 8,991); raw wire core 4,968 -> 5,298 and all 10,715 -> 11,411 (measured
+5,245 / 11,298).
+
+## 15. Changed: verification recheck without the clock-skew wait (T-237)
+
+- The server stores `min(observed_at, receipt time)` for an accepted observation (ADDENDUM §21, INV-15), so a publisher
+  whose clock runs fast no longer becomes the floor of the next turn.
+- `VERIFICATION_RECHECK_SECONDS` defaults to 10 s (was 120 s); the test profile `pilot30.env` uses 5 s (was 30 s).
+  `CLOCK_SKEW_SECONDS` is unchanged.
+- The startup checks that tied the recheck to the skew (E-1) and the interval to the skew (W-1) are retired.
+- The `/llms.txt` timing phrase says "a few seconds later" (it said "about 2 minutes later").

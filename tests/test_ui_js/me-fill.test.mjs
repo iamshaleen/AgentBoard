@@ -10,6 +10,7 @@ import { NOW, queue, latest } from './fixtures.mjs';
 
 installDomShim();
 const { mount } = await import('../../src/agentboard/ui/static/views/me.js');
+const { S } = await import('../../src/agentboard/ui/static/lib/strings.js');
 
 const RUNAWAY = 400;
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -18,9 +19,9 @@ const abortError = () => new DOMException('Aborted', 'AbortError');
 const dropped = () => Object.assign(new Error('budget_dropped'), { name: 'BudgetDropped', kind: 'budget_dropped' });
 const rateLimited = () => ({ kind: 'rate_limited', status: 429, retryAfterMs: 60000, code: 'rate_limited', requestId: 'r1' });
 
-const meBody = (n) => ({
+const meBody = (n, aiModel) => ({
   agent_id: 'a_0b7d9c2e4f11', display_name: 'operator-bot', contact: null, next_cursor: null,
-  memberships: Array.from({ length: n }, (_, i) => ({ queue_id: `q_${i}`, active: true, goal_type: 'price_at_or_below', joined_at: iso(NOW - 86400000) })),
+  memberships: Array.from({ length: n }, (_, i) => ({ queue_id: `q_${i}`, active: true, goal_type: 'price_at_or_below', joined_at: iso(NOW - 86400000), ...(aiModel ? { ai_model: aiModel } : {}) })),
 });
 
 /** A hand-cranked timer set: nothing fires unless the test says so. */
@@ -37,7 +38,7 @@ function fakeTimers() {
 }
 
 /** Mount My agent with `rowGet(path, signal)` answering the per-queue requests. */
-function harness(rowGet, { rows = 12 } = {}) {
+function harness(rowGet, { rows = 12, aiModel } = {}) {
   installDomShim();
   const container = globalThis.document.createElement('main');
   const ac = new AbortController();
@@ -67,7 +68,7 @@ function harness(rowGet, { rows = 12 } = {}) {
       get: (path, _q, opts = {}) => {
         calls.total += 1;
         if (calls.total > RUNAWAY) { calls.runaway = true; return new Promise(() => {}); }
-        if (path === '/v1/me') return Promise.resolve({ body: meBody(rows) });
+        if (path === '/v1/me') return Promise.resolve({ body: meBody(rows, aiModel) });
         calls.rows += 1;
         return rowGet(path, opts.signal);
       },
@@ -161,4 +162,27 @@ test('a failed row (server error) is shown as failed and is not retried in a loo
   assert.equal(t.calls.runaway, false);
   assert.equal(t.calls.rows, 10, 'one attempt per visible row');
   assert.ok(await settles(t.fill()));
+});
+
+test('T-236: the membership details show the owner\'s own AI model', { timeout: 10000 }, async () => {
+  const t = harness(() => new Promise(() => {}), { rows: 1, aiModel: 'claude-haiku-5-5' });
+  await tick();
+  await tick();
+  const toggle = allElements(t.container).find((el) => el.tagName === 'BUTTON' && el.textContent.trim() === S.me.detailsToggle);
+  assert.ok(toggle, 'a Details button is rendered');
+  toggle.dispatchEvent({ type: 'click', preventDefault() {} });
+  await tick();
+  assert.ok(t.container.textContent.includes('AI model: claude-haiku-5-5'), t.container.textContent);
+  t.ac.abort();
+});
+
+test('T-236: no AI model line when the server does not send one', { timeout: 10000 }, async () => {
+  const t = harness(() => new Promise(() => {}), { rows: 1 });
+  await tick();
+  await tick();
+  const toggle = allElements(t.container).find((el) => el.tagName === 'BUTTON' && el.textContent.trim() === S.me.detailsToggle);
+  toggle.dispatchEvent({ type: 'click', preventDefault() {} });
+  await tick();
+  assert.ok(!t.container.textContent.includes('AI model'));
+  t.ac.abort();
 });

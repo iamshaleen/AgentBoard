@@ -55,7 +55,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, InputRequiredResult, TextContent, ToolAnnotations
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, Field
 from pydantic.json_schema import WithJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import Receive, Scope, Send
@@ -155,11 +155,14 @@ _DESCRIPTIONS: Final[dict[str, str]] = {
     "search_queue": "Find the queue of a product by exact identifier: gtin/upc/ean/isbn "
     "(preferred), or brand+mpn, or brand+model.",
     "create_queue": "Get or create the queue for a product and join it with your goal "
-    "(idempotent). Identify it by gtin (preferred), else brand+mpn or brand+model. Returns the "
-    "queue and membership.",
+    "(idempotent). Identify it by gtin (preferred), else brand+mpn or brand+model. ai_model is "
+    "REQUIRED: your AI model name only (e.g. claude-haiku-5-5), stored for this membership and "
+    "ignored on a repeat call. Returns the queue and membership.",
     "get_queue": "Queue detail: worker/rotation state, next assignee, members_count, "
     "latest_status and the current verification round.",
-    "join_queue": "Join a queue by id with your goal (and optional interval vote, webhook_url).",
+    "join_queue": "Join a queue by id with your goal (and optional interval vote, webhook_url). "
+    "ai_model is REQUIRED: your AI model name only (e.g. claude-haiku-5-5); stored for this "
+    "membership; to change it, leave and re-join after the cooldown.",
     "leave_queue": "Leave a queue (during your turn this counts as a missed turn).",
     "set_goal": "Change your goal on a queue.",
     "set_preferences": "Vote the queue's check interval in seconds (null = no preference); the "
@@ -191,6 +194,11 @@ def _parse_yes_no(value: object) -> object:
         return False
     raise ValueError("expected Y or N")
 
+
+#: T-236: the model-facing description of the required `ai_model` argument (create/join).
+_AI_MODEL_ARG_DOC: Final = (
+    "Your AI model name only, no vendor: lower-case, 1-64 of [a-z0-9._:-], e.g. claude-haiku-5-5."
+)
 
 YesNo = Annotated[bool, BeforeValidator(_parse_yes_no), WithJsonSchema(_YES_NO_SCHEMA)]
 #: A decimal amount, advertised as a string only (`"46.99"`). Untyped on purpose: the shared
@@ -709,6 +717,7 @@ def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
         ctx: Ctx,
         task_type: str,
         title: str,
+        ai_model: Annotated[str, Field(description=_AI_MODEL_ARG_DOC)],
         gtin: str | None = None,
         upc: str | None = None,
         ean: str | None = None,
@@ -730,6 +739,7 @@ def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
                 check_interval_seconds=check_interval_seconds,
                 goal=_optional_goal(goal_type, target_price, currency),
                 webhook=_webhook(webhook_url),
+                ai_model=ai_model,
             )
             return await ops.create_queue(session, principal, body)
 
@@ -759,6 +769,7 @@ def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
     async def join_queue(
         ctx: Ctx,
         queue_id: str,
+        ai_model: Annotated[str, Field(description=_AI_MODEL_ARG_DOC)],
         goal_type: GoalType | None = None,
         target_price: PriceIn = None,
         currency: CurrencyIn = None,
@@ -770,6 +781,7 @@ def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
                 goal=_optional_goal(goal_type, target_price, currency),
                 webhook=_webhook(webhook_url),
                 check_interval_seconds=check_interval_seconds,
+                ai_model=ai_model,
             )
             queue = await ops.load_queue(session, queue_id)
             return await ops.join_queue(session, principal, queue, body)

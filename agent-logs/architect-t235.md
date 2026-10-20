@@ -190,3 +190,38 @@ re-run includes `test_sealed_batches.py`. Plan edits only; nothing under `graphi
 
 The user approved Q-F1-1 (binding): with sealing on, a parallel batch answer votes only on its own claim `T`.
 Recorded in the F1 revision 2 section and the status line; Q-F1-1 closed. Plan edits only.
+
+## Revision 7 (2026-10-19, T-236 naming)
+
+Trigger: the T-236 coder (Haiku) stopped on a name collision (`agent-logs/coder-t236.md`): MCP `create_queue`
+already has `model` for the product identifier (`mcp_server/server.py:723-739`). User decision (binding): the
+AI-model field is `ai_model` everywhere. Section 12 updated (arguments, REST bodies, console form,
+`memberships.ai_model` NOT NULL, whoami/membership output, error details, logs, docs, tests); error codes
+chosen: `ai_model_required` / `invalid_ai_model` (classes `AiModelRequired` / `InvalidAiModel`); product
+`model` unchanged; REST/MCP parity kept. Coder findings folded in (`create_or_get` auto-join path,
+`Membership(` built only at `membership_service.py:187` and `tests/factories.py:187`, `membership_out` and the
+whoami path are own-account). Section 7 upgrade note and 9.2 item 4 renamed. Plan edits only.
+
+## Revision 7a (2026-10-19)
+
+Text-only re-review fixes: `ai_model` in the 5.4 T-236 red-first list, the 12.3 CHECK, the 12.3 audit-log key
+and the section 13 harness line; two tests added to 12.6 (create_queue auto-join of an existing queue requires
+and stores `ai_model`; brand + product `model` without `ai_model` -> `ai_model_required`, with it the product
+`model` is untouched). Plan edits only.
+
+## Follow-up T236-F1 (2026-10-20)
+
+Trigger: T-236 code review CHANGES REQUIRED (`agent-logs/reviewer-t236.md`). Appended "## Follow-up T236-F1
+(code review)" (T236-F1-1..9, what/where/verified, red-first) with a re-run list (targeted, root gate with
+coverage, `uv lock --check`, live-test suite, zero-spend probe) and a status line. Decisions: `ai_model`
+required in both schemas, regex in the description not as a pattern, validation errors mapped to the typed
+codes; user decision recorded: ask order reliability first, model diversity within each stage (no code change,
+docs fixed); `/llms.txt` and `/skill.md` capped at the measured size after trimming (no margin); Q-R3-1 moot (no
+console form). Fixer: Sonnet 5.5. Plan edits only; nothing under `graphify-out/`.
+
+## Follow-up T236-F1 revision 2 (2026-10-20)
+
+TV-1..TV-4 from "Review (T236-F1)": typed `ai_model` codes only when every validation error is on `ai_model`
+(REST and MCP; tests for mixed errors); trim targets 13,500 / 4,000 with protected lines and a per-trim log,
+raise only the remainder at the measured size; `db-check` prints both the reset hint and the generic remedy on
+mixed drift; `test_error_format.py` and `test_errors.py` added to the re-run. Plan edits only.

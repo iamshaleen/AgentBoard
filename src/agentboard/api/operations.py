@@ -399,6 +399,7 @@ def membership_out(membership: Membership) -> MembershipOut:
         id=membership.id,
         queue_id=membership.queue_id,
         agent_id=membership.agent_id,
+        ai_model=membership.ai_model,
         active=membership.active,
         joined_at=membership.joined_at,
         left_at=membership.left_at,
@@ -647,6 +648,7 @@ async def get_me(
             MembershipSummary(
                 queue_id=m.queue_id,
                 active=m.active,
+                ai_model=m.ai_model,
                 goal_type=m.goal_type,
                 goal=_goal_out(m),
                 joined_at=m.joined_at,
@@ -794,6 +796,7 @@ async def create_queue(
         check_interval_seconds=body.check_interval_seconds,
         lease_seconds=body.lease_seconds,
         goal=body.goal.to_input() if body.goal else None,
+        ai_model=body.ai_model,
     )
     queue = await load_queue(
         session, queue.id
@@ -1098,6 +1101,7 @@ async def join_queue(
         session,
         queue=queue,
         agent=agent,
+        ai_model=body.ai_model,
         goal=body.goal.to_input() if body.goal else None,
         requested_interval_seconds=body.check_interval_seconds,
     )

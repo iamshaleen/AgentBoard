@@ -57,7 +57,7 @@ class TestDefaults:
         assert s.corroboration_window_seconds == 7200
         assert s.corroboration_tolerance_pct == 2
         assert s.corroboration_scan_limit == 10
-        assert s.verification_recheck_seconds == 120
+        assert s.verification_recheck_seconds == 10  # T-237: no longer tied to the skew
         assert s.status_freshness_intervals == 2
         assert s.latest_by_platform_max == 20
         assert (s.flag_dispute_min_flags, s.flag_dispute_fraction_pct) == (2, 25)
@@ -194,15 +194,9 @@ class TestTrustModelValidators:
     # (overrides violating exactly one rule, exact message fragment)
     ERROR_CASES: ClassVar[list[tuple[dict[str, int], str]]] = [
         (
-            {"verification_recheck_seconds": 119},
-            "need VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS (a verification turn must "
-            "start after any accepted future-dated observation, or the verifier's honest "
-            "observation is rejected as not_newer)",
-        ),
-        (
             {"corroboration_window_seconds": 1444},
             "need CORROBORATION_WINDOW_SECONDS >= VERIFICATION_RECHECK_SECONDS + "
-            "ROTATION_TICK_SECONDS + 2*QUEUE_MAX_LEASE_SECONDS + 2*CLOCK_SKEW_SECONDS (= 1565); "
+            "ROTATION_TICK_SECONDS + 2*QUEUE_MAX_LEASE_SECONDS + 2*CLOCK_SKEW_SECONDS (= 1455); "
             "otherwise a verification turn can never corroborate the update it checks",
         ),
         (
@@ -227,14 +221,19 @@ class TestTrustModelValidators:
             settings_factory(**overrides)
         assert message in str(excinfo.value)
 
+    def test_recheck_below_clock_skew_is_accepted(self, settings_factory: SettingsFactory) -> None:
+        """T-237: E-1 is retired (the clamp makes R >= CLOCK_SKEW_SECONDS unnecessary)."""
+        s = settings_factory(verification_recheck_seconds=1)
+        assert s.verification_recheck_seconds == 1
+
     @pytest.mark.parametrize(
         "overrides",
         [
-            {"verification_recheck_seconds": 120},  # == skew
-            {"corroboration_window_seconds": 1565},  # exact bound at the defaults
+            {"verification_recheck_seconds": 1},  # T-237: below the skew, E-1 retired
+            {"corroboration_window_seconds": 1455},  # exact bound at the defaults
             {"rotation_tick_seconds": 99},  # min lease 100
             {"max_observation_age_seconds": 720},  # 600 + 120
-            {"max_observation_age_seconds": 720, "corroboration_window_seconds": 1565},
+            {"max_observation_age_seconds": 720, "corroboration_window_seconds": 1455},
         ],
         ids=lambda o: ",".join(f"{k}={v}" for k, v in o.items()),
     )
@@ -248,7 +247,7 @@ class TestTrustModelValidators:
     ) -> None:
         with pytest.raises(ValidationError) as excinfo:
             settings_factory(
-                verification_recheck_seconds=10,
+                corroboration_window_seconds=1,
                 rotation_tick_seconds=500,
                 max_observation_age_seconds=1,
                 quarantine_base_seconds=700000,
@@ -256,7 +255,7 @@ class TestTrustModelValidators:
         text = str(excinfo.value)
         assert text.count("; ") >= 3  # four problems, joined with "; "
         for fragment in (
-            "VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS",
+            "CORROBORATION_WINDOW_SECONDS >=",
             "ROTATION_TICK_SECONDS < the shortest possible lease",
             "MAX_OBSERVATION_AGE_SECONDS >= QUEUE_MAX_LEASE_SECONDS",
             "QUARANTINE_BASE_SECONDS <= QUARANTINE_MAX_SECONDS",
@@ -331,7 +330,11 @@ class TestConfigWarnings:
         assert s.config_warnings() == []
         assert effective_params([30], s) == (30, 30)
 
-    def test_w1_interval_below_clock_skew(self, settings_factory: SettingsFactory) -> None:
+    def test_interval_below_clock_skew_no_longer_warns(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        """T-237: W-1 is retired. The server stores min(observed_at, receipt time), so a fast
+        publisher no longer blocks the next turn and the warning would be false."""
         s = settings_factory(
             api_key_enc_key=_fernet_key(),
             mail_backend="disabled",
@@ -339,9 +342,7 @@ class TestConfigWarnings:
             queue_min_interval_seconds=30,
             default_check_interval_seconds=30,
         )
-        (warning,) = s.config_warnings()
-        assert warning.startswith("QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS: a regular turn")
-        assert warning.endswith("keep clocks synced or lower CLOCK_SKEW_SECONDS")
+        assert s.config_warnings() == []
 
     def test_w2_corroboration_window_shorter_than_a_check_cycle(
         self, settings_factory: SettingsFactory
@@ -418,7 +419,7 @@ class TestConfigWarnings:
             with caplog.at_level(logging.WARNING, logger="agentboard.config"):
                 get_settings()
             events = [r for r in caplog.records if r.getMessage() == "config.warning"]
-            assert len(events) == 2  # W-1 and W-4 (API_KEY_ENC_KEY is set here)
+            assert len(events) == 1  # W-4 only (API_KEY_ENC_KEY is set here; W-1 retired, T-237)
             assert all(r.levelno == logging.WARNING for r in events)
         finally:
             get_settings.cache_clear()
@@ -763,3 +764,31 @@ class TestEnvExample:
     def test_example_values_equal_the_defaults(self, settings_factory: SettingsFactory) -> None:
         from_file = Settings(_env_file=self.ENV_EXAMPLE)
         assert from_file.model_dump() == settings_factory().model_dump()
+
+
+class TestPilotProfile:
+    """T-237: the 30 s test profile builds valid settings with its own 5 s verification recheck."""
+
+    PILOT = Path(__file__).resolve().parent.parent / "examples/live_test/claude_code/pilot30.env"
+
+    def _values(self) -> dict[str, str]:
+        values: dict[str, str] = {}
+        for raw in self.PILOT.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            values[key.lower()] = value
+        return values
+
+    def test_pilot30_env_builds_valid_settings_without_warnings(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        values = self._values()
+        assert values["verification_recheck_seconds"] == "5"
+        assert values["clock_skew_seconds"] == "30"
+        s = settings_factory(**values)
+        assert s.verification_recheck_seconds == 5
+        assert all(
+            "QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS" not in w for w in s.config_warnings()
+        )

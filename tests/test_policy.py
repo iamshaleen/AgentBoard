@@ -541,7 +541,7 @@ class TestCorroborates:
 
 
 class TestRecheck:
-    @pytest.mark.parametrize(("interval", "delay"), [(900, 120), (3600, 120), (120, 120), (60, 60)])
+    @pytest.mark.parametrize(("interval", "delay"), [(900, 10), (3600, 10), (120, 10), (4, 4)])
     def test_recheck_due_at(
         self, settings_factory: SettingsFactory, interval: int, delay: int
     ) -> None:

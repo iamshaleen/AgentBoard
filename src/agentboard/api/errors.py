@@ -26,7 +26,7 @@ from typing import Any, ClassVar
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from agentboard.app import render_validation_errors
+from agentboard.app import ai_model_error, render_validation_errors
 from agentboard.errors import DomainError, InvalidRequest
 
 __all__ = [
@@ -67,6 +67,9 @@ def validation_domain_error(exc: ValidationError) -> DomainError:
         inner = ctx.get("error") if isinstance(ctx, dict) else None
         if isinstance(inner, DomainError):
             return inner
+    typed = ai_model_error(exc.errors(include_url=False, include_context=False, include_input=True))
+    if typed is not None:
+        return typed
     return InvalidRequest(
         "Request validation failed.", details={"errors": render_validation_errors(errors)}
     )

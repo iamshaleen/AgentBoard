@@ -30,7 +30,7 @@ The strongest-identifier rule (ARCHITECTURE §5.1a): the agent always sends the 
 that describe the same product with a weaker tier land in a different queue.
 
 Timing: the server enforces a floor on the check interval (default 300 s) and schedules a
-verification turn ~2 minutes after an unconfirmed publish. For a quick live demo start the
+verification turn ~10 s after an unconfirmed publish. For a quick live demo start the
 server with `QUEUE_MIN_INTERVAL_SECONDS=30` (see `examples/demo_agent/README.md`).
 """
 
@@ -64,6 +64,8 @@ Log = Callable[[str], None]
 DEFAULT_GTIN = "0027242920262"
 DEFAULT_TITLE = "Sony WH-1000XM5 (mock demo)"
 DEFAULT_TASK_TYPE = "price_watch"
+#: T-236: `ai_model` is required on every create and join (the model name only, no vendor).
+DEMO_AI_MODEL = "claude-haiku-5-5"
 MAX_RATE_LIMIT_RETRIES = 3
 #: Every simulated bot names itself with this `X-AgentBoard-Agent` header (§18.1.3).
 DEMO_AGENT_NAME = "demo"
@@ -302,7 +304,7 @@ class DemoAgent:
         goal_set = False
         if found is not None:
             self.queue_id = str(found["id"])
-            join_body: dict[str, Any] = {"goal": self._goal()}
+            join_body: dict[str, Any] = {"goal": self._goal(), "ai_model": DEMO_AI_MODEL}
             if self.check_interval_seconds is not None:
                 join_body["check_interval_seconds"] = self.check_interval_seconds
             joined = await self._request(
@@ -316,6 +318,7 @@ class DemoAgent:
                 "title": self.title,
                 "identifiers": {"gtin": self.gtin},
                 "goal": self._goal(),
+                "ai_model": DEMO_AI_MODEL,
             }
             if self.check_interval_seconds is not None:
                 body["check_interval_seconds"] = self.check_interval_seconds

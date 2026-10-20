@@ -274,7 +274,9 @@ async def queue_with_two(served: Served) -> tuple[Actor, Actor, str]:
     alice = await make_actor(served.sessions, "alice")
     bob = await make_actor(served.sessions, "bob")
     queue_id = str((await rest_create_queue(served.client, alice)).json()["id"])
-    joined = await served.client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+    joined = await served.client.post(
+        f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+    )
     assert joined.status_code == httpx.codes.CREATED, joined.text
     return alice, bob, queue_id
 
@@ -542,7 +544,7 @@ async def test_two_waiters_of_one_parallel_batch_each_start_a_verification_sessi
     for actor in validators.values():
         joined = await served.client.post(
             f"/v1/queues/{queue_id}/join",
-            json={"goal": {"goal_type": "in_stock"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
             headers=actor.headers,
         )
         assert joined.status_code == httpx.codes.CREATED, joined.text

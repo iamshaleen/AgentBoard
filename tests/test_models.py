@@ -310,8 +310,8 @@ _RAW_INSERTS: dict[str, str] = {
         ":worker_state, '2026-01-01 00:00:00')"
     ),
     "memberships": (
-        "INSERT INTO memberships (id, queue_id, user_id, agent_id, joined_at, goal_type, "
-        "rotation_key) VALUES (:id, :queue_id, :other_user_id, :other_agent_id, "
+        "INSERT INTO memberships (id, queue_id, user_id, agent_id, ai_model, joined_at, goal_type, "
+        "rotation_key) VALUES (:id, :queue_id, :other_user_id, :other_agent_id, 'test-model', "
         "'2026-01-01 00:00:00', :goal_type, 'abcdef0123456789')"
     ),
     "status_flags": (
@@ -426,9 +426,9 @@ class TestEnumChecks:
             )
             await conn.execute(
                 text(
-                    "INSERT INTO memberships (id, queue_id, user_id, agent_id, joined_at, "
-                    "rotation_key) VALUES ('m1', 'q1', 'u1', 'a1', '2026-01-01 00:00:00', "
-                    "'abcdef0123456789')"
+                    "INSERT INTO memberships (id, queue_id, user_id, agent_id, ai_model, "
+                    "joined_at, rotation_key) VALUES ('m1', 'q1', 'u1', 'a1', 'test-model', "
+                    "'2026-01-01 00:00:00', 'abcdef0123456789')"
                 )
             )
         async with async_sessionmaker(bind=db_engine)() as session:

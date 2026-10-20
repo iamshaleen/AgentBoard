@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -23,6 +24,7 @@ import sqlalchemy as sa
 
 from agentboard.config import Settings
 from agentboard.db import to_aware_utc
+from agentboard.errors import AiModelRequired, InvalidAiModel
 from agentboard.models.agent import Agent
 from agentboard.models.enums import (
     ConsensusDecidedBy,
@@ -144,6 +146,32 @@ class UpdateLike(Protocol):
 
 
 # --- §1 rotation ------------------------------------------------------------------------
+
+
+#: T-236: the AI model NAME of a membership (no vendor): trimmed, lower-cased, 1-64 characters.
+AI_MODEL_MAX_LENGTH: Final = 64
+AI_MODEL_PATTERN: Final = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+
+
+def parse_ai_model(value: object) -> str:
+    """Normalise and check the caller's `ai_model` (PLAN_T235 section 12.2): trim, lower-case,
+    then `^[a-z0-9][a-z0-9._:-]{0,63}$`. Missing or blank -> `AiModelRequired`; otherwise a bad
+    value -> `InvalidAiModel` with `reason` `vendor_prefix` (a `/`), `length` or `charset`. The
+    value is never echoed in the error. Pure: no database access."""
+    if value is None:
+        raise AiModelRequired
+    if not isinstance(value, str):
+        raise InvalidAiModel("charset")
+    model = value.strip().lower()
+    if not model:
+        raise AiModelRequired
+    if "/" in model:
+        raise InvalidAiModel("vendor_prefix")
+    if len(model) > AI_MODEL_MAX_LENGTH:
+        raise InvalidAiModel("length")
+    if AI_MODEL_PATTERN.fullmatch(model) is None:
+        raise InvalidAiModel("charset")
+    return model
 
 
 def rotation_key(queue_id: str, membership_id: str) -> str:

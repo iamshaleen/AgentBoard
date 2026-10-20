@@ -72,6 +72,7 @@ import sqlalchemy as sa
 from sqlalchemy import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from agentboard import policy
 from agentboard.config import Settings, get_settings
@@ -497,6 +498,40 @@ def _round_end_reason(claim: StatusUpdate) -> str:
     return "stale"
 
 
+def spread_validators(
+    rows: Sequence[tuple[str, str]],
+    *,
+    claim_model: str,
+    limit: int,
+    picked_models: Sequence[str] = (),
+) -> list[tuple[str, str]]:
+    """T-236 (PLAN_T235 section 12.4): the order in which the validators are asked.
+
+    `rows` are `(membership_id, ai_model)` in position order. Each pick is the candidate that
+    minimises `(tier, models already picked, position)`, where tier is 0 for a model name
+    different from the claim's and 1 for the same name, and `models already picked` counts the
+    picks with that name so far (this batch's `picked_models` included). Greedy and deterministic.
+    The **set** of candidates is not changed here, only their order. `limit` caps the result."""
+    remaining = list(enumerate(rows))
+    counts: dict[str, int] = {}
+    for model in picked_models:
+        counts[model] = counts.get(model, 0) + 1
+    picked: list[tuple[str, str]] = []
+    while remaining and len(picked) < limit:
+        best = min(
+            remaining,
+            key=lambda item: (
+                0 if item[1][1] != claim_model else 1,
+                counts.get(item[1][1], 0),
+                item[0],
+            ),
+        )
+        remaining.remove(best)
+        picked.append(best[1])
+        counts[best[1][1]] = counts.get(best[1][1], 0) + 1
+    return picked
+
+
 async def _pick_validators(
     session: AsyncSession,
     claim_id: str,
@@ -510,10 +545,22 @@ async def _pick_validators(
     """`(membership_id, user_id)` of up to `limit` memberships that get the next verification turn
     for `claim_id` (§18.3.5): the validator rows of the claim's current `attempt` by `position` with
     `vote IS NULL AND skipped_at IS NULL` whose membership is **reliable**, then those that are
-    merely **eligible** (verified while the email gate is on, SL-8) and not picked yet. With
-    `limit=1` this is the first such row, as before T-235 (a second query only if no reliable one
-    exists); a batch asks for `k` (`policy.verification_batch_size`). At most two queries."""
+    merely **eligible** (verified while the email gate is on, SL-8) and not picked yet. Within each
+    of the two stages the order is `spread_validators` (T-236): a different AI model name from the
+    claim's first, then spread across the names already picked in this batch. The seat set is the
+    same as before; only the order changes. With every name equal to the claim's, the order is the
+    position order (as before). At most two queries (the claim's model is a scalar subquery of the
+    stage query)."""
+    publisher = aliased(Membership)
+    # The claim's model rides in each stage query as a scalar subquery: no query of its own.
+    claim_model_col = (
+        sa.select(publisher.ai_model)
+        .join(StatusUpdate, StatusUpdate.membership_id == publisher.id)
+        .where(StatusUpdate.id == claim_id)
+        .scalar_subquery()
+    )
     picked: list[tuple[str, str]] = []
+    picked_models: list[str] = []
     for member_filter in (
         policy.reliable_filter(now, verified_only=verified_only),
         policy.eligible_filter(now, verified_only=verified_only),
@@ -522,7 +569,12 @@ async def _pick_validators(
         if remaining <= 0:
             break
         stmt = (
-            sa.select(StatusValidator.membership_id, StatusValidator.user_id)
+            sa.select(
+                StatusValidator.membership_id,
+                StatusValidator.user_id,
+                Membership.ai_model,
+                claim_model_col,
+            )
             .join(Membership, Membership.id == StatusValidator.membership_id)
             .join(Agent, Agent.id == Membership.agent_id)
             .where(
@@ -533,13 +585,23 @@ async def _pick_validators(
                 member_filter,
             )
             .order_by(StatusValidator.position)
-            .limit(remaining)
         )
         if exclude_membership_id is not None:
             stmt = stmt.where(StatusValidator.membership_id != exclude_membership_id)
         if picked:
             stmt = stmt.where(StatusValidator.membership_id.not_in([m for m, _ in picked]))
-        picked.extend((row[0], row[1]) for row in (await session.execute(stmt)).all())
+        rows = [(row[0], row[1], row[2], row[3]) for row in (await session.execute(stmt)).all()]
+        if not rows:
+            continue
+        users = {membership_id: user_id for membership_id, user_id, _, _ in rows}
+        ordered = spread_validators(
+            [(membership_id, model) for membership_id, _, model, _ in rows],
+            claim_model=rows[0][3],
+            limit=remaining,
+            picked_models=picked_models,
+        )
+        picked.extend((membership_id, users[membership_id]) for membership_id, _ in ordered)
+        picked_models.extend(model for _, model in ordered)
     return picked
 
 

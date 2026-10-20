@@ -226,7 +226,9 @@ class TestRestEnvelope:
     ) -> None:
         created = await rest_create_queue(client, alice)
         qid = created.json()["id"]
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
 
         assert_envelope(
             await client.get("/v1/queues/nope", headers=alice.headers),
@@ -272,7 +274,9 @@ class TestRestEnvelope:
         )
         invalid = assert_envelope(
             await client.post(
-                "/v1/queues", json={"task_type": "price_watch"}, headers=alice.headers
+                "/v1/queues",
+                json={"ai_model": "test-model", "task_type": "price_watch"},
+                headers=alice.headers,
             ),
             HTTPStatus.UNPROCESSABLE_ENTITY,
             "invalid_request",
@@ -333,7 +337,9 @@ class TestRestEnvelope:
     ) -> None:
         big = "x" * (get_settings().max_request_body_bytes + 1)
         assert_envelope(
-            await client.post("/v1/queues", content=big, headers=alice.headers),
+            await client.post(
+                "/v1/queues", content=big, headers=alice.headers, json={"ai_model": "test-model"}
+            ),
             HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
             "request_too_large",
         )

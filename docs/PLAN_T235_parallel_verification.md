@@ -46,6 +46,27 @@ with `votes_sealed` in 11.5; drift tests use the "every table except the new one
 `tests/old_schema.py`; a T-236 revert needs the one-time dev reset (9.2); the `/llms.txt` and `/skill.md` caps
 are named with file:line; stale headings in 6.3, 13 and 14 fixed. No design change.
 
+**Revision 7 (2026-10-19, T-236 naming):** the AI-model field is `ai_model` everywhere (MCP and REST arguments,
+console form, `memberships.ai_model` NOT NULL, `whoami`/membership output, error details, `/skill.md`,
+`/llms.txt`); error codes `ai_model_required` / `invalid_ai_model`; the product identifier `model` is unchanged
+(the coder found the collision at `mcp_server/server.py:723-739`). Coder findings on `create_or_get`,
+`Membership(` construction and `membership_out` folded into section 12. Earlier revision lines that say
+`model` for the AI model are superseded.
+
+**Revision 7a (2026-10-19):** the last four AI-field mentions renamed to `ai_model` (5.4 red-first list, 12.3
+CHECK, 12.3 audit-log key, section 13 harness line); two explicit tests added to 12.6 (create_queue auto-joining
+an existing queue; product `model` versus `ai_model`).
+
+**T236-F1 (2026-10-20, after the T-236 code review):** see "Follow-up T236-F1 (code review)" at the end:
+`ai_model` required in the REST and MCP schemas with the typed 422 codes kept, the README quickstart fixed with
+the honesty line, `db-check` prints the reset hint, the ask order is reliability first (user decision; §12.4
+below is superseded on this point), `/llms.txt` and `/skill.md` trimmed then capped at the measured size, the
+owner's console view, the missing tests, one query less in validator picking, stale docs.
+
+**T236-F1 revision 2 (2026-10-20):** see "Follow-up T236-F1 revision 2": the `ai_model` codes apply only when
+every validation error is on `ai_model`; trim targets 13,500 / 4,000 with each trim logged, a raise only for
+the remainder at the measured size; mixed drift prints both remedies; two error test files added to the re-run.
+
 **F1 (2026-10-19, after the WP-A/WP-B code review):** see "Follow-up F1 (code review)" at the end: a sealed
 vote's counts and `debated` label stay redacted on every claim (no early reveal, F1-1), the grant path locks
 the queue first (F1-2), six minors, nits, and three flag-on tests pinned to their flags (F1-10).
@@ -602,9 +623,10 @@ rejection of the earlier sibling, a single `your_turn`). Then implement C-2..C-1
 `consensus_seal_batches` field only), run them against WP-A, and paste the failures (A's row visible to B and
 to a second account; webhooks sent before the reveal; B's `goal_status` differs between the two worlds; a
 sealed row as goal evidence).
-**T-236 red-first (RR-9):** before M-2, add `model_required` on REST create, REST join, MCP create, MCP join
-and the console join; the stored-once rule (a later different value leaves the stored one); and the tier order
-in `_pick_validators`; paste the failures.
+**T-236 red-first (RR-9):** before M-2, add `ai_model_required` on REST create, REST join, MCP create, MCP join
+and the console join; the two Revision 7a tests (create_queue auto-joining an existing queue; the product
+`model` versus `ai_model`, 12.6); the stored-once rule (a later different `ai_model` leaves the stored one);
+and the tier order in `_pick_validators`; paste the failures.
 
 ---
 
@@ -653,7 +675,7 @@ $0.36 token-priced; stop rule 2x as in the earlier run.
   `verification_leases` table (and, with WP-B, `sealed_updates`) is created on
   the first start of the new server; no reset is needed. `admin db-check` run **before** that first start
   reports `missing_table`: start the server once (or run the admin init) instead of `db-reset-dev`."
-* **T-236 upgrade note** (same places, with T-236): "T-236 adds a NOT NULL `model` column to `memberships`.
+* **T-236 upgrade note** (same places, with T-236): "T-236 adds a NOT NULL `ai_model` column to `memberships`.
   There are no legacy members and no migration: an existing local/dev database must be reset once
   (`uv run python -m agentboard.admin db-reset-dev --force`, which keeps a backup). Until then the server refuses
   to start and `admin db-check` reports the missing column with this remedy." (No production deployments exist.)
@@ -709,7 +731,7 @@ token-priced cost is unchanged within noise (2.3 gives the general proof; S9/S10
 3. WP-B: `CONSENSUS_SEAL_BATCHES=false` (or a code revert) shows every sealed row at once; that is the
    intended rollback (nothing is lost, the rows were always stored). Turning off parallel batches without the
    seal is allowed; shipping parallel batches without WP-B is not (section 13).
-4. T-236 revert: the reverted server finds `memberships.model` as an `extra_column` (`schema_check.py`) and
+4. T-236 revert: the reverted server finds `memberships.ai_model` as an `extra_column` (`schema_check.py`) and
    refuses to start, so a revert of T-236 needs the same one-time `db-reset-dev` (dev only; no production
    deployments exist). T-235's new tables stay rollback-safe (extra tables are not drift).
 5. Docs: revert FR-7/FR-8 and §20 with the code.
@@ -896,14 +918,30 @@ name works.", "model is stored per task queue. Model is never tagged to a user".
 calls): `model` stays mandatory and format-validated on every create/join call; on an existing membership the
 value is ignored.
 
+**Revision 7 naming (user decision, binding):** the AI-model field is called **`ai_model` everywhere**: the
+MCP `create_queue`/`join_queue` arguments, the REST bodies (`CreateQueueBody.ai_model`, `JoinBody.ai_model`), the
+console create/join forms, the column `memberships.ai_model` (NOT NULL), `whoami` / `GET /v1/me` /
+`membership_out` output, error details (`details.field = "ai_model"`), logs, `/skill.md` and `/llms.txt`. Error
+codes: **`ai_model_required`** and **`invalid_ai_model`** (chosen so they cannot be confused with the product
+identifier). The product identifier `model` (brand+model; MCP `create_queue(..., model=...)` at
+`mcp_server/server.py:723-739` -> `IdentifiersBody.model`, `api/schemas.py:155-168`; `/skill.md:45`,
+`/llms.txt:94-97`) is **unchanged**, and REST/MCP parity holds (same name `ai_model` on both). Wherever this
+section says "the model", it means `ai_model`.
+**Coder findings folded in (`agent-logs/coder-t236.md`):** `join_within_transaction` is called by both
+`membership_service.join` and `queue_service.create_or_get` (the create auto-join), so both paths take and pass
+`ai_model`; `Membership(` is built only in `services/membership_service.py:187` and `tests/factories.py:187`
+(the only factory to default `ai_model`, e.g. `test-model`); `membership_out` (`api/operations.py:397`) is used
+only for own-account responses (create, join, set_goal, set_preferences), and the `whoami` path is
+`api/operations.py:571-687` (`MembershipSummary`, `api/schemas.py:642`), so both fit 12.5.
+
 **Placement:** a separate work package **T-236**, after T-235 (WP-A + WP-B) has passed its code review and the
 smoke run: it changes `_pick_validators` (WP-A) and competes for the `/llms.txt` and MCP-listing budgets.
 **Honesty:** the model is **self-reported** and **cannot be verified**. It is a **preference that only orders
 the already-seated validators**; it never decides eligibility, seats, votes or quorum. README known limitations
-and ADDENDUM §21 say so.
+and ADDENDUM §20.19 say so.
 
 ### 12.1 Where it is supplied and where it lives
-* A **required `model` argument on `create_queue` and `join_queue`**, on REST (`CreateQueueBody`, `JoinBody`,
+* A **required `ai_model` argument on `create_queue` and `join_queue`**, on REST (`CreateQueueBody`, `JoinBody`,
   `api/schemas.py:189-206`), MCP (the same two tools, `mcp_server/server.py:157, 162`) and the console's
   create/join forms (Q-R3-1). No header, no other call.
 * **Stored on the queue membership** that the call creates or reactivates, never on the agent, account or user
@@ -917,16 +955,16 @@ and ADDENDUM §21 say so.
 ### 12.2 Validation on every call
 | Call | Result |
 |---|---|
-| `model` missing | `422 model_required` (`details.field = "model"`), nothing written, on **every** create/join call |
-| `model` malformed | `422 invalid_model` (`details.reason` = `charset`, `length` or `vendor_prefix`), nothing written, on every call |
+| `ai_model` missing | `422 ai_model_required` (`details.field = "ai_model"`), nothing written, on **every** create/join call |
+| `ai_model` malformed | `422 invalid_ai_model` (`details.reason` = `charset`, `length` or `vendor_prefix`), nothing written, on every call |
 | valid, call **creates or reactivates** the membership | stored with it, in the same transaction |
 | valid, call hits an **existing active** membership (idempotent `create_queue`, repeated `join_queue`) | the value is **ignored**: the stored one is kept; no compare, no `409`, not logged |
 **Grammar (model name only, no vendor):** trim, then lower-case, then `^[a-z0-9][a-z0-9._:-]{0,63}$` (1-64
 characters; letters, digits, `.`, `_`, `:`, `-`; no spaces, no `/`). Examples: `claude-haiku-5-5`, `gpt-6`,
-`gemini-3.0-pro`, `llama4:70b`. A value with `/` (e.g. `anthropic/claude-haiku-5-5`) is `invalid_model` with
+`gemini-3.0-pro`, `llama4:70b`. A value with `/` (e.g. `anthropic/claude-haiku-5-5`) is `invalid_ai_model` with
 `reason = "vendor_prefix"` and the hint "send the model name only". Free text within the grammar, no
-allowlist. Schema: `model` is **required** in the REST and MCP input schemas (`maxLength` 64, the pattern);
-the request-validation handler maps a missing or bad `model` to the two typed codes above instead of the
+allowlist. Schema: `ai_model` is **required** in the REST and MCP input schemas (`maxLength` 64, the pattern);
+the request-validation handler maps a missing or bad `ai_model` to the two typed codes above instead of the
 generic `invalid_request` (test both). The check runs after authentication and before any queue or membership
 write.
 **Correction (replaces Q-R4-1):** no operator or admin command. A wrong model is fixed by leaving the queue and
@@ -935,20 +973,20 @@ re-joining with the right model, under the normal re-join cooldown (`REJOIN_COOL
 database is reset once (upgrade note, section 7).
 
 ### 12.3 Storage and the drift check (Revision 5a: column on `memberships`)
-* **A NOT NULL column `memberships.model`** (`String(64)`, CHECK `length(model) BETWEEN 1 AND 64`) in
+* **A NOT NULL column `memberships.ai_model`** (`String(64)`, CHECK `length(ai_model) BETWEEN 1 AND 64`) in
   `models/membership.py`, next to `agent_id` (the holder, which also changes only on a (re)join). The database
   enforces **INV-14: every membership has a model** (active or left; a left row keeps the model of its last
   life). Written in the create/join transaction: set on insert, replaced when a rejoin reactivates the row
   (a new life), never written anywhere else. No side table.
 * **Drift (no migration, no compatibility code):** on an existing database the strict check
-  (`wiring.py:117-160`, `schema_check.py`) finds `memberships.model` missing and refuses startup; `admin
+  (`wiring.py:117-160`, `schema_check.py`) finds `memberships.ai_model` missing and refuses startup; `admin
   db-check` (`admin.py:659-690`) reports the same. Both must say clearly what to do. New item **M-6**: a small
   table of known upgrade remedies in `schema_check.py` (`(table, kind, name) -> hint`), used by
-  `format_drift_message`; for `(memberships, missing_column, model)` the hint reads "T-236 added
-  memberships.model (NOT NULL). There are no legacy members and no migration: reset this database once with
+  `format_drift_message`; for `(memberships, missing_column, ai_model)` the hint reads "T-236 added
+  memberships.ai_model (NOT NULL). There are no legacy members and no migration: reset this database once with
   `python -m agentboard.admin db-reset-dev --force` (a backup is kept)." Postgres: the same hint (reset, or
   recreate the database); no `ALTER` is offered.
-* Audit: log `membership.model_set {queue_id, membership_id, model}` on each store (operator log only).
+* Audit: log `membership.ai_model_set {queue_id, membership_id, ai_model}` on each store (operator log only).
 
 ### 12.4 Diversity preference in verification turns
 * **Only in `_pick_validators`** (WP-A): which seated validators are asked first, for single turns and
@@ -960,8 +998,10 @@ database is reset once (upgrade note, section 7).
 * **Whose model:** each seat's membership model; the claim's model = the model of the publisher's membership
   (`T.membership_id`) at pick time.
 * **Tiers:** 0 = a different model name from the claim's; 1 = the same model name. (No vendor tier.)
-* **Spread within a batch:** greedy and deterministic; each next pick minimises `(tier, model already in this
-  batch, reliability tier, position)`.
+* **Spread within a batch:** greedy and deterministic; each next pick minimises `(reliability tier, model
+  tier, model already in this batch, position)`, where the model tier is 0 for a different `ai_model` from the
+  claim's membership and 1 for the same. Reliability comes first (user decision, T236-F1-4): within each
+  reliability stage a different `ai_model` is asked first.
 * **Fallback:** if every seat shares the claim's model, the order is today's (reliable first, then position):
   "validate with whoever is available". `k` is unchanged.
 * **No missing-model path:** the column is NOT NULL, so `_pick_validators` reads the model directly; there is
@@ -976,31 +1016,31 @@ database is reset once (upgrade note, section 7).
 
 ### 12.5 Visibility
 The model is shown only to the membership's own account: the caller's memberships in `GET /v1/me` / MCP
-`whoami` (`memberships[].model`), the console Account / membership views, and the create/join response.
+`whoami` (`memberships[].ai_model`), the console Account / membership views, and the create/join response.
 Never in queue views, consensus rounds, status rows, history, webhooks or other accounts' reads.
 
 ### 12.6 T-236 changes and tests (after T-235; own red-first proof)
 * **M-1** `services/membership_service.py`: `parse_model()` (or `policy.parse_model`, pure) and the
   store-on-(re)join in `join_within_transaction` (271-...); `services/queue_service.py` create path;
-  `errors.py`: `ModelRequired` (422 `model_required`), `InvalidModel` (422 `invalid_model`);
-  `models/membership.py` `model` column (12.3). `tests/factories.py` and every test helper that inserts a
+  `errors.py`: `AiModelRequired` (422 `ai_model_required`), `InvalidAiModel` (422 `invalid_ai_model`);
+  `models/membership.py` `ai_model` column (12.3). `tests/factories.py` and every test helper that inserts a
   `Membership` directly get a default model (e.g. `test-model`). `tests/old_schema.py` is left untouched (it is
-  the v1.0 schema); the T-236 drift tests build the current schema without `memberships.model` (a copy of the
+  the v1.0 schema); the T-236 drift tests build the current schema without `memberships.ai_model` (a copy of the
   `memberships` table definition minus that column, all other tables from `Base.metadata`).
 * **M-6** `schema_check.py` known-upgrade hint (12.3), shown by the startup refusal and `admin db-check`.
-* **M-2** `api/schemas.py` `CreateQueueBody.model`, `JoinBody.model` (required, `max_length=64`, pattern);
+* **M-2** `api/schemas.py` `CreateQueueBody.ai_model`, `JoinBody.ai_model` (top level; the product identifier `identifiers.model` is unchanged) (required, `max_length=64`, pattern);
   the validation-error mapping (`api/errors` handler); `api/operations.py` create/join pass it through;
   `mcp_server/server.py` `create_queue`/`join_queue` input schemas and descriptions ("Your AI model name, e.g.
   claude-haiku-5-5; required on every create or join; stored for this membership; change it by leaving and
   re-joining"); console create/join forms (`ui/static`) with a required field.
 * **M-3** `rotation/state_machine.py` `_pick_validators`: the two tiers + greedy spread (reads
-  `Membership.model`, already joined; no extra query).
-* **M-4** `whoami` / `GET /v1/me` `memberships[].model` (own account only); MCP `agent_view` keeps it.
+  `Membership.ai_model`, already joined; no extra query).
+* **M-4** `whoami` / `GET /v1/me` `memberships[].ai_model` (own account only); MCP `agent_view` keeps it.
 * **M-5** Docs with the exact specification: `/skill.md` and `/llms.txt` (the user's instruction): "create_queue
-  and join_queue need `model`: your AI model name only, no vendor, lowercase, 1-64 of [a-z0-9._:-], e.g.
+  and join_queue need `ai_model` (not the product `model`): your AI model name only, no vendor, lowercase, 1-64 of [a-z0-9._:-], e.g.
   claude-haiku-5-5. It is stored for that membership and cannot change; to fix it, leave and re-join after the
-  cooldown." Also README, ADDENDUM §21 (INV-14, grammar, tiers, honesty), CHANGES_vs_main, and the live-test
-  harness, seed, `skills/ab_turn` and the demo agent send `model`.
+  cooldown." Also README, ADDENDUM §20.19 (INV-14, grammar, tiers, honesty), CHANGES_vs_main, and the live-test
+  harness, seed, `skills/ab_turn` and the demo agent send `ai_model`.
 * **Budgets:** `/llms.txt`: measure after M-5; trim first; raise the 13,500 cap only if trimming cannot make
   room, to the measured size, recorded in the log (user's permission for T-236). The cap is pinned in
   `tests/test_llms_txt.py:34` (`MAX_CHARS = 13500`) and asserted at `:530`, `:539` and `:548`
@@ -1010,18 +1050,24 @@ Never in queue views, consensus rounds, status rows, history, webhooks or other 
   (`tests/test_mcp_agent_view.py:40-42`, raw caps in `tests/test_mcp_tools.py`): measured size plus about 1%,
   with a comment.
 * **Tests** `tests/test_membership_model.py`: grammar table (case folding, trim, 64/65 chars, `/` ->
-  `vendor_prefix`, charset); `model_required` and `invalid_model` on REST and MCP create and join and on the
+  `vendor_prefix`, charset); `ai_model_required` and `invalid_ai_model` on REST and MCP create and join and on the
   console, on first **and** repeat calls, nothing written; stored on create and on join; ignored (stored value
   kept, no error) on an idempotent create and a repeated join; a rejoin after leave and cooldown stores the new
   value; a rejoin inside the cooldown is refused as today; concurrent first joins of one account; the same
   account with different models in two queues; INV-14 over create, join, rejoin; `whoami` shows it only to its
-  own account; no other face shows it (parametrized). `tests/test_consensus.py`: different-model seats asked
+  own account; no other face shows it (parametrized). **Revision 7a tests:** (1) `create_queue` that auto-joins an
+  **existing** queue (`queue_service.create_or_get` -> `join_within_transaction`): without `ai_model` ->
+  `422 ai_model_required` and no membership; with it -> the membership is created with that `ai_model`, on REST
+  and MCP. (2) `create_queue` with brand + product `model` (the `IdentifiersBody.model` identifier) and no
+  `ai_model` -> `422 ai_model_required`; with `ai_model` -> succeeds, the queue's identity / `product_key`
+  still comes from the product `model` unchanged, and the membership stores the separate `ai_model` (the two
+  values differ in the test, so a mix-up fails it), on REST and MCP. `tests/test_consensus.py`: different-model seats asked
   first, greedy spread, fallback when all share the model, determinism, seat set
   unchanged by declared models, outcome unchanged under a brute force over vote orders.
-  `tests/test_models.py`: inserting a membership without `model` fails at the database (INV-14), on SQLite.
+  `tests/test_models.py`: inserting a membership without `ai_model` fails at the database (INV-14), on SQLite.
   `tests/test_schema_check.py` + `tests/test_admin_db.py`: a pre-T-236 database (the current schema without
-  `memberships.model`, as in M-1; not `tests/old_schema.py`) makes
-  startup refuse and `db-check` report `missing_column memberships.model` **with the T-236 reset hint**; after
+  `memberships.ai_model`, as in M-1; not `tests/old_schema.py`) makes
+  startup refuse and `db-check` report `missing_column memberships.ai_model` **with the T-236 reset hint**; after
   `db-reset-dev` both pass. Parity test REST = MCP; red-first per 5.4.
 
 ---
@@ -1041,7 +1087,7 @@ exist only on the working branch.
 
 One coder at a time (all packages touch `state_machine.py` or `status_service.py`). WP-B does not change
 detection latency (the reveal is in the deciding commit), so the smoke run after A+B still measures the
-124 -> ~84 s target. Because T-236 makes `model` mandatory on create/join, the live-test harness and seed must
+124 -> ~84 s target. Because T-236 makes `ai_model` mandatory on create/join, the live-test harness and seed must
 send it from T-236 on; the T-235 smoke run happens before that.
 
 ---
@@ -1861,3 +1907,280 @@ Implementation notes:
   constraint or table name. Postgres stays "reasoned, not run".
 * **N-3 (S-18).** Include a member seated on the sealed row's own snapshot (its seat set depends on the
   sealed price) among the readers compared, to pin that those seats are not observable before the reveal.
+
+### Re-review (revision 7)
+
+Reviewer: Opus 5.5 (`claude-opus-5-5`), 2026-10-19. A spot check of section 12, the T-236 tests, faces and
+docs, and every live section that names the field.
+
+**VERDICT: CHANGES REQUIRED, text-only.** The rename is consistent in 12.1-12.6, section 7, M-2, M-5 and the
+error codes. The product `identifiers.model` is explicitly kept, and both join paths are named. Four stale
+identifiers remain in live sections (a coder would copy them), plus one missing test. A spot check of these
+five points is enough for approval.
+
+* **RV7-1.** 5.4 "T-236 red-first" still says `model_required`. It should be `ai_model_required`, on REST
+  create and join, MCP create and join, and the console join.
+* **RV7-2.** 12.3: the CHECK reads `length(model) BETWEEN 1 AND 64`. It should be `length(ai_model) ...`, and
+  the CHECK should be named, e.g. `ck_memberships_ai_model_length`, because `schema_check` compares CHECKs by
+  name.
+* **RV7-3.** 12.3 audit log: `membership.ai_model_set {queue_id, membership_id, model}`. The key should be
+  `ai_model`, so log searches never mix it with the product `model`.
+* **RV7-4.** Section 13: "Because T-236 makes `model` mandatory on create/join, the live-test harness and seed
+  must send it". This should say `ai_model`. The harness already sends the product `model` inside
+  `identifiers`, so the stale sentence reads as already satisfied. Say "send `ai_model` in addition to the
+  product `identifiers.model`".
+* **RV7-5 (test).** "Stored on create" is ambiguous between the two paths through `create_or_get`
+  (`queue_service.py:71, 180`). Add both explicitly:
+  1. `create_queue` on an **existing** queue by a non-member auto-joins through `join_within_transaction` and
+     stores `ai_model`;
+  2. `create_queue` with the product `identifiers.model` set and `ai_model` missing returns
+     `422 ai_model_required` and creates no queue row; with both set, the queue's product identity is
+     unchanged and the membership has `ai_model`.
+  Run both on REST and MCP.
+
+Verified: `join_within_transaction` is shared by `membership_service.join` (`:405`) and
+`queue_service.create_or_get` (`:180`). `Membership(` is built only at `membership_service.py:187` (plus the
+test factory). `membership_out` and `MembershipSummary` are own-account faces. Section 14 and the earlier
+revision notes that say `model` are marked superseded (line 54).
+
+### Re-review (revision 7a)
+
+Reviewer: Opus 5.5 (`claude-opus-5-5`), 2026-10-19. A spot check of RV7-1..RV7-5 only.
+
+**VERDICT: APPROVED.**
+* 5.4 says `ai_model_required` and lists the two new tests.
+* 12.3: CHECK `length(ai_model) ...`, audit key `ai_model`.
+* Section 13 says `ai_model`.
+* 12.6 has both tests on REST and MCP: (1) auto-join of an existing queue through `create_or_get` ->
+  `join_within_transaction`; (2) product `model` versus `ai_model`, with differing values so that a mix-up
+  fails.
+
+Non-blocking nits for the coder:
+* Name the CHECK (e.g. `ck_memberships_ai_model_length`), because `schema_check` compares CHECKs by name.
+* In test (2), also assert that no queue row is created when a brand-new queue's create gets 422.
+
+## Follow-up T236-F1 (code review)
+
+Source: `agent-logs/reviewer-t236.md` (Opus 5.5, CHANGES REQUIRED: M-1, M-2, m-1..m-7, nits) and
+`agent-logs/coder-t236.md`. Fixer: **Sonnet 5.5**, one point at a time in this order. Every point is
+red-first: the new or changed test is written and shown failing on the current tree before the fix, and the
+failure is pasted into `agent-logs/coder-t236.md` (doc-only points say how they are checked instead).
+
+**T236-F1-1 (M-1, major): `ai_model` is required in both input schemas, with the typed 422 codes kept.**
+* **Where.** REST: `api/schemas.py:208, 218` (`CreateQueueBody.ai_model`, `JoinBody.ai_model`, today
+  `object = Field(default=None)`). MCP: `mcp_server/server.py:722, 767` (`create_queue` / `join_queue`, today
+  `ai_model: str | None = None`).
+* **What.** REST: `ai_model: str = Field(min_length=1, max_length=256, description=...)` (required; 256 leaves
+  room for an untrimmed value so the semantic check, not the schema, reports `length`). MCP: `ai_model: str`
+  with no default and a parameter description (name only, no vendor, lowercase, 1-64 of `[a-z0-9._:-]`, e.g.
+  `claude-haiku-5-5`; the regex goes in the description, **not** as a schema `pattern`, so trim and lower-case
+  still apply). `policy.parse_ai_model` stays the semantic check on every call.
+* **Typed codes.** REST: the `RequestValidationError` handler maps errors at `loc == ("body", "ai_model")`:
+  `missing` (and `null`) -> `422 ai_model_required`; any other type/length error -> `422 invalid_ai_model`
+  (`details.field = "ai_model"`, the value never echoed). MCP: the runner maps the SDK's missing-argument /
+  argument-validation error for `ai_model` to the same two codes in the tool error result. All other
+  validation errors keep today's `invalid_request` shape.
+* **Verified by (red-first).** New tests: `tests/test_rest_api.py` (or `test_membership_model.py`): the OpenAPI
+  schemas of `CreateQueueBody` and `JoinBody` list `ai_model` in `required` with type `string`;
+  `tests/test_mcp_tools.py`: `tools/list` shows `ai_model` in `required` for `create_queue` and `join_queue`,
+  with a description. Both red today. The existing `ai_model_required` / `invalid_ai_model` tests (REST and
+  MCP, create and join, first and repeat calls) must stay green unchanged. MCP budgets re-measured after the
+  change and set to the measured size plus about 1% with a comment (Q-R3-2, unchanged rule).
+
+**T236-F1-2 (M-2, major): the README quickstart works again, with the honesty line.**
+* **Where.** `README.md:236-239` (the create curl body and the join hint) and the "Known limitations" list.
+* **What.** Add `"ai_model":"claude-haiku-5-5"` to the create body; say on the join line that join needs
+  `ai_model` too. Add a known-limitations line in my first-person voice, e.g. "Each membership names the AI model
+  its agent runs on (`ai_model`). It is self-reported and I cannot verify it; it only decides which validators
+  are asked first, never who is seated or how votes count."
+* **Verified by.** The probe in the re-run list (the README curl, copied verbatim, returns 201 against a local
+  server); a doc read by the code reviewer for the voice.
+
+**T236-F1-3 (m-1): `admin db-check` prints the reset hint.**
+* **Where.** `admin.py:661-690` (`_db_check` uses its own `_format_drift` and a generic remedy).
+* **What.** After listing the drift, print every matching `UPGRADE_HINTS` entry (the same lookup
+  `format_drift_message` uses, reused, not copied); for `(memberships, missing_column, ai_model)` that is the
+  one-time `db-reset-dev` hint, and the generic "apply the migrations" prod line is not printed for a drift that
+  has a hint. Fix ADDENDUM 20.19 and CHANGES_vs_main (T-236 section) if their text differs, and correct the
+  coder log's claim.
+* **Verified by (red-first).** `tests/test_admin_db.py`: on a pre-T-236 database (the current schema without
+  `memberships.ai_model`, the RV-2 pattern) `db-check` output contains the T-236 hint; red today.
+
+**T236-F1-4 (m-2; USER DECISION, binding): the ask order is reliability first.** The user confirmed the coded
+behaviour: validators are asked by reliability stage first (reliable, then eligible), and model diversity
+applies **within** each stage. No code change for the order. Plan §12.4 now reads: "each next pick minimises
+`(reliability tier, model tier, model already in this batch, position)`, where the model tier is 0 for a
+different `ai_model` from the claim's membership and 1 for the same". ADDENDUM 20.19 is reworded the same way
+("within each reliability stage, a different `ai_model` is asked first"). **Verified by** the T236-F1-7 order
+tests (they pin this key).
+
+**T236-F1-5 (m-3): `/llms.txt` and `/skill.md` budgets: trim first, raise only to the measured size.**
+* **What.** Trim existing text in `/llms.txt` (`web/llms_txt.py`) and `/skill.md` (`web/skill_md.py`) to absorb
+  as much of the `ai_model` specification as possible without losing any contract (the history pagination
+  line of F1-6 stays). Then set each cap to **exactly the measured size** (no margin), only if it is still above
+  13,500 / 4,000: `tests/test_llms_txt.py:34` and the asserts at `:530, 539, 548`, and `MAX_SKILL_CHARS`
+  (`web/skill_md.py:17`, asserted `tests/test_skill_md.py:64, 152`). Fix the contradicting comment ("may NOT
+  raise it again") and the test name `..._without_growing_the_guide` so they state the T-236 exception and the
+  measured numbers. MCP budgets keep their +1% rule (Q-R3-2).
+* **Verified by.** The size tests pass at the new caps; the log records the before/after sizes and what was
+  trimmed; a reviewer reads that no contract line was removed.
+
+**T236-F1-6 (m-5): the owner's console view shows `ai_model`.** `ui/static/views/me.js` (membership list) shows
+the membership's `ai_model` (owner only; the data comes from `/v1/me`). **Q-R3-1 is moot** (the reviewer
+verified the console has no create/join form; console sessions call the same REST endpoints, which enforce the
+rule). **Verified by (red-first):** a JS test in `tests/test_ui_js/account-views.test.mjs` with a fixture
+membership that has `ai_model`, run by `tests/test_ui_js_runner.py`.
+
+**T236-F1-7 (m-4): the missing plan tests.**
+* `tests/test_consensus.py`: (a) the ask order in a real `_pick_validators` round with the T236-F1-4 key
+  (reliable same-model before eligible different-model; within a stage, different model first; spread inside a
+  batch); (b) the seat **set** unchanged whatever the declared `ai_model`s; (c) a brute force over vote orders
+  showing the outcome does not depend on the order.
+* `tests/test_membership_model.py`: concurrent first joins by one account (`asyncio.gather`, one session per
+  caller: one membership, one stored value); one account with different `ai_model`s in two queues; a rejoin
+  inside the cooldown refused as today (stored value unchanged); a malformed value on a repeat call ->
+  `422 invalid_ai_model`, stored value kept; the face test widened from 3 to the reviewer's 13 faces (8 REST and
+  `/api`, 5 MCP), none shows another account's `ai_model`.
+* **Red-first:** these pin behaviour that is believed correct, so they may pass at once; the coder records that
+  they were run against the tree before T236-F1-8 and says which, if any, failed.
+
+**T236-F1-8 (m-6): no extra query in validator picking.** `_pick_validators` (`state_machine.py:552-558`) loads
+the claim's `ai_model` in a separate query, also on every `predict_next` read. Fold it into the stage query as
+a scalar subquery (`SELECT ai_model FROM memberships WHERE id = :claim_membership_id`) or take it from the
+caller's already-loaded claim join. **Verified by (red-first):** a query-count assertion in
+`tests/test_consensus.py`: one `_pick_validators` call issues the same number of queries as before T-236 (red
+today: one more).
+
+**T236-F1-9 (m-7 and nits): stale docs.** `examples/demo_agent/README.md:69` (create and join bodies include
+`ai_model`); `docs/ARCHITECTURE.md:628, 699-701` (MCP and REST tables list `ai_model`); `docs/CHANGES_vs_main.md`
+renumber the duplicate "## 13." to 14 and fix the README reference; ADDENDUM: the plan says §21, the code says
+§20.19: keep §20.19 and fix the plan reference here; add the missing blank line before "## Amendment U";
+`tests/test_membership_model.py:3` move the `# ruff: noqa` line out of the docstring; the chaos `SKILL.md` tells
+the agent to send `ai_model`. `CLAUDE.md` has an unrelated uncommitted change to the model roles: leave it out
+of the T-236 commit unless the user says otherwise. **Verified by** a doc read in the code re-review; ruff for
+the noqa line.
+
+**Re-run list (verifier Opus 5.5, gstack `/qa-only`; all must pass):**
+1. Targeted: `uv run pytest -q tests/test_membership_model.py tests/test_mcp_tools.py tests/test_mcp_agent_view.py
+   tests/test_rest_api.py tests/test_schema_check.py tests/test_admin_db.py tests/test_llms_txt.py
+   tests/test_skill_md.py tests/test_parity.py tests/test_consensus.py tests/test_sealed_batches.py
+   tests/test_membership.py tests/test_demo_agent.py tests/test_livetest_seed.py tests/test_ui_js_runner.py`.
+2. Root gate: `uv run pytest --cov=agentboard --cov-fail-under=85 -q`, `uv run ruff check .`,
+   `uv run ruff format --check .`, `uv run mypy src tests examples`, and `uv lock --check`.
+3. Live-test suite: `uv run --project examples/live_test pytest -q examples/live_test/tests`.
+4. Probe (zero spend): start a local server on a fresh database; (a) `GET /openapi.json`: `CreateQueueBody` and
+   `JoinBody` list `ai_model` in `required`; (b) MCP `tools/list`: `create_queue` and `join_queue` list
+   `ai_model` in `required` with a description; (c) run the README create curl verbatim (with a test key):
+   201, and the response shows the membership's `ai_model`; the same body without `ai_model`: `422
+   ai_model_required`; (d) `admin db-check` on a pre-T-236 database prints the reset hint. Stop the server by
+   PID.
+5. Then the Opus 5.5 code re-review of T236-F1.
+
+### Review (T236-F1)
+
+Reviewer: Opus 5.5 (`claude-opus-5-5`), 2026-10-20, gstack `/plan-eng-review`. I checked the plan against the
+working tree: `app.py:483-503` (`_validation_exception_handler`), `mcp_server/server.py:379-411` (the
+`ToolError` mapping) and `:722, 767`, `api/schemas.py:208-218`, `state_machine.py:533-595`
+(`_pick_validators`, `spread_validators`), and the guide sizes measured now. Evidence is static reading plus
+one size measurement.
+
+**VERDICT: CHANGES REQUIRED, small.** T236-F1-2, -4, -6, -7, -8 and -9 are right as written. T236-F1-1, -3
+and -5 each need one rule made exact, and the re-run list needs two files.
+
+* **TV-1 (T236-F1-1): map to the typed codes only when every error is about `ai_model`.**
+  Today a body with a bad other field and no `ai_model` fails schema validation on the other field alone and
+  returns `invalid_request`; `ai_model` is checked only later. Once `ai_model` is schema-required, the same
+  body has two errors. Mapping on "any error at `("body", "ai_model")`" would turn that response into
+  `ai_model_required`, which changes the mapping for other fields.
+  Rule, for REST (`_validation_exception_handler`) and for MCP (the `ToolError` branch, when the cause is a
+  pydantic `ValidationError` whose locations are all `("ai_model",)`):
+  * when **all** errors are at `ai_model`: missing or `null` -> `ai_model_required`; anything else ->
+    `invalid_ai_model`, with `details.field = "ai_model"` and the value never echoed;
+  * otherwise: today's `invalid_request` with the full error list.
+  Keep the existing `DomainError`-in-ctx branch first.
+  Tests: (a) a bad other field plus a missing `ai_model` -> `invalid_request` on REST and MCP;
+  (b) `ai_model` alone missing / `null` / an int / 257 characters -> the typed codes;
+  (c) `tests/test_error_format.py` and `tests/test_errors.py` unchanged and green (other endpoints keep their
+  shape).
+  Determinism: `max_length=256` and no schema `pattern`, so the semantic `length` and `charset` reasons stay
+  with `parse_ai_model`. That is right.
+
+* **TV-2 (T236-F1-5): make "trim first" a checkable target.** "As much as possible" is not checkable. The
+  guides are now 13,830 (`/llms.txt`, email on) and 4,089 (`/skill.md`) characters, against caps of 13,970
+  and 4,130.
+  Rule: the target is the pre-T-236 caps, 13,500 and 4,000. Trim until that is met, or until every remaining
+  line is protected:
+  * protected lines are those asserted by `tests/test_llms_txt.py` / `tests/test_skill_md.py`, the F1-6
+    History line, and the `ai_model` specification sentence of M-5;
+  * then set each cap to exactly the measured size;
+  * the fixer's log lists every trimmed phrase with its character count, and every protected line that
+    blocked further trimming.
+  The reviewer then checks the cap against that list.
+
+* **TV-3 (T236-F1-3): db-check with mixed drift.** Print the hint for each hinted drift item, **and** the
+  generic remedy when at least one listed drift has no hint. Tests:
+  * the pre-T-236 database shows the T-236 reset hint and no "apply the migrations" line;
+  * a v1.0 database (unhinted drift only) still shows the generic remedy;
+  * assert on the stream the code actually writes to (the remedy goes to stderr today, `admin.py:683-688`).
+
+* **TV-4 (re-run list).** Add `tests/test_error_format.py` and `tests/test_errors.py` to item 1, for TV-1.
+  Item 2's full root gate already covers the rest.
+
+Checked and fine:
+* T236-F1-8 stays deterministic. Folding the claim's `ai_model` into the stage query (a labelled scalar
+  subquery, or the caller's loaded claim) leaves the order key unchanged: `spread_validators` sorts by
+  `(model tier, picks of that name in the batch, index in the position-ordered rows)`, and `position` is unique
+  per claim attempt. Two stage queries at most, as before T-236. Update the docstring ("at most three
+  queries") with the change.
+* T236-F1-4 matches the user's binding decision and the code (stage loop outside, spread inside).
+* Executable by a Sonnet fixer in the given order. Every point names its file and line, and each test is
+  specific.
+
+## Follow-up T236-F1 revision 2 (review of T236-F1)
+
+Source: "### Review (T236-F1)" above. These points amend T236-F1; everything else in it stands. Red-first as
+before; fixer Sonnet 5.5.
+
+**T236-F1r2-1 (TV-1; amends T236-F1-1): map to the `ai_model` codes only when every error is on `ai_model`.**
+REST (`RequestValidationError` handler) and MCP (the runner's argument-validation mapping): if **all** validation
+errors of the request are located at `ai_model` (REST `loc == ("body", "ai_model")`; MCP the `ai_model`
+argument), answer `422 ai_model_required` (missing / null) or `422 invalid_ai_model` (anything else). If any
+error is on another field, the generic mapping applies unchanged (`invalid_request`, today's shape and
+`details`), even when `ai_model` is also missing or bad. **Tests (red-first),** REST and MCP, create and join:
+(a) only `ai_model` missing -> `ai_model_required`; (b) only `ai_model` malformed -> `invalid_ai_model`; (c) a bad
+other field (e.g. `check_interval_seconds: 5`, or a bad `goal`) **plus** a missing `ai_model` -> the generic
+`invalid_request` with the other field's error; (d) a bad other field with a valid `ai_model` -> unchanged
+generic error.
+
+**T236-F1r2-2 (TV-2; replaces the T236-F1-5 procedure): trim targets 13,500 and 4,000.** Trim `/llms.txt` toward
+**13,500** and `/skill.md` toward **4,000** (the pre-T-236 caps) until the target is met or only protected lines
+remain. Protected: every contract statement (each endpoint, field, error code, limit, the history pagination
+line of F1-6, the `ai_model` specification itself). Log every trim in `agent-logs/coder-t236.md` as
+"removed/reworded text, characters saved", with the size before and after. If the target is met, the caps stay
+13,500 / 4,000 and the T-236 raises are reverted. If not, raise a cap only by the remainder, to the **measured
+size** (no margin), with a comment naming T-236 and the size; fix the test comment and name as in T236-F1-5.
+
+**T236-F1r2-3 (TV-3; amends T236-F1-3): mixed drift in `db-check`.** When the drift list contains entries with
+an `UPGRADE_HINTS` match **and** entries without one, `db-check` prints the T-236 reset hint for the matched
+entries **and** the generic remedy (dev and prod lines) for the rest. Only a drift list whose every entry has a
+hint omits the generic remedy. **Test (red-first)** in `tests/test_admin_db.py`: a database missing
+`memberships.ai_model` and also missing another column (or table) without a hint prints both texts; the
+ai_model-only case prints only the hint.
+
+**T236-F1r2-4 (TV-4): re-run list.** Add `tests/test_error_format.py` and `tests/test_errors.py` to item 1 of the
+T236-F1 re-run list (the error mapping change touches both).
+
+### Re-review (T236-F1 r2)
+
+Reviewer: Opus 5.5 (`claude-opus-5-5`), 2026-10-20. A spot check of TV-1..TV-4 only.
+
+**VERDICT: APPROVED.**
+* TV-1: the all-errors-on-`ai_model` rule, with tests (a)-(d), on REST and MCP, create and join.
+* TV-2: the targets are 13,500 / 4,000, with a protected-line stop rule and a trim log. If the targets are
+  met, the T-236 raises are reverted; otherwise each cap is raised to exactly the measured size.
+* TV-3: mixed drift prints the hint plus the generic remedy; a list where every entry has a hint prints only
+  the hint.
+* TV-4: both error-format suites are on the re-run list.
+
+Nit for the fixer: assert the db-check texts on the stream they are written to (the remedy goes to stderr
+today, `admin.py:683-688`).

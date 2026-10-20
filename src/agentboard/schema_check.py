@@ -49,6 +49,8 @@ __all__ = [
     "expected_spec",
     "find_drift",
     "format_drift_message",
+    "has_unhinted_drift",
+    "upgrade_hints",
     "read_actual_spec",
 ]
 
@@ -62,6 +64,20 @@ REMEDY_PROD: Final = (
     "prod: apply the migrations for this release to the database "
     "(see README, 'Upgrading / stale dev database')"
 )
+
+#: T-236 (PLAN_T235 section 12.3, M-6): known upgrade remedies, keyed by `(table, kind, name)`.
+#: `format_drift_message` adds the hint for each matching difference, so the startup refusal and
+#: `admin db-check` both say what to do. No migration exists; these are reset instructions only.
+_T236_HINT: Final = (
+    "T-236 added memberships.ai_model (NOT NULL). There are no legacy members and no "
+    "migration: reset this database once with `python -m agentboard.admin db-reset-dev "
+    "--force` (a backup is kept). On Postgres, recreate the database; no ALTER is offered."
+)
+UPGRADE_HINTS: Final[dict[tuple[str, str, str], str]] = {
+    ("memberships", "missing_column", "ai_model"): _T236_HINT,
+    # the column's named CHECK is missing from the same pre-T-236 database
+    ("memberships", "missing_check", "ck_memberships_ai_model_length"): _T236_HINT,
+}
 
 #: Longest drift list printed in full (the rest is summarised as "... and N more").
 _MAX_LISTED: Final = 100
@@ -370,6 +386,22 @@ async def find_drift(
     return compare_specs(want, have)
 
 
+def upgrade_hints(drift: list[Drift]) -> list[str]:
+    """The known-upgrade hints that match `drift`, each once, in drift order."""
+    return list(
+        dict.fromkeys(
+            UPGRADE_HINTS[key]
+            for key in ((d.table, d.kind, d.name) for d in drift)
+            if key in UPGRADE_HINTS
+        )
+    )
+
+
+def has_unhinted_drift(drift: list[Drift]) -> bool:
+    """True when a difference has no `UPGRADE_HINTS` entry (the generic remedy applies)."""
+    return any((d.table, d.kind, d.name) not in UPGRADE_HINTS for d in drift)
+
+
 def format_drift_message(database: str, drift: list[Drift], *, refusing: bool = True) -> str:
     """The multi-line operator message: database, every difference, the remedy.
 
@@ -384,6 +416,10 @@ def format_drift_message(database: str, drift: list[Drift], *, refusing: bool = 
     lines.extend(f"    - {item}" for item in drift[:_MAX_LISTED])
     if len(drift) > _MAX_LISTED:
         lines.append(f"    ... and {len(drift) - _MAX_LISTED} more")
+    hints = upgrade_hints(drift)
+    if hints:
+        lines.append("  known upgrade:")
+        lines.extend(f"    {hint}" for hint in hints)
     lines += [
         "  cause: the schema is created with create_all, which never alters existing tables "
         "(there are no migrations yet), so a database created by an older AgentBoard keeps its "

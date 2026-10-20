@@ -312,6 +312,7 @@ function readMembership(raw) {
     leftAt: time(raw.left_at),
     consecutiveMisses: num(raw.consecutive_misses),
     publishCount: num(raw.publish_count),
+    aiModel: nonEmpty(raw.ai_model), // T-236: the owner's own declared model (/v1/me only)
     quarantinedUntil: time(raw.quarantined_until),
     requestedIntervalSeconds: num(raw.requested_interval_seconds),
     hasR1:

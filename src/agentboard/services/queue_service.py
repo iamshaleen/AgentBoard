@@ -24,6 +24,7 @@ from sqlalchemy import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentboard import policy
 from agentboard.canonical import canonical_key
 from agentboard.config import Settings, get_settings
 from agentboard.db import to_aware_utc, utcnow
@@ -75,6 +76,7 @@ async def create_or_get(
     title: str,
     identifiers: Mapping[str, str | None],
     creator: Agent,
+    ai_model: object,
     check_interval_seconds: int | None = None,
     lease_seconds: int | None = None,
     goal: GoalInput | None = None,
@@ -102,6 +104,9 @@ async def create_or_get(
     work, not composed after other uncommitted writes).
     """
     del lease_seconds  # deprecated: nobody sets the lease (§2)
+    # T-236: the creator's AI model is required on every create, checked before any write (no
+    # queue row is left behind by a 422). A repeat create ignores the value (see below).
+    model = policy.parse_ai_model(ai_model)
     settings = settings or get_settings()
     moment = to_aware_utc(now) if now is not None else utcnow()
     title = validate_queue_title(title)
@@ -182,6 +187,7 @@ async def create_or_get(
             queue=queue,
             agent=creator,
             goal=goal,
+            ai_model=model,
             requested_interval_seconds=check_interval_seconds,
             settings=settings,
             now=moment,

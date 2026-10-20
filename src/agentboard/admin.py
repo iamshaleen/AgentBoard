@@ -90,7 +90,7 @@ from agentboard.logging import configure_logging
 from agentboard.mail import MailDispatcher, MailJob, MailMessage, get_mailer
 from agentboard.mail.templates import render
 from agentboard.models import Agent, Membership, User
-from agentboard.schema_check import Drift, find_drift
+from agentboard.schema_check import Drift, find_drift, has_unhinted_drift, upgrade_hints
 from agentboard.security.events import log_event
 from agentboard.services import account_service, agent_service, email_service
 
@@ -680,11 +680,14 @@ async def _db_check(settings: Settings, out: TextIO) -> int:
         return EXIT_OK
     print(f"schema drift: {len(drift)} difference(s)", file=out)
     print(_format_drift(drift), file=out)
-    print(
-        "remedy (dev): stop the server, then `python -m agentboard.admin db-reset-dev`; "
-        "prod: apply the migrations (see README, 'Upgrading / stale dev database')",
-        file=sys.stderr,
-    )
+    for hint in upgrade_hints(drift):
+        print(f"known upgrade: {hint}", file=sys.stderr)
+    if has_unhinted_drift(drift):
+        print(
+            "remedy (dev): stop the server, then `python -m agentboard.admin db-reset-dev`; "
+            "prod: apply the migrations (see README, 'Upgrading / stale dev database')",
+            file=sys.stderr,
+        )
     return EXIT_ERROR
 
 

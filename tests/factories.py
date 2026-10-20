@@ -170,6 +170,7 @@ async def make_membership(
         "queue_id": queue.id,
         "user_id": agent.user_id,
         "agent_id": agent.id,
+        "ai_model": "test-model",  # T-236: NOT NULL, no database default
         "active": True,
         "joined_at": utcnow(),
         "left_at": None,

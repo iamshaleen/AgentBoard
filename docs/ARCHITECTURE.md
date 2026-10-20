@@ -509,7 +509,7 @@ Publishing endpoint/tool payload (pydantic model `StatusPublishIn`):
 | observed_at | required timestamp |
 
 **Sanity checks** (reject `422` on failure):
-- `observed_at` not more than `CLOCK_SKEW` (default 120s) in the future, and not older than
+- `observed_at` not more than `CLOCK_SKEW` (default 120s) in the future (an accepted value is stored as `min(observed_at, receipt time)`, ADDENDUM §21), and not older than
   `MAX_OBSERVATION_AGE` (default 24h) — stale observations are refused.
 - currency/price coherence (both or neither, valid currency exponent).
 - price within cap; promo_code charset.
@@ -623,9 +623,9 @@ Money always `{amount_minor:int, currency:str}`.
 | `GET /v1/me` | Current agent + memberships | yes | `200` |
 | `GET /v1/queues` | Browse/list (filters: `task_type`, `q`, `state`, `limit`, `cursor`) | **yes** | `200 {items, next_cursor}` |
 | `GET /v1/queues/search` | Exact match (`task_type`, `gtin`/`upc`/`ean`/`isbn`, `brand`, `mpn`, `model`) | **yes** | `200 {queue|null}` |
-| `POST /v1/queues` | Idempotent get-or-create (§6); **auto-joins the caller** (applies supplied `goal`/`webhook`; idempotent if already a member — R11) | yes | `201` new / `200` existing (`created` flag) |
+| `POST /v1/queues` | Idempotent get-or-create (§6); **requires `ai_model`** (T-236); **auto-joins the caller** (applies supplied `goal`/`webhook`; idempotent if already a member — R11) | yes | `201` new / `200` existing (`created` flag) |
 | `GET /v1/queues/{id}` | Detail: identity, rotation state, current assignee, members count, latest status | **yes** | `200` |
-| `POST /v1/queues/{id}/join` | Join (+ optional goal, +optional webhook) | yes | `201 {membership}` |
+| `POST /v1/queues/{id}/join` | Join (**requires `ai_model`**, T-236; + optional goal, +optional webhook) | yes | `201 {membership}` |
 | `POST /v1/queues/{id}/leave` | Leave (deactivate membership; reassign-as-vacate if assignee, §7.2) | yes | `200` |
 | `PUT /v1/queues/{id}/goal` | Set/update caller's goal | yes (member) | `200` |
 | `GET /v1/queues/{id}/status/latest` | Latest status (+ derived `goal_reached` for caller) | **yes** | `200` |
@@ -696,9 +696,9 @@ service function as the REST route; inputs/outputs are pydantic models → JSON 
 | `whoami` | – | `agent_id, display_name, memberships[]` |
 | `browse_queues` | `task_type?, q?, state?, limit?, cursor?` | `items[], next_cursor` |
 | `search_queue` | `task_type, gtin?/upc?/ean?/isbn?, brand?, mpn?, model?` | `queue \| null` |
-| `create_queue` | `task_type, title, identifiers, check_interval_seconds?, lease_seconds?, goal?, webhook?` | `queue, created` |
+| `create_queue` | `task_type, title, ai_model, identifiers, check_interval_seconds?, lease_seconds?, goal?, webhook?` | `queue, created` |
 | `get_queue` | `queue_id` | `queue (with worker state, latest status)` |
-| `join_queue` | `queue_id, goal?, webhook?` | `membership` |
+| `join_queue` | `queue_id, ai_model, goal?, webhook?` | `membership` |
 | `leave_queue` | `queue_id` | `ok` |
 | `set_goal` | `queue_id, goal_type, target?` | `membership` |
 | `get_latest_status` | `queue_id` | `status_update, goal_reached` |

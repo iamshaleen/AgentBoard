@@ -462,7 +462,11 @@ async def test_rejoin_after_goal_met_exit_is_allowed_at_once_and_keeps_its_row(
         assert queue is not None
         assert agent is not None
         membership, joined = await membership_service.join(
-            session, queue=queue, agent=agent, now=exit_at() + timedelta(seconds=60)
+            session,
+            queue=queue,
+            agent=agent,
+            now=exit_at() + timedelta(seconds=60),
+            ai_model="test-model",
         )
     assert joined is True
     assert membership.id == before.id
@@ -493,7 +497,11 @@ async def test_rejoin_after_a_plain_leave_still_waits_out_the_cooldown(
         assert agent is not None
         with pytest.raises(RejoinCooldown):
             await membership_service.join(
-                session, queue=queue, agent=agent, now=leave_at + timedelta(seconds=60)
+                session,
+                queue=queue,
+                agent=agent,
+                now=leave_at + timedelta(seconds=60),
+                ai_model="test-model",
             )
 
 
@@ -516,6 +524,7 @@ async def test_join_with_a_goal_already_met_leaves_at_once_without_a_miss(
             agent=agent,
             goal=GoalInput(goal_type=GoalType.IN_STOCK),
             now=join_at,
+            ai_model="test-model",
         )
         left = await status_service.exit_member_if_goal_met(
             session, queue=queue, membership=membership, now=join_at
@@ -647,6 +656,7 @@ async def test_join_exit_leaves_only_the_joining_member_on_an_older_standing_row
                 target_currency="USD",
             ),
             now=join_at,
+            ai_model="test-model",
         )
         left = await status_service.exit_member_if_goal_met(
             session, queue=queue, membership=member, now=join_at

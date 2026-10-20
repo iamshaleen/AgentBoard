@@ -332,7 +332,12 @@ class TestMissesAndQuarantine:
             before.publish_count,
         )
         again, joined = await membership_service.join(
-            db_session, queue=queue, agent=agents[0], settings=settings, now=_later(6)
+            db_session,
+            queue=queue,
+            agent=agents[0],
+            settings=settings,
+            now=_later(6),
+            ai_model="test-model",
         )
         assert joined is True
         assert again.id == members[0].id
@@ -520,7 +525,12 @@ class TestDormantQueues:
         # A join wakes the dormant queue; when the last member leaves it goes dormant again.
         agent = await make_agent(db_session)
         member, _ = await membership_service.join(
-            db_session, queue=queue, agent=agent, settings=settings, now=_later(2)
+            db_session,
+            queue=queue,
+            agent=agent,
+            settings=settings,
+            now=_later(2),
+            ai_model="test-model",
         )
         result = await _fresh_queue(db_session, queue.id)
         assert result.current_assignee_id == member.id
@@ -543,7 +553,12 @@ class TestDormantQueues:
         queue = await make_queue(db_session, now=NOW, next_check_due_at=None)
         newcomer = await make_agent(db_session)
         _, joined = await membership_service.join(
-            db_session, queue=queue, agent=newcomer, settings=settings, now=_later(5)
+            db_session,
+            queue=queue,
+            agent=newcomer,
+            settings=settings,
+            now=_later(5),
+            ai_model="test-model",
         )
         assert joined is True
         woken = await _fresh_queue(db_session, queue.id)

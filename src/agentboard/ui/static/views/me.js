@@ -109,7 +109,8 @@ export function mount(container, ctx) {
     }
     const btn = h('button', { type: 'button', class: 'btn', 'data-fk': 'hook:' + m.queueId }, S.me.checkWebhook);
     btn.addEventListener('click', () => checkWebhook(m));
-    return h('div', { class: 'me-details' }, items, m.active ? h('p', {}, btn, ' ', hookLine) : null);
+    const model = m.aiModel !== null ? h('p', {}, fmt(S.me.aiModel, { name: m.aiModel })) : null;
+    return h('div', { class: 'me-details' }, model, items, m.active ? h('p', {}, btn, ' ', hookLine) : null);
   }
 
   async function checkWebhook(m) {

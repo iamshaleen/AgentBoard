@@ -303,6 +303,7 @@ class Simulation:
                         goal=self.goal,
                         settings=self.settings,
                         now=moment,
+                        ai_model="test-model",
                     )
                     self.queue_id = queue.id
                 else:
@@ -316,6 +317,7 @@ class Simulation:
                         requested_interval_seconds=vote,
                         settings=self.settings,
                         now=moment,
+                        ai_model="test-model",
                     )
                 bot.membership_id = membership.id
                 bot.rotation_key = membership.rotation_key
@@ -499,6 +501,7 @@ class Simulation:
                     ),
                     settings=self.settings,
                     now=self.now,
+                    ai_model="test-model",
                 )
         except RejoinCooldown as exc:
             assert self.now < allowed_at, "refused although the cooldown had elapsed"
