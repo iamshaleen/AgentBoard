@@ -61,7 +61,6 @@ from agentboard.models import (
     Membership,
     StatusUpdate,
     TaskQueue,
-    WorkerState,
 )
 from agentboard.rotation import state_machine
 from agentboard.schemas.money import format_amount
@@ -228,6 +227,8 @@ class _Member:
     turn_kind: Literal["regular", "verification"] | None
     lease_expires_at: datetime | None
     verify_platform: str | None
+    #: WP-B: `goal_status` is `unverified` only because another account's batch answer is sealed.
+    sealed_pending: bool = False
 
 
 @dataclass(slots=True)
@@ -238,8 +239,8 @@ class _Snapshot:
     events: list[WatchEventOut] = field(default_factory=list)
 
 
-#: queue id -> (fingerprint, {membership id: (goal status, goal reached)})
-_GoalCache = dict[str, tuple[tuple[object, ...], dict[str, tuple[str, bool | None]]]]
+#: queue id -> (fingerprint, {membership id: (goal status, goal reached, sealed pending)})
+_GoalCache = dict[str, tuple[tuple[object, ...], dict[str, tuple[str, bool | None, bool]]]]
 
 
 def _member_sig(member: _Member) -> str:
@@ -259,11 +260,16 @@ async def _advanced_queue(
 
 
 async def _fingerprint(
-    session: AsyncSession, queue: TaskQueue, group: Iterable[Membership]
+    session: AsyncSession,
+    queue: TaskQueue,
+    group: Iterable[Membership],
+    *,
+    viewer: status_service.Viewer,
 ) -> tuple[object, ...]:
     """What the goal evaluation of this queue depends on. Goal status is re-evaluated only when
-    this moves (the plan's rule), so a quiet queue costs one fingerprint per poll."""
-    latest = await status_service.latest(session, queue_id=queue.id)
+    this moves (the plan's rule), so a quiet queue costs one fingerprint per poll. Built from the
+    row `viewer` can see: a batch answer sealed by another account does not move it (WP-B)."""
+    latest = await status_service.latest(session, queue_id=queue.id, viewer=viewer)
     disputed = (
         await session.execute(
             sa.select(sa.func.count())
@@ -305,21 +311,21 @@ async def _active_member(
     row: Membership,
     *,
     queue: TaskQueue,
-    goal: tuple[str, bool | None],
+    goal: tuple[str, bool | None, bool],
     principal: Principal,
     moment: datetime,
+    batch: Mapping[str, set[str]] | None = None,
 ) -> _Member:
     held = principal.is_session or (
         principal.agent_id is not None and row.agent_id == principal.agent_id
     )
     lease = to_aware_utc(queue.lease_expires_at) if queue.lease_expires_at is not None else None
+    # T-235: in a parallel verification batch every open leaseholder has the turn (`batch` is the
+    # snapshot's one lease lookup, empty for a queue that is not in a batch)
     is_turn = (
         held
-        and queue.worker_state == WorkerState.ASSIGNED
-        and queue.current_assignee_id == row.id
         and queue.assigned_at is not None
-        and lease is not None
-        and lease > moment
+        and state_machine.holds_turn(queue, row.id, batch, moment)
     )
     turn_key = to_aware_utc(queue.assigned_at).isoformat() if is_turn and queue.assigned_at else "-"
     verify_platform: str | None = None
@@ -335,6 +341,7 @@ async def _active_member(
         left_reason=None,
         goal_status=goal[0],
         goal_reached=goal[1],
+        sealed_pending=goal[2],
         goal_met_status_id=None,
         is_my_turn=is_turn,
         turn_key=turn_key,
@@ -383,7 +390,13 @@ async def _read_members(
         queue = await _advanced_queue(session, queue_id, settings=settings, moment=moment)
         if queue is None:
             continue
-        fingerprint = await _fingerprint(session, queue, group)
+        batch = await state_machine.batch_members(session, [queue])  # {} unless in a batch (R-6)
+        fingerprint = await _fingerprint(
+            session,
+            queue,
+            group,
+            viewer=status_service.effective_viewer(principal.user_id, settings),
+        )
         hit = cache.get(queue_id)
         if hit is not None and hit[0] == fingerprint:
             goals = hit[1]
@@ -397,8 +410,13 @@ async def _read_members(
                     reader_user_id=row.user_id,
                     now=moment,
                     settings=settings,
+                    hide_sealed=True,  # WP-B: reader-facing; no other account's sealed answer
                 )
-                goals[row.id] = (evaluation.status.value, evaluation.reached)
+                goals[row.id] = (
+                    evaluation.status.value,
+                    evaluation.reached,
+                    evaluation.sealed_pending,
+                )
             cache[queue_id] = (fingerprint, goals)
         for row in group:
             if row.active:
@@ -410,6 +428,7 @@ async def _read_members(
                         goal=goals[row.id],
                         principal=principal,
                         moment=moment,
+                        batch=batch,
                     )
                 )
             else:
@@ -515,6 +534,7 @@ def _entry(kind: WaitKind, member: _Member, status: WatchStatusOut | None = None
         turn_kind=member.turn_kind,
         lease_expires_at=member.lease_expires_at,
         verify_platform=member.verify_platform,
+        sealed_pending=member.sealed_pending,
         status=status,
         untrusted_fields=["status.platform"] if status is not None else None,
     )

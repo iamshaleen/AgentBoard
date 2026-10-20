@@ -5,7 +5,7 @@ import { S, fmt, plural } from '../lib/strings.js';
 import { formatDuration, formatLocal, formatRelative, formatUtc } from '../lib/format.js';
 import { statusPrice } from '../lib/money.js';
 import {
-  evidenceCardId, findEvidence, goalTypeLabel, goalView, membershipTarget, ownAgentIds, readDeliveries, readHistory, readLatest, readQueue, rotationView,
+  isOwnAgent, evidenceCardId, findEvidence, goalTypeLabel, goalView, membershipTarget, ownAgentIds, readDeliveries, readHistory, readLatest, readQueue, rotationView,
   platformChanges, platformSnapshot, sparkSeries, stalePlatforms, templateParts, trustBadge, webhookHealth,
 } from '../lib/model.js';
 import { confirmationsText, consensusLine, roundState } from '../lib/consensus.js';
@@ -245,7 +245,16 @@ export function mount(container, ctx) {
       const C = S.consensus;
       const kindLine = (/** @type {string|null} */ k) => (k === 'regular' ? C.regularCheck : k === 'verification' ? C.verificationCheck : null);
       if (r.kind === 'assigned' || r.kind === 'assigned_expired') {
-        if (r.assigneeName !== null) {
+        if (r.batch) {
+          // T-235: a parallel verification batch has no single assignee; list every validator that is checking
+          if (r.evaluators.length) {
+            lines.push(h('p', {}, h('span', { class: 'strong' }, plural(r.evaluators.length, C.batchLine))));
+            for (const e of r.evaluators) {
+              lines.push(h('p', {}, e.agentName !== null ? [untrusted(e.agentName, { max: 40 }), ' '] : null, idChip({ value: e.agentId, copy: ctx.copy, you: isOwnAgent(mine(), e.agentId), youLabel: C.yourAgent.slice(1, -1) })));
+            }
+          }
+          lines.push(h('p', { class: 'muted' }, C.verificationCheck));
+        } else if (r.assigneeName !== null) {
           lines.push(h('p', {}, h('span', { class: 'strong' }, C.checkingLine), ' ', untrusted(r.assigneeName, { max: 40 }), ' ', idChip({ value: r.assigneeId, copy: ctx.copy, you: r.isMe, youLabel: C.yourAgent.slice(1, -1) })));
           if (kindLine(r.turnKind)) lines.push(h('p', { class: 'muted' }, kindLine(r.turnKind)));
         } else lines.push(h('p', {}, S.queue.assignee.split('{agent}')[0], idChip({ value: r.assigneeId, copy: ctx.copy, you: r.isMe })));

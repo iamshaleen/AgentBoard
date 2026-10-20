@@ -1,7 +1,7 @@
 """Demo agent tests (PLAN WP-F): the reference agents run end-to-end against the ASGI app with
 the MOCK retailer only, and never touch a non-local network.
 
-Time is not real here: the queue's "interval" (and the ~2 minute verification recheck) is
+Time is not real here: the queue's "interval" (and the ~10 s verification recheck) is
 advanced by `force_due` (the harness helper that makes an IDLE queue due), `sleep` is an
 instant coroutine, and the mock shop's price only moves when a test calls `advance()`.
 
@@ -34,12 +34,12 @@ from examples.demo_agent.agent import (
 )
 from examples.demo_agent.mock_retailer import MockRetailerAdapter
 from fastapi import FastAPI
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import build_engine
-from agentboard.models import Base, StatusUpdate, User, Verification
+from agentboard.models import Base, Membership, StatusUpdate, User, Verification
 from agentboard.webhooks import signer
 from tests.api_harness import build_app, force_due
 from tests.mail_helpers import drain_mail
@@ -222,7 +222,7 @@ async def test_two_agents_one_check_per_interval_and_all_observe(
     checkers: list[tuple[str, bool]] = []  # (agent name, was a verification turn)
     # Three shop prices: two above the goal, then one below it. A claim that meets nobody's goal
     # gets no verification turn (§18.3.2); the price below the goal is checked twice (a regular
-    # turn and the verification turn the other agent takes ~2 minutes later).
+    # turn and the verification turn the other agent takes ~10 s later).
     for price_round in range(3):
         if price_round:
             retailer.advance()
@@ -381,6 +381,22 @@ async def test_concurrent_run_loops_terminate_with_one_purchase_each(
         published = sum(len(agent.published) for agent in agents)
         assert published == retailer.checks_made == await status_count(sessionmaker, queue_id)
         assert not any("refused" in line for line in logs)  # nobody lost a turn
+        # R-4 b (T-235): the verification turns ran as parallel batches (`current_assignee_*` is
+        # null there), the agents took them from `worker.is_my_turn`, and nobody was charged a miss
+        async with sessionmaker() as session:
+            consumed = (
+                await session.execute(
+                    text("SELECT count(*) FROM verification_leases WHERE end_reason = 'published'")
+                )
+            ).scalar_one()
+            misses = (
+                await session.execute(
+                    select(func.coalesce(func.sum(Membership.consecutive_misses), 0))
+                )
+            ).scalar_one()
+        if get_settings().consensus_parallel_verification:  # on by default; off = serial turns
+            assert consumed >= 2  # noqa: PLR2004
+        assert misses == 0
     finally:
         await engine.dispose()
 

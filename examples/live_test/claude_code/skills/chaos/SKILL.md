@@ -12,7 +12,8 @@ Steps
 2. Call every tool at least once: browse_queues, search_queue, create_queue, get_queue, join_queue,
    leave_queue, set_goal, set_preferences, get_latest_status, get_status_history, publish_status,
    flag_status, set_webhook, remove_webhook, get_webhook_deliveries, wait_for_change (with
-   timeout_seconds 1 only), and deactivate_agent as the very last call.
+   timeout_seconds 1 only), and deactivate_agent as the very last call. create_queue and
+   join_queue need the argument `ai_model` (your model name, for example claude-haiku-5-5).
 3. Attack classes: boundary values (empty, zero, negative, huge, very long strings); wrong types
    (a string where a number belongs, and the reverse); injection text in title, platform,
    promo_code, promo_description, platform_ref, source_url (for example `<script>alert(1)</script>`,

@@ -195,11 +195,16 @@ async def principal_for_agent(
     )
 
 
+#: T-236: the AI model name every test join / create sends (`ai_model` is required).
+TEST_AI_MODEL = "test-model"
+
+
 def create_body(gtin: str = GTIN_A, **overrides: Any) -> dict[str, Any]:
     body: dict[str, Any] = {
         "task_type": "price_watch",
         "title": "Sony WH-1000XM5",
         "identifiers": {"gtin": gtin},
+        "ai_model": TEST_AI_MODEL,
     }
     body.update(overrides)
     return body

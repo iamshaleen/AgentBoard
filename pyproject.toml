@@ -84,3 +84,7 @@ show_missing = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    "serial_rounds: pins the flag-off (rollback) path of CONSENSUS_PARALLEL_VERIFICATION, T-235",
+    "parallel_rounds: pins CONSENSUS_PARALLEL_VERIFICATION and CONSENSUS_SEAL_BATCHES on, T-235",
+]

@@ -192,6 +192,13 @@ EMAIL_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
     {("email_tokens", "missing_table", "")}
 )
 
+#: Parallel verification (DESIGN_ADDENDUM §20, T-235) adds the `verification_leases` table (and, for
+#: the sealed batch answers, `sealed_updates`): a new table, so `create_all` adds it at the next start
+#: and an old database reports it as missing until then.
+PARALLEL_VERIFICATION_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
+    {("verification_leases", "missing_table", ""), ("sealed_updates", "missing_table", "")}
+)
+
 #: The goal-met exit (DESIGN_ADDENDUM §19.7) adds two membership columns and their CHECK, and
 #: a `goal_met` webhook event type: every database created before it drifts on these.
 GOAL_MET_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
@@ -208,6 +215,7 @@ OLD_V1_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
         *CONSENSUS_EXPECTED_DRIFT,
         *EMAIL_EXPECTED_DRIFT,
         *GOAL_MET_EXPECTED_DRIFT,
+        *PARALLEL_VERIFICATION_EXPECTED_DRIFT,
         *(
             (table, "missing_column", column)
             for table, columns in {
@@ -489,6 +497,7 @@ PRE_18_EXPECTED_DRIFT: frozenset[tuple[str, str, str]] = frozenset(
         *CONSENSUS_EXPECTED_DRIFT,
         *EMAIL_EXPECTED_DRIFT,
         *GOAL_MET_EXPECTED_DRIFT,
+        *PARALLEL_VERIFICATION_EXPECTED_DRIFT,
         ("webhook_deliveries", "changed_check", "webhookeventtype"),
         ("status_updates", "changed_check", "verification"),
         ("users", "missing_table", ""),

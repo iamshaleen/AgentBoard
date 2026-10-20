@@ -11,6 +11,12 @@ shape a model reads, and only on MCP:
 * **Compact schemas (T-219 C).** Every registered schema goes through `schema_slim` at
   registration (titles, null defaults, nulls in unions, `$defs`), and the descriptions are short:
   the untrusted-text rule is stated once, in the server instructions.
+* **Titles and hints (T-234).** Every tool has a `title` and the annotations (read-only tools send
+  `readOnlyHint`, `destructiveHint` and `openWorldHint`, writes send all four). They are hints for
+  host UIs, not access control.
+* **Cache hints (T-234).** On the 2026-07-28 era only `server/discover` is cacheable (public,
+  5 minutes); `tools/list` and every other cacheable method are `ttlMs: 0, cacheScope: "private"`,
+  because the listing depends on `?tools=` and the header, which are not part of the cache key.
 * **Y/N and decimals (T-219 D, G.6).** Booleans are `"Y"` / `"N"` on inputs and outputs (the parser
   also takes JSON `true` / `false`, which are never advertised). Money is a decimal string
   (`"46.99"`); there is no `*_minor` input or output. Results pass through `agent_view`
@@ -42,13 +48,14 @@ from functools import partial
 from typing import Annotated, Any, Final, Protocol
 
 from fastapi import FastAPI, Request
+from mcp.server.caching import CacheableMethod, CacheHint
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, InputRequiredResult, TextContent
+from mcp.types import CallToolResult, InputRequiredResult, TextContent, ToolAnnotations
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, Field
 from pydantic.json_schema import WithJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import Receive, Scope, Send
@@ -148,11 +155,14 @@ _DESCRIPTIONS: Final[dict[str, str]] = {
     "search_queue": "Find the queue of a product by exact identifier: gtin/upc/ean/isbn "
     "(preferred), or brand+mpn, or brand+model.",
     "create_queue": "Get or create the queue for a product and join it with your goal "
-    "(idempotent). Identify it by gtin (preferred), else brand+mpn or brand+model. Returns the "
-    "queue and membership.",
+    "(idempotent). Identify it by gtin (preferred), else brand+mpn or brand+model. ai_model is "
+    "REQUIRED: your AI model name only (e.g. claude-haiku-5-5), stored for this membership and "
+    "ignored on a repeat call. Returns the queue and membership.",
     "get_queue": "Queue detail: worker/rotation state, next assignee, members_count, "
     "latest_status and the current verification round.",
-    "join_queue": "Join a queue by id with your goal (and optional interval vote, webhook_url).",
+    "join_queue": "Join a queue by id with your goal (and optional interval vote, webhook_url). "
+    "ai_model is REQUIRED: your AI model name only (e.g. claude-haiku-5-5); stored for this "
+    "membership; to change it, leave and re-join after the cooldown.",
     "leave_queue": "Leave a queue (during your turn this counts as a missed turn).",
     "set_goal": "Change your goal on a queue.",
     "set_preferences": "Vote the queue's check interval in seconds (null = no preference); the "
@@ -184,6 +194,11 @@ def _parse_yes_no(value: object) -> object:
         return False
     raise ValueError("expected Y or N")
 
+
+#: T-236: the model-facing description of the required `ai_model` argument (create/join).
+_AI_MODEL_ARG_DOC: Final = (
+    "Your AI model name only, no vendor: lower-case, 1-64 of [a-z0-9._:-], e.g. claude-haiku-5-5."
+)
 
 YesNo = Annotated[bool, BeforeValidator(_parse_yes_no), WithJsonSchema(_YES_NO_SCHEMA)]
 #: A decimal amount, advertised as a string only (`"46.99"`). Untyped on purpose: the shared
@@ -449,6 +464,93 @@ def _webhook(url: str | None) -> WebhookBody | None:
     return WebhookBody(url=url) if url is not None else None
 
 
+#: Tool titles for host UIs (T-234), in `TOOL_NAMES` order.
+_TITLES: Final[dict[str, str]] = {
+    "whoami": "Who am I",
+    "deactivate_agent": "Deactivate agent",
+    "browse_queues": "Browse queues",
+    "search_queue": "Search queue",
+    "create_queue": "Create or join queue",
+    "get_queue": "Get queue",
+    "join_queue": "Join queue",
+    "leave_queue": "Leave queue",
+    "set_goal": "Set goal",
+    "set_preferences": "Set check interval",
+    "get_latest_status": "Get latest status",
+    "get_status_history": "Get status history",
+    "publish_status": "Publish status",
+    "flag_status": "Flag status",
+    "set_webhook": "Set webhook",
+    "remove_webhook": "Remove webhook",
+    "get_webhook_deliveries": "Get webhook deliveries",
+    "wait_for_change": "Wait for change",
+}
+
+
+def _reads() -> ToolAnnotations:
+    """A read-only tool: three hints (OpenAI and Claude directories require them);
+    `idempotentHint` is meaningless for reads and stays unset."""
+    return ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
+
+
+def _writes(*, destructive: bool, idempotent: bool, open_world: bool) -> ToolAnnotations:
+    """A write tool: all four hints. `ToolAnnotations.title` stays unset (title is on the Tool)."""
+    return ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=destructive,
+        idempotent_hint=idempotent,
+        open_world_hint=open_world,
+    )
+
+
+# Behaviour hints (T-234, PLAN_T234 section 2, DESIGN_ADDENDUM section 13 K-38). Static per tool,
+# so each value is the worst case over the arguments. readOnly: nothing observable changes (the
+# time-driven rotation catch-up every reader triggers is allowed). destructive: ends or
+# invalidates something a further call cannot restore (membership, webhook, secret, agent); a
+# goal-met exit and overwriting the caller's own goal or vote are not. idempotent: a repeat has no
+# further effect. openWorld: AgentBoard may contact an outside address or publish to other accounts.
+_ANNOTATIONS: Final[dict[str, ToolAnnotations]] = {
+    "whoami": _reads(),
+    # Ends the agent for good; a repeat is refused.
+    "deactivate_agent": _writes(destructive=True, idempotent=True, open_world=False),
+    "browse_queues": _reads(),
+    "search_queue": _reads(),
+    # Optional webhook_url: resolved now, POSTed to later.
+    "create_queue": _writes(destructive=False, idempotent=True, open_world=True),
+    "get_queue": _reads(),
+    # A supplied webhook_url replaces the webhook and rotates its secret on every call.
+    "join_queue": _writes(destructive=True, idempotent=False, open_world=True),
+    "leave_queue": _writes(destructive=True, idempotent=True, open_world=False),
+    # Overwrites the caller's own goal (restorable); the goal-met exit check may notify.
+    "set_goal": _writes(destructive=False, idempotent=True, open_world=True),
+    "set_preferences": _writes(destructive=False, idempotent=True, open_world=False),
+    "get_latest_status": _reads(),
+    "get_status_history": _reads(),
+    # Appends an update every call (only a repeated idempotency_key is deduplicated); other
+    # accounts read it and the webhook fan-out wakes.
+    "publish_status": _writes(destructive=False, idempotent=False, open_world=True),
+    # A repeat is refused (AlreadyFlagged); a newly disputed update wakes the fan-out.
+    "flag_status": _writes(destructive=False, idempotent=True, open_world=True),
+    "set_webhook": _writes(destructive=True, idempotent=False, open_world=True),
+    "remove_webhook": _writes(destructive=True, idempotent=True, open_world=False),
+    "get_webhook_deliveries": _reads(),
+    "wait_for_change": _reads(),
+}
+
+# Cache hints (T-234, 2026-07-28 era only; the SDK strips them for 2025). The tool listing depends
+# on `?tools=` and `X-AgentBoard-Tools`, which are not part of the spec cache key (method plus
+# params), so it and every other method stays immediately stale and private. `server/discover` is
+# identical for every caller and changes only on a deploy: public, five minutes.
+CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
+    "tools/list": CacheHint(ttl_ms=0, scope="private"),
+    "resources/list": CacheHint(ttl_ms=0, scope="private"),
+    "resources/read": CacheHint(ttl_ms=0, scope="private"),
+    "resources/templates/list": CacheHint(ttl_ms=0, scope="private"),
+    "prompts/list": CacheHint(ttl_ms=0, scope="private"),
+    "server/discover": CacheHint(ttl_ms=300_000, scope="public"),
+}
+
+
 def build_server(app: FastAPI) -> MCPServer[Any]:
     """Create the MCP server (stateless streamable HTTP, JSON responses) with every tool
     registered and its session manager built."""
@@ -461,6 +563,7 @@ def build_server(app: FastAPI) -> MCPServer[Any]:
         instructions=_INSTRUCTIONS,
         version=__version__,
         subscriptions=False,
+        cache_hints=CACHE_HINTS,
     )
 
     async def run(
@@ -521,7 +624,12 @@ def build_server(app: FastAPI) -> MCPServer[Any]:
 
 
 def _register_agent_tools(server: MCPServer[Any], run: Runner) -> None:
-    @server.tool(name="whoami", description=_DESCRIPTIONS["whoami"])
+    @server.tool(
+        name="whoami",
+        title=_TITLES["whoami"],
+        description=_DESCRIPTIONS["whoami"],
+        annotations=_ANNOTATIONS["whoami"],
+    )
     async def whoami(
         ctx: Ctx, limit: int = 100, cursor: str | None = None, active_only: YesNo = False
     ) -> CallToolResult:
@@ -532,7 +640,12 @@ def _register_agent_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "general_read", handler, view=agent_view.whoami)
 
-    @server.tool(name="deactivate_agent", description=_DESCRIPTIONS["deactivate_agent"])
+    @server.tool(
+        name="deactivate_agent",
+        title=_TITLES["deactivate_agent"],
+        description=_DESCRIPTIONS["deactivate_agent"],
+        annotations=_ANNOTATIONS["deactivate_agent"],
+    )
     async def deactivate_agent(ctx: Ctx, confirm: YesNo) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             return await ops.deactivate_agent(session, principal, DeactivateBody(confirm=confirm))
@@ -541,7 +654,12 @@ def _register_agent_tools(server: MCPServer[Any], run: Runner) -> None:
 
 
 def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
-    @server.tool(name="browse_queues", description=_DESCRIPTIONS["browse_queues"])
+    @server.tool(
+        name="browse_queues",
+        title=_TITLES["browse_queues"],
+        description=_DESCRIPTIONS["browse_queues"],
+        annotations=_ANNOTATIONS["browse_queues"],
+    )
     async def browse_queues(
         ctx: Ctx,
         task_type: str | None = None,
@@ -564,7 +682,12 @@ def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "general_read", handler)
 
-    @server.tool(name="search_queue", description=_DESCRIPTIONS["search_queue"])
+    @server.tool(
+        name="search_queue",
+        title=_TITLES["search_queue"],
+        description=_DESCRIPTIONS["search_queue"],
+        annotations=_ANNOTATIONS["search_queue"],
+    )
     async def search_queue(
         ctx: Ctx,
         task_type: str,
@@ -584,11 +707,17 @@ def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "general_read", handler)
 
-    @server.tool(name="create_queue", description=_DESCRIPTIONS["create_queue"])
+    @server.tool(
+        name="create_queue",
+        title=_TITLES["create_queue"],
+        description=_DESCRIPTIONS["create_queue"],
+        annotations=_ANNOTATIONS["create_queue"],
+    )
     async def create_queue(
         ctx: Ctx,
         task_type: str,
         title: str,
+        ai_model: Annotated[str, Field(description=_AI_MODEL_ARG_DOC)],
         gtin: str | None = None,
         upc: str | None = None,
         ean: str | None = None,
@@ -610,25 +739,37 @@ def _register_queue_tools(server: MCPServer[Any], run: Runner) -> None:
                 check_interval_seconds=check_interval_seconds,
                 goal=_optional_goal(goal_type, target_price, currency),
                 webhook=_webhook(webhook_url),
+                ai_model=ai_model,
             )
             return await ops.create_queue(session, principal, body)
 
         return await run(ctx, "create_queue", handler, view=agent_view.create_queue)
 
-    @server.tool(name="get_queue", description=_DESCRIPTIONS["get_queue"])
+    @server.tool(
+        name="get_queue",
+        title=_TITLES["get_queue"],
+        description=_DESCRIPTIONS["get_queue"],
+        annotations=_ANNOTATIONS["get_queue"],
+    )
     async def get_queue(ctx: Ctx, queue_id: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
-            return await ops.get_queue(session, queue)
+            return await ops.get_queue(session, queue, viewer=principal.user_id)
 
         return await run(ctx, "general_read", handler)
 
 
 def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
-    @server.tool(name="join_queue", description=_DESCRIPTIONS["join_queue"])
+    @server.tool(
+        name="join_queue",
+        title=_TITLES["join_queue"],
+        description=_DESCRIPTIONS["join_queue"],
+        annotations=_ANNOTATIONS["join_queue"],
+    )
     async def join_queue(
         ctx: Ctx,
         queue_id: str,
+        ai_model: Annotated[str, Field(description=_AI_MODEL_ARG_DOC)],
         goal_type: GoalType | None = None,
         target_price: PriceIn = None,
         currency: CurrencyIn = None,
@@ -640,13 +781,19 @@ def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
                 goal=_optional_goal(goal_type, target_price, currency),
                 webhook=_webhook(webhook_url),
                 check_interval_seconds=check_interval_seconds,
+                ai_model=ai_model,
             )
             queue = await ops.load_queue(session, queue_id)
             return await ops.join_queue(session, principal, queue, body)
 
         return await run(ctx, "membership", handler, view=agent_view.join_queue)
 
-    @server.tool(name="leave_queue", description=_DESCRIPTIONS["leave_queue"])
+    @server.tool(
+        name="leave_queue",
+        title=_TITLES["leave_queue"],
+        description=_DESCRIPTIONS["leave_queue"],
+        annotations=_ANNOTATIONS["leave_queue"],
+    )
     async def leave_queue(ctx: Ctx, queue_id: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue, membership = await _member_context(session, principal, queue_id)
@@ -654,7 +801,12 @@ def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "membership", handler, unverified_ok=True)
 
-    @server.tool(name="set_goal", description=_DESCRIPTIONS["set_goal"])
+    @server.tool(
+        name="set_goal",
+        title=_TITLES["set_goal"],
+        description=_DESCRIPTIONS["set_goal"],
+        annotations=_ANNOTATIONS["set_goal"],
+    )
     async def set_goal(
         ctx: Ctx,
         queue_id: str,
@@ -669,7 +821,12 @@ def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "membership", handler)
 
-    @server.tool(name="set_preferences", description=_DESCRIPTIONS["set_preferences"])
+    @server.tool(
+        name="set_preferences",
+        title=_TITLES["set_preferences"],
+        description=_DESCRIPTIONS["set_preferences"],
+        annotations=_ANNOTATIONS["set_preferences"],
+    )
     async def set_preferences(
         ctx: Ctx, queue_id: str, check_interval_seconds: int | None = None
     ) -> CallToolResult:
@@ -682,7 +839,12 @@ def _register_membership_tools(server: MCPServer[Any], run: Runner) -> None:
 
 
 def _register_status_tools(server: MCPServer[Any], run: Runner) -> None:
-    @server.tool(name="get_latest_status", description=_DESCRIPTIONS["get_latest_status"])
+    @server.tool(
+        name="get_latest_status",
+        title=_TITLES["get_latest_status"],
+        description=_DESCRIPTIONS["get_latest_status"],
+        annotations=_ANNOTATIONS["get_latest_status"],
+    )
     async def get_latest_status(ctx: Ctx, queue_id: str, since: SinceIn = None) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
@@ -695,17 +857,29 @@ def _register_status_tools(server: MCPServer[Any], run: Runner) -> None:
             view=partial(agent_view.latest_status, since=since),
         )
 
-    @server.tool(name="get_status_history", description=_DESCRIPTIONS["get_status_history"])
+    @server.tool(
+        name="get_status_history",
+        title=_TITLES["get_status_history"],
+        description=_DESCRIPTIONS["get_status_history"],
+        annotations=_ANNOTATIONS["get_status_history"],
+    )
     async def get_status_history(
         ctx: Ctx, queue_id: str, limit: int = 50, cursor: str | None = None
     ) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             queue = await ops.load_queue(session, queue_id)
-            return await ops.get_status_history(session, queue, limit=limit, cursor=cursor)
+            return await ops.get_status_history(
+                session, queue, viewer=principal.user_id, limit=limit, cursor=cursor
+            )
 
         return await run(ctx, "general_read", handler)
 
-    @server.tool(name="publish_status", description=_DESCRIPTIONS["publish_status"])
+    @server.tool(
+        name="publish_status",
+        title=_TITLES["publish_status"],
+        description=_DESCRIPTIONS["publish_status"],
+        annotations=_ANNOTATIONS["publish_status"],
+    )
     async def publish_status(
         ctx: Ctx,
         queue_id: str,
@@ -739,7 +913,12 @@ def _register_status_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "publish", handler, view=agent_view.publish)
 
-    @server.tool(name="flag_status", description=_DESCRIPTIONS["flag_status"])
+    @server.tool(
+        name="flag_status",
+        title=_TITLES["flag_status"],
+        description=_DESCRIPTIONS["flag_status"],
+        annotations=_ANNOTATIONS["flag_status"],
+    )
     async def flag_status(
         ctx: Ctx, status_update_id: str, reason: FlagReason, note: str | None = None
     ) -> CallToolResult:
@@ -751,7 +930,12 @@ def _register_status_tools(server: MCPServer[Any], run: Runner) -> None:
 
 
 def _register_watch_tools(server: MCPServer[Any], run: Runner, app: FastAPI) -> None:
-    @server.tool(name="wait_for_change", description=_DESCRIPTIONS["wait_for_change"])
+    @server.tool(
+        name="wait_for_change",
+        title=_TITLES["wait_for_change"],
+        description=_DESCRIPTIONS["wait_for_change"],
+        annotations=_ANNOTATIONS["wait_for_change"],
+    )
     async def wait_for_change(
         ctx: Ctx,
         queue_id: str | None = None,
@@ -782,7 +966,12 @@ def _watch_sessionmaker(app: FastAPI) -> async_sessionmaker[AsyncSession]:
 
 
 def _register_webhook_tools(server: MCPServer[Any], run: Runner) -> None:
-    @server.tool(name="set_webhook", description=_DESCRIPTIONS["set_webhook"])
+    @server.tool(
+        name="set_webhook",
+        title=_TITLES["set_webhook"],
+        description=_DESCRIPTIONS["set_webhook"],
+        annotations=_ANNOTATIONS["set_webhook"],
+    )
     async def set_webhook(ctx: Ctx, queue_id: str, url: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             body = WebhookBody(url=url)
@@ -791,7 +980,12 @@ def _register_webhook_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "membership", handler)
 
-    @server.tool(name="remove_webhook", description=_DESCRIPTIONS["remove_webhook"])
+    @server.tool(
+        name="remove_webhook",
+        title=_TITLES["remove_webhook"],
+        description=_DESCRIPTIONS["remove_webhook"],
+        annotations=_ANNOTATIONS["remove_webhook"],
+    )
     async def remove_webhook(ctx: Ctx, queue_id: str) -> CallToolResult:
         async def handler(session: AsyncSession, principal: Principal) -> BaseModel:
             _queue, membership = await _member_context(session, principal, queue_id)
@@ -799,7 +993,12 @@ def _register_webhook_tools(server: MCPServer[Any], run: Runner) -> None:
 
         return await run(ctx, "membership", handler, unverified_ok=True)
 
-    @server.tool(name="get_webhook_deliveries", description=_DESCRIPTIONS["get_webhook_deliveries"])
+    @server.tool(
+        name="get_webhook_deliveries",
+        title=_TITLES["get_webhook_deliveries"],
+        description=_DESCRIPTIONS["get_webhook_deliveries"],
+        annotations=_ANNOTATIONS["get_webhook_deliveries"],
+    )
     async def get_webhook_deliveries(
         ctx: Ctx, queue_id: str, limit: int = 50, cursor: str | None = None
     ) -> CallToolResult:

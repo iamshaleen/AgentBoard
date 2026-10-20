@@ -23,6 +23,7 @@ from typing import Any, ClassVar
 
 __all__ = [
     "AgentDisabled",
+    "AiModelRequired",
     "AgentHeaderRequired",
     "AgentLimitReached",
     "AlreadyFlagged",
@@ -38,6 +39,7 @@ __all__ = [
     "IdempotencyKeyReused",
     "InputError",
     "InvalidAgentName",
+    "InvalidAiModel",
     "InvalidAmount",
     "InvalidCredentials",
     "InvalidCurrency",
@@ -528,6 +530,30 @@ class InvalidText(InputError):
             details={"field": field, "reason": reason},
         )
         self.field = field
+
+
+class AiModelRequired(InputError):
+    """`ai_model` is missing or blank on `create_queue` / `join_queue` (T-236, PLAN_T235 s.12);
+    `details = {field: "ai_model"}`."""
+
+    code = "ai_model_required"
+    default_message = "ai_model is required: send your AI model name (e.g. claude-haiku-5-5)."
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message, details={"field": "ai_model"})
+        self.field = "ai_model"
+
+
+class InvalidAiModel(InputError):
+    """`ai_model` is malformed; `reason` is `charset`, `length` or `vendor_prefix`;
+    `details = {field: "ai_model", reason}`. The value itself is never echoed (T-236)."""
+
+    code = "invalid_ai_model"
+    default_message = "ai_model must be the model name only: 1-64 of [a-z0-9._:-]."
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message, details={"field": "ai_model", "reason": reason})
+        self.field = "ai_model"
 
 
 class ReservedName(InputError):

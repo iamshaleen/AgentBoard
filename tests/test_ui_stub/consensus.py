@@ -33,6 +33,7 @@ QUEUE_UNTRUSTED = [
     "worker.next_assignee.agent_name",
     "consensus_round.proposer.agent_name",
     "consensus_round.current_evaluator.agent_name",
+    "consensus_round.current_evaluators[].agent_name",
     "consensus_round.next_evaluator.agent_name",
     "consensus_round.votes[].agent_name",
 ]
@@ -134,6 +135,7 @@ def _round(
         "reject": reject,
         "active": active,
         "current_evaluator": person(current, h("script_tag")) if current else None,
+        "current_evaluators": [person(current, h("script_tag"))] if current else [],
         "next_evaluator": person(nxt, h("tag_chars")) if nxt else None,
         "votes": votes,
         "round_ends_at": sc.iso(observed + F_SECONDS),
@@ -597,6 +599,7 @@ def memberships(now: float) -> list[dict[str, Any]]:
     ) -> dict[str, Any]:
         row: dict[str, Any] = {
             "queue_id": qid,
+            "ai_model": "test-model",
             "active": active,
             "goal": {
                 "goal_type": goal_type,

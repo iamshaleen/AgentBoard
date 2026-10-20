@@ -30,7 +30,7 @@ The strongest-identifier rule (ARCHITECTURE §5.1a): the agent always sends the 
 that describe the same product with a weaker tier land in a different queue.
 
 Timing: the server enforces a floor on the check interval (default 300 s) and schedules a
-verification turn ~2 minutes after an unconfirmed publish. For a quick live demo start the
+verification turn ~10 s after an unconfirmed publish. For a quick live demo start the
 server with `QUEUE_MIN_INTERVAL_SECONDS=30` (see `examples/demo_agent/README.md`).
 """
 
@@ -64,6 +64,8 @@ Log = Callable[[str], None]
 DEFAULT_GTIN = "0027242920262"
 DEFAULT_TITLE = "Sony WH-1000XM5 (mock demo)"
 DEFAULT_TASK_TYPE = "price_watch"
+#: T-236: `ai_model` is required on every create and join (the model name only, no vendor).
+DEMO_AI_MODEL = "claude-haiku-5-5"
 MAX_RATE_LIMIT_RETRIES = 3
 #: Every simulated bot names itself with this `X-AgentBoard-Agent` header (§18.1.3).
 DEMO_AGENT_NAME = "demo"
@@ -302,7 +304,7 @@ class DemoAgent:
         goal_set = False
         if found is not None:
             self.queue_id = str(found["id"])
-            join_body: dict[str, Any] = {"goal": self._goal()}
+            join_body: dict[str, Any] = {"goal": self._goal(), "ai_model": DEMO_AI_MODEL}
             if self.check_interval_seconds is not None:
                 join_body["check_interval_seconds"] = self.check_interval_seconds
             joined = await self._request(
@@ -316,6 +318,7 @@ class DemoAgent:
                 "title": self.title,
                 "identifiers": {"gtin": self.gtin},
                 "goal": self._goal(),
+                "ai_model": DEMO_AI_MODEL,
             }
             if self.check_interval_seconds is not None:
                 body["check_interval_seconds"] = self.check_interval_seconds
@@ -351,13 +354,14 @@ class DemoAgent:
         if self.queue_id is None:
             raise RuntimeError("call setup() before step()")
         queue = await self._request("GET", f"/v1/queues/{self.queue_id}")  # lazily rotates
-        worker = queue["worker"]
-        my_turn = worker["state"] == "ASSIGNED" and worker["current_assignee_agent_id"] == (
-            self.agent_id
-        )
+        # The turn contract is `worker.is_my_turn` of my membership (`GET /v1/me`), never the
+        # queue's `current_assignee_agent_id`: during a parallel verification batch (ADDENDUM §20)
+        # that is null and several validators hold a turn at once.
+        turn = await self._my_turn()
+        my_turn = turn is not None
         result = StepResult(role="checker" if my_turn else "reader")
-        if my_turn:
-            await self._check_and_publish(queue, result)
+        if turn is not None:
+            await self._check_and_publish({**queue, "worker": turn}, result)
 
         latest = await self._request("GET", f"/v1/queues/{self.queue_id}/status/latest")
         update = latest["status_update"]
@@ -378,6 +382,17 @@ class DemoAgent:
         elif result.goal_status == "unverified":
             result.note = result.note or "unverified: waiting for another agent to confirm"
         return result
+
+    async def _my_turn(self) -> dict[str, Any] | None:
+        """My membership's `worker` block for this queue when it is my turn (`is_my_turn`), else
+        `None`. It carries `verify_platform` and `lease_expires_at` of my own turn."""
+        me = await self._request("GET", "/v1/me", params={"active_only": "true"})
+        for entry in me["memberships"]:
+            worker = entry.get("worker")
+            if entry["queue_id"] == self.queue_id and worker and worker["is_my_turn"]:
+                result: dict[str, Any] = worker
+                return result
+        return None
 
     async def _check_and_publish(self, queue: Mapping[str, Any], result: StepResult) -> None:
         """I am the assignee: my check, on behalf of everyone. Publish before the lease ends.
@@ -436,9 +451,16 @@ class DemoAgent:
         return results
 
     async def leave(self) -> None:
-        """Leave the queue (best effort; e.g. so a re-run of the demo starts clean)."""
+        """Leave the queue (best effort; e.g. so a re-run of the demo starts clean). A membership
+        the goal-met exit already removed (ADDENDUM §19) is simply gone: not an error."""
         if self.queue_id is not None:
-            await self._request("POST", f"/v1/queues/{self.queue_id}/leave")
+            try:
+                await self._request("POST", f"/v1/queues/{self.queue_id}/leave")
+            except AgentBoardError as exc:
+                if exc.code != "not_a_member":
+                    raise
+                self._say("already out of the queue")
+                return
             self._say("left the queue")
 
 

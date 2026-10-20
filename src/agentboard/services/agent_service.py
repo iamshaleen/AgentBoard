@@ -43,7 +43,7 @@ from agentboard.models import (
 )
 from agentboard.pagination import decode_cursor, encode_cursor
 from agentboard.queue_params import enqueue_param_refresh, recompute_effective_params
-from agentboard.rotation.state_machine import advance_rotation
+from agentboard.rotation.state_machine import advance_rotation, lock_queue
 from agentboard.services import account_service, email_service
 
 __all__ = [
@@ -169,6 +169,10 @@ async def set_disabled(
     ).all()
     membership_ids = [row[0] for row in active]
     queue_ids = sorted({row[1] for row in active})
+    # RR-1 (INV-13 lock order, T-235): every affected queue row is locked, in `queue_id` order,
+    # before the first membership write, so a disable cannot deadlock with a batch publish
+    for queue_id in queue_ids:
+        await lock_queue(session, queue_id)
     if membership_ids:
         await session.execute(
             sa.update(Membership)

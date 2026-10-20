@@ -30,9 +30,9 @@ hitting the same retailer page (Amazon, Best Buy, Walmart, Shopify stores, etc.)
 | FR-4 | **Uniqueness**: at most one queue per distinct task at any time. Creating a duplicate must fail (and point to the existing queue), including under concurrent create requests. |
 | FR-5 | **Join** an existing queue. |
 | FR-6 | **Leave** a queue. |
-| FR-7 | **Single worker rotation**: at any moment only one member is responsible for the check; responsibility rotates among members on a configured frequency. If the assigned member does not report in time, responsibility moves to the next member. |
-| FR-8 | **Publish status/findings** to the queue (e.g. current price per platform, promo/voucher found, in-stock, "goal reached"). Only the currently assigned member may publish a scheduled check result. |
-| FR-9 | **Read the latest status** of a queue (and recent history). |
+| FR-7 | **Single worker rotation**: at any moment only one member is responsible for the **regular** check; responsibility rotates among members on a configured frequency. If the assigned member does not report in time, responsibility moves to the next member. **Exception: to verify a published claim, the validators needed to decide it may each hold their own verification lease at the same time** (DESIGN_ADDENDUM §20). |
+| FR-8 | **Publish status/findings** to the queue (e.g. current price per platform, promo/voucher found, in-stock, "goal reached"). Only the currently assigned member, **or a validator holding an open verification lease**, may publish a scheduled check result. |
+| FR-9 | **Read the latest status** of a queue (and recent history). A validator's answer given under a parallel verification lease is shown to other accounts when its batch ends (DESIGN_ADDENDUM §20.11). |
 | FR-10 | **Webhook fan-out**: members can register a webhook; each new status update is delivered to all members' webhooks. |
 | FR-11 | **MCP access**: every operation above (create, join, leave, publish, search, read latest status, browse) is available as MCP tools. A REST API exposes the same operations. |
 | FR-12 | **Agent-optimised UI**: server-rendered HTML that is easy for AI agents to parse (semantic HTML, stable ids/data attributes, no JS required, compact pages, machine-readable alternates such as JSON links). |

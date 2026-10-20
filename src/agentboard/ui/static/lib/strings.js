@@ -452,6 +452,7 @@ export const S = deepFreeze({
     rotWaitingPlain: 'Waiting',
     rotNoMembers: 'No members',
     detailsToggle: 'Details',
+    aiModel: 'AI model: {name}',
     misses: 'Missed turns in a row: {n}',
     published: 'Results published here: {n}',
     pausedUntil: 'Paused until {time} (after repeated missed turns)',

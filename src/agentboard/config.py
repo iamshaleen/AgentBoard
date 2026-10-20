@@ -162,7 +162,9 @@ class Settings(BaseSettings):
     corroboration_window_seconds: int = Field(default=7200, ge=0)
     corroboration_tolerance_pct: int = Field(default=2, ge=0, le=100)
     corroboration_scan_limit: int = Field(default=10, gt=0)
-    verification_recheck_seconds: int = Field(default=120, gt=0)
+    #: Pause before a verification turn; also part of a validator's slow-clock margin (§21).
+    #: Not tied to CLOCK_SKEW_SECONDS since T-237.
+    verification_recheck_seconds: int = Field(default=10, gt=0)
     #: Consensus (§18.3.3, §18.11.1): the share of seated validators that must agree (integer
     #: ceiling; any value <= 50 means "strict majority"), the cap `K` on seats per claim, the
     #: floor of agreeing validators (a lone validator never corroborates at 2) and how many
@@ -171,6 +173,13 @@ class Settings(BaseSettings):
     consensus_max_validators: int = Field(default=10, ge=1, le=50)
     consensus_min_agree: int = Field(default=2, ge=1, le=10)
     consensus_max_reverifications: int = Field(default=1, ge=0, le=2)
+    #: T-235 (DESIGN_ADDENDUM §20): ask the `k` validators that can decide a claim together, each
+    #: with its own verification lease, instead of one per recheck. Gates only the creation of a
+    #: batch; an open batch always finishes. `false` is the rollback to the serial flow.
+    consensus_parallel_verification: bool = True
+    #: T-235 WP-B (§20): seal each parallel validator's answer from every other account until its
+    #: batch ends (or the round is decided, closed or disputed). `false` shows every row at once.
+    consensus_seal_batches: bool = True
     status_freshness_intervals: int = Field(default=2, ge=1)
     latest_by_platform_max: int = Field(default=20, gt=0)
     flag_dispute_min_flags: int = Field(default=2, ge=1)
@@ -500,14 +509,9 @@ class Settings(BaseSettings):
         return problems
 
     def _trust_model_problems(self) -> list[str]:
-        """Cross-field checks between the trust-model and rotation timings (DR-9, DR-10)."""
+        """Cross-field checks between the trust-model and rotation timings (DR-9, DR-10; E-1
+        retired by T-237, ADDENDUM §21)."""
         problems: list[str] = []
-        if self.verification_recheck_seconds < self.clock_skew_seconds:
-            problems.append(
-                "need VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS (a verification turn "
-                "must start after any accepted future-dated observation, or the verifier's "
-                "honest observation is rejected as not_newer)"
-            )
         needed_window = (
             self.verification_recheck_seconds
             + self.rotation_tick_seconds
@@ -541,13 +545,6 @@ class Settings(BaseSettings):
     def config_warnings(self) -> list[str]:
         """Non-fatal configuration smells (DR-10); empty for the defaults."""
         warnings: list[str] = []
-        if self.queue_min_interval_seconds < self.clock_skew_seconds:
-            warnings.append(
-                "QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS: a regular turn can start "
-                "before a fast-clocked publisher's observation time, so the next member's "
-                "honest observation may be rejected as not_newer; keep clocks synced or lower "
-                "CLOCK_SKEW_SECONDS"
-            )
         if (
             self.corroboration_window_seconds
             < self.queue_max_interval_seconds + self.queue_max_lease_seconds

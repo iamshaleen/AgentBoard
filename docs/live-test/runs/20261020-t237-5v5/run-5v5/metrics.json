@@ -1,0 +1,140 @@
+{
+  "run": "20261020T032742Z",
+  "ab_mode": "waiter-llm",
+  "ab_tool_preload": true,
+  "price_table_models": [
+    "claude-haiku-5-5"
+  ],
+  "arms": {
+    "AgentBoard": {
+      "agents": 5,
+      "cost_usd_total": 0.08688634,
+      "claude_code_cost_usd_total": 2.13189645,
+      "priced_from": {
+        "price_table": 14
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 41098,
+        "cache_write_5m": 0,
+        "cache_write_1h": 210975,
+        "cache_read": 3440904,
+        "output": 12345
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.0041098,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.042194999999999996,
+        "cache_read": 0.03440904,
+        "output": 0.0061725
+      },
+      "cost_usd_per_agent": {
+        "ab-1": 0.025738940000000002,
+        "ab-2": 0.01065564,
+        "ab-3": 0.016461009999999998,
+        "ab-4": 0.01649459,
+        "ab-5": 0.017536160000000002
+      },
+      "claude_code_cost_usd_per_agent": {
+        "ab-1": 0.58848495,
+        "ab-2": 0.26744444999999994,
+        "ab-3": 0.4148328,
+        "ab-4": 0.4157547,
+        "ab-5": 0.44537954999999996
+      },
+      "side_cost_usd": 0.0,
+      "cost_estimated": false,
+      "unfinished_sessions": 0,
+      "rates_fitted": true,
+      "model_calls": 67,
+      "tool_calls": 57,
+      "mcp_calls": 15,
+      "browser_calls": 28,
+      "toolsearch_calls": 0,
+      "waiter_polls": 28,
+      "waiter_polls_per_agent": {
+        "ab-1": 5,
+        "ab-2": 5,
+        "ab-3": 6,
+        "ab-4": 6,
+        "ab-5": 6
+      },
+      "wakes": 14,
+      "verification_wakes": 2,
+      "hook_failures": 0,
+      "skipped_turns": 0,
+      "waiter_errors": 0,
+      "store_visits": 14,
+      "sessions": 14,
+      "median_detection_delay_s": 44.0,
+      "agents_detected": 5,
+      "wrong_readings": 0,
+      "wrong_published_statuses": 0
+    },
+    "independent": {
+      "agents": 5,
+      "cost_usd_total": 0.26654636000000004,
+      "claude_code_cost_usd_total": 6.533134799999999,
+      "priced_from": {
+        "price_table": 74
+      },
+      "unpriced_models": [],
+      "tokens": {
+        "input": 208156,
+        "cache_write_5m": 0,
+        "cache_write_1h": 650336,
+        "cache_read": 8173306,
+        "output": 67861
+      },
+      "cost_by_token_type_usd": {
+        "input": 0.020815600000000004,
+        "cache_write_5m": 0.0,
+        "cache_write_1h": 0.13006720000000002,
+        "cache_read": 0.08173306,
+        "output": 0.0339305
+      },
+      "cost_usd_per_agent": {
+        "solo-1": 0.0584876,
+        "solo-2": 0.0532253,
+        "solo-3": 0.05317587000000001,
+        "solo-4": 0.052629329999999995,
+        "solo-5": 0.04902826
+      },
+      "claude_code_cost_usd_per_agent": {
+        "solo-1": 1.40272125,
+        "solo-2": 1.3144514999999999,
+        "solo-3": 1.3124916,
+        "solo-4": 1.2951684,
+        "solo-5": 1.20830205
+      },
+      "side_cost_usd": 0.0,
+      "cost_estimated": false,
+      "unfinished_sessions": 0,
+      "rates_fitted": true,
+      "model_calls": 256,
+      "tool_calls": 222,
+      "mcp_calls": 0,
+      "browser_calls": 148,
+      "toolsearch_calls": 0,
+      "waiter_polls": 0,
+      "waiter_polls_per_agent": {
+        "solo-1": 0,
+        "solo-2": 0,
+        "solo-3": 0,
+        "solo-4": 0,
+        "solo-5": 0
+      },
+      "wakes": 0,
+      "verification_wakes": 0,
+      "hook_failures": 0,
+      "skipped_turns": 0,
+      "waiter_errors": 0,
+      "store_visits": 74,
+      "sessions": 74,
+      "median_detection_delay_s": 12.0,
+      "agents_detected": 5,
+      "wrong_readings": 0,
+      "wrong_published_statuses": 0
+    }
+  }
+}

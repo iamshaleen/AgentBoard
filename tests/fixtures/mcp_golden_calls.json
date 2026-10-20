@@ -3,6 +3,7 @@
   "id": "create_queue-01",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}"
@@ -13,6 +14,7 @@
   "id": "create_queue-02",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -26,6 +28,7 @@
   "id": "create_queue-03",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -40,6 +43,7 @@
   "id": "create_queue-04",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -51,6 +55,7 @@
   "id": "create_queue-05",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -62,6 +67,7 @@
   "id": "create_queue-06",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -73,6 +79,7 @@
   "id": "create_queue-07",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -84,6 +91,7 @@
   "id": "create_queue-08",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -95,6 +103,7 @@
   "id": "create_queue-09",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "brand": "Acme",
@@ -106,6 +115,7 @@
   "id": "create_queue-10",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "brand": "Acme",
@@ -117,6 +127,7 @@
   "id": "create_queue-11",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle"
   },
@@ -126,6 +137,7 @@
   "id": "create_queue-12",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -139,6 +151,7 @@
   "id": "create_queue-13",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -152,6 +165,7 @@
   "id": "create_queue-14",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -164,6 +178,7 @@
   "id": "create_queue-15",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -178,6 +193,7 @@
   "id": "create_queue-16",
   "tool": "create_queue",
   "arguments": {
+   "ai_model": "test-model",
    "task_type": "price_watch",
    "title": "Kettle",
    "gtin": "{gtin}",
@@ -190,6 +206,7 @@
   "id": "join_queue-17",
   "tool": "join_queue",
   "arguments": {
+   "ai_model": "test-model",
    "queue_id": "{queue_id}"
   },
   "expect": "ok",
@@ -199,6 +216,7 @@
   "id": "join_queue-18",
   "tool": "join_queue",
   "arguments": {
+   "ai_model": "test-model",
    "queue_id": "{queue_id}",
    "goal_type": "in_stock"
   },
@@ -209,6 +227,7 @@
   "id": "join_queue-19",
   "tool": "join_queue",
   "arguments": {
+   "ai_model": "test-model",
    "queue_id": "{queue_id}",
    "goal_type": "price_at_or_below",
    "target_price": "70.00",
@@ -221,6 +240,7 @@
   "id": "join_queue-20",
   "tool": "join_queue",
   "arguments": {
+   "ai_model": "test-model",
    "queue_id": "{queue_id}",
    "goal_type": "price_at_or_below",
    "target_price": "70.00"
@@ -232,6 +252,7 @@
   "id": "join_queue-21",
   "tool": "join_queue",
   "arguments": {
+   "ai_model": "test-model",
    "queue_id": "{queue_id}",
    "goal_type": "price_at_or_below",
    "target_price": 70,

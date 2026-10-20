@@ -1,0 +1,425 @@
+config.dev_mode
+config.warning
+{"timestamp": "2026-10-19T12:29:48.004603+00:00", "level": "INFO", "logger": "agentboard.wiring", "message": "wiring.routers_registered count=7", "request_id": null}
+{"timestamp": "2026-10-19T12:29:48.045759+00:00", "level": "INFO", "logger": "agentboard.wiring", "message": "wiring.mcp_mounted path=/mcp", "request_id": null}
+INFO:     Started server process [23923]
+INFO:     Waiting for application startup.
+{"timestamp": "2026-10-19T12:29:48.090856+00:00", "level": "INFO", "logger": "agentboard.wiring", "message": "schema.check_ok", "request_id": null, "database": "sqlite+aiosqlite:///./examples/live_test/runs/pilot.db"}
+{"timestamp": "2026-10-19T12:29:48.090997+00:00", "level": "INFO", "logger": "mcp.server.streamable_http_manager", "message": "StreamableHTTP session manager started", "request_id": null}
+{"timestamp": "2026-10-19T12:29:48.098864+00:00", "level": "INFO", "logger": "agentboard.wiring", "message": "queue.params_recomputed_at_startup", "request_id": null, "queues": 0, "changed": 0}
+{"timestamp": "2026-10-19T12:29:48.098936+00:00", "level": "INFO", "logger": "agentboard.wiring", "message": "wiring.background_started tasks=rotation,webhooks,maintenance", "request_id": null}
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8794 (Press CTRL+C to quit)
+{"timestamp": "2026-10-19T12:29:48.117475+00:00", "level": "INFO", "logger": "agentboard.maintenance", "message": "maintenance.completed", "request_id": null, "deliveries_pruned": 0, "statuses_pruned": 0, "queues_archived": 0, "buckets_pruned": 0, "sessions_pruned": 0, "email_tokens_pruned": 0}
+INFO:     127.0.0.1:52383 - "GET /healthz HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52385 - "GET /healthz HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:51.083134+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_eabe61b4dae54a02b82817af3ae8e300", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "03ded2eb-36b4-47d2-b7b6-51fc51d1a42b", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.083951+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_eabe61b4dae54a02b82817af3ae8e300", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "key_prefix": "-31JTjeO"}
+{"timestamp": "2026-10-19T12:29:51.085822+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_eabe61b4dae54a02b82817af3ae8e300", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "email_hash": "8d6396c63345d4cd"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+INFO:     127.0.0.1:52421 - "GET /v1/queues?limit=100&include_archived=true HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:51.147250+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_14b6c267df1b4d44ac510ad81b85bb03", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "agent_id": "98f145ea-fea0-45d9-b5e2-e283831f919a", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.147818+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_14b6c267df1b4d44ac510ad81b85bb03", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "key_prefix": "imR0N8fA"}
+{"timestamp": "2026-10-19T12:29:51.148644+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_14b6c267df1b4d44ac510ad81b85bb03", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "email_hash": "5bbe662432acbd95"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.192347+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_dabdad5c61724bc6b449567094937541", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "agent_id": "297c65d0-855e-4bdf-a5f6-72790a781373", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.192866+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_dabdad5c61724bc6b449567094937541", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "key_prefix": "01O6iItl"}
+{"timestamp": "2026-10-19T12:29:51.193846+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_dabdad5c61724bc6b449567094937541", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "email_hash": "f47b7bf5399e7408"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.236436+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_796c4e5859bb492eae93dd4d4ec75c41", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "agent_id": "f7a62853-75bd-47eb-bb22-0a92d5f95d49", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.236934+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_796c4e5859bb492eae93dd4d4ec75c41", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "key_prefix": "rJOspL_m"}
+{"timestamp": "2026-10-19T12:29:51.237728+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_796c4e5859bb492eae93dd4d4ec75c41", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "email_hash": "06309aa5cf3473e8"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.280175+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_ef9f024471c5434182b7bd9e8a55e6d0", "user_id": "1a9b2d8c-fe6b-4f0d-bb64-e1eb903a0a02", "agent_id": "fa3d178d-205d-4a26-b946-07c219dd47f0", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.280670+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_ef9f024471c5434182b7bd9e8a55e6d0", "user_id": "1a9b2d8c-fe6b-4f0d-bb64-e1eb903a0a02", "key_prefix": "DyETzNj9"}
+{"timestamp": "2026-10-19T12:29:51.281440+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_ef9f024471c5434182b7bd9e8a55e6d0", "user_id": "1a9b2d8c-fe6b-4f0d-bb64-e1eb903a0a02", "email_hash": "899d8f0affb2ec6b"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.325749+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_a45330d2e3f2450ba1d64703d4db6ee3", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "agent_id": "a4118f1b-fef9-4e07-9935-d3c800f3d892", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.328178+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_a45330d2e3f2450ba1d64703d4db6ee3", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "key_prefix": "MUTNXJrA"}
+{"timestamp": "2026-10-19T12:29:51.330209+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_a45330d2e3f2450ba1d64703d4db6ee3", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "email_hash": "32a99b91c81e5c5a"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.376827+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_dedffe13a8c54309ba1285e3620361aa", "user_id": "d0f223fb-5191-487f-b0af-f3a167da6c71", "agent_id": "6ae3dfeb-fd4c-424d-848d-afc13ff56092", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.377407+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_dedffe13a8c54309ba1285e3620361aa", "user_id": "d0f223fb-5191-487f-b0af-f3a167da6c71", "key_prefix": "k8dxJNHf"}
+{"timestamp": "2026-10-19T12:29:51.378270+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_dedffe13a8c54309ba1285e3620361aa", "user_id": "d0f223fb-5191-487f-b0af-f3a167da6c71", "email_hash": "a12dd98739b363f3"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.421104+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_93916ab63ce0401c9d43dbf2842fe469", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "agent_id": "05292028-c687-4987-a92b-73fecf69087d", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.421609+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_93916ab63ce0401c9d43dbf2842fe469", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "key_prefix": "AuSv26lH"}
+{"timestamp": "2026-10-19T12:29:51.422410+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_93916ab63ce0401c9d43dbf2842fe469", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "email_hash": "735404266c6bdbd6"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.464828+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_088cf3fef1404a14a2cb4371f4840769", "user_id": "0f525d0b-b0c0-4af2-816e-5cc894f22dd7", "agent_id": "d58ff1fe-6336-47cd-b02d-938fb2385cf9", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.465306+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_088cf3fef1404a14a2cb4371f4840769", "user_id": "0f525d0b-b0c0-4af2-816e-5cc894f22dd7", "key_prefix": "rwdyTC0L"}
+{"timestamp": "2026-10-19T12:29:51.466102+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_088cf3fef1404a14a2cb4371f4840769", "user_id": "0f525d0b-b0c0-4af2-816e-5cc894f22dd7", "email_hash": "93cf0d247db69ad9"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.508795+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_a2c8eb1a31974d28984200c72eafdaf6", "user_id": "eca343aa-8cde-4511-8de6-0f8a2e068d52", "agent_id": "ad24e240-8da9-48d6-a8e4-5c83449379f1", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.509280+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_a2c8eb1a31974d28984200c72eafdaf6", "user_id": "eca343aa-8cde-4511-8de6-0f8a2e068d52", "key_prefix": "r_7BBFWh"}
+{"timestamp": "2026-10-19T12:29:51.510204+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_a2c8eb1a31974d28984200c72eafdaf6", "user_id": "eca343aa-8cde-4511-8de6-0f8a2e068d52", "email_hash": "7be943b85f3f8558"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.553222+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_6ba567107cf8488faabf9ef8ea7a8b82", "user_id": "4f681561-101d-4052-b72f-9ae93afbf98c", "agent_id": "1ec59498-6f15-4108-8ac1-5c2a26bd9bfe", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.553711+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_6ba567107cf8488faabf9ef8ea7a8b82", "user_id": "4f681561-101d-4052-b72f-9ae93afbf98c", "key_prefix": "XpCIu58q"}
+{"timestamp": "2026-10-19T12:29:51.554546+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_6ba567107cf8488faabf9ef8ea7a8b82", "user_id": "4f681561-101d-4052-b72f-9ae93afbf98c", "email_hash": "8f29827a25e5f743"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.597173+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_3a7ecc70672b4815a3e38a779014d8f8", "user_id": "7d7487e7-01b4-41ba-a8ca-4383be913263", "agent_id": "8100ba20-d47e-42e3-999a-6cc457f9f6b6", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.597706+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_3a7ecc70672b4815a3e38a779014d8f8", "user_id": "7d7487e7-01b4-41ba-a8ca-4383be913263", "key_prefix": "yxD6jREM"}
+{"timestamp": "2026-10-19T12:29:51.598523+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_3a7ecc70672b4815a3e38a779014d8f8", "user_id": "7d7487e7-01b4-41ba-a8ca-4383be913263", "email_hash": "3478ec947d86c72f"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.640914+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_1cacfe35a89740b3a2a0a64b6e8d9153", "user_id": "f5f7a4aa-d9bf-465c-8bf8-92c259a5d668", "agent_id": "52f33a19-1970-437e-b53f-cdb0046ade69", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.641438+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_1cacfe35a89740b3a2a0a64b6e8d9153", "user_id": "f5f7a4aa-d9bf-465c-8bf8-92c259a5d668", "key_prefix": "3_mJhMBe"}
+{"timestamp": "2026-10-19T12:29:51.642255+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_1cacfe35a89740b3a2a0a64b6e8d9153", "user_id": "f5f7a4aa-d9bf-465c-8bf8-92c259a5d668", "email_hash": "b134969c92339dfe"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.684554+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_b3f4c40b9fd4401581838244cfe1d3dc", "user_id": "ef1d106b-8fb1-4ba0-bd42-fc4e298242c8", "agent_id": "8b6771b2-42a7-4db6-a76c-8745f96a76cb", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.685085+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_b3f4c40b9fd4401581838244cfe1d3dc", "user_id": "ef1d106b-8fb1-4ba0-bd42-fc4e298242c8", "key_prefix": "iVgg6YoU"}
+{"timestamp": "2026-10-19T12:29:51.686038+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_b3f4c40b9fd4401581838244cfe1d3dc", "user_id": "ef1d106b-8fb1-4ba0-bd42-fc4e298242c8", "email_hash": "90c311a54bb63adf"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.728503+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_8d3c00e5c249451988b4dce18ca6bebc", "user_id": "7df9f966-5a1d-4ea3-bb89-cf2ba9b04a1f", "agent_id": "a4f58690-716c-4d4f-be1b-edf1fb3589dd", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.728995+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_8d3c00e5c249451988b4dce18ca6bebc", "user_id": "7df9f966-5a1d-4ea3-bb89-cf2ba9b04a1f", "key_prefix": "nfT-jD5g"}
+{"timestamp": "2026-10-19T12:29:51.729773+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_8d3c00e5c249451988b4dce18ca6bebc", "user_id": "7df9f966-5a1d-4ea3-bb89-cf2ba9b04a1f", "email_hash": "b6a04793749f4d95"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.772263+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_52a6024e899649458ae257128afdb5e4", "user_id": "ff8c5cf2-cdff-4437-a185-00426573898f", "agent_id": "e63c473f-c297-46b1-883c-c3de6052eb2e", "agent_name": "default"}
+{"timestamp": "2026-10-19T12:29:51.772744+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.key_created", "request_id": "req_52a6024e899649458ae257128afdb5e4", "user_id": "ff8c5cf2-cdff-4437-a185-00426573898f", "key_prefix": "mvbjO1rd"}
+{"timestamp": "2026-10-19T12:29:51.773538+00:00", "level": "INFO", "logger": "agentboard.account", "message": "user.signed_up", "request_id": "req_52a6024e899649458ae257128afdb5e4", "user_id": "ff8c5cf2-cdff-4437-a185-00426573898f", "email_hash": "266e7394145e6908"}
+INFO:     127.0.0.1:52421 - "POST /v1/auth/signup HTTP/1.1" 201 Created
+INFO:     127.0.0.1:52421 - "GET /v1/queues/search?task_type=price_watch&brand=LiveTest&mpn=aurora-kettle HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:51.778817+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_2a928610c6a7466f97368c5aad2a4bf6", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "b070c94f-db9b-4ca7-960b-0ae90f5e599c", "agent_name": "ab-1"}
+{"timestamp": "2026-10-19T12:29:51.780692+00:00", "level": "INFO", "logger": "agentboard.queue", "message": "queue.created", "request_id": "req_2a928610c6a7466f97368c5aad2a4bf6", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "b070c94f-db9b-4ca7-960b-0ae90f5e599c", "task_type": "price_watch"}
+{"timestamp": "2026-10-19T12:29:51.782873+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_2a928610c6a7466f97368c5aad2a4bf6", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "7e006815-022d-4bd4-a624-11e4a77e9a1c", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "b070c94f-db9b-4ca7-960b-0ae90f5e599c"}
+{"timestamp": "2026-10-19T12:29:51.786729+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_2a928610c6a7466f97368c5aad2a4bf6", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "7e006815-022d-4bd4-a624-11e4a77e9a1c", "mode": "regular"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues HTTP/1.1" 201 Created
+INFO:     127.0.0.1:52421 - "GET /v1/queues/search?task_type=price_watch&brand=LiveTest&mpn=nimbus-lamp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:51.797188+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_9738ce6651de4f42b534f127386ab87d", "user_id": "0f525d0b-b0c0-4af2-816e-5cc894f22dd7", "agent_id": "8408917e-c442-4042-bda4-1e3a7dbf93f6", "agent_name": "ab-9"}
+{"timestamp": "2026-10-19T12:29:51.798533+00:00", "level": "INFO", "logger": "agentboard.queue", "message": "queue.created", "request_id": "req_9738ce6651de4f42b534f127386ab87d", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "user_id": "0f525d0b-b0c0-4af2-816e-5cc894f22dd7", "agent_id": "8408917e-c442-4042-bda4-1e3a7dbf93f6", "task_type": "price_watch"}
+{"timestamp": "2026-10-19T12:29:51.799642+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_9738ce6651de4f42b534f127386ab87d", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "7fbbb7f4-d122-4934-bb35-ece0ba621a15", "user_id": "0f525d0b-b0c0-4af2-816e-5cc894f22dd7", "agent_id": "8408917e-c442-4042-bda4-1e3a7dbf93f6"}
+{"timestamp": "2026-10-19T12:29:51.801689+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_9738ce6651de4f42b534f127386ab87d", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "assignee_membership_id": "7fbbb7f4-d122-4934-bb35-ece0ba621a15", "mode": "regular"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues HTTP/1.1" 201 Created
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52421 - "GET /v1/me?limit=100 HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:51.844733+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_2bb0662492bb40f9b71d1f3fef74d62c", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "agent_id": "ec3b8af8-a35f-4772-a0df-0e5e0acd9422", "agent_name": "ab-2"}
+{"timestamp": "2026-10-19T12:29:51.846587+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_2bb0662492bb40f9b71d1f3fef74d62c", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "bce8f535-9b30-4f7e-862b-6b54361ffb1c", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "agent_id": "ec3b8af8-a35f-4772-a0df-0e5e0acd9422"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.853030+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_1adbecb43b2e4be9837cc0e34ae0de1e", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "agent_id": "81065263-7441-46be-82be-798ed9ad206d", "agent_name": "ab-3"}
+{"timestamp": "2026-10-19T12:29:51.854898+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_1adbecb43b2e4be9837cc0e34ae0de1e", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f50e542a-2e8e-42e5-8597-68ca9bd6d0e4", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "agent_id": "81065263-7441-46be-82be-798ed9ad206d"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.860119+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_501ee1d31d624724b323eb2050e3db4f", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "agent_id": "abaf29d3-dcb5-4c36-9416-011cae02f982", "agent_name": "ab-4"}
+{"timestamp": "2026-10-19T12:29:51.862044+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_501ee1d31d624724b323eb2050e3db4f", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "015c98ae-ff4b-4154-8ad0-c62613136e25", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "agent_id": "abaf29d3-dcb5-4c36-9416-011cae02f982"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.867116+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_ec205f8ca86242bca867eef0667ae9b1", "user_id": "1a9b2d8c-fe6b-4f0d-bb64-e1eb903a0a02", "agent_id": "49a8b6de-91b0-4756-b99b-8f3b626f14da", "agent_name": "ab-5"}
+{"timestamp": "2026-10-19T12:29:51.868993+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_ec205f8ca86242bca867eef0667ae9b1", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "35ea4b28-43f3-46f0-a9e0-9a878b6a6b56", "user_id": "1a9b2d8c-fe6b-4f0d-bb64-e1eb903a0a02", "agent_id": "49a8b6de-91b0-4756-b99b-8f3b626f14da"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.873974+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_13893518ce604667844ff503f921c6fa", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "agent_id": "c5c45e07-3783-43a3-a6ad-03cad212b25d", "agent_name": "ab-6"}
+{"timestamp": "2026-10-19T12:29:51.875766+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_13893518ce604667844ff503f921c6fa", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f71f563a-5fd6-4243-8caf-6bfe25ef6c6b", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "agent_id": "c5c45e07-3783-43a3-a6ad-03cad212b25d"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.880859+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_fda1a7f8f5b5450ab0ea82f2450650f4", "user_id": "d0f223fb-5191-487f-b0af-f3a167da6c71", "agent_id": "52f2bb5b-2251-4f4b-bfa9-19b24d196dde", "agent_name": "ab-7"}
+{"timestamp": "2026-10-19T12:29:51.882610+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_fda1a7f8f5b5450ab0ea82f2450650f4", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "4eb35b40-40ac-4c57-a6c0-61dfef2a97eb", "user_id": "d0f223fb-5191-487f-b0af-f3a167da6c71", "agent_id": "52f2bb5b-2251-4f4b-bfa9-19b24d196dde"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.887797+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_eaee0adc8bac4d21a72c404aec865f14", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "agent_id": "daa6e776-7925-4f9b-bca9-92ef6ecb0afe", "agent_name": "ab-8"}
+{"timestamp": "2026-10-19T12:29:51.889552+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_eaee0adc8bac4d21a72c404aec865f14", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f04f0a55-16ce-4879-b13f-dcf4cb7d2149", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "agent_id": "daa6e776-7925-4f9b-bca9-92ef6ecb0afe"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.894535+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_61078bee8cfa4d4bb31f21c935c00ca4", "user_id": "eca343aa-8cde-4511-8de6-0f8a2e068d52", "agent_id": "66828f27-9e70-4c6a-bc49-3443de4b3309", "agent_name": "ab-10"}
+{"timestamp": "2026-10-19T12:29:51.896316+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_61078bee8cfa4d4bb31f21c935c00ca4", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "8ffc0d67-b396-433d-9b8f-b0b4f2ffe601", "user_id": "eca343aa-8cde-4511-8de6-0f8a2e068d52", "agent_id": "66828f27-9e70-4c6a-bc49-3443de4b3309"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.901219+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_d5435905cf1145a6b869ff79637b6911", "user_id": "4f681561-101d-4052-b72f-9ae93afbf98c", "agent_id": "b3bd2643-668c-4893-9fd7-8b2f954303ae", "agent_name": "ab-11"}
+{"timestamp": "2026-10-19T12:29:51.903041+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_d5435905cf1145a6b869ff79637b6911", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "192cee06-1480-490f-ab76-148b66a744f7", "user_id": "4f681561-101d-4052-b72f-9ae93afbf98c", "agent_id": "b3bd2643-668c-4893-9fd7-8b2f954303ae"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.908036+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_9c172c8dbc544051b155cd7af152ca0a", "user_id": "7d7487e7-01b4-41ba-a8ca-4383be913263", "agent_id": "2f8ccd1b-4dbf-4175-ab11-bae3c7864f8c", "agent_name": "ab-12"}
+{"timestamp": "2026-10-19T12:29:51.909711+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_9c172c8dbc544051b155cd7af152ca0a", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "566f6fc0-49d4-470e-b3b6-cbc4cd38d110", "user_id": "7d7487e7-01b4-41ba-a8ca-4383be913263", "agent_id": "2f8ccd1b-4dbf-4175-ab11-bae3c7864f8c"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.914624+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_d36f403730214542b69b8ada0ef027ec", "user_id": "f5f7a4aa-d9bf-465c-8bf8-92c259a5d668", "agent_id": "78f2761b-5f22-4669-832c-4f71ae1acfe3", "agent_name": "ab-13"}
+{"timestamp": "2026-10-19T12:29:51.916580+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_d36f403730214542b69b8ada0ef027ec", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "65aa0418-f450-484e-9855-7a3be0c0c8d3", "user_id": "f5f7a4aa-d9bf-465c-8bf8-92c259a5d668", "agent_id": "78f2761b-5f22-4669-832c-4f71ae1acfe3"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.921534+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_5f3f7e44132a476ea1447f8eadef5fa0", "user_id": "ef1d106b-8fb1-4ba0-bd42-fc4e298242c8", "agent_id": "fb4006c2-6ba8-45cf-86a9-85c89484029b", "agent_name": "ab-14"}
+{"timestamp": "2026-10-19T12:29:51.923230+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_5f3f7e44132a476ea1447f8eadef5fa0", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "6fa96717-cf5d-4aeb-b62d-b43111099854", "user_id": "ef1d106b-8fb1-4ba0-bd42-fc4e298242c8", "agent_id": "fb4006c2-6ba8-45cf-86a9-85c89484029b"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.928237+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_ca00eadca9414a2bbb89b64f0adb236d", "user_id": "7df9f966-5a1d-4ea3-bb89-cf2ba9b04a1f", "agent_id": "a9da5258-c2b8-44ec-8cb4-ff647c6ca884", "agent_name": "ab-15"}
+{"timestamp": "2026-10-19T12:29:51.929915+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_ca00eadca9414a2bbb89b64f0adb236d", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "88cb6f10-75b5-4a85-810e-70c85c7d39b1", "user_id": "7df9f966-5a1d-4ea3-bb89-cf2ba9b04a1f", "agent_id": "a9da5258-c2b8-44ec-8cb4-ff647c6ca884"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+{"timestamp": "2026-10-19T12:29:51.934719+00:00", "level": "INFO", "logger": "agentboard.agent", "message": "agent.created", "request_id": "req_15c531e8cc78406886783dad4606e570", "user_id": "ff8c5cf2-cdff-4437-a185-00426573898f", "agent_id": "0e5faf14-bfb4-4fa2-b7d3-d7aa5c8d15d0", "agent_name": "ab-16"}
+{"timestamp": "2026-10-19T12:29:51.936578+00:00", "level": "INFO", "logger": "agentboard.membership", "message": "membership.joined", "request_id": "req_15c531e8cc78406886783dad4606e570", "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "2d669001-dd4b-41bc-8da3-689e40b247fc", "user_id": "ff8c5cf2-cdff-4437-a185-00426573898f", "agent_id": "0e5faf14-bfb4-4fa2-b7d3-d7aa5c8d15d0"}
+INFO:     127.0.0.1:52421 - "POST /v1/queues/853b1bc7-2835-4149-9c7f-36fe7a8dba12/join HTTP/1.1" 201 Created
+INFO:     127.0.0.1:52426 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52427 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52429 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52428 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52430 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52425 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52424 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52423 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52445 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:53.030647+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_b1779cddb7f7453aaef5e12d81167eae"}
+INFO:     127.0.0.1:52445 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:29:53.034916+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_2d329177f0bb4df6961d1739da92c311"}
+INFO:     127.0.0.1:52445 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:52445 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:53.038228+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_de3569036aa244c3b93869b195219bbc"}
+INFO:     127.0.0.1:52446 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:53.039021+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_162fc8286b8e4f158a3909f6507a16b8"}
+INFO:     127.0.0.1:52447 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:29:53.039455+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_a476aac6856a400ab986efdd6efe3ec3"}
+{"timestamp": "2026-10-19T12:30:02.506862+00:00", "level": "WARNING", "logger": "agentboard.services.status", "message": "publish.rejected", "request_id": "req_a448241c95b1430ab7d61050662ac787", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "7e006815-022d-4bd4-a624-11e4a77e9a1c", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "b070c94f-db9b-4ca7-960b-0ae90f5e599c", "code": "invalid_request", "reason": null}
+INFO:     127.0.0.1:52526 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:02.507401+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_a448241c95b1430ab7d61050662ac787"}
+{"timestamp": "2026-10-19T12:30:06.765405+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_2dd33d85b4ea47b1ae8a557d616ff819", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "7e006815-022d-4bd4-a624-11e4a77e9a1c", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "b070c94f-db9b-4ca7-960b-0ae90f5e599c", "status_update_id": "b54da6ed-7125-40f7-a464-92a3dbd5d7b2", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:52526 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:06.767597+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_2dd33d85b4ea47b1ae8a557d616ff819"}
+{"timestamp": "2026-10-19T12:30:24.194705+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "7fbbb7f4-d122-4934-bb35-ece0ba621a15", "misses": 1, "assignee_membership_id": "192cee06-1480-490f-ab76-148b66a744f7", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:30:38.147205+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_5599114107e145989ce569b57da68f08", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "f04f0a55-16ce-4879-b13f-dcf4cb7d2149", "mode": "regular"}
+INFO:     127.0.0.1:52430 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjMzMTc2MiswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.6fXWLSIsKkt0L_5btB_YyA&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52800 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:38.752600+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_440146c180494cb4a06d037c1a166053"}
+INFO:     127.0.0.1:52800 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:30:38.756930+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_0d11b78f5b9649f4af895a950d2a2284"}
+INFO:     127.0.0.1:52800 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:52800 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:38.761175+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_338be9c4093043778ddde8a6e71ca079"}
+INFO:     127.0.0.1:52801 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:38.761847+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_19b0dd3f11d347b0a3473eb8026ad7bb"}
+INFO:     127.0.0.1:52802 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:38.762277+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_f28c039c1ffe498d9e5bfbc70e2d5e3d"}
+{"timestamp": "2026-10-19T12:30:47.508749+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_06ffb01064b54298be9ffe2bb84af68f", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f04f0a55-16ce-4879-b13f-dcf4cb7d2149", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "agent_id": "daa6e776-7925-4f9b-bca9-92ef6ecb0afe", "status_update_id": "c9cf393d-83df-4dee-bf2c-5083a58bc747", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:52868 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:30:47.512187+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_06ffb01064b54298be9ffe2bb84af68f"}
+{"timestamp": "2026-10-19T12:30:54.266141+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "192cee06-1480-490f-ab76-148b66a744f7", "misses": 1, "assignee_membership_id": "65aa0418-f450-484e-9855-7a3be0c0c8d3", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:31:18.303613+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_5599114107e145989ce569b57da68f08", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "bce8f535-9b30-4f7e-862b-6b54361ffb1c", "mode": "regular"}
+INFO:     127.0.0.1:52424 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjI3MjQzMyswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.GWmlT1flNTW3S7hSh4dAEQ&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53134 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:18.971423+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_cf39b5a32b8f4f10929f8fb6c2df8289"}
+INFO:     127.0.0.1:53134 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:31:18.974852+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_1232d457b0e748fa85aa1428fe95a5d3"}
+INFO:     127.0.0.1:53134 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:53134 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:18.984043+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_863f90da706a439a827c703139cdbe7a"}
+INFO:     127.0.0.1:53135 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:18.984296+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_be9d19eec89844a3b04c17d83c5d97db"}
+INFO:     127.0.0.1:53136 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:18.984474+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_bc863297ab5447bcb061e4967b8744e2"}
+{"timestamp": "2026-10-19T12:31:24.334842+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "65aa0418-f450-484e-9855-7a3be0c0c8d3", "misses": 1, "assignee_membership_id": "88cb6f10-75b5-4a85-810e-70c85c7d39b1", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:31:28.851175+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_8a8319bd5ec5459eb3a4030873f55833", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "bce8f535-9b30-4f7e-862b-6b54361ffb1c", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "agent_id": "ec3b8af8-a35f-4772-a0df-0e5e0acd9422", "status_update_id": "0223e2ea-42da-4d8f-8924-d028d9ad970d", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:53200 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:28.853290+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_8a8319bd5ec5459eb3a4030873f55833"}
+{"timestamp": "2026-10-19T12:31:54.416316+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "88cb6f10-75b5-4a85-810e-70c85c7d39b1", "misses": 1, "assignee_membership_id": "2d669001-dd4b-41bc-8da3-689e40b247fc", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:31:58.984724+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_913488d378d248ffa8782ac844300242", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "015c98ae-ff4b-4154-8ad0-c62613136e25", "mode": "regular"}
+INFO:     127.0.0.1:52425 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjMwMjU1OSswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.6gTGAy-3ZAYXCDDQOlwx_g&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53458 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:59.176246+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_777c22e9938a4931b3cfc17e7405bab0"}
+INFO:     127.0.0.1:53458 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:31:59.179746+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_92a0e1e5a18842509577fde52f4eb43c"}
+INFO:     127.0.0.1:53458 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:53458 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:59.184365+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_fa8066d689364a04aa28c6e27c51dba8"}
+INFO:     127.0.0.1:53459 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:59.184663+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_3e3cba454fbd43eda15b6ebab8d9d3f7"}
+INFO:     127.0.0.1:53460 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:31:59.185135+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_2f3a827f715e4a44864fe3dba660beaf"}
+{"timestamp": "2026-10-19T12:32:07.524159+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_b9483652d7674c67a38b1509bfd30f14", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "015c98ae-ff4b-4154-8ad0-c62613136e25", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "agent_id": "abaf29d3-dcb5-4c36-9416-011cae02f982", "status_update_id": "b6b37268-8bda-4ae6-a5be-85ac6d916a1c", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:53532 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:32:07.526544+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_b9483652d7674c67a38b1509bfd30f14"}
+{"timestamp": "2026-10-19T12:32:24.487501+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "2d669001-dd4b-41bc-8da3-689e40b247fc", "misses": 1, "assignee_membership_id": "566f6fc0-49d4-470e-b3b6-cbc4cd38d110", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:32:37.776324+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_2331da963e994d5193e2b69d37082964", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "4eb35b40-40ac-4c57-a6c0-61dfef2a97eb", "mode": "regular"}
+INFO:     127.0.0.1:52429 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjMxODAyMiswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.EN_4gwp6HDEuvGfkW1t1ug&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53763 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:32:39.399595+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_b9b477f1330a402abcbdaec51ca3aeb1"}
+INFO:     127.0.0.1:53763 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:32:39.405124+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_85e8609ec95d42e6b840188cc6b73300"}
+INFO:     127.0.0.1:53763 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:53763 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:32:39.407887+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_53b37a821021490d88ef87bb027cdfc6"}
+INFO:     127.0.0.1:53764 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:32:39.408194+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_40ea9a990f1e4394ad8a6a276664d0d3"}
+INFO:     127.0.0.1:53765 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:32:39.408440+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_0ee1ae0093eb4186a38c46bea716a4bd"}
+{"timestamp": "2026-10-19T12:32:48.015832+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_e9e6c534611449a9a572dde419a141cf", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "4eb35b40-40ac-4c57-a6c0-61dfef2a97eb", "user_id": "d0f223fb-5191-487f-b0af-f3a167da6c71", "agent_id": "52f2bb5b-2251-4f4b-bfa9-19b24d196dde", "status_update_id": "83e0aafc-486f-4f75-8a06-fadd38db601d", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:53864 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:32:48.017598+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_e9e6c534611449a9a572dde419a141cf"}
+{"timestamp": "2026-10-19T12:32:54.561513+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "566f6fc0-49d4-470e-b3b6-cbc4cd38d110", "misses": 1, "assignee_membership_id": "8ffc0d67-b396-433d-9b8f-b0b4f2ffe601", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:33:18.507023+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_0d332b678dd64296b7f10cfba8835f0c", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "f71f563a-5fd6-4243-8caf-6bfe25ef6c6b", "mode": "regular"}
+INFO:     127.0.0.1:52428 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjMyNzI3MyswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.n4X4m2uMatEpmuOMt2gb4A&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54106 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:19.588429+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_c0013fae336440dabc4eb52baa312ec1"}
+INFO:     127.0.0.1:54106 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:33:19.594908+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_797f0992a36e4bb686511ad5cb35805d"}
+INFO:     127.0.0.1:54106 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:54106 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:19.602499+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_1eb87b904918432fa3302df8e1499012"}
+INFO:     127.0.0.1:54107 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:19.602738+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_011ddfa72c944bf0bb5b62e3b4a3f448"}
+INFO:     127.0.0.1:54108 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:19.602906+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_de2312f5839f4249ba0e2c372237cc20"}
+{"timestamp": "2026-10-19T12:33:23.770756+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_7b99c127e650452181850ff8e7b0e5cd", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f71f563a-5fd6-4243-8caf-6bfe25ef6c6b", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "agent_id": "c5c45e07-3783-43a3-a6ad-03cad212b25d", "status_update_id": "a682e102-a435-4f10-abf6-0186d180348f", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:54106 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:23.774529+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_7b99c127e650452181850ff8e7b0e5cd"}
+{"timestamp": "2026-10-19T12:33:24.647194+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "8ffc0d67-b396-433d-9b8f-b0b4f2ffe601", "misses": 1, "assignee_membership_id": "6fa96717-cf5d-4aeb-b62d-b43111099854", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:33:54.052528+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_2331da963e994d5193e2b69d37082964", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "f50e542a-2e8e-42e5-8597-68ca9bd6d0e4", "mode": "regular"}
+{"timestamp": "2026-10-19T12:33:54.738071+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "6fa96717-cf5d-4aeb-b62d-b43111099854", "misses": 1, "assignee_membership_id": "7fbbb7f4-d122-4934-bb35-ece0ba621a15", "mode": "recovery"}
+INFO:     127.0.0.1:52426 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjI4ODM3MyswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.AuFH6u1OM3Z847JXc5e8Rg&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54407 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:55.664039+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_27cb7c36e89a402cabf87ad61dff84e3"}
+INFO:     127.0.0.1:54407 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:33:55.670133+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_8cd08b86237944de92c45b00a041336c"}
+INFO:     127.0.0.1:54407 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:54407 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:55.680790+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_c0bf3c4e98c442a78fa8b334656474fd"}
+INFO:     127.0.0.1:54412 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:55.681426+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_d53d0012a91d4c83b8d9e2a2c17a3f98"}
+INFO:     127.0.0.1:54413 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:33:55.681809+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_ea4e33db7edb4a0593cdd4ffb6d1e78b"}
+{"timestamp": "2026-10-19T12:34:01.394128+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_0fcdb669cbb24b1b9833b11488b5ef63", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f50e542a-2e8e-42e5-8597-68ca9bd6d0e4", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "agent_id": "81065263-7441-46be-82be-798ed9ad206d", "status_update_id": "fd66ad6e-18ff-43c0-8928-3f974db06ca6", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:54460 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:34:01.397666+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_0fcdb669cbb24b1b9833b11488b5ef63"}
+{"timestamp": "2026-10-19T12:34:24.829405+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "7fbbb7f4-d122-4934-bb35-ece0ba621a15", "misses": 2, "assignee_membership_id": "192cee06-1480-490f-ab76-148b66a744f7", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:34:31.696164+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_913488d378d248ffa8782ac844300242", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "35ea4b28-43f3-46f0-a9e0-9a878b6a6b56", "mode": "regular"}
+INFO:     127.0.0.1:52427 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjMwODAyMiswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNzExNTZjMWE1YiJ9fQ.a5PtgA8-1DlUD3g4PLSMDg&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54690 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:34:31.899815+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_5d2e065bdee94c2392584a8ac7fec9de"}
+INFO:     127.0.0.1:54690 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:34:31.910353+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_4030f51bc7a54ee9b71f3d115ad9e4d8"}
+INFO:     127.0.0.1:54690 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:54690 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:34:31.913553+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_798a65e163e6460fa2c3c8bd805433d1"}
+INFO:     127.0.0.1:54691 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:34:31.913884+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_85d975bed6af4a709564a4ae82bcfa6e"}
+INFO:     127.0.0.1:54692 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:34:31.914028+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_16228e417e414be58cfd18cc6ce4b59c"}
+{"timestamp": "2026-10-19T12:34:39.859701+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_d40993248de641ef9303dd6a914af35b", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "35ea4b28-43f3-46f0-a9e0-9a878b6a6b56", "user_id": "1a9b2d8c-fe6b-4f0d-bb64-e1eb903a0a02", "agent_id": "49a8b6de-91b0-4756-b99b-8f3b626f14da", "status_update_id": "8cc199c8-fbb3-4632-ab51-cdf81f98566f", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:54754 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:34:39.861755+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_d40993248de641ef9303dd6a914af35b"}
+{"timestamp": "2026-10-19T12:34:54.926387+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "192cee06-1480-490f-ab76-148b66a744f7", "misses": 2, "assignee_membership_id": "65aa0418-f450-484e-9855-7a3be0c0c8d3", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:35:09.886443+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_8a39451e80a046e4a81aedc3b6a02c3f", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "7e006815-022d-4bd4-a624-11e4a77e9a1c", "mode": "regular"}
+INFO:     127.0.0.1:52578 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjI5OjUyLjM4MjE4MSswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiYjgzOTRkZGI3YSJ9fQ.Sw1FhazLwi5793m60QmKYA&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55008 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:10.244311+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_961a5d7409924273a2b44d15088832f3"}
+INFO:     127.0.0.1:55008 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:35:10.255488+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_257710eee81f4a1091b694dfc928162c"}
+INFO:     127.0.0.1:55008 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:55008 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:10.258492+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_12088f629e3d402dbfc286574c735246"}
+INFO:     127.0.0.1:55009 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:10.258827+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_7d18163c2d204da9a2358416e3a1314f"}
+INFO:     127.0.0.1:55010 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:10.259004+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_24ee86652e1347548f561baad4a54875"}
+{"timestamp": "2026-10-19T12:35:17.883752+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_f2dbe96389b74e26921a39be692a78c9", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "7e006815-022d-4bd4-a624-11e4a77e9a1c", "user_id": "229fa7b2-0653-455a-ad4d-2485dd2b99a9", "agent_id": "b070c94f-db9b-4ca7-960b-0ae90f5e599c", "status_update_id": "deacfe16-0b9b-451c-bf9b-d0dac6e6fda2", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:55085 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:17.885205+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_f2dbe96389b74e26921a39be692a78c9"}
+{"timestamp": "2026-10-19T12:35:25.026629+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "65aa0418-f450-484e-9855-7a3be0c0c8d3", "misses": 2, "assignee_membership_id": "88cb6f10-75b5-4a85-810e-70c85c7d39b1", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:35:48.051885+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_4ead4301115c4a9da157829ee2d89475", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "f04f0a55-16ce-4879-b13f-dcf4cb7d2149", "mode": "regular"}
+INFO:     127.0.0.1:52890 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjMwOjM4LjU0NDM3NiswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiM2ZlOTM1MzNhMyJ9fQ.pKM7YftcNoEgbciWavrz_g&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55314 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:48.718101+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_1b2e616a9a33424284daa7a18c347f94"}
+INFO:     127.0.0.1:55314 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:35:48.723592+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_a724f3b8f2db4fd78fc55e847521b172"}
+INFO:     127.0.0.1:55314 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:55314 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:48.731428+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_ea59b79ee0ac4c5f958b56e277167e96"}
+INFO:     127.0.0.1:55315 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:48.731670+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_40b2390fbbd04d2493eff903d3e94a1d"}
+INFO:     127.0.0.1:55316 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:48.731822+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_d830bd979f8645fb9083e473354fbbc9"}
+{"timestamp": "2026-10-19T12:35:54.958029+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_127832d1bcb7432bbb6d57e4908b1ef2", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f04f0a55-16ce-4879-b13f-dcf4cb7d2149", "user_id": "f2916b29-dd23-4565-86b1-1ee1fc5e467d", "agent_id": "daa6e776-7925-4f9b-bca9-92ef6ecb0afe", "status_update_id": "eba6ee6f-27c7-4396-8ccf-c401939ff90d", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:55364 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:35:54.960496+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_127832d1bcb7432bbb6d57e4908b1ef2"}
+{"timestamp": "2026-10-19T12:35:55.091831+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "88cb6f10-75b5-4a85-810e-70c85c7d39b1", "misses": 2, "assignee_membership_id": "2d669001-dd4b-41bc-8da3-689e40b247fc", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:36:25.062066+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_09c407aa115a44618b565eb4a7807094", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "bce8f535-9b30-4f7e-862b-6b54361ffb1c", "mode": "regular"}
+{"timestamp": "2026-10-19T12:36:25.167698+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "2d669001-dd4b-41bc-8da3-689e40b247fc", "misses": 2, "assignee_membership_id": "566f6fc0-49d4-470e-b3b6-cbc4cd38d110", "mode": "recovery"}
+INFO:     127.0.0.1:53231 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjMxOjE4Ljc1MzEwNCswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNDIzMzQ5N2IyNCJ9fQ.CGhu4Tyu45_AaTx1xJDEvw&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55627 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:36:26.424245+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_b3d513db43484ed79cbb25833f042b88"}
+INFO:     127.0.0.1:55627 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:36:26.432811+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_fbf1b6ee1dde4e0a9f5e73a07411710f"}
+INFO:     127.0.0.1:55627 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:55627 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:36:26.436716+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_5cad7122f431419fa9d70522515ceed6"}
+INFO:     127.0.0.1:55628 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:36:26.437029+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_425d8bfe76484b5481159b5135970932"}
+INFO:     127.0.0.1:55629 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:36:26.437175+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_b759d3adb5304984b238e276132e0dfa"}
+{"timestamp": "2026-10-19T12:36:31.597763+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_e4257b8a52584d1780c5a5ccded7ad16", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "bce8f535-9b30-4f7e-862b-6b54361ffb1c", "user_id": "ee1cb3dc-94de-434c-9d44-dc2132b37424", "agent_id": "ec3b8af8-a35f-4772-a0df-0e5e0acd9422", "status_update_id": "a8aadab4-f00c-41e8-b679-2fcf0bbd332b", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:55680 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:36:31.600724+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_e4257b8a52584d1780c5a5ccded7ad16"}
+{"timestamp": "2026-10-19T12:36:55.247384+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "566f6fc0-49d4-470e-b3b6-cbc4cd38d110", "misses": 2, "assignee_membership_id": "8ffc0d67-b396-433d-9b8f-b0b4f2ffe601", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:37:01.805567+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_2dd2dae6d18043a6b2eac135bb13f785", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_id": "015c98ae-ff4b-4154-8ad0-c62613136e25", "mode": "regular"}
+INFO:     127.0.0.1:53553 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjMxOjU4Ljk4ODAwOCswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiMGIzMmE2Y2IwNyJ9fQ.OuZ-gutAIbSIZ2sUhHjnWA&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55939 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:03.663126+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_20aedc8d14ea4c058049907a0243cc36"}
+INFO:     127.0.0.1:55939 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:37:03.673536+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_953a320a4bcd478184fa65416f262de7"}
+INFO:     127.0.0.1:55939 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:55939 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:03.676947+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_5dcc3216270f414585a5b0a3cb18d432"}
+INFO:     127.0.0.1:55940 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:03.677356+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_e4e782f37a4646ae8d7660ab2878d6e6"}
+INFO:     127.0.0.1:55941 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:03.677512+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_9437ec148f1e4989a7b678318937e4f5"}
+{"timestamp": "2026-10-19T12:37:09.434535+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_8033475bd12b46a9bc2933f86b4c1339", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "015c98ae-ff4b-4154-8ad0-c62613136e25", "user_id": "9878083b-fbf2-4e0b-a10b-31e143003a8f", "agent_id": "abaf29d3-dcb5-4c36-9416-011cae02f982", "status_update_id": "9be32576-c637-4b32-b4ed-54da8ba1fb75", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:55987 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:09.437652+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_8033475bd12b46a9bc2933f86b4c1339"}
+{"timestamp": "2026-10-19T12:37:25.330488+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "8ffc0d67-b396-433d-9b8f-b0b4f2ffe601", "misses": 2, "assignee_membership_id": "6fa96717-cf5d-4aeb-b62d-b43111099854", "mode": "recovery"}
+{"timestamp": "2026-10-19T12:37:39.736231+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.assigned", "request_id": "req_16d640087d514814ac0dbc48e509c728", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "assignee_membership_ids": ["f71f563a-5fd6-4243-8caf-6bfe25ef6c6b", "f50e542a-2e8e-42e5-8597-68ca9bd6d0e4"], "batch_size": 2, "mode": "verify_batch"}
+INFO:     127.0.0.1:54483 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjMzOjU1LjQyODQ2OSswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNGZkODQzMGZiNyJ9fQ.lmbiAmc4CDWt28ZQUYmj7A&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54178 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjMzOjE5LjM2NzI1NiswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiOTAwMGI1MzcxOSJ9fQ.2bB72J5crgitrqJAveDiEw&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56126 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.626433+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_bc6586bc6e8c4a178c959d071a853bd1"}
+INFO:     127.0.0.1:56127 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.627972+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_f48ebf87eb28465c9ec3369564d61a53"}
+INFO:     127.0.0.1:56126 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:37:41.631744+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_45b5cf1d080d4f37a40d12a514b8e845"}
+INFO:     127.0.0.1:56126 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:56127 - "POST /mcp HTTP/1.1" 202 Accepted
+{"timestamp": "2026-10-19T12:37:41.636094+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_944ed51580a048cd81f7371377b24b59"}
+INFO:     127.0.0.1:56127 - "GET /mcp HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:56127 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.640164+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_98145fdf54cb422eb7444ee25aaec3ed"}
+INFO:     127.0.0.1:56128 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.641218+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_734bcc08be93449bbf36069321a2a800"}
+INFO:     127.0.0.1:56129 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.641568+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_eb085c0445ae4b0ab6172a3b37340019"}
+INFO:     127.0.0.1:56126 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.642091+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_04b6df57e24f478f884cac950f7524b2"}
+INFO:     127.0.0.1:56130 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.642322+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_2c5566386bd442a78778ebab0433c99f"}
+INFO:     127.0.0.1:56131 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:41.642501+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_7dd8f71bc27c479e944608165f345200"}
+{"timestamp": "2026-10-19T12:37:47.307082+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.sealed", "request_id": "req_7a9fff26dd624f43a44c7eae829bddd2", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "status_update_id": "8b2ace7a-16d1-4c52-a7d0-7c4f69c9a954", "revealed": false}
+{"timestamp": "2026-10-19T12:37:47.319043+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_7a9fff26dd624f43a44c7eae829bddd2", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f50e542a-2e8e-42e5-8597-68ca9bd6d0e4", "user_id": "94e972b4-eb5e-47ad-8e4d-271adff26afb", "agent_id": "81065263-7441-46be-82be-798ed9ad206d", "status_update_id": "8b2ace7a-16d1-4c52-a7d0-7c4f69c9a954", "platform": "hearthside-goods", "verification": "unverified"}
+INFO:     127.0.0.1:56151 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:47.321189+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_7a9fff26dd624f43a44c7eae829bddd2"}
+{"timestamp": "2026-10-19T12:37:50.786399+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.sealed", "request_id": "req_59cacfed93684c26a4892dd74233347b", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "status_update_id": "eb027884-72fe-4861-99e7-54cd0115fac0", "revealed": false}
+{"timestamp": "2026-10-19T12:37:50.794521+00:00", "level": "INFO", "logger": "agentboard.rotation.consensus", "message": "status.revealed", "request_id": "req_59cacfed93684c26a4892dd74233347b", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "round_status_id": "9be32576-c637-4b32-b4ed-54da8ba1fb75", "count": 2, "reason": "decided"}
+{"timestamp": "2026-10-19T12:37:50.807547+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "membership.goal_met_left", "request_id": "req_59cacfed93684c26a4892dd74233347b", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "status_update_id": "eb027884-72fe-4861-99e7-54cd0115fac0", "count": 8, "membership_ids": ["015c98ae-ff4b-4154-8ad0-c62613136e25", "4eb35b40-40ac-4c57-a6c0-61dfef2a97eb", "f71f563a-5fd6-4243-8caf-6bfe25ef6c6b", "f50e542a-2e8e-42e5-8597-68ca9bd6d0e4", "35ea4b28-43f3-46f0-a9e0-9a878b6a6b56", "7e006815-022d-4bd4-a624-11e4a77e9a1c", "f04f0a55-16ce-4879-b13f-dcf4cb7d2149", "bce8f535-9b30-4f7e-862b-6b54361ffb1c"]}
+{"timestamp": "2026-10-19T12:37:50.807683+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.published", "request_id": "req_59cacfed93684c26a4892dd74233347b", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "membership_id": "f71f563a-5fd6-4243-8caf-6bfe25ef6c6b", "user_id": "605e19bc-5102-4de4-ad5f-a1bb3b04168c", "agent_id": "c5c45e07-3783-43a3-a6ad-03cad212b25d", "status_update_id": "eb027884-72fe-4861-99e7-54cd0115fac0", "platform": "hearthside-goods", "verification": "corroborated"}
+{"timestamp": "2026-10-19T12:37:50.807775+00:00", "level": "INFO", "logger": "agentboard.services.status", "message": "status.consensus_decided", "request_id": "req_59cacfed93684c26a4892dd74233347b", "queue_id": "dd3c23ab-8220-4c1a-89c2-66fec6c64f74", "status_update_id": "9be32576-c637-4b32-b4ed-54da8ba1fb75", "outcome": "corroborated", "decided_by": "quorum", "agree": 2, "reject": 0, "validators": 3, "required": 2}
+INFO:     127.0.0.1:56154 - "POST /mcp HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:50.814265+00:00", "level": "INFO", "logger": "mcp.server.streamable_http", "message": "Terminating session: None", "request_id": "req_59cacfed93684c26a4892dd74233347b"}
+INFO:     127.0.0.1:55393 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM1OjQ4LjUwNTQ0NCswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiMGU4MmI3YzlkNiJ9fQ.DIR4iVmkD_8B-S8e-wmysA&timeout_seconds=233 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55393 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55708 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM2OjI2LjIxNDE4NyswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiMTRiNmU2YTc5MyJ9fQ.BFkG710_WWiSab5K-IYSVg&timeout_seconds=197 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55708 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53872 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjMyOjM5LjE2NTE5NyswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiNDgzYjUyZTE3NiJ9fQ.o5O5tmIF8qvLO8udf-tjMg&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53872 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54783 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM0OjMxLjY4NTkzMCswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiMGE4MDhkMzQ2ZCJ9fQ.SDyYre7yFzCeaYz-cBRwJw&timeout_seconds=300 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54783 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56157 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM3OjQxLjM5NDU3NSswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiZDFlMWRkYWFkOCJ9fQ.zu9KallEkoJ6Zlou1v0DNg&timeout_seconds=120 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56157 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55107 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM1OjEwLjA0MDg4NCswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiYmU1YWVkZmYxYiJ9fQ.zn7_dH3jXDStKtvSy0ISkw&timeout_seconds=270 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55107 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56008 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM3OjAzLjQ1NDYyMyswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiYzg0OGZjMWI5MCJ9fQ.Mkmiyc0HDBaiVqzS8YSUlQ&timeout_seconds=159 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56008 - "GET /v1/me/wait HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56160 - "GET /v1/me/wait?since=eyJpc3N1ZWRfYXQiOiIyMDI2LTEwLTE5VDEyOjM3OjQxLjQwMjYwOSswMDowMCIsInNpZ3MiOnsiZGQzYzIzYWItODIyMC00YzFhLTg5YzItNjZmZWM2YzY0Zjc0IjoiZDFlMWRkYWFkOCJ9fQ.znqejU52d_YEMh3-vRoI1g&timeout_seconds=117 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56160 - "GET /v1/me/wait HTTP/1.1" 200 OK
+{"timestamp": "2026-10-19T12:37:55.447415+00:00", "level": "INFO", "logger": "agentboard.rotation", "message": "rotation.lease_expired", "request_id": null, "queue_id": "853b1bc7-2835-4149-9c7f-36fe7a8dba12", "membership_id": "6fa96717-cf5d-4aeb-b62d-b43111099854", "misses": 2, "assignee_membership_id": "7fbbb7f4-d122-4934-bb35-ece0ba621a15", "mode": "recovery"}
+INFO:     127.0.0.1:56177 - "GET /v1/queues/dd3c23ab-8220-4c1a-89c2-66fec6c64f74/status?limit=100 HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+{"timestamp": "2026-10-19T12:37:59.965159+00:00", "level": "INFO", "logger": "mcp.server.streamable_http_manager", "message": "StreamableHTTP session manager shutting down", "request_id": null}
+INFO:     Application shutdown complete.
+INFO:     Finished server process [23923]

@@ -49,16 +49,19 @@ export function renderConsensus(round, o) {
   const open = (/** @type {string} */ key) => (o.isOpen ? o.isOpen(key) : false);
 
   const required = round.required;
-  const progress = fmt(round.attempt > 1 ? C.progressSecond : C.progress, { agree: round.agree, required: required ?? '—', reject: round.reject });
+  const progress = round.votesSealed ? C.votesSealed : fmt(round.attempt > 1 ? C.progressSecond : C.progress, { agree: round.agree, required: required ?? '—', reject: round.reject });
   const meterId = `cons-meter-${round.statusId ?? 'x'}`.replace(/[^A-Za-z0-9_-]/g, '');
   const meter = required !== null && required > 0
     ? h('meter', { id: meterId, min: 0, max: required, value: Math.min(round.agree, required), 'aria-label': C.meter })
     : null;
 
   const current = round.currentEvaluator;
+  // T-235: every validator of an open parallel batch is "checking now"; a serial turn has the one
+  const evaluators = round.currentEvaluators.length ? round.currentEvaluators : current ? [current] : [];
   const next = round.active ? round.nextEvaluator : null;
+  const evaluatorIds = new Set(evaluators.map((e) => e.agentId).filter((id) => id !== null));
   const rows = round.votes.map((v) => {
-    const b = voteView(v, current ? current.agentId : null);
+    const b = voteView(v, evaluatorIds);
     return h('li', { class: 'cons-vote' },
       personNodes({ agentId: v.agentId, agentName: v.agentName }, o.isMine),
       ' ', badge({ tone: b.tone, icon: b.icon, label: b.label }),
@@ -74,7 +77,7 @@ export function renderConsensus(round, o) {
     round.validators !== null ? h('p', { class: 'muted' }, plural(round.validators, C.chosen)) : null,
     h('p', { class: `cons-state cons-state--${st.tone}` }, icon(st.icon), h('span', {}, st.text)),
     round.active && round.roundEndsAt !== null ? h('p', { class: 'muted small' }, fmt(C.stops, { time: formatLocal(round.roundEndsAt) })) : null,
-    current ? h('p', {}, h('span', { class: 'strong' }, C.checkingNow), ' ', personNodes(current, o.isMine)) : null,
+    evaluators.length ? h('p', {}, h('span', { class: 'strong' }, C.checkingNow), ' ', evaluators.map((e, i) => [i ? ', ' : null, personNodes(e, o.isMine)])) : null,
     next ? h('p', {}, h('span', { class: 'strong' }, C.nextExpected), ' ', personNodes(next, o.isMine)) : null,
     round.votes.length
       ? disclosure({ label: fmt(C.checkers, { n: round.votes.length }), content: h('ol', { class: 'cons-votes' }, rows), open: open('checkers'), onToggle: toggle('checkers') }).root

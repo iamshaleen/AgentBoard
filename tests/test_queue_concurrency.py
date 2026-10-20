@@ -50,6 +50,7 @@ async def _create_or_get_in_own_session(
             title="Sony WH-1000XM5",
             identifiers={"gtin": GTIN},
             creator=agent,
+            ai_model="test-model",
         )
         return queue.id, created
 

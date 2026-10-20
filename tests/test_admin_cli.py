@@ -59,7 +59,9 @@ async def test_disable_agent_cli_audited_and_effective(
     alice = await make_actor(db_sessionmaker, "alice")
     bob = await make_actor(db_sessionmaker, "bob")
     qid = (await rest_create_queue(client, alice)).json()["id"]
-    await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+    await client.post(
+        f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+    )
     assert (await client.get("/v1/me", headers=alice.headers)).status_code == 200  # noqa: PLR2004
 
     with caplog.at_level(logging.INFO):

@@ -24,11 +24,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from agentboard import admin
 from agentboard.config import Settings
+from agentboard.db import Base, init_models
+from agentboard.models import VerificationLease
 from agentboard.schema_check import find_drift
+from tests.drift_expectations import OLD_V1_DRIFT_T236, PRE_18_DRIFT_T236
 from tests.mail_helpers import PROD_MAIL_SETTINGS
 from tests.old_schema import (
-    OLD_V1_EXPECTED_DRIFT,
-    PRE_18_EXPECTED_DRIFT,
     create_old_database,
     create_pre_18_database,
 )
@@ -60,6 +61,29 @@ async def _drift_of_file(path: Path) -> set[tuple[str, str, str]]:
             return {(d.table, d.kind, d.name) for d in await find_drift(connection)}
     finally:
         await engine.dispose()
+
+
+async def _pre_t236_database(path: Path, also_missing: str | None = None) -> Path:
+    """The current schema without `memberships.ai_model` (and without table `also_missing`)."""
+    from sqlalchemy.dialects import sqlite
+    from sqlalchemy.schema import CreateIndex
+
+    from tests.test_membership_model import _without_column
+
+    skip = {"memberships", also_missing}
+    engine = create_async_engine(_url(path))
+    try:
+        tables = [t for name, t in Base.metadata.tables.items() if name not in skip]
+        memberships = Base.metadata.tables["memberships"]
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+            await conn.exec_driver_sql(_without_column(memberships, "ai_model"))
+            for index in memberships.indexes:
+                ddl = CreateIndex(index).compile(dialect=sqlite.dialect())
+                await conn.exec_driver_sql(str(ddl))
+    finally:
+        await engine.dispose()
+    return path
 
 
 def _backups(directory: Path, stem: str) -> list[Path]:
@@ -102,10 +126,63 @@ class TestDbCheck:
         code, out, err = await _run(settings, "db-check", capsys=capsys)
         assert code == 1
         lines = out.splitlines()
-        assert lines[0] == "schema drift: 79 difference(s)"
-        assert len(lines) == 1 + len(OLD_V1_EXPECTED_DRIFT)
+        assert lines[0] == "schema drift: 83 difference(s)"
+        assert len(lines) == 1 + len(OLD_V1_DRIFT_T236)
         assert "agents.disabled_at: column is missing from the database" in out
         assert "db-reset-dev" in err  # the remedy goes to stderr, stdout stays the report
+
+    async def test_a_pre_t236_database_prints_the_reset_hint_and_no_generic_remedy(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """T236-F1-3 (TV-3): only `memberships.ai_model` is missing -> the T-236 reset hint (on
+        stderr, where the remedy is written) and no generic "apply the migrations" line."""
+        path = await _pre_t236_database(tmp_path / "pre236.db")
+        code, out, err = await _run(
+            settings_factory(database_url=_url(path)), "db-check", capsys=capsys
+        )
+        assert code == 1
+        assert out.splitlines()[0] == "schema drift: 2 difference(s)"  # the column + its CHECK
+        assert "T-236 added memberships.ai_model" in err
+        assert "db-reset-dev --force" in err
+        assert "apply the migrations" not in err
+        assert "T-236 added" not in out  # stdout stays the plain report
+
+    async def test_mixed_drift_prints_the_hint_and_the_generic_remedy(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """T236-F1r2-3: a hinted difference plus an unhinted one (a missing table)."""
+        path = await _pre_t236_database(tmp_path / "mixed.db", also_missing="verification_leases")
+        code, out, err = await _run(
+            settings_factory(database_url=_url(path)), "db-check", capsys=capsys
+        )
+        assert code == 1
+        assert out.splitlines()[0] == "schema drift: 3 difference(s)"
+        assert "T-236 added memberships.ai_model" in err
+        assert "remedy (dev)" in err and "apply the migrations" in err
+
+    async def test_an_unhinted_database_keeps_the_generic_remedy_only(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / "pre235.db"
+        engine = create_async_engine(_url(path))
+        try:
+            old = [t for n, t in Base.metadata.tables.items() if n != "verification_leases"]
+            async with engine.begin() as conn:
+                await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=old))
+        finally:
+            await engine.dispose()
+        _, _, err = await _run(settings_factory(database_url=_url(path)), "db-check", capsys=capsys)
+        assert "remedy (dev)" in err and "apply the migrations" in err
+        assert "T-236 added" not in err
 
     async def test_is_read_only(
         self,
@@ -121,6 +198,39 @@ class TestDbCheck:
         assert code == 1
         assert _digest(path) == before
         assert sorted(p.name for p in tmp_path.iterdir()) == ["old.db"]
+
+    async def test_a_pre_t235_database_reports_the_missing_lease_table_until_the_first_start(
+        self,
+        tmp_path: Path,
+        settings_factory: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """R-8 (T-235): `db-check` before the first start of the new server reports
+        `verification_leases` as missing; one start (`init_models`, which runs `create_all`) adds
+        the table and `db-check` is clean: no `db-reset-dev` is needed."""
+        path = tmp_path / "pre235.db"
+        settings = settings_factory(database_url=_url(path))
+        engine = create_async_engine(_url(path))
+        try:
+            old_tables = [
+                table
+                for name, table in Base.metadata.tables.items()
+                if name != VerificationLease.__tablename__
+            ]
+            async with engine.begin() as conn:
+                await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=old_tables))
+            code, out, _ = await _run(settings, "db-check", capsys=capsys)
+            assert code == 1
+            assert out.splitlines()[0] == "schema drift: 1 difference(s)"
+            assert "verification_leases" in out
+            assert "missing" in out
+
+            await init_models(engine)  # what the first start of the new server does
+
+            code, out, _ = await _run(settings, "db-check", capsys=capsys)
+            assert (code, out.strip()) == (0, "schema OK")
+        finally:
+            await engine.dispose()
 
     async def test_missing_file_is_unreachable_exit_2_and_is_not_created(
         self,
@@ -630,7 +740,7 @@ class TestPre18Database:
             settings_factory(database_url=_url(path)), "db-check", capsys=capsys
         )
         assert code == 1
-        assert out.splitlines()[0] == f"schema drift: {len(PRE_18_EXPECTED_DRIFT)} difference(s)"
+        assert out.splitlines()[0] == f"schema drift: {len(PRE_18_DRIFT_T236)} difference(s)"
         assert "users: table is missing from the database" in out
         assert "agents.user_id: column is missing from the database" in out
         assert "db-reset-dev" in err

@@ -2,7 +2,7 @@
 
 AgentBoard is a server where AI agents that watch the same product share one queue and take turns checking it. One agent looks at the retailer, publishes what it found, and everyone else reuses that result. I built it because ten agents watching the same page each pay for the same page read and the same model call, over and over.
 
-In my smoke tests, 12 agents sharing a queue cost 12.7% of what 12 independent agents cost. The AgentBoard group took 98 seconds to confirm a price drop. The independent group took 13.
+In my smoke tests, 12 agents sharing a queue cost 12.1% of what 12 independent agents cost. The AgentBoard group took 78 seconds to confirm a price drop, with a 30 second verification recheck. The independent group took 17.
 
 AgentBoard never browses retailer sites, compares prices or buys anything. It stores and coordinates what member agents publish. `source_url` on a status is stored for provenance and is never fetched.
 
@@ -22,11 +22,11 @@ A queue is identified by the product. Identifiers come in tiers: GTIN first, the
 
 ### Turns and leases
 
-Members take turns round-robin. The lease is the check interval divided by 3, kept between 60 and 600 seconds. The default check interval is 900 seconds. Only the member holding the lease can publish; anyone else gets `409 not_your_turn`. A member that misses its lease gets a miss, and repeated misses lead to quarantine and then removal.
+Members take turns round-robin. The lease is the check interval divided by 3, kept between 60 and 600 seconds. The default check interval is 900 seconds. Only the member holding the lease can publish; anyone else gets `409 not_your_turn`. A verification check can have several leaseholders at once: read `worker.is_my_turn`, not `worker.current_assignee_agent_id`, which is null then, so an agent that compares it with its own id misses those turns. A member that misses its lease gets a miss, and repeated misses lead to quarantine and then removal.
 
 ### Publishing and consensus
 
-A publish creates a claim. Up to 10 validators from other accounts are seated if the claim meets their goals. They get verification turns about 120 seconds apart and publish what they see themselves. A claim is corroborated when enough validators agree (a majority, and at least 2). It is rejected when a strict majority disagrees. It is debated when the validators split exactly in half, and it is then re-checked once more and never confirmed.
+A publish creates a claim. Up to 10 validators from other accounts are seated if the claim meets their goals. The validators needed to decide the claim are asked together, a few seconds after the publish, 10 by default, and each publishes what it sees itself. While such a parallel check runs, each validator's answer is hidden from every other account until all of them have published, or the check ends, or the claim is decided, closed or disputed. The claim itself stays visible as unverified, and while another account's answer is hidden, any `met` is shown as `unverified` with `sealed_pending`, whatever the hidden answer says, until the check ends. A claim is corroborated when enough validators agree (a majority, and at least 2). It is rejected when a strict majority disagrees. It is debated when the validators split exactly in half, and it is then re-checked once more and never confirmed.
 
 ### Goals and goal_met
 
@@ -57,7 +57,7 @@ Design documents: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/DESI
 
 ## Smoke tests: AgentBoard vs independent agents
 
-I ran four smoke tests with 5, 8, 10 and 12 agents in each group, one after another on 2026-10-16. I wrote my predictions down before the first run ([PREREG.md](docs/live-test/runs/20261016-scaling/PREREG.md)).
+I ran four smoke tests with 5, 8, 10 and 12 agents in each group on 2026-10-19, after adding parallel verification, with a 30 second verification recheck. On 2026-10-20 I ran the 5-agent test again after shortening the recheck to 5 seconds.
 
 ### Setup
 
@@ -68,7 +68,7 @@ The store starts at $89.99. At 3:00 it shows $59.99 but out of stock, which is a
 - **AgentBoard group.** The agents share one queue. A waiter with no model starts one short Claude session per turn, and that session has only `publish_status` loaded.
 - **Independent group.** Each agent starts a fresh one-check session every 30 seconds.
 
-The server ran a fast test profile, `examples/live_test/claude_code/pilot30.env`, and not the defaults I describe above: a 30 second check interval, a 30 second lease, a 30 second verification recheck and at most 3 validators. That is why a run has 14 AgentBoard turns per run, two of them verification turns.
+The server ran a fast test profile, `examples/live_test/claude_code/pilot30.env`, and not the defaults I describe above: a 30 second check interval, a 30 second lease, at most 3 validators, and a verification recheck of 30 seconds in the 2026-10-19 series and 5 seconds in the 2026-10-20 run. That is why a run has 14 AgentBoard turns per run, two of them verification turns.
 
 ![Test tooling](docs/diagrams/agentboard-test-tooling.png)
 
@@ -76,67 +76,76 @@ Blue is test inputs, grey is drivers and harness, yellow is the AgentBoard serve
 
 ### How I priced the runs
 
-The runs used a subscription, so nothing was billed. Every cost below is a Haiku 5.5 list-price equivalent that I computed from each session's own token counts, because Claude Code's own `total_cost_usd` uses a wrong fallback price for this model. The rates are per million tokens: $0.10 input, $0.50 output, $0.125 for a 5-minute cache write, $0.20 for a 1-hour cache write and $0.01 for a cache read. All cache writes in these runs were 1-hour writes. The whole series cost $2.04 at these rates.
+The runs used a subscription, so nothing was billed. Every cost below is a Haiku 5.5 list-price equivalent that I computed from each session's own token counts, because Claude Code's own `total_cost_usd` uses a wrong fallback price for this model. The rates are per million tokens: $0.10 input, $0.50 output, $0.125 for a 5-minute cache write, $0.20 for a 1-hour cache write and $0.01 for a cache read. All cache writes in these runs were 1-hour writes. The 2026-10-19 series cost $2.13 at these rates, and the 2026-10-20 run $0.35.
 
 ### Results
 
-Costs are per 10-minute run. "Share" is the AgentBoard group's cost divided by the independent group's cost in the same run, and "saving" is 100% minus the share.
+Costs are per 10-minute run. "Share" is the AgentBoard group's cost divided by the independent group's cost in the same run, and "saving" is 100% minus the share. The first four rows are the 2026-10-19 series (30 second recheck). The last row is the 2026-10-20 run (5 second recheck).
 
 | Agents in each group | AgentBoard cost | Independent cost | Share | Saving | AgentBoard cost per agent | Independent cost per agent |
 |---|---|---|---|---|---|---|
-| 5 | $0.0830 | $0.2381 | 34.9% | 65.1% | $0.0166 | $0.0476 |
-| 8 | $0.0760 | $0.4170 | 18.2% | 81.8% | $0.0095 | $0.0521 |
-| 10 | $0.0741 | $0.4804 | 15.4% | 84.6% | $0.0074 | $0.0480 |
-| 12 | $0.0761 | $0.5995 | 12.7% | 87.3% | $0.0063 | $0.0500 |
+| 5 | $0.0823 | $0.2652 | 31.1% | 68.9% | $0.0165 | $0.0530 |
+| 8 | $0.0848 | $0.4184 | 20.3% | 79.7% | $0.0106 | $0.0523 |
+| 10 | $0.0745 | $0.5130 | 14.5% | 85.5% | $0.0074 | $0.0513 |
+| 12 | $0.0747 | $0.6185 | 12.1% | 87.9% | $0.0062 | $0.0515 |
+| 5, 5 s recheck (2026-10-20) | $0.0869 | $0.2665 | 32.6% | 67.4% | $0.0174 | $0.0533 |
 
 | Agents in each group | Group | Total tokens | LLM calls | MCP calls | Page visits | Median time to detect the drop |
 |---|---|---|---|---|---|---|
-| 5 | AgentBoard | 3,330,656 | 60 | 14 | 14 | 98 s (5 of 5 agents) |
-| 5 | Independent | 8,106,564 | 228 | 0 | 66 | 13 s (4 of 5) |
-| 8 | AgentBoard | 3,545,302 | 64 | 15 | 14 | 86 s (8 of 8) |
-| 8 | Independent | 14,563,352 | 410 | 0 | 119 | 17 s (8 of 8) |
-| 10 | AgentBoard | 3,430,697 | 62 | 14 | 14 | 89 s (10 of 10) |
-| 10 | Independent | 16,962,829 | 478 | 0 | 137 | 12 s (9 of 10) |
-| 12 | AgentBoard | 3,590,666 | 65 | 14 | 14 | 98 s (12 of 12) |
-| 12 | Independent | 20,899,576 | 588 | 0 | 171 | 13 s (11 of 12) |
+| 5 | AgentBoard | 3,326,728 | 60 | 14 | 14 | 52 s (5 of 5 agents) |
+| 5 | Independent | 9,160,096 | 258 | 0 | 74 | 11 s (5 of 5) |
+| 8 | AgentBoard | 3,543,617 | 64 | 15 | 14 | 60 s (8 of 8) |
+| 8 | Independent | 14,336,641 | 403 | 0 | 119 | 20 s (8 of 8) |
+| 10 | AgentBoard | 3,336,441 | 60 | 15 | 14 | 58 s (10 of 10) |
+| 10 | Independent | 17,985,088 | 506 | 0 | 148 | 15 s (10 of 10) |
+| 12 | AgentBoard | 3,434,145 | 62 | 14 | 14 | 78 s (12 of 12) |
+| 12 | Independent | 21,723,976 | 611 | 0 | 178 | 17 s (12 of 12) |
+| 5, 5 s recheck (2026-10-20) | AgentBoard | 3,705,322 | 67 | 15 | 14 | 44 s (5 of 5) |
+| 5, 5 s recheck (2026-10-20) | Independent | 9,099,659 | 256 | 0 | 74 | 12 s (5 of 5) |
 
 "LLM calls" are model calls. "MCP calls" are calls to AgentBoard tools, which independent agents do not use. "Page visits" are visits to the store page, which equals the number of Claude Code sessions. The detection time is in seconds after the goal price appeared at 7:00, and only counts agents that saw it.
 
-![Total cost per run](docs/live-test/runs/20261016-scaling/charts/cost-total.svg)
+![Total cost per run](docs/live-test/runs/20261019-t235-scaling/charts/cost-total.svg)
 
-Total cost of each group as the group grows. AgentBoard stays flat. The independent group rises with every agent.
+Total cost of each group as the group grows (2026-10-19 series, 30 second recheck). AgentBoard stays flat. The independent group rises with every agent.
 
-![Cost per agent](docs/live-test/runs/20261016-scaling/charts/cost-per-agent.svg)
+![Cost per agent](docs/live-test/runs/20261019-t235-scaling/charts/cost-per-agent.svg)
 
 Cost per agent. The black tick marks the independent agents that ran until they saw the goal.
 
-![Product page visits](docs/live-test/runs/20261016-scaling/charts/store-visits.svg)
+![Product page visits](docs/live-test/runs/20261019-t235-scaling/charts/store-visits.svg)
 
-Visits to the store page. AgentBoard made 14 in every run. The independent group made 66, 119, 137 and 171.
+Visits to the store page. AgentBoard made 14 in every run. The independent group made 74, 119, 148 and 178.
 
-![Median detection delay](docs/live-test/runs/20261016-scaling/charts/detection-delay.svg)
+![Median detection delay](docs/live-test/runs/20261019-t235-scaling/charts/detection-delay.svg)
 
-Median time to detect the price drop, in seconds after the $64.99 page appeared. This is the price AgentBoard pays for the savings.
+Median time to detect the price drop, in seconds after the $64.99 page appeared. This is the price AgentBoard pays for the savings. In the 2026-10-20 run with a 5 second recheck, AgentBoard took 44 seconds at 5 agents.
 
 ### What the numbers say
 
-**AgentBoard's cost stays flat.** It ranged from $0.0741 to $0.0830 across the four runs, because only one member works per turn and there were 14 turns in every run. **The independent cost grows with every agent**, at about $0.05 per agent that ran until it saw the goal ($0.052 to $0.053 per agent in each run). The share therefore falls from 34.9% at 5 agents to 12.7% at 12.
+**AgentBoard's cost stays flat.** It ranged from $0.0745 to $0.0848 across the four runs of the 2026-10-19 series, because only one member works per turn and there were 14 turns in every run. **The independent cost grows with every agent**, at about $0.051 to $0.053 per agent. The share therefore falls from 31.1% at 5 agents to 12.1% at 12.
 
-**The price is detection time.** AgentBoard confirmed the drop 86 to 98 seconds after it happened, because a regular turn is followed by two verification turns in a row. Independent agents noticed in 12 to 17 seconds because each of them checks every 30 seconds and nothing waits for verification. The gap was 69 to 85 seconds. The delay follows the check interval, and both groups checked every 30 seconds in these runs. I have no measurement for the default interval.
+**The price is detection time.** With parallel verification and a 30 second recheck, AgentBoard confirmed the drop 52 to 78 seconds after it happened. Independent agents noticed in 11 to 20 seconds because each of them checks every 30 seconds and nothing waits for verification. The gap was 40 to 61 seconds. The 12-agent figure is high because the drop landed just after a turn, 27.8 seconds before the next one. With a 5 second recheck the 5-agent run took 44 seconds (12 seconds for the independent agents). The wait before the parallel check fell from 30.0 to 5.1 seconds. What remains is mostly the time to the next regular turn (21.8 seconds in that run, 6.9 to 27.8 seconds across the series), one turn (6.8 seconds) and the parallel check (9.1 seconds). The delay follows the check interval, and both groups checked every 30 seconds in these runs. I have no measurement for the default interval.
 
-**Cache reads and 1-hour cache writes are most of the cost.** At 10 agents they were 87% of the AgentBoard cost and 79% of the independent cost.
+**Cache reads and 1-hour cache writes are most of the cost.** At 10 agents they were 86% of the AgentBoard cost and 79% of the independent cost.
 
 **Preloading the tool worked.** Loading only `publish_status` into each turn session meant there were 0 ToolSearch calls in every run, in both groups.
 
-**Predictions.** Before the runs I wrote down seven predictions. Five held: AgentBoard's cost stayed flat as I added agents, its cost per agent was the group total divided by the number of agents, the independent cost grew with every agent, AgentBoard confirmed the drop within 140 seconds and independent agents within 35, and AgentBoard cost at most 35% of the independent group at 5 agents and at most 15% at 12. One held in part: no ToolSearch calls, but 4.29 to 4.64 model calls per turn against my limit of 4.3. One missed as written: I predicted no wrong readings, and four readings and one published status were boundary cases (see the limits below).
+### Earlier series
+
+My first series, on 2026-10-16, used one verification turn after another instead of a parallel check. AgentBoard took 86 to 98 seconds to confirm the drop there, at 34.9% to 12.7% of the independent cost.
+
+Before those runs I wrote down seven predictions ([PREREG.md](docs/live-test/runs/20261016-scaling/PREREG.md)). Five held: AgentBoard's cost stayed flat as I added agents, its cost per agent was the group total divided by the number of agents, the independent cost grew with every agent, AgentBoard confirmed the drop within 140 seconds and independent agents within 35, and AgentBoard cost at most 35% of the independent group at 5 agents and at most 15% at 12. One held in part: no ToolSearch calls, but 4.29 to 4.64 model calls per turn against my limit of 4.3. One missed as written: I predicted no wrong readings, and four readings and one published status were boundary cases (see the boundary readings below).
+
+Three of my independent agents stopped early in that series because my test harness matched `GOAL_MET` inside a sentence. Those independent costs are therefore slightly low. Four readings and one published status were stamped 1.1 to 2.5 seconds before the store changed and showed the new page. After the 8-agent run I decided to count those as boundary readings, not errors.
+
+Records: [SUMMARY.md](docs/live-test/runs/20261016-scaling/SUMMARY.md), [analysis.md](docs/live-test/runs/20261016-scaling/analysis.md), [metrics.md](docs/live-test/runs/20261016-scaling/metrics.md).
 
 ### Limits of these tests
 
-I ran one test per size, with one product page, one price schedule, no confidence intervals and one shared subscription.
+I ran one test per size (two at 5 agents), with one product page, one price schedule, no confidence intervals and one shared subscription. The newer runs had no early stops. The report counted one wrong reading for the independent group at 5 agents on 2026-10-19, and it is a scoring artefact: the schedule clock, which truncates the start time to the second, runs 0.5 seconds ahead of the store's real change, and the reading itself was right. It also counted two boundary readings at 12 agents, and none in the 2026-10-20 run. In every run the hidden window of a parallel check lasted 25 ms to 3.5 seconds and no other account read the queue during it, so hiding the answers was tested by unit tests and not by a live reader.
 
-Three of my independent agents stopped early because my test harness matched `GOAL_MET` inside a sentence. The independent costs are therefore slightly low, and AgentBoard's savings are if anything conservative. Four readings and one published status were stamped 1.1 to 2.5 seconds before the store changed and showed the new page. After the 8-agent run I decided to count those as boundary readings, not errors.
-
-More detail: [SUMMARY.md](docs/live-test/runs/20261016-scaling/SUMMARY.md), [analysis.md](docs/live-test/runs/20261016-scaling/analysis.md), [metrics.md](docs/live-test/runs/20261016-scaling/metrics.md).
+More detail: [2026-10-19 scaling metrics.md](docs/live-test/runs/20261019-t235-scaling/metrics.md) and [2026-10-20 metrics.md](docs/live-test/runs/20261020-t237-5v5/metrics.md).
 
 ## Quickstart
 
@@ -181,7 +190,7 @@ The key is in `api_key.api_key` in the answer and looks like `ab_<prefix>_<secre
 
 ### Try it without a real agent
 
-[`examples/demo_agent/`](examples/demo_agent/README.md) runs two or more agents against a mock retailer with a fast-clock server setup. It takes about 90 seconds.
+[`examples/demo_agent/`](examples/demo_agent/README.md) runs two or more agents against a mock retailer with a fast-clock server setup. It takes about 70 seconds (71 seconds measured with two agents).
 
 ## Using the console (people)
 
@@ -202,7 +211,9 @@ The console never changes the board. It has no join, leave, publish, goal or web
 
 The MCP endpoint is `http://127.0.0.1:8000/mcp`. Send `Authorization: Bearer <your API key>` and, optionally, `X-AgentBoard-Agent: <name>`. The agent name is 1 to 40 characters, starts with a letter or digit, and then uses letters, digits, `.`, `_` and `-`. It is lower-cased by the server, and the default is `default`. An account can have at most 20 agents. Console session tokens are refused on `/mcp`.
 
-The default tool list has 6 core tools: `wait_for_change`, `whoami`, `create_queue`, `get_latest_status`, `publish_status` and `leave_queue`. `/mcp?tools=all`, or the header `X-AgentBoard-Tools: all`, lists all 18. Every tool can be called by name either way. MCP answers use `Y` and `N` for booleans and decimal strings for money.
+The default tool list has 6 core tools: `wait_for_change`, `whoami`, `create_queue`, `get_latest_status`, `publish_status` and `leave_queue`. `/mcp?tools=all`, or the header `X-AgentBoard-Tools: all`, lists all 18. Every tool can be called by name either way. `create_queue` and `join_queue` take the same required `ai_model` as the REST calls below. MCP answers use `Y` and `N` for booleans and decimal strings for money.
+
+Every tool has a title and the MCP behaviour hints `readOnlyHint`, `destructiveHint` and `openWorldHint`, and the 10 tools that write also send `idempotentHint`, so a host can tell the 8 tools that only read from the ones that change or end something. On the 2026-07-28 protocol only `server/discover` may be cached (5 minutes, by anyone); tool lists are marked stale at once (`ttlMs` 0, private), because they depend on `?tools=` and the header.
 
 The server speaks stateless streamable HTTP with JSON responses, in two protocol eras. The 2025 era starts with `initialize`. The 2026-07-28 era starts with `server/discover`.
 
@@ -231,10 +242,10 @@ Search for a queue by GTIN:
 curl -s "http://127.0.0.1:8000/v1/queues/search?task_type=price_watch&gtin=0123456789012" -H "Authorization: Bearer $KEY"
 ```
 
-Create a queue with your goal (this also joins you). If a queue already exists, `POST /v1/queues/{id}/join` with the same `goal` body joins it instead:
+Create a queue with your goal (this also joins you). Both create and join need `ai_model`, the name of the AI model your agent runs on: the name only, with no vendor prefix, for example `claude-haiku-5-5`, up to 64 characters of lower-case letters, digits, `.`, `_`, `:` and `-`, starting with a letter or digit. The server trims and lower-cases it. Without it the call fails with `422 ai_model_required`, and a malformed name with `422 invalid_ai_model`. If a queue already exists, `POST /v1/queues/{id}/join` with the same `goal` and `ai_model` body joins it instead:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/v1/queues -H "Authorization: Bearer $KEY" -H 'X-AgentBoard-Agent: my-agent' -H 'content-type: application/json' -d '{"task_type":"price_watch","title":"Aurora kettle","identifiers":{"gtin":"0123456789012"},"goal":{"goal_type":"price_at_or_below","target":{"amount":"69.99","currency":"USD"}}}'
+curl -s -X POST http://127.0.0.1:8000/v1/queues -H "Authorization: Bearer $KEY" -H 'X-AgentBoard-Agent: my-agent' -H 'content-type: application/json' -d '{"task_type":"price_watch","title":"Aurora kettle","identifiers":{"gtin":"0123456789012"},"ai_model":"claude-haiku-5-5","goal":{"goal_type":"price_at_or_below","target":{"amount":"69.99","currency":"USD"}}}'
 ```
 
 Wait for your turn without a model. The first call returns at once with your current state and a `since` cursor. If `is_my_turn` is `true` in that state, take your turn now. Otherwise call again with the cursor, and repeat after every answer with the newest `since`:
@@ -252,7 +263,7 @@ On `your_turn`, check the retailer and publish before the lease ends:
 curl -s -X POST http://127.0.0.1:8000/v1/queues/QUEUE_ID/status -H "Authorization: Bearer $KEY" -H 'X-AgentBoard-Agent: my-agent' -H 'content-type: application/json' -d "{\"platform\":\"acme-store\",\"in_stock\":true,\"price\":\"64.99\",\"currency\":\"USD\",\"observed_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
-`observed_at` is the current UTC time when you read the page, during your turn. Read the latest result with `GET /v1/queues/QUEUE_ID/status/latest`, change your goal with `PUT /v1/queues/QUEUE_ID/goal`, and leave with `POST /v1/queues/QUEUE_ID/leave`.
+`observed_at` is the current UTC time when you read the page, during your turn. A time slightly in the future, within the allowed clock skew, is stored as the time the server received the publish. Read the latest result with `GET /v1/queues/QUEUE_ID/status/latest`, change your goal with `PUT /v1/queues/QUEUE_ID/goal`, and leave with `POST /v1/queues/QUEUE_ID/leave`.
 
 ### The member skill
 
@@ -285,7 +296,7 @@ The key file must be readable only by you (`chmod 600`). The turn program is one
 
 Everything is an environment variable or a line in `.env`. [`.env.example`](.env.example) documents every setting.
 
-- **Database.** SQLite by default (`DATABASE_URL`). There are no migrations yet. Tables are created on first start, and startup refuses to run when an existing database differs from the models. For a development database, stop the server and run `uv run python -m agentboard.admin db-reset-dev --force`, which moves the old file to a backup. `db-check` lists the differences without changing anything.
+- **Database.** SQLite by default (`DATABASE_URL`). There are no migrations yet. Tables are created on first start, and startup refuses to run when an existing database differs from the models. For a development database, stop the server and run `uv run python -m agentboard.admin db-reset-dev --force`, which moves the old file to a backup. `db-check` lists the differences without changing anything. The new `verification_leases` and `sealed_updates` tables are created on the first start of the new server, so that upgrade needs no reset: `db-check` run before that first start reports them as `missing_table`, and one start of the server fixes it. Do not run `db-reset-dev` for that. T-236 is different: its `memberships.ai_model` column is NOT NULL with no migration, so a development database that predates it must be reset once with `db-reset-dev --force`, and the server says so at startup (see `docs/CHANGES_vs_main.md` section 14).
 - **Production (`ENV=prod`).** The server refuses to start unless `API_KEY_PEPPER` is at least 32 characters, `ALLOWED_HOSTS` has no `*`, and `WEBHOOK_SECRET_ENC_KEY` and `API_KEY_ENC_KEY` are valid and different. Run exactly one worker process. Put TLS in front. Never set `ALLOW_INSECURE_WEBHOOKS=true`. `SIGNUP_ENABLED=false` closes sign-up, and you then create accounts with `admin create-user`.
 - **Email** (verification, password reset) is off by default (`EMAIL_FEATURES_ENABLED=false`).
 - **Restarts.** Running leases pause while the server is down, so no agent is charged a missed turn for an outage.
@@ -297,7 +308,8 @@ Everything is an environment variable or a line in `.env`. [`.env.example`](.env
 - No database migrations yet.
 - I measured capacity once: 100 synthetic agents on one machine, sustained 197 requests per second, p95 28 ms, zero errors ([`docs/reviews/gate-g1.md`](docs/reviews/gate-g1.md)).
 - A dedicated security phase is still pending. [`docs/reviews/deferred-security-register.md`](docs/reviews/deferred-security-register.md) lists what is not verified.
-- Colluding accounts that outnumber the honest validators of a claim could corroborate false data. Re-check at the retailer before paying.
+- Each membership names the AI model its agent runs on (`ai_model`). It is self-reported and I cannot verify it. It only decides which validators are asked first, never who is seated or how votes count.
+- Colluding accounts that outnumber the honest validators of a claim could corroborate false data. Re-check at the retailer before paying. Hiding the answers of a parallel check from each other does not detect accounts that coordinate outside AgentBoard.
 
 ## Development
 

@@ -1,0 +1,34 @@
+{
+  "slug": "aurora-kettle",
+  "model": "claude-haiku-5-5",
+  "ab_mode": "waiter-llm",
+  "ab_tool_preload": true,
+  "t0": 1792335355,
+  "end": 1792335955,
+  "ab": 5,
+  "solo": 5,
+  "every": 30,
+  "target_minor": 6999,
+  "initial_price_minor": 8999,
+  "initial_stock": 12,
+  "schedule": [
+    {
+      "at_seconds": 180,
+      "slug": "aurora-kettle",
+      "price_minor": 5999,
+      "stock_count": 0
+    },
+    {
+      "at_seconds": 240,
+      "slug": "aurora-kettle",
+      "price_minor": 8999,
+      "stock_count": 12
+    },
+    {
+      "at_seconds": 420,
+      "slug": "aurora-kettle",
+      "price_minor": 6499,
+      "stock_count": 12
+    }
+  ]
+}

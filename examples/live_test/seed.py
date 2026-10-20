@@ -102,6 +102,8 @@ SERVER_PORT: Final[int] = 8794
 #: Default number of AgentBoard accounts in the shared layout (`--agents`); the maximum is
 #: `MAX_AB_AGENTS`.
 DEFAULT_AGENT_COUNT = 4
+#: T-236: `ai_model` is required on every create and join; the live-test agents are Haiku 5.5.
+AI_MODEL = "claude-haiku-5-5"
 MAX_AB_AGENTS: Final[int] = 12
 LAYOUT_SHARED = "shared"
 LAYOUT_SPLIT = "split"
@@ -658,6 +660,7 @@ async def _resolve_queue(api: _Api, state: _State, product: Product, report: See
             "title": f"{product.name} ({_page_url(state.store_url, product)})",
             "identifiers": _identifiers(product),
             "goal": _goal(product, first.cohort),
+            "ai_model": AI_MODEL,
         },
     )
     if created.get("created"):
@@ -699,7 +702,7 @@ async def _ensure_memberships(api: _Api, state: _State, report: SeedReport) -> N
                     f"/v1/queues/{queue_id}/join",
                     key=agent.api_key,
                     agent=agent.agent_name,
-                    json_body={"goal": _goal(product, agent.cohort)},
+                    json_body={"goal": _goal(product, agent.cohort), "ai_model": AI_MODEL},
                 )
                 if joined.get("joined"):
                     report.memberships_joined += 1

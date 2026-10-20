@@ -237,7 +237,9 @@ class TestDisableEnableUser:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{queue}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         token = await make_session_token(db_sessionmaker, alice)
         assert (await client.get("/v1/me", headers=_bearer(token))).status_code == 200  # noqa: PLR2004
 

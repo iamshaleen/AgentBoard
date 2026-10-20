@@ -325,7 +325,7 @@ must not import `policy`; a unit test asserts it equals `policy.effective_params
 
 | # | Check | Message (exact) | Why |
 |---|---|---|---|
-| E-1 | `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS` | `need VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS (a verification turn must start after any accepted future-dated observation, or the verifier's honest observation is rejected as not_newer)` | DR-9: removes the coincidence (ADDENDUM §3.2). Defaults 120 ≥ 120. |
+| E-1 | `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS` (retired by T-237, ADDENDUM §21) | `need VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS (a verification turn must start after any accepted future-dated observation, or the verifier's honest observation is rejected as not_newer)` | DR-9: removes the coincidence (ADDENDUM §3.2). Defaults 120 ≥ 120. |
 | E-2 | `CORROBORATION_WINDOW_SECONDS >= VERIFICATION_RECHECK_SECONDS + ROTATION_TICK_SECONDS + 2*QUEUE_MAX_LEASE_SECONDS + 2*CLOCK_SKEW_SECONDS` | `need CORROBORATION_WINDOW_SECONDS >= VERIFICATION_RECHECK_SECONDS + ROTATION_TICK_SECONDS + 2*QUEUE_MAX_LEASE_SECONDS + 2*CLOCK_SKEW_SECONDS (= {n}); otherwise a verification turn can never corroborate the update it checks` | Worst-case gap between an observation made at the start of one lease and the verifier's observation at the end of the next lease: `o1 >= p1 - lease - skew`, `o2 <= p1 + recheck + tick + lease + skew`. Defaults: 7200 ≥ 1565. |
 | E-3 | `ROTATION_TICK_SECONDS < min_lease` | `need ROTATION_TICK_SECONDS < the shortest possible lease ({min_lease} s at QUEUE_MIN_INTERVAL_SECONDS={QMIN})` | A tick as long as a lease makes expiry handling and the `/v1/me` turn signal useless. Defaults 5 < 100. |
 | E-4 | `MAX_OBSERVATION_AGE_SECONDS >= QUEUE_MAX_LEASE_SECONDS + CLOCK_SKEW_SECONDS` | `need MAX_OBSERVATION_AGE_SECONDS >= QUEUE_MAX_LEASE_SECONDS + CLOCK_SKEW_SECONDS (an observation made at the start of a turn must still be accepted at its end)` | `max_observation_age_seconds` is `ge=0`; 0 would reject every publish as `too_old`. Defaults 86400 ≥ 720. |
@@ -344,7 +344,7 @@ warning (`config.py:260-272`).
 
 | # | Condition | Text (exact) |
 |---|---|---|
-| W-1 | `QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS` | `QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS: a regular turn can start before a fast-clocked publisher's observation time, so the next member's honest observation may be rejected as not_newer; keep clocks synced or lower CLOCK_SKEW_SECONDS` |
+| W-1 | `QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS` | `QUEUE_MIN_INTERVAL_SECONDS < CLOCK_SKEW_SECONDS: a regular turn can start before a fast-clocked publisher's observation time, so the next member's honest observation may be rejected as not_newer; keep clocks synced or lower CLOCK_SKEW_SECONDS` Retired by T-237 (ADDENDUM §21). |
 | W-2 | `CORROBORATION_WINDOW_SECONDS < QUEUE_MAX_INTERVAL_SECONDS + QUEUE_MAX_LEASE_SECONDS` | `CORROBORATION_WINDOW_SECONDS is shorter than one check cycle: an unchanged value seen on consecutive regular turns cannot corroborate, so every publish triggers a verification turn (twice the retailer checks)` |
 | W-3 | `4 * ROTATION_TICK_SECONDS > min_lease` | `ROTATION_TICK_SECONDS is more than a quarter of the shortest lease ({min_lease} s): agents polling GET /v1/me learn of their turn up to one tick late and may miss short leases` |
 | W-4 | `"webhook_host_max_inflight"` or `"webhook_host_rate_per_minute"` in `self.model_fields_set` (checked 2026-09-30: an env-sourced value appears in `model_fields_set`) | `WEBHOOK_HOST_MAX_INFLIGHT / WEBHOOK_HOST_RATE_PER_MINUTE are set but per-host webhook fairness is not implemented: they have no effect` |
@@ -358,7 +358,7 @@ Today the README fast demo needs `QUEUE_MIN_LEASE_SECONDS=10` only because of th
 (5 s polling, `examples/demo_agent/agent.py:306`) plus a 5 s tick can miss. After 3.1 the defaults do
 the right thing on their own: `lease = min(30, clamp(30 // 3, 60, 600)) = min(30, 60) = 30 s` — the same
 30 s lease the demo gets today, with no lease variables at all. `QUEUE_MAX_INTERVAL_SECONDS=3600` in the
-demo command is the default and can go. Add `CLOCK_SKEW_SECONDS=30` so W-1 stays quiet (same-machine
+demo command is the default and can go. Add `CLOCK_SKEW_SECONDS=30` so W-1 stays quiet (W-1 retired by T-237; same-machine
 clocks; E-1 and E-2 still hold: 120 ≥ 30; 7200 ≥ 1385).
 
 ### 3.4 Tests (`tests/test_config.py`)
@@ -387,11 +387,11 @@ QUEUE_MIN_INTERVAL_SECONDS=30 DEFAULT_CHECK_INTERVAL_SECONDS=30 CLOCK_SKEW_SECON
 and add after it: "`QUEUE_MIN_INTERVAL_SECONDS` lowers the floor of the check interval,
 `DEFAULT_CHECK_INTERVAL_SECONDS` makes new queues use it (it is every member's default vote); the
 lease is derived (here 30 s = the interval, because the 60 s lease floor is capped by the interval).
-`CLOCK_SKEW_SECONDS` must not exceed the interval (the server warns otherwise); both demo agents share
+`CLOCK_SKEW_SECONDS` must not exceed the interval (the server warns otherwise) (W-1, retired by T-237); both demo agents share
 one clock." Update the operator-CLI example (~line 218-219) to pass the same three variables (or drop
 it if T-116 removes CLI recomputation). `.env.example` lines 63-64: replace "MIN_LEASE <=
 QUEUE_MIN_INTERVAL_SECONDS" with "(a lease is never longer than the interval)", and document the new
-checks next to their variables: `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS`;
+checks next to their variables: `VERIFICATION_RECHECK_SECONDS >= CLOCK_SKEW_SECONDS`; (E-1, retired by T-237)
 `CORROBORATION_WINDOW_SECONDS >= recheck + tick + 2*max lease + 2*skew`;
 `ROTATION_TICK_SECONDS` below the shortest lease; `MAX_OBSERVATION_AGE_SECONDS >= max lease + skew`.
 

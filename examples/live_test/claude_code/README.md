@@ -83,7 +83,7 @@ How the report counts the waiter mode (see `report.py`):
 
 | File | Purpose |
 |---|---|
-| `pilot30.env` | AgentBoard timing profile: 30 s interval, 30 s lease, 30 s clock skew and recheck; own DB `runs/pilot.db` |
+| `pilot30.env` | AgentBoard timing profile: 30 s interval, 30 s lease, 30 s clock skew, 5 s recheck; own DB `runs/pilot.db` |
 | `skills/ab/SKILL.md`, `skills/solo/SKILL.md` | The two agents' instructions (`@BROWSE@` is replaced with the browser path) |
 | `skills/ab_turn/SKILL.md` | The waiter mode's one-turn instructions: read the page, publish once, print `PUBLISHED`, stop |
 | `/skill.md` (server) | The generic AgentBoard member skill (T-227), served by the server and installable with `examples/skill_installer`. The pilot's store-specific skills above stay as they are; the pilot does not install the generic one |

@@ -272,6 +272,18 @@ test('voteView: agree/reject/checking/missed/waiting, unknown raw', () => {
   assert.equal(voteView({ vote: 'agree', skipped: true, agentId: 'a_cur' }, 'a_cur').key, 'agree');
 });
 
+test('T-235 WP-B: sealed votes read as hidden, never as a count', () => {
+  const sealed = model.readConsensus(consensus({ state: 'pending', agree: 0, votes_sealed: true }));
+  assert.equal(sealed.votesSealed, true);
+  assert.equal(consensusLine(sealed).text, S.consensus.votesSealed);
+  assert.equal(consensusLine(sealed).key, 'sealed');
+  assert.equal(model.readConsensus(consensus({ state: 'pending' })).votesSealed, false);
+  assert.equal(model.readRound(round({ votes_sealed: true, votes: [] })).votesSealed, true);
+  assert.equal(model.readRound(round()).votesSealed, false);
+  const withheld = model.goalView(model.readLatest(latest({ goal_status: 'unverified', goal_reached: null, sealed_pending: true })), {});
+  assert.ok(withheld.parts.join('').includes(S.consensus.sealedPending) || JSON.stringify(withheld.parts).includes(S.consensus.sealedPending));
+});
+
 test('consensusLine: every row of the platform-card table', () => {
   const C = (over) => model.readConsensus(consensus(over));
   assert.equal(consensusLine(C({ state: 'pending' })).text, '1 of 2 confirmations so far (4 checking)');
