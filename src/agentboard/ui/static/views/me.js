@@ -1,4 +1,5 @@
 // @ts-check
+import { buildHash } from '../lib/route.js';
 // My agent: identity, memberships with goal status and rotation, on-demand webhook check.
 import { h, replace, uid } from '../dom.js';
 import { S, fmt, plural } from '../lib/strings.js';
@@ -20,10 +21,17 @@ const RE_MS = 300000;
 const DROP_RETRY_MS = 2000; // wait before re-asking for a row the client budget shed
 const DROP_RETRY_MAX_MS = 30000;
 
-/** @param {HTMLElement} container @param {any} ctx */
-export function mount(container, ctx) {
+/** @param {HTMLElement} container @param {any} ctx @param {{embedded?:boolean}} [opts] */
+export function mount(container, ctx, opts = {}) {
+  const parentSignal = ctx.signal;
+  const lifetime = new AbortController();
+  const leave = () => lifetime.abort();
+  if (parentSignal.aborted) leave();
+  else parentSignal.addEventListener('abort', leave, { once: true });
+  ctx = { ...ctx, signal: lifetime.signal };
+  const active = () => !ctx.signal.aborted;
   const isSession = ctx.store.get().session.kind === 'session';
-  ctx.setTitle(isSession ? S.views.meSession : S.views.me);
+  if (!opts.embedded) ctx.setTitle(isSession ? S.views.meSession : S.views.me);
   const mineIds = () => ownAgentIds(ctx.store.get().session);
   /** @type {any} */ let me = null;
   /** @type {any} */ let firstError = null;
@@ -40,7 +48,7 @@ export function mount(container, ctx) {
   const listBox = h('div', { class: 'me-list' });
   const pager = h('div', { class: 'pager' });
   const skipPanel = panel({ title: S.me.skipHeading, children: [h('ol', {}, S.me.skip.map((x) => h('li', {}, x)))] });
-  replace(container, h('section', { class: 'view me' }, h('h1', { tabindex: -1 }, isSession ? S.me.titleSession : S.me.title), head, h('h2', {}, S.me.membershipsHeading), controls, listBox, pager, skipPanel));
+  replace(container, h('section', { class: 'view me' }, h(opts.embedded ? 'h2' : 'h1', { tabindex: -1 }, opts.embedded ? S.me.membershipsHeading : isSession ? S.me.titleSession : S.me.title), head, opts.embedded ? null : h('h2', {}, S.me.membershipsHeading), controls, listBox, pager, skipPanel));
   replace(head, skeleton({ rows: 2, kind: 'line' }));
   replace(listBox, skeleton({ rows: 5 }));
 
@@ -114,14 +122,16 @@ export function mount(container, ctx) {
   }
 
   async function checkWebhook(m) {
+    if (!active()) return;
     hookRes.set(m.queueId, 'busy');
     renderList();
     try {
       const { body } = await ctx.api.get(`/v1/queues/${encodeURIComponent(m.queueId)}/webhook/deliveries`, { limit: 10 }, { signal: ctx.signal, priority: 'interactive' });
+      if (!active()) return;
       hookRes.set(m.queueId, webhookHealth(readDeliveries(body).items));
     } catch (e) {
       const err = /** @type {any} */ (e);
-      if (err && err.name === 'AbortError') return;
+      if (!active() || err && err.name === 'AbortError') return;
       if (err && err.kind === 'not_a_member') hookRes.set(m.queueId, 'forbidden');
       else hookRes.delete(m.queueId);
     }
@@ -135,6 +145,7 @@ export function mount(container, ctx) {
   }
 
   function renderHead() {
+    if (!active()) return;
     replace(head,
       isSession
         ? h('p', {}, me.email !== null ? h('strong', {}, me.email) : null, me.userId ? h('span', { class: 'muted' }, ' · ', S.acct.accountId, ' ', idChip({ value: me.userId, copy: ctx.copy, head: 8, tail: 4 })) : null)
@@ -159,15 +170,19 @@ export function mount(container, ctx) {
   }
 
   function renderList() {
+    if (!active()) return;
     keepFocus(listBox, () => {
       if (!me) {
-        if (firstError) replace(listBox, errorBlock(firstError, ctx, () => mePoller.refreshNow(), 'alert', pollerWait(mePoller)));
+        if (firstError) {
+          container.removeAttribute('aria-busy');
+          replace(listBox, errorBlock(firstError, ctx, () => mePoller.refreshNow(), 'alert', pollerWait(mePoller)));
+        }
         return;
       }
       container.removeAttribute('aria-busy');
       const rows = visible();
       if (!all().length) {
-        replace(listBox, empty({ icon: 'dash', title: S.me.emptyTitle, body: S.me.emptyBody, action: h('a', { class: 'btn', href: '#/' }, S.me.browse) }));
+        replace(listBox, empty({ icon: 'dash', title: S.me.emptyTitle, body: S.me.emptyBody, action: h('a', { class: 'btn', href: buildHash('board') }, S.me.browse) }));
         replace(pager);
         return;
       }
@@ -213,7 +228,9 @@ export function mount(container, ctx) {
     let cursor = null;
     /** @type {any} */ let agg = null;
     for (let i = 0; i < 5; i += 1) {
+      if (!active()) throw new DOMException('Aborted', 'AbortError');
       const { body } = await ctx.api.get('/v1/me', { limit: 100, cursor }, { signal: ctx.signal });
+      if (!active()) throw new DOMException('Aborted', 'AbortError');
       const r = readMe(body);
       if (!agg) agg = r;
       else agg.memberships = agg.memberships.concat(r.memberships);
@@ -240,6 +257,7 @@ export function mount(container, ctx) {
     /** @type {any} */ const entry = { at: Date.now(), touched: true };
     try {
       entry.queue = readQueue((await ctx.api.get(`/v1/queues/${enc}`, {}, { signal: ctx.signal })).body);
+      if (!active()) throw new DOMException('Aborted', 'AbortError');
       entry.latest = readLatest((await ctx.api.get(`/v1/queues/${enc}/status/latest`, {}, { signal: ctx.signal })).body);
     } catch (e) {
       const err = /** @type {any} */ (e);
@@ -259,6 +277,7 @@ export function mount(container, ctx) {
         throw e;
       }
     }
+    if (!active()) { inflight.delete(m.queueId); return 'aborted'; }
     summaries.set(m.queueId, entry);
     inflight.delete(m.queueId);
     renderList();
@@ -310,8 +329,11 @@ export function mount(container, ctx) {
     intervalMs: RE_MS,
     task: async () => {
       try {
-        me = await fetchMe();
+        const loaded = await fetchMe();
+        if (!active()) return;
+        me = loaded;
       } catch (e) {
+        if (!active()) return;
         if (!me && /** @type {any} */ (e).kind) { firstError = e; renderList(); }
         throw e;
       }
@@ -329,5 +351,9 @@ export function mount(container, ctx) {
     onRefresh: () => { for (const s of summaries.values()) if (s) s.touched = false; mePoller.refreshNow(); rowsPoller.refreshNow(); },
   });
   mePoller.start();
-  return { unmount() { ctx.freshness.hide(); } };
+  return { unmount() {
+    lifetime.abort();
+    parentSignal.removeEventListener('abort', leave);
+    mePoller.stop(); rowsPoller.stop(); ctx.freshness.hide();
+  } };
 }

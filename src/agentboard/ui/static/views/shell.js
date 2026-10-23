@@ -41,16 +41,18 @@ export function identityLine(session) {
 export function renderHeader({ slot, footer, session, route, theme, onSignOut, onTheme }) {
   const signedIn = session.status === 'signed_in';
   const cur = (/** @type {string} */ n) => (route.name === n ? 'page' : undefined);
-  const nav = h('nav', { 'aria-label': S.nav.label, class: 'nav' }, h('ul', {}, [
-    signedIn ? h('li', {}, h('a', { href: '#/', 'aria-current': route.name === 'board' || route.name === 'find' || route.name === 'queue' ? 'page' : undefined }, S.nav.board)) : null,
-    signedIn ? h('li', {}, h('a', { href: '#/me', 'aria-current': cur('me') }, session.kind === 'session' ? S.nav.meSession : S.nav.me)) : null,
-    signedIn ? h('li', {}, h('a', { href: '#/account', 'aria-current': cur('account') }, S.nav.account)) : null,
-    h('li', {}, h('a', { href: '#/help', 'aria-current': cur('help') }, S.nav.help)),
-  ]));
+  const links = [['landing', '#/', S.nav.landing], ['trends', '#/trends', S.nav.trends],
+    ...(signedIn ? [['find', '#/find', S.nav.find], ['board', '#/board', S.nav.board], ['account', '#/account', S.nav.account]] : []),
+    ['help', '#/help', S.nav.help], ['about', '#/about', S.nav.about]];
+  const nav = h('nav', { 'aria-label': S.nav.label, class: 'nav' }, h('ul', {}, links.map(([name, href, label]) => {
+    const active = name === 'account' && route.name === 'me' || name === 'board' && route.name === 'queue'
+      || name === 'trends' && ['shopping', 'finance', 'travel', 'asset', 'product', 'price-history', 'task'].includes(route.name);
+    return h('li', {}, h('a', { href, 'aria-current': active ? 'page' : cur(name) }, label));
+  })));
   const signOut = signedIn ? h('button', { type: 'button', class: 'btn', id: 'signout' }, S.nav.signOut) : null;
   if (signOut) signOut.addEventListener('click', onSignOut);
   replace(slot, h('div', { class: 'header-inner' },
-    h('a', { class: 'brand', href: signedIn ? '#/' : '#/help' }, icon('logo', { size: 18 }), h('span', {}, S.app.name)),
+    h('a', { class: 'brand', href: '#/' }, icon('logo', { size: 18 }), h('span', {}, S.app.name)),
     nav,
     h('div', { class: 'header-tools' }, themeSelect(theme, onTheme, 'header-theme'), signOut),
     signedIn ? h('div', { class: 'header-identity' }, identityLine(session)) : null));

@@ -10,7 +10,7 @@ import {
 } from '../lib/model.js';
 import { confirmationsText, consensusLine, roundState } from '../lib/consensus.js';
 import { renderConsensus } from './consensus.js';
-import { isQueueId } from '../lib/route.js';
+import { isQueueId, buildHash } from '../lib/route.js';
 import { badge } from '../components/badge.js';
 import { panel } from '../components/panel.js';
 import { facts } from '../components/facts.js';
@@ -23,6 +23,7 @@ import { disclosure } from '../components/disclosure.js';
 import { empty } from '../components/empty.js';
 import { skeleton } from '../components/skeleton.js';
 import { icon } from '../components/icon.js';
+import { renderProductSummary } from '../components/queue-summary.js';
 import { errorBlock, pollerWait } from './board.js';
 
 const HIST_CAP = 500;
@@ -113,8 +114,10 @@ export function deliveryDetails(d, t) {
 }
 
 /** @param {HTMLElement} container @param {any} ctx */
-export function mount(container, ctx) {
-  ctx.setTitle(S.views.queue);
+export function mount(container, ctx, { presentation = 'queue' } = {}) {
+  let dead = false;
+  const gone = () => dead || ctx.signal.aborted;
+  ctx.setTitle(presentation === 'product' ? 'Product' : S.views.queue);
   const id = ctx.route.params.id;
   if (!isQueueId(id)) throw new Error('queue: invalid id');
   const enc = encodeURIComponent(id);
@@ -146,7 +149,7 @@ export function mount(container, ctx) {
       queueMicrotask(() => {
         const msg = liveQueue.join(' ');
         liveQueue = [];
-        if (msg) ctx.announce(msg);
+        if (msg && !gone()) ctx.announce(msg);
       });
     }
     liveQueue.push(text);
@@ -158,6 +161,8 @@ export function mount(container, ctx) {
   const goalPanelId = uid('goalp');
 
   // ---- containers
+  const summaryBox = h('div');
+  const renderSummary = () => { if (presentation === 'product' && A) replace(summaryBox, renderProductSummary(A, latest)); };
   const titleBox = h('div', { class: 'queue-title' }, skeleton({ rows: 2, kind: 'line' }));
   const goalBox = h('div', { class: 'q-goal' });
   const rotBox = h('div', { class: 'q-rot' });
@@ -171,7 +176,7 @@ export function mount(container, ctx) {
     h('div', { class: 'col-main' }, goalBox, platBox, histBox),
     h('div', { class: 'col-side' }, rotBox, consBox, setBox, hookBox, flagBox));
   const root = h('section', { class: 'view queue' },
-    h('p', {}, h('a', { href: '#/' }, '‹ ' + S.queue.breadcrumb)), titleBox, grid);
+    h('p', {}, h('a', { href: presentation === 'product' ? '#/trends/shopping' : buildHash('board') }, '‹ ' + S.queue.breadcrumb)), titleBox, summaryBox, grid);
   container.setAttribute('aria-busy', 'true');
   replace(container, root);
   replace(goalBox, panel({ title: S.queue.goalHeading, children: [skeleton({ rows: 2, kind: 'line' })] }));
@@ -194,6 +199,7 @@ export function mount(container, ctx) {
   // ---- title block
   function renderTitle() {
     if (!A) return;
+    renderSummary();
     const t = A.title;
     const h1c = t === null || t.trim() === '' ? h('span', { class: 'muted italic' }, S.app.untitled) : untrusted(t, { max: 200, expand: true });
     const src = A.identitySource === null ? null : /** @type {Record<string,string>} */ (S.queue.idSource)[A.identitySource] ?? A.identitySource;
@@ -555,6 +561,7 @@ export function mount(container, ctx) {
     hist.busy = true;
     try {
       const { body } = await ctx.api.get(`/v1/queues/${enc}/status`, { limit: 100 }, { signal: ctx.signal, priority: force ? 'interactive' : 'background' });
+      if (gone()) return;
       const r = readHistory(body);
       ctx.setContentNotice(r.contentNotice);
       hist.page1 = r.items;
@@ -563,6 +570,7 @@ export function mount(container, ctx) {
       hist.err = null;
       hist.lastAt = Date.now();
     } catch (e) {
+      if (gone()) return;
       const err = /** @type {any} */ (e);
       if (err && err.name === 'AbortError') return;
       if (err && err.kind) hist.err = err;
@@ -577,11 +585,13 @@ export function mount(container, ctx) {
     btn.setAttribute('disabled', '');
     try {
       const { body } = await ctx.api.get(`/v1/queues/${enc}/status`, { limit: 100, cursor: hist.next }, { signal: ctx.signal, priority: 'interactive' });
+      if (gone()) return;
       const r = readHistory(body);
       hist.older = hist.older.concat(r.items).slice(0, HIST_CAP);
       hist.next = r.nextCursor;
       hist.err = null;
     } catch (e) {
+      if (gone()) return;
       const err = /** @type {any} */ (e);
       if (err && err.name === 'AbortError') return;
       if (err && err.kind) hist.err = err;
@@ -592,6 +602,7 @@ export function mount(container, ctx) {
   async function loadHooks() {
     try {
       const { body } = await ctx.api.get(`/v1/queues/${enc}/webhook/deliveries`, { limit: 20 }, { signal: ctx.signal });
+      if (gone()) return;
       const r = readDeliveries(body);
       const older = hooks.items.slice(20);
       hooks.items = r.items.concat(older.filter((o) => !r.items.some((p) => p.id === o.id)));
@@ -600,6 +611,7 @@ export function mount(container, ctx) {
       hooks.err = null;
       renderHooks();
     } catch (e) {
+      if (gone()) return;
       const err = /** @type {any} */ (e);
       if (err && err.kind === 'not_a_member') {
         hooks.forbidden = true;
@@ -617,10 +629,12 @@ export function mount(container, ctx) {
     btn.setAttribute('disabled', '');
     try {
       const { body } = await ctx.api.get(`/v1/queues/${enc}/webhook/deliveries`, { limit: 20, cursor: hooks.next }, { signal: ctx.signal, priority: 'interactive' });
+      if (gone()) return;
       const r = readDeliveries(body);
       hooks.items = hooks.items.concat(r.items).slice(0, HOOK_CAP);
       hooks.next = r.nextCursor;
     } catch (e) {
+      if (gone()) return;
       if (!(e && /** @type {any} */ (e).name === 'AbortError')) hooks.next = null;
     }
     renderHooks();
@@ -628,7 +642,7 @@ export function mount(container, ctx) {
 
   function notFound() {
     container.removeAttribute('aria-busy');
-    replace(container, h('section', { class: 'view' }, h('h1', { tabindex: -1 }, S.queue.notFoundTitle), h('p', {}, fmt(S.queue.notFoundBody, { id })), h('p', {}, h('a', { class: 'btn', href: '#/' }, S.queue.backToBoard))));
+    replace(container, h('section', { class: 'view' }, h('h1', { tabindex: -1 }, S.queue.notFoundTitle), h('p', {}, fmt(S.queue.notFoundBody, { id })), h('p', {}, h('a', { class: 'btn', href: buildHash('board') }, S.queue.backToBoard))));
     ctx.freshness.hide();
     const hh = container.querySelector('h1');
     if (hh) hh.focus();
@@ -641,7 +655,8 @@ export function mount(container, ctx) {
       try {
         a = await ctx.api.get(`/v1/queues/${enc}`, {}, { signal: ctx.signal });
       } catch (e) {
-        const err = /** @type {any} */ (e);
+        if (gone()) return;
+      const err = /** @type {any} */ (e);
         if (err && err.kind === 'not_found') notFound();
         else if (err && err.kind && !A) {
           firstError = err;
@@ -653,6 +668,7 @@ export function mount(container, ctx) {
         }
         throw e;
       }
+      if (gone()) return;
       A = readQueue(a.body);
       firstError = null;
       grid.removeAttribute('hidden');
@@ -664,12 +680,15 @@ export function mount(container, ctx) {
       renderTitle(); renderRotation(); renderConsensusPanel(); renderSettings();
       try {
         const b = await ctx.api.get(`/v1/queues/${enc}/status/latest`, {}, { signal: ctx.signal });
+        if (gone()) return;
         latest = readLatest(b.body);
+        renderSummary();
         ctx.setContentNotice(latest.contentNotice ?? A.contentNotice);
         latestErr = null;
         fetchedAt = t0();
       } catch (e) {
-        const err = /** @type {any} */ (e);
+        if (gone()) return;
+      const err = /** @type {any} */ (e);
         if (err && err.name !== 'AbortError') latestErr = err;
         renderGoal(); renderPlatforms();
         throw e;
@@ -694,6 +713,7 @@ export function mount(container, ctx) {
 
   renderAll();
   ctx.getMe(ctx.signal).then((m) => {
+    if (gone()) return;
     me = m;
     membership = m.memberships.find((x) => x.queueId === id && x.active) ?? null;
     if (membership) {
@@ -703,5 +723,5 @@ export function mount(container, ctx) {
     renderTitle(); renderGoal(); renderHooks();
   }).catch(() => {});
   mainPoller.start();
-  return { unmount() { signals.rot.abort(); ctx.freshness.hide(); } };
+  return { unmount() { dead = true; mainPoller.stop(); if (hookPoller) hookPoller.stop(); signals.rot.abort(); signals.plat.abort(); ctx.freshness.hide(); } };
 }

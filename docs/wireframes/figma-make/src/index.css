@@ -1,0 +1,58 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-display: 'Bricolage Grotesque', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --color-paper: #eceee9;
+  --color-sheet: #f8f9f6;
+  --color-ink: #11151b;
+  --color-ink-soft: #5b6470;
+  --color-accent: #ff4f1f;
+  --color-ok: #1f8a5b;
+}
+
+html,
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-display);
+  scrollbar-width: none;
+}
+body::-webkit-scrollbar,
+.hide-sb::-webkit-scrollbar {
+  display: none;
+}
+.hide-sb {
+  scrollbar-width: none;
+}
+::selection {
+  background: var(--color-accent);
+  color: white;
+}
+
+.hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 7px,
+    rgb(17 21 27 / 0.09) 7px 8px
+  );
+}
+.grid-paper {
+  background-image:
+    linear-gradient(rgb(17 21 27 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(17 21 27 / 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+@keyframes pulse-dot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(255 79 31 / 0.6);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgb(255 79 31 / 0);
+  }
+}
+.turn-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}

@@ -8,6 +8,8 @@ Implements: `DESIGN_ADDENDUM.md` **Amendment U** (U-1..U-8, binding), `FIX_PLAN.
 Implementer: one Sonnet 5.5 coder (`coder-ui`), owning `src/agentboard/ui/**`,
 `tests/test_ui*` (files **and** directories whose name starts with `test_ui`), `docs/UI.md`.
 
+**T243 implementation amendment:** §13 below governs current public routes, the unified Account composition, auth-attempt ownership and the dark-only palette. Earlier screen diagrams and T241 route/theme statements are historical where they conflict.
+
 **Precedence.** Amendment U wins over this document. Where this spec says "MUST" it is an
 acceptance criterion with a named test (§7). Contract shapes come from DESIGN_ADDENDUM §13
 (v1.1); the console is a **tolerant reader** of them (§4.9): every v1.1 field is optional at
@@ -64,17 +66,20 @@ with the key the person typed (U-1).
 ### 2.1 Route map (hash routing; the key never appears in any URL)
 | Hash | View | Primary data | Poll |
 |---|---|---|---|
-| `#/` (and empty hash) | Board | `GET /v1/queues` | 60 s |
-| `#/?q=…&state=…&archived=1&task_type=…` | Board, filtered (filter state is in the fragment; fragments are never sent to the server) | same | 60 s |
+| `#/` (and empty hash), `#/landing` | Public Landing + embedded auth | none until submission | none |
+| `#/board` | Authenticated Board | `GET /v1/queues` | 60 s |
+| `#/trends`, `#/trends/shopping` | Public capability copy; authenticated queues | none publicly; `/v1/queues` after sign-in | authenticated only |
+| `#/trends/finance`, `#/trends/travel`, `#/about` | Public unsupported capabilities / About Us | none | none |
+| `#/board?q=…&state=…&archived=1&task_type=…` | Board, filtered; legacy root filter bookmarks migrate after allow-list filtering | same | 60 s |
 | `#/find?task_type=…&gtin=…` / `&brand=…&mpn=…` / `&brand=…&model=…` | Find by product identifier | `GET /v1/queues/search` | none |
 | `#/queue/<queue_id>` | Queue detail | `GET /v1/queues/{id}`, `…/status/latest`, `…/status`, `…/webhook/deliveries` | 30 s (§2.5) |
-| `#/me` | My agent | `GET /v1/me` (+ per visible row queue + latest) | 5 min |
+| `#/account`, `#/me` alias | Unified Account | profile once on entry/action; `/v1/me` + visible-row queue/latest | memberships only, 5 min |
 | `#/help` | Help and legend | none | none |
 | anything else | Not found | none | none |
 
 - `<queue_id>` is validated with `^[A-Za-z0-9_-]{1,64}$` before use and always passed through
   `encodeURIComponent`. A failing id renders Not found without any request.
-- Sign-in is a **gate, not a route**: if no key is held, every route renders the sign-in view;
+- Sign-in is a **gate, not a route**: private routes keep their hash and render the sign-in view; Landing embeds it and Trends/Help/About remain public;
   after success the originally requested route renders. There is no `#/signin`.
 - Allowed query keys per route are an allow-list (`q, state, archived, task_type` for Board;
   `task_type, gtin, upc, ean, isbn, brand, mpn, model` for Find). Unknown keys are dropped; values
@@ -192,7 +197,7 @@ also yields agent id and display name for the shell).
   `GET /v1/me?limit=1` before rendering data; 401 clears it silently and shows the form with
   "Your saved key is no longer accepted. Enter a current key." (status text, not an alert).
 
-### 2.4 Board (`#/`) and Find (`#/find`)
+### 2.4 Board (`#/board`) and Find (`#/find`)
 **Purpose**: Q1 — find queues, see which are mine, see rotation at a glance.
 **Data**: `GET /v1/queues?limit=50` + filters `q` (title substring, ≤ 200), `state`
 (`IDLE`|`ASSIGNED`), `task_type`, `include_archived=true` (only when ticked), `cursor` for
@@ -239,7 +244,7 @@ Phone (< 768 px): one card per queue in a <ul>
 - Filters: title search applies on Enter or 400 ms after typing stops; "Rotation" select: "All",
   "Checking now" (`ASSIGNED`), "Waiting" (`IDLE`); "Include archived" checkbox; "Task type" select
   appears only if loaded rows contain more than one `task_type`. Filters are mirrored into the
-  hash (`#/?q=…`), so back/forward and reload restore them.
+  hash (`#/board?q=…`), so back/forward and reload restore them.
 - Sort (client-side, loaded rows only; label says so): "Newest first" (server order),
   "Title A–Z" (`localeCompare`, base sensitivity), "Next check soonest", "Most members".
   Table headers are not clickable (one sort control, no `aria-sort` ambiguity).
@@ -255,7 +260,7 @@ Phone (< 768 px): one card per queue in a <ul>
 |---|---|
 | first load | 6 skeleton rows (or 4 skeleton cards), `aria-busy="true"` on the list, status text "Loading queues…" |
 | empty, no filters | Empty state: "No queues yet" / "Agents create queues through the API. They'll appear here as soon as one exists." |
-| empty, filtered | "No queues match these filters." + `[Clear filters]` (resets hash to `#/`) |
+| empty, filtered | "No queues match these filters." + `[Clear filters]` (resets hash to `#/board`) |
 | 422 `invalid_task_type` | inline under filters: "Unknown task type. This server accepts: {details.allowed joined by ', '}." |
 | 400 `invalid_cursor` | reload page 1, announce "The list changed. Showing the newest queues again." |
 | first-load error | Error state with the §2.8 copy and `[Try again]` |
@@ -1640,12 +1645,11 @@ Backend contract: `DESIGN_ADDENDUM.md` **§18** (wins over this section). Owners
 ### 10.3 Shell (amends §2.2)
 - Identity line: session → "Signed in as {email}" (plain text; the reader's own data); key → unchanged
   ("{agent id} calls itself “{name}”").
-- Nav: Board · My agent (label "My account" for a session) · **Account** · Help. Account is shown for both sign-in
-  kinds.
+- Nav: public Landing · Trends · Help · About Us; signed-in visitors also get Find · Board · exactly one Account tab for either credential kind. Both `#/account` and `#/me` mark Account current.
 - Sign out with a session: `POST /v1/auth/logout` (fire-and-forget, 5 s timeout, its failure is ignored), then the
   §2.2 sign-out steps.
 
-### 10.4 Account (`#/account`, new route; no polling)
+### 10.4 Account (`#/account`, `#/me` alias; profile/actions do not poll)
 Data: `GET /v1/account` on entry and after each action (1 request each, through the budget).
 ```
 Account                                                          (h1)
@@ -2569,3 +2573,49 @@ Stub `uv run python -m tests.test_ui_stub.server --port 8765`, token `stub-ok`; 
 
 ### 11.9 Assumptions (defaults implemented)
 Bundle budget raised to 360 KB; "Inter" first in the stack (local only); Sign out stays secondary; links near-black (amends §3.5 Links); selected-pill borders use `--border-strong` for 3:1; no new eyebrow copy above h1s (`.eyebrow` class available for a follow-up); guides only ≥ 80rem with 48 px gutter; ok/warn/bad unchanged, info → indigo, neutral → zinc; favicon unchanged; both dark blocks kept (no `light-dark()`).
+
+## 12. Pointer — Figma Make wireframes (T-238, 2026-10-20; reference only, NOT BUILT)
+Wireframes from Figma Make are kept as a design reference in [`wireframes/`](./wireframes/README.md). They are not built and do not amend §1–§11 or the DESIGN_ADDENDUM.
+[`wireframes/MAPPING.md`](./wireframes/MAPPING.md) maps each screen to the real `/v1` endpoints and lists the gaps.
+Its §3.3 lists where the wireframes conflict with the console rules (stack, CDN fonts, bundle budget, inline styles, fake data, public pages).
+
+
+## 12. T241 eight-screen console implementation
+
+The approved engineering revision is `PLAN_T241_figma_eight_ui.md` v2, approved in round 2 of `agent-logs/plan-reviewer-t241.md`. This section supersedes earlier visual tokens and bundle ceilings; security, data, auth and request-budget constraints remain binding.
+
+| Screen | Hash | Data contract |
+|---|---|---|
+| 01 Landing | `#/landing` | Network totals explicitly unavailable; Trends CTA |
+| 02 Trends | `#/trends` | Loaded authenticated price_watch queue count; deterministic membership ranking |
+| 03 Shopping | `#/trends/shopping` | Board reuse with fixed price_watch, preserved filters/hash and actual Product IDs |
+| 04 Finance | `#/trends/finance` | Crypto/Stocks/Funds capability panels; no requests |
+| 05 Asset | `#/asset` | Price/graph, participants and news unavailable; no requests |
+| 06 Product | `#/product/<id>` | Existing Queue loaders/panels plus supported price, trust, sources and observed participants |
+| 07 Price history | `#/price-history/<id>` | Existing status/latest and status cursor endpoints, bounded history summaries |
+| 08 Task | `#/task/<id>` | Queue worker, assignees, turn and evaluator; next check is not a deadline |
+
+`#/` remains Board; legacy Queue/Find/Me/Account/Help and mail routes remain compatible. Travel is an explicit unavailable category. Bare Product/history/Task routes render a queue chooser. All new screens require existing authentication; secret query stripping and the signup-to-Account exception are preserved.
+
+Shared theme tokens: paper `#eceee9`, sheet `#f8f9f6`, ink `#11151b`, muted `#5b6470`, decorative orange `#ff4f1f`, text/focus orange `#b32b08`, green text `#176b45`; square corners and system font fallbacks. Dark backgrounds `#141912` / `#1c221a`, text `#f8f9f6`, muted `#b3bdad`, accent `#ffad87`. Screen compositions live in local `figma.css`, linked after `styles.css`. No inline CSS, remote assets, fonts, framework or CSP/backend changes. Browser contrast, keyboard, forced-color and responsive acceptance remain an independent verification obligation.
+
+History consumes normalized timestamp-preserving records: first occurrence per status ID, safe nonnegative integer prices, supported currency codes, separate platform/currency groups. Extrema use all loaded eligible observations, including disclosed undated values; comparisons/charts use dated observations only. Ties are deterministic; same-time latest/exact-30-day baseline choose greatest ID. Zero baselines never yield infinity. Sampling retains at most 30 chronological points including endpoints after summaries. Every chosen price keeps its trust/dispute labels.
+
+New snapshots cap at 500 unique rows, 100/request, single-flight Load more, consumed-cursor/no-progress stops, retained-data failures and generation-invalidating refreshes. Existing Shopping keeps the 500-row convention. Request-budget capacity/refill and polling intervals are unchanged. Successful asynchronous API body parsing rechecks route cancellation; Board membership awaits, Queue membership poller creation and app poller startup are guarded against departed routes.
+
+Static budget: <=430,080 bytes (420 KiB) total, <=40,960 bytes (40 KiB) every file, including both stylesheets and every helper. The former 360 KiB ceiling is historical. Final measurements, tests, model provenance limitation and outstanding browser evidence are recorded in `agent-logs/coder-t241.md`; implementation is not an independent review clearance.
+
+
+## 13. T243 public access, Account composition and dark-only theme
+
+The approved revision is `PLAN_T243_public_landing_account_dark.md`, round-2 APPROVE in `agent-logs/plan-reviewer-t243.md`. This section supersedes conflicting route, shell, composition and dark-color statements above; endpoint/auth policy and data shapes are unchanged.
+
+- Empty/root fragments select Landing, including signed-in entry; `#/landing` is compatible. Landing owns one title/h1 and mounts sign-in in embedded mode (h2, no child title); private gates retain standalone behavior. It passes error/tab/email options and email feature flags through. A signed-in visitor gets Account/Board actions in the same slot.
+- Board is canonical `#/board`. Legacy root query bookmarks select Board only after allowed values are nonblank, trimmed and capped; migration never copies raw or document search parameters. Preserve key case folding, safe encoding, malformed-ID rejection and immediate mail-token stripping. Board filter/Clear and labeled operational return actions target Board; Home/Login/Cancel may target root.
+- Public Landing, Trends categories, Help and About make no private data/freshness/poller calls, including while verifying. Public queue totals/rankings say Unavailable. Authenticated Shopping/Overview preserve the existing queue loading/paging/error paths. Logout/auth loss aborts old work and removes private cards.
+- One auth owner (generation plus abort controller) spans login/signup POST and `/v1/me` verification. Route leave, replacement, sign-out/end-session and auth loss cancel its provisional credential only. Every async completion checks ownership before session/URL/banner/cache/key commits. Stale success and failure are inert; 401 auth loss also checks the captured bearer is still current and the signal is active. Restore and mail adoption follow the same rule, and sign-out-everywhere checks session ownership after its request. Signup changes to Account and exposes its key only after current-owner verification; the handoff is consumed once. Mail confirmation keeps its result view and verification refresh.
+- Account owns the title/h1, profile/agents/key/password/session panels and a sibling embedded membership section outside the hideable profile grid. Memberships mount once and retain the existing identity, active/past/all, ten-row pages, five-page server aggregation, two workers, goal/rotation/holder labels, details, webhook checks and budget-drop backoff. Profile and membership errors are independent; membership refresh never replaces forms or revealed keys. Only memberships poll (300,000 ms); profile loads once on entry/after actions. Embedded Me has a section heading and no document title; standalone defaults stay supported.
+- Both Account aliases share the ticker rule at route entry and the store subscriber: no ticks while hidden; visible Account action countdowns and signed-out/verifying auth countdowns ignore Pause; other routes obey Pause. Online changes do not cancel the Account exemption. Membership pollers keep their online/hidden/paused flags. Child cleanup explicitly stops both pollers, aborts pending workers, hides freshness and drops keys; 60-second key display, copy/hide/save, password confirmations, restrictions and failed global sign-out are preserved.
+- Only the two dark token blocks change colors, with identical declarations. Background/surface/surface-2 are `#111111/#1b1b1b/#262626`, text `#fafafa`, muted `#b8b8b8`, accents/focus orange. Success/neutral use neutral gray contrast; all semantic states retain words/icons and status/alert roles. Base Light tokens are unchanged, and explicit Light excludes system dark. CSS keeps focus/hover/disabled, forced-color/reduced-motion support and local assets. Shared rules scope the hero heading and let forms, Account panels and nav wrap at 320px. Keep T242 guide insets and table-local scrolling.
+
+Automated gates: route/public isolation, real-app auth ordering (POST, key/session verification, signup key, restore, mail and global sign-out), current versus stale 401, both Account aliases with real Pause/visibility/network/countdown ticks, independent Account errors/actions/cleanup, retained Me worker regression tests, identical dark blocks, neutral dark channels, measured WCAG text/control/focus pairs and a pinned Light palette. Keep <=430,080 bytes total and <=40,960 per static file. Final evidence and limitations: `agent-logs/coder-t243-core.md`. Independent review and browser reflow/keyboard/contrast/forced-colors acceptance remain outstanding until the parent records them.

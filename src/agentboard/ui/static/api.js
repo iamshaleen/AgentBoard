@@ -92,6 +92,7 @@ export function createApi({
         if (signal && signal.aborted) throw e;
         throw fromException(e, { online: isOnline(), timedOut });
       }
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const receivedAt = now();
       const date = res.headers.get('Date');
       if (clockSkew) clockSkew.add({ date, sentAt, receivedAt });
@@ -104,11 +105,12 @@ export function createApi({
         } catch {
           env = null;
         }
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const err = fromHttp(res.status, env, res.headers.get('Retry-After'), { hadCursor: Boolean(query.cursor), nowMs: receivedAt });
         if (!err.requestId) err.requestId = rid;
         if (err.kind === 'auth') {
           // `invalid_credentials` = a wrong password typed into a form: the sign-in itself is fine.
-          if (useAuth && !quiet401 && err.code !== 'invalid_credentials') {
+          if (useAuth && !quiet401 && !signal?.aborted && key === auth.get() && err.code !== 'invalid_credentials') {
             auth.clear();
             onAuthLost();
           }
@@ -122,8 +124,10 @@ export function createApi({
       try {
         body = await res.json();
       } catch {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         throw Object.assign(parseError('parse', 'bad json'), { requestId: rid });
       }
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         throw Object.assign(parseError('parse', 'not an object'), { requestId: rid });
       }

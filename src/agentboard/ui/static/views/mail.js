@@ -1,4 +1,5 @@
 // @ts-check
+import { buildHash } from '../lib/route.js';
 // Email verification and password reset (UI_SPEC 10.10): banner, Resend, #/verify-email, #/reset-password.
 // A mail-link token lives only in a closure here (the app already stripped it from the address); nothing is
 // sent until the person presses a button.
@@ -159,7 +160,7 @@ function mountToken(container, ctx, verify) {
       if (verify && body.already_confirmed === true) {
         drop();
         const heading = title(M.alreadyTitle);
-        replace(sec, heading, h('p', {}, fmt(M.alreadyBody, { email })), h('div', { class: 'row-actions' }, signedIn() ? link(M.toBoard, '#/') : link(S.acct.login, '#/')));
+        replace(sec, heading, h('p', {}, fmt(M.alreadyBody, { email })), h('div', { class: 'row-actions' }, signedIn() ? link(M.toBoard, buildHash('board')) : link(S.acct.login, '#/')));
         return;
       }
       show();
@@ -206,17 +207,22 @@ function mountToken(container, ctx, verify) {
     } finally {
       for (const f of [np, cp, pw]) f.input.value = '';
     }
+    if (ctx.signal.aborted) return;
     if (e === null) {
       drop();
       // the adopted login response still says "unverified": the banner state is refreshed after it, on both paths
-      if (login) await ctx.adoptSession(login.session.token, mail, login);
+      if (login) {
+        const adopted = await ctx.adoptSession(login.session.token, mail, login);
+        if (adopted?.cancelled || ctx.signal.aborted) return;
+      }
       // one GET /v1/account with whatever this tab holds: a 401 (the reset account's own session) ends it, a 200 keeps it
       if (verify ? signedIn() : !login && signedIn()) await ctx.refreshVerification();
+      if (ctx.signal.aborted) return;
       const cleared = !verify && res.body.api_key_cleared === true;
       const heading = title(verify ? M.verifiedTitle : M.changedTitle);
       replace(sec, heading, h('p', {}, verify ? M.verifiedBody : cleared && asked ? M.keyRevoked : M.changedBody),
         cleared && !asked ? h('p', { class: 'warn-text strong' }, M.keyCleared) : null,
-        h('div', { class: 'row-actions' }, verify && signedIn() ? link(M.toBoard, '#/') : link(S.acct.login, '#/')));
+        h('div', { class: 'row-actions' }, verify && signedIn() ? link(M.toBoard, buildHash('board')) : link(S.acct.login, '#/')));
       heading.focus();
       return;
     }

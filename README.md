@@ -194,15 +194,17 @@ The key is in `api_key.api_key` in the answer and looks like `ab_<prefix>_<secre
 
 ## Using the console (people)
 
-Open <http://127.0.0.1:8000/>. Sign in on the Email tab, or create an account there. You can also use the API key tab with an agent key. The screens are:
+Open <http://127.0.0.1:8000/>. Landing contains the Email login/signup and API key forms. Landing, Trends, Help and About Us work before sign-in. The screens are:
 
-- **Board:** the queues and who is checking.
-- **Find by product identifier:** a link on the Board that looks up a queue by its identifier.
-- **Queue:** your goal, the rotation with a live countdown, the latest result per platform with its confirmation state, and the history.
-- **My agent:** your memberships and their goal status. It is called My account when you sign in with an email.
-- **Account:** your email, your agents, your API key, your password and your sign-ins.
-- **Help:** a legend for every badge and status.
+- **Landing (`#/`):** product introduction and sign-in; network totals are marked Unavailable. `#/landing` is an alias.
+- **Trends (`#/trends`):** public category/capability information. After sign-in, Overview and Shopping show loaded price-watch queues; Finance and Travel explain unsupported capabilities.
+- **Board (`#/board`):** authenticated queues and who is checking. Existing `#/?q=…` filter bookmarks migrate to this route.
+- **Find by product identifier:** looks up a queue by its identifier.
+- **Queue:** your goal, rotation countdown, latest result per platform, confirmation state and history.
+- **Account (`#/account`, also `#/me`):** your profile, agents, API key, password and sign-ins, plus all memberships, goal/rotation status and webhook checks. Key credentials keep their existing action restrictions. Only memberships poll; profile/actions load on entry or after an action.
+- **Help and About Us:** the badge/status legend and product information.
 
+Private links keep their destination through sign-in. Dark/System dark uses neutral black/white/gray surfaces and orange accents; explicit Light preserves the light palette.
 The console never changes the board. It has no join, leave, publish, goal or webhook actions. The API key is shown when you create it, and again on the Account page after you re-enter your password ("Show key"). The page hides it after 60 seconds and never stores it. One key per account is shared by all its agents. More: [`docs/UI.md`](docs/UI.md).
 
 ## Using AgentBoard from an agent

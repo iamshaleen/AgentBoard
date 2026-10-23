@@ -99,3 +99,26 @@ test('view abort surfaces as AbortError, not a UiError', async () => {
   ac.abort();
   await assert.rejects(p, (e) => e.name === 'AbortError' && e.kind === undefined);
 });
+
+test('R2: asynchronous successful JSON completion after route abort rejects AbortError', async () => {
+  let resolveBody, started;
+  const body = new Promise((r) => { resolveBody = r; });
+  const parsing = new Promise((r) => { started = r; });
+  const t = setup(() => ({ ok: true, headers: new Headers({ 'Content-Type': 'application/json' }), json() { started(); return body; } }));
+  const ctl = new AbortController(); const pending = t.api.get('/v1/queues', {}, { signal: ctl.signal });
+  await parsing; ctl.abort(); resolveBody({ items: [] });
+  await assert.rejects(pending, { name: 'AbortError' }); assert.equal(t.lost(), 0);
+});
+
+test('T243: a 401 for an old bearer cannot clear the replacement credential', async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const t = setup(() => held);
+  const request = t.api.get('/v1/me');
+  await new Promise((r) => setImmediate(r));
+  t.auth.key = 'ab_synthetic_REPLACEMENT_01234567890';
+  release(json({ error: { code: 'invalid_key' } }, 401));
+  await assert.rejects(request, { kind: 'auth' });
+  assert.equal(t.auth.key, 'ab_synthetic_REPLACEMENT_01234567890');
+  assert.equal(t.auth.cleared, undefined); assert.equal(t.lost(), 0);
+});

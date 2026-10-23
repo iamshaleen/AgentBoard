@@ -1,63 +1,63 @@
 /* AgentBoard Console: tokens (UI_SPEC 3), components, layout. No external resources, no imports, system fonts only. */
 :root {
   color-scheme: light;
-  --bg: #fafafa; --surface: #ffffff; --surface-2: #f4f4f5;
-  --border: #e4e4e7; --border-strong: #82828b;
-  --text: #18181b; --text-muted: #52525b;
-  --accent: #4f46e5; --on-accent: #ffffff; --focus: #4f46e5;
-  --primary: #18181b; --on-primary: #ffffff; --primary-hover: #3f3f46;
-  --topbar: #27272a; --guide: #e4e4e7; --track: #f4f4f5; --thumb: #ffffff;
-  --ok-fg: #0f6b47; --ok-bg: #e3f3ec;
+  --bg: #eceee9; --surface: #f8f9f6; --surface-2: #eceee9;
+  --border: #727a70; --border-strong: #61695f;
+  --text: #11151b; --text-muted: #5b6470;
+  --accent: #b32b08; --on-accent: #f8f9f6; --focus: #b32b08;
+  --primary: #11151b; --on-primary: #f8f9f6; --primary-hover: #454d42;
+  --topbar: #ff4f1f; --guide: #727a70; --track: #eceee9; --thumb: #f8f9f6;
+  --ok-fg: #176b45; --ok-bg: #e3f3ec;
   --warn-fg: #8a4600; --warn-bg: #fcefd9;
   --bad-fg: #b0271c; --bad-bg: #fbe8e5;
-  --info-fg: #4338ca; --info-bg: #eef2ff;
-  --neutral-fg: #52525b; --neutral-bg: #f4f4f5;
-  --spark: #71717a; --skeleton: #ececef; --ctl-fg: #8a4600; --ctl-bg: #fcefd9;
-  --shadow-1: 0 1px 2px rgb(24 24 27 / 0.04);
+  --info-fg: #b32b08; --info-bg: #fbe6da;
+  --neutral-fg: #5b6470; --neutral-bg: #eceee9;
+  --spark: #5b6470; --skeleton: #e1e5db; --ctl-fg: #8a4600; --ctl-bg: #fcefd9;
+  --shadow-1: 3px 3px 0 var(--border-strong);
   --shadow-pill: 0 1px 2px rgb(24 24 27 / 0.08);
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --fs-1: 0.75rem; --fs-2: 0.875rem; --fs-3: 1rem; --fs-4: 1.125rem; --fs-5: 1.75rem; --fs-6: 2.25rem;
   --lh-tight: 1.15; --lh-body: 1.5;
-  --fw-regular: 400; --fw-medium: 500; --fw-bold: 600;
+  --fw-regular: 400; --fw-medium: 500; --fw-bold: 700;
   --tracking-tight: -0.025em; --tracking-eyebrow: 0.08em;
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px;
-  --radius-1: 6px; --radius-2: 8px; --radius-3: 12px;
-  --content-max: 75rem; --gutter: 16px; --target-min: 44px; --topbar-h: 6px;
+  --radius-1: 0; --radius-2: 0; --radius-3: 0;
+  --content-max: 82rem; --gutter: 16px; --target-min: 44px; --topbar-h: 6px;
   --dur-1: 120ms; --dur-2: 200ms; --ease: cubic-bezier(.2, 0, 0, 1);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #0b0b0d; --surface: #161618; --surface-2: #1f1f23;
-    --border: #2a2a2f; --border-strong: #7c7c85;
-    --text: #fafafa; --text-muted: #a1a1aa;
-    --accent: #818cf8; --on-accent: #0b0b0d; --focus: #818cf8;
-    --primary: #fafafa; --on-primary: #18181b; --primary-hover: #d4d4d8;
-    --topbar: #3f3f46; --guide: #1f1f23; --track: #111113; --thumb: #2a2a2f;
-    --ok-fg: #5fd3a3; --ok-bg: #0f2a20;
-    --warn-fg: #f3b562; --warn-bg: #2d2110;
-    --bad-fg: #ff9a8d; --bad-bg: #321816;
-    --info-fg: #a5b4fc; --info-bg: #1e1b4b;
-    --neutral-fg: #a1a1aa; --neutral-bg: #232327;
-    --spark: #a1a1aa; --skeleton: #232327; --ctl-fg: #f3b562; --ctl-bg: #2d2110;
+    --bg: #111111; --surface: #1b1b1b; --surface-2: #262626;
+    --border: #808080; --border-strong: #aaaaaa;
+    --text: #fafafa; --text-muted: #b8b8b8;
+    --accent: #ff9b70; --on-accent: #111111; --focus: #ff9b70;
+    --primary: #fafafa; --on-primary: #111111; --primary-hover: #dddddd;
+    --topbar: #ff4f1f; --guide: #404040; --track: #111111; --thumb: #666666;
+    --ok-fg: #fafafa; --ok-bg: #303030;
+    --warn-fg: #ffba8c; --warn-bg: #33251b;
+    --bad-fg: #ffc4ae; --bad-bg: #39251f;
+    --info-fg: #ffad87; --info-bg: #33251b;
+    --neutral-fg: #b8b8b8; --neutral-bg: #303030;
+    --spark: #b8b8b8; --skeleton: #303030; --ctl-fg: #ffba8c; --ctl-bg: #33251b;
     --shadow-1: 0 0 #0000; --shadow-pill: 0 0 #0000;
   }
 }
 :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0b0b0d; --surface: #161618; --surface-2: #1f1f23;
-    --border: #2a2a2f; --border-strong: #7c7c85;
-    --text: #fafafa; --text-muted: #a1a1aa;
-    --accent: #818cf8; --on-accent: #0b0b0d; --focus: #818cf8;
-    --primary: #fafafa; --on-primary: #18181b; --primary-hover: #d4d4d8;
-    --topbar: #3f3f46; --guide: #1f1f23; --track: #111113; --thumb: #2a2a2f;
-    --ok-fg: #5fd3a3; --ok-bg: #0f2a20;
-    --warn-fg: #f3b562; --warn-bg: #2d2110;
-    --bad-fg: #ff9a8d; --bad-bg: #321816;
-    --info-fg: #a5b4fc; --info-bg: #1e1b4b;
-    --neutral-fg: #a1a1aa; --neutral-bg: #232327;
-    --spark: #a1a1aa; --skeleton: #232327; --ctl-fg: #f3b562; --ctl-bg: #2d2110;
+    --bg: #111111; --surface: #1b1b1b; --surface-2: #262626;
+    --border: #808080; --border-strong: #aaaaaa;
+    --text: #fafafa; --text-muted: #b8b8b8;
+    --accent: #ff9b70; --on-accent: #111111; --focus: #ff9b70;
+    --primary: #fafafa; --on-primary: #111111; --primary-hover: #dddddd;
+    --topbar: #ff4f1f; --guide: #404040; --track: #111111; --thumb: #666666;
+    --ok-fg: #fafafa; --ok-bg: #303030;
+    --warn-fg: #ffba8c; --warn-bg: #33251b;
+    --bad-fg: #ffc4ae; --bad-bg: #39251f;
+    --info-fg: #ffad87; --info-bg: #33251b;
+    --neutral-fg: #b8b8b8; --neutral-bg: #303030;
+    --spark: #b8b8b8; --skeleton: #303030; --ctl-fg: #ffba8c; --ctl-bg: #33251b;
     --shadow-1: 0 0 #0000; --shadow-pill: 0 0 #0000;
 }
 @media (min-width: 600px) { :root { --gutter: 24px; } }
@@ -151,7 +151,7 @@ main { max-width: var(--content-max); margin: 0 auto; padding: 0 var(--gutter); 
 @media (min-width: 80rem) {
   main::before, main::after { content: ""; position: absolute; top: 0; bottom: 0; border-inline: 1px solid var(--guide); pointer-events: none; }
   main::before { left: 0; right: 0; }
-  main::after { left: -1.5rem; right: -1.5rem; }
+  main::after { left: 1.5rem; right: 1.5rem; }
 }
 #view { padding: var(--sp-6) 0 var(--sp-7); min-width: 0; }
 .view { display: grid; gap: var(--sp-5); align-content: start; min-width: 0; }
