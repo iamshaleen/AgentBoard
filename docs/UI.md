@@ -95,7 +95,7 @@ never in a tight loop (T-124).
   else the `amount` string (`^[0-9]{1,15}(\.[0-9]{1,6})?$`, converted by string arithmetic with the currency's
   exponent), else "—": "Price at or below $250.00". Status prices use `price_minor`, then `price`.
 - **Consensus lines never say a number is fixed**: "up to 10 by default", "by default: same price within 2 %".
-- **Bundle size.** `test_size_budget` allows 325 KB in total (was 240 KB) and 40 KB per file. After WP-UI (T-148) the
+- **Bundle size.** `test_size_budget` allows 420 KiB in total and 40 KiB per file. After WP-UI (T-148) the
   `static/` tree is 320,712 bytes (243,672 before; largest files: `views/queue.js` 38,137, `lib/model.js` 30,716,
   `lib/strings.js` 29,675, `styles.css` 28,605); the budget is deliberately raised for the Account and consensus
   views, nothing is minified.
