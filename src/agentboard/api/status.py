@@ -53,11 +53,14 @@ async def get_latest_status(
 )
 async def get_status_history(
     queue: ReadQueue,
+    principal: ReadAgent,
     session: Session,
     limit: Annotated[int, Query()] = 50,
     cursor: Annotated[str | None, Query()] = None,
 ) -> HistoryOut:
-    return await ops.get_status_history(session, queue, limit=limit, cursor=cursor)
+    return await ops.get_status_history(
+        session, queue, viewer=principal.user_id, limit=limit, cursor=cursor
+    )
 
 
 @router.post(

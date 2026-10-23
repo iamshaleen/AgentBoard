@@ -71,6 +71,7 @@ from agentboard.rotation.state_machine import (
     advance_rotation,
     count_other_eligible,
     guarded_queue_update,
+    lock_queue,
 )
 from agentboard.schemas.money import is_known_currency, to_minor
 
@@ -179,6 +180,7 @@ async def _insert_membership(
     goal: GoalInput | None,
     vote: int | None,
     now: datetime,
+    ai_model: str,
 ) -> Membership | None:
     """Insert a fresh membership in a SAVEPOINT. Returns `None` when the
     `UNIQUE(queue_id, user_id)` constraint fires (a concurrent request by the same account
@@ -187,6 +189,7 @@ async def _insert_membership(
         queue_id=queue_id,
         user_id=user_id,
         agent_id=agent_id,
+        ai_model=ai_model,
         active=True,
         joined_at=now,
         left_at=None,
@@ -274,6 +277,7 @@ async def join_within_transaction(  # noqa: PLR0912, PLR0915  # join / rejoin / 
     queue: TaskQueue,
     agent: Agent,
     goal: GoalInput | None,
+    ai_model: object,
     requested_interval_seconds: int | None = None,
     settings: Settings | None = None,
     now: datetime,
@@ -292,6 +296,9 @@ async def join_within_transaction(  # noqa: PLR0912, PLR0915  # join / rejoin / 
     membership, D-2) or `MembershipLimitReached` (checked before any write).
     """
     settings = settings or get_settings()
+    # T-236: checked on every call, before any read or write; a repeat call's value is then
+    # ignored by the existing-membership branches below (never compared, never stored).
+    model = policy.parse_ai_model(ai_model)
     if goal is not None:
         goal = validate_goal(goal)
     # Capture plain values before any statement that could expire caller-owned objects.
@@ -313,6 +320,7 @@ async def join_within_transaction(  # noqa: PLR0912, PLR0915  # join / rejoin / 
             goal=goal,
             vote=vote,
             now=now,
+            ai_model=model,
         )
         if membership is not None:
             joined_now = True
@@ -339,6 +347,7 @@ async def join_within_transaction(  # noqa: PLR0912, PLR0915  # join / rejoin / 
             existing.left_at = None
             existing.left_reason = None
             existing.goal_met_status_id = None
+            existing.ai_model = model  # T-236: a new life stores the model sent with this join
             joined_now = True
         if goal is not None:
             existing.goal_type = goal.goal_type
@@ -350,6 +359,14 @@ async def join_within_transaction(  # noqa: PLR0912, PLR0915  # join / rejoin / 
         await session.flush()
 
     if joined_now:
+        logger.info(
+            "membership.ai_model_set",
+            extra={
+                "queue_id": queue_id,
+                "membership_id": membership.id,
+                "ai_model": membership.ai_model,
+            },
+        )
         logger.info(
             "membership.joined",
             extra={
@@ -384,6 +401,7 @@ async def join(
     *,
     queue: TaskQueue,
     agent: Agent,
+    ai_model: object,
     goal: GoalInput | None = None,
     requested_interval_seconds: int | None = None,
     settings: Settings | None = None,
@@ -406,6 +424,7 @@ async def join(
         queue=queue,
         agent=agent,
         goal=goal,
+        ai_model=ai_model,
         requested_interval_seconds=requested_interval_seconds,
         settings=settings,
         now=moment,
@@ -438,6 +457,9 @@ async def leave(
     if not membership.active:
         return await _refresh_queue(session, queue_id)
 
+    # RR-1 (INV-13 lock order, T-235): the queue row first, then the membership write, so a leave
+    # cannot deadlock with a batch publish that holds the queue and writes memberships.
+    await lock_queue(session, queue_id)
     membership.active = False
     membership.left_at = moment
     membership.left_reason = LeftReason.LEFT

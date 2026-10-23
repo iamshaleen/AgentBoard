@@ -81,6 +81,14 @@
       "output_tokens": 0,
       "files": 31,
       "note": "T-232/T-233 refresh; 1 haiku chunk agent (16 docs), subagent total 214152 tokens, no in/out split; 11 images skipped"
+    },
+    {
+      "date": "2026-10-20T05:09:27.163842+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 217,
+      "subagent_total_tokens_reported": 873365,
+      "note": "T-234..T-237 refresh (graphify-runner, Haiku 5.5): 217 changed files since 6196938 (AST 131 code, 0 cache hits on 47 docs, 39 images skipped and re-queued). 2 haiku chunk agents (24+23 docs), subagent totals 322130+551235 (total tokens only, no in/out split). 0 deleted sources. Shrink guard passed (11310->11923 nodes). Auto labels (top-degree member) instead of hand-written. Compass files excluded via temporary .graphifyignore: 0 compass nodes."
     }
   ],
   "total_input_tokens": 0,

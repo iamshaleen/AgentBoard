@@ -8,8 +8,10 @@ below both callers (it imports neither), which is why the snapshot lives here an
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, cast
 
 import sqlalchemy as sa
@@ -19,16 +21,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentboard import policy
 from agentboard.config import Settings
 from agentboard.db import to_aware_utc
-from agentboard.models import Agent, Membership, StatusUpdate, StatusValidator, Verification
+from agentboard.models import (
+    Agent,
+    Membership,
+    RevealReason,
+    SealedUpdate,
+    StatusUpdate,
+    StatusValidator,
+    Verification,
+)
+
+logger = logging.getLogger("agentboard.rotation.consensus")
 
 __all__ = [
     "LogRecord",
     "Reverification",
     "has_open_validator",
     "is_open",
+    "batch_reveal_reason",
     "mark_debated",
+    "register_reveal_waker",
     "offer_slot",
+    "reveal_batch",
+    "reveal_for_decision",
+    "reveal_round",
     "reverify_or_close",
+    "round_over_reason",
     "take_deferred",
     "seat_validators",
     "select_validators",
@@ -233,6 +251,13 @@ async def reverify_or_close(
         )
         if won != 1:
             return Reverification(False, None, ())
+        # a closed round has nothing left to protect: its sealed answers are shown (T-235, WP-B)
+        await reveal_round(
+            session,
+            claim_id,
+            reason=RevealReason.DISPUTED if reason == "disputed" else RevealReason.CLOSED,
+            now=now,
+        )
         return Reverification(
             False,
             reason,
@@ -440,6 +465,180 @@ async def take_deferred(  # noqa: PLR0911  # one drop reason per exit
     return None, [_dropped(claim_id, "exhausted")]
 
 
-def recheck_timedelta(interval_seconds: int, settings: Settings) -> timedelta:
-    """`min(interval, VERIFICATION_RECHECK_SECONDS)` as a delta (the gap between two checks)."""
-    return timedelta(seconds=min(interval_seconds, settings.verification_recheck_seconds))
+# --- sealed batch answers (T-235 WP-B, DESIGN_ADDENDUM §20.11) ------------------------------------
+#
+# A row published under a parallel verification lease is sealed (`sealed_updates`) from every
+# account but its publisher's until its batch is revealed. Reveals only ever set `revealed_at` and
+# `reveal_reason` on rows that are still sealed (a conditional UPDATE), so a reveal is idempotent
+# and sticky; they run
+# inside the caller's SAVEPOINT, with the queue row already locked (INV-13), and are logged
+# `status.revealed` when they revealed something.
+
+
+#: Callables run, synchronously, once after the commit of a transaction that revealed sealed rows
+#: (the webhook delivery worker registers its `wake`; `rotation` must not import `webhooks`).
+_REVEAL_WAKERS: list[Callable[[], None]] = []
+_WAKE_KEY = "reveal_wake_pending"
+
+
+def register_reveal_waker(waker: Callable[[], None]) -> None:
+    """Call `waker` after every commit that revealed sealed rows (idempotent)."""
+    if waker not in _REVEAL_WAKERS:
+        _REVEAL_WAKERS.append(waker)
+
+
+def _wake_after_commit(session: AsyncSession) -> None:
+    """Arrange for the registered wakers to run **after** the current transaction commits, so a
+    woken worker polls only once the reveal is visible; a rolled-back transaction never wakes
+    (N-1). The listeners are attached once per session; a flag in `session.info` says whether a
+    reveal is pending."""
+    sync = session.sync_session
+    if _WAKE_KEY not in sync.info:
+        sync.info[_WAKE_KEY] = False
+
+        def after_commit(committed: Any) -> None:
+            if committed.in_nested_transaction():  # a SAVEPOINT release is not a durable commit
+                return
+            if committed.info.pop(_WAKE_KEY, False):
+                committed.info[_WAKE_KEY] = False
+                for waker in list(_REVEAL_WAKERS):
+                    waker()
+
+        def after_soft_rollback(rolled: Any, previous: Any) -> None:
+            if previous.parent is None:  # the outermost transaction rolled back: nothing revealed
+                rolled.info[_WAKE_KEY] = False
+
+        sa.event.listen(sync, "after_commit", after_commit)
+        sa.event.listen(sync, "after_soft_rollback", after_soft_rollback)
+    sync.info[_WAKE_KEY] = True
+
+
+def _log_revealed(
+    queue_id: str, round_status_id: str | None, count: int, reason: RevealReason
+) -> None:
+    if count:
+        logger.info(
+            "status.revealed",
+            extra={
+                "queue_id": queue_id,
+                "round_status_id": round_status_id,
+                "count": count,
+                "reason": reason.value,
+            },
+        )
+
+
+async def reveal_batch(
+    session: AsyncSession,
+    queue_id: str,
+    batch_started_at: datetime,
+    *,
+    reason: RevealReason,
+    now: datetime,
+    round_status_id: str | None = None,
+) -> int:
+    """Reveal every still-sealed row of the batch that started at `batch_started_at`; returns how
+    many. All rows of a batch are revealed in one statement, hence in one commit."""
+    result = await session.execute(
+        sa.update(SealedUpdate)
+        .where(
+            SealedUpdate.queue_id == queue_id,
+            SealedUpdate.batch_started_at == to_aware_utc(batch_started_at),
+            SealedUpdate.revealed_at.is_(None),
+        )
+        .values(revealed_at=now, reveal_reason=reason)
+        .execution_options(synchronize_session=False)
+    )
+    count = _rowcount(result)
+    _log_revealed(queue_id, round_status_id, count, reason)
+    if count:
+        _wake_after_commit(session)
+    return count
+
+
+async def reveal_round(
+    session: AsyncSession, claim_id: str, *, reason: RevealReason, now: datetime
+) -> int:
+    """Reveal every still-sealed row of the round of `claim_id` (any of its batches): the round was
+    decided, closed or disputed, so a sealed answer has nothing left to protect."""
+    queue_id = (
+        await session.execute(sa.select(StatusUpdate.queue_id).where(StatusUpdate.id == claim_id))
+    ).scalar_one_or_none()
+    result = await session.execute(
+        sa.update(SealedUpdate)
+        .where(SealedUpdate.round_status_id == claim_id, SealedUpdate.revealed_at.is_(None))
+        .values(revealed_at=now, reveal_reason=reason)
+        .execution_options(synchronize_session=False)
+    )
+    count = _rowcount(result)
+    if queue_id is not None:
+        _log_revealed(queue_id, claim_id, count, reason)
+    if count:
+        _wake_after_commit(session)
+    return count
+
+
+async def reveal_for_decision(
+    session: AsyncSession, claim_id: str, update_ids: list[str], *, now: datetime
+) -> int:
+    """A claim was decided (RR-3 a): reveal its own round, and the whole batch of every row in
+    `update_ids` (the attestation that decided it and the rows it corroborated) that is still
+    sealed, so no sealed row is ever the evidence of a goal-met exit that follows in the same
+    SAVEPOINT. Returns the number of rows revealed."""
+    total = await reveal_round(session, claim_id, reason=RevealReason.DECIDED, now=now)
+    if update_ids:
+        batches = (
+            await session.execute(
+                sa.select(
+                    SealedUpdate.queue_id,
+                    SealedUpdate.batch_started_at,
+                    SealedUpdate.round_status_id,
+                )
+                .where(
+                    SealedUpdate.status_update_id.in_(update_ids),
+                    SealedUpdate.revealed_at.is_(None),
+                )
+                .distinct()
+            )
+        ).all()
+        for queue_id, started, round_id in batches:
+            total += await reveal_batch(
+                session,
+                queue_id,
+                started,
+                reason=RevealReason.DECIDED,
+                now=now,
+                round_status_id=round_id,
+            )
+    return total
+
+
+async def batch_reveal_reason(
+    session: AsyncSession, queue_id: str, batch_started_at: datetime
+) -> RevealReason | None:
+    """The reason the batch that started at `batch_started_at` was revealed, or `None` while it is
+    sealed (or has no sealed row yet). A row published after the reveal is written already revealed
+    for the same reason (RR-2: the reveal is sticky per batch)."""
+    return (
+        await session.execute(
+            sa.select(SealedUpdate.reveal_reason)
+            .where(
+                SealedUpdate.queue_id == queue_id,
+                SealedUpdate.batch_started_at == to_aware_utc(batch_started_at),
+                SealedUpdate.revealed_at.is_not(None),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+def round_over_reason(claim: StatusUpdate) -> RevealReason | None:
+    """`decided`, `closed` or `disputed` when the round of `claim` is over for the purpose of the
+    seal (a late sibling's answer is then written revealed), else `None`."""
+    if claim.verification in {Verification.CORROBORATED, Verification.REJECTED}:
+        return RevealReason.DECIDED
+    if claim.consensus_closed_at is not None:
+        return RevealReason.CLOSED
+    if claim.disputed_at is not None:
+        return RevealReason.DISPUTED
+    return None

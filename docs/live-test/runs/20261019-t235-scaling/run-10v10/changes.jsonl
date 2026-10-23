@@ -1,0 +1,8 @@
+{"ts":"2026-10-19T12:38:08.837203+00:00","slug":"aurora-kettle","price_minor":8999,"stock_count":12,"in_stock":true,"source":"init"}
+{"ts":"2026-10-19T12:38:08.837203+00:00","slug":"nimbus-lamp","price_minor":5999,"stock_count":5,"in_stock":true,"source":"init"}
+{"ts":"2026-10-19T12:38:13.679458+00:00","source":"run_start","run_id":"7ba9961fbdbb"}
+{"ts":"2026-10-19T12:38:13.679458+00:00","slug":"aurora-kettle","price_minor":8999,"stock_count":12,"in_stock":true,"source":"reset"}
+{"ts":"2026-10-19T12:38:13.679458+00:00","slug":"nimbus-lamp","price_minor":5999,"stock_count":5,"in_stock":true,"source":"reset"}
+{"ts":"2026-10-19T12:41:13.681623+00:00","slug":"aurora-kettle","price_minor":5999,"stock_count":0,"in_stock":false,"source":"schedule"}
+{"ts":"2026-10-19T12:42:13.681609+00:00","slug":"aurora-kettle","price_minor":8999,"stock_count":12,"in_stock":true,"source":"schedule"}
+{"ts":"2026-10-19T12:45:13.681199+00:00","slug":"aurora-kettle","price_minor":6499,"stock_count":12,"in_stock":true,"source":"schedule"}

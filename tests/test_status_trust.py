@@ -9,25 +9,42 @@ File-backed engine, one session per operation, fresh-session re-reads (CR-11).
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentboard.config import Settings
+from agentboard.errors import StaleObservation
 from agentboard.models import (
+    Agent,
     FlagReason,
     GoalStatus,
     GoalType,
     Membership,
+    StatusUpdate,
     TaskQueue,
     Verification,
     WorkerState,
 )
 from agentboard.rotation import state_machine
 from agentboard.services import flag_service, status_service
+from tests.factories import make_status_update
+from tests.test_consensus import (
+    advance,
+    batch_world,
+    due_at,
+    name_of,
+    price_goal,
+    seat_names,
+    set_membership,
+    vote_payload,
+)
 from tests.test_status_service import (
     INTERVAL,
     LEASE,
@@ -222,10 +239,11 @@ class TestRecheck:
         queue = await world.queue()
         assert queue.worker_state == WorkerState.IDLE
         assert queue.pending_verification_status_id == first.status_update.id
-        assert queue.next_check_due_at == now1 + timedelta(seconds=120)  # min(interval, 120 s)
+        recheck = settings.verification_recheck_seconds
+        assert queue.next_check_due_at == now1 + timedelta(seconds=recheck)  # min(interval, R)
 
         # The real rotation gives the verification turn to the OTHER agent (C-3).
-        due = now1 + timedelta(seconds=121)
+        due = now1 + timedelta(seconds=recheck + 1)
         async with file_sessionmaker() as session:
             q = await session.get(TaskQueue, world.queue_id)
             assert q is not None
@@ -492,3 +510,390 @@ class TestEveryGoalStatus:
         assert (result.reached, result.status) == expected
         if expected[1] in {GoalStatus.NO_STATUS, GoalStatus.NOT_A_MEMBER, GoalStatus.WATCH_ONLY}:
             assert result.evidence_status_id is None
+
+
+# --- T-235: the DR-9 floor for a parallel verification batch (ADDENDUM §20, 2.13) -----------
+
+
+class TestBatchObservationFloor:
+    async def test_a_sibling_observed_earlier_but_published_later_is_accepted(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        first = await world.publish_raw(
+            order[0], now=due + timedelta(seconds=8), payload=vote_payload(due, observed_after=5)
+        )
+        # observed before the sibling's row, published after it: not_newer must not fire
+        second = await world.publish_raw(
+            order[1], now=due + timedelta(seconds=12), payload=vote_payload(due, observed_after=4)
+        )
+        assert not first.replayed
+        assert not second.replayed
+        row = await world.update(claim)
+        assert (row.consensus_agree, row.verification) == (2, Verification.CORROBORATED)
+
+    async def test_a_replay_from_before_the_batch_is_still_rejected(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """Legacy pre-T-237 row (R3): the claim row is written future-dated by `set_observed`,
+        which INV-15 forbids for new rows. The realistic case is
+        `TestFastClockPublisher::test_a_realistic_batch_replay_is_rejected`."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        # the claim was observed 100 s into the future of its turn, so the batch must not accept
+        # an observation that is not newer than it, whoever its sibling is
+        await set_observed(world, claim, T0 + timedelta(seconds=100))
+        due = await due_at(world)
+        await advance(world, due)
+        with pytest.raises(StaleObservation) as exc:
+            await world.publish_raw(
+                order[0],
+                now=due + timedelta(seconds=10),
+                payload=vote_payload(T0, observed_after=90),
+            )
+        assert exc.value.reason == "not_newer"
+
+    async def test_latest_per_platform_is_tie_safe(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """Two rows of one platform with the same `observed_at` (siblings of a batch) count once;
+        the tie goes to the larger id, like `policy.latest_by_platform`."""
+        world = await make_world(file_sessionmaker, settings, ["p", "q"])
+        at = T0 + timedelta(seconds=30)
+        async with file_sessionmaker() as session:
+            queue = await session.get(TaskQueue, world.queue_id)
+            assert queue is not None
+            for name, row_id in (("p", "aaaa"), ("q", "bbbb")):
+                member = await session.get(Membership, world.actors[name].membership_id)
+                assert member is not None
+                agent = await session.get(Agent, member.agent_id)
+                assert agent is not None
+                await make_status_update(
+                    session,
+                    queue=queue,
+                    membership=member,
+                    agent=agent,
+                    id=row_id,
+                    platform="amazon",
+                    observed_at=at,
+                    created_at=at,
+                )
+            other_member = await session.get(Membership, world.actors["p"].membership_id)
+            assert other_member is not None
+            other_agent = await session.get(Agent, other_member.agent_id)
+            assert other_agent is not None
+            await make_status_update(
+                session,
+                queue=queue,
+                membership=other_member,
+                agent=other_agent,
+                id="cccc",
+                platform="other",
+                observed_at=at - timedelta(seconds=5),
+                created_at=at,
+            )
+            await session.commit()
+        async with file_sessionmaker() as session:
+            rows = await status_service._latest_per_platform_rows(
+                session, queue_id=world.queue_id, limit=2
+            )
+        assert sorted(r.id for r in rows) == ["bbbb", "cccc"]  # one row for "amazon", not two
+
+
+async def set_observed(world: World, status_id: str, observed_at: Any) -> None:
+    async with world.sm() as session:
+        await session.execute(
+            sa.update(StatusUpdate)
+            .where(StatusUpdate.id == status_id)
+            .values(observed_at=observed_at)
+        )
+        await session.commit()
+
+
+# --- T-237: verification recheck without the clock-skew wait (ADDENDUM §21) ----------------
+
+CLAIM_PRICE = 25000
+FLOWS = [
+    pytest.param("parallel", marks=pytest.mark.parallel_rounds, id="parallel"),
+    pytest.param("serial", marks=pytest.mark.serial_rounds, id="serial"),
+]
+
+
+async def _claim(
+    file_sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    flow: str,
+    *,
+    observed_after: float,
+    publish_after: float = 10,
+) -> tuple[World, str, list[str]]:
+    """A claim published at `T0 + publish_after`, observed `observed_after` s into its turn.
+    `parallel`: a batch of 4 (3 seats); `serial`: three members, one verification turn each."""
+    if flow == "parallel":
+        names = [f"u{i}" for i in range(4)]
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: price_goal(26000) for n in names}
+        )
+        for name in names:
+            await set_membership(world, name, publish_count=3)
+        claimant = "u0"
+    else:
+        names = ["p", "q", "r"]
+        world = await make_world(
+            file_sessionmaker, settings, names, goals={n: STOCK_GOAL for n in names}
+        )
+        claimant = "p"
+    result = await world.pub(
+        claimant,
+        at=T0,
+        price_minor=CLAIM_PRICE,
+        observed_after=observed_after,
+        publish_after=publish_after,
+    )
+    claim = result.status_update.id
+    seats = await seat_names(world, claim) if flow == "parallel" else []
+    return world, claim, seats
+
+
+async def _turn(world: World, flow: str, due: Any, seats: list[str]) -> list[str]:
+    """Open the verification turn at `due`; returns the seats that may vote now."""
+    queue = await advance(world, due)
+    if flow == "parallel":
+        return seats[:2]
+    name = name_of(world, queue.current_assignee_id)
+    assert name is not None
+    return [name]
+
+
+async def _vote(world: World, *, due: Any, seat: str, observed_after: float) -> Any:
+    return await world.publish_raw(
+        seat,
+        now=due + timedelta(seconds=3),
+        payload=vote_payload(due, observed_after=observed_after, price_minor=CLAIM_PRICE),
+    )
+
+
+async def _voted(world: World, claim: str, seat: str) -> bool:
+    return any(name == seat and vote is not None for name, vote, _ in await _seats(world, claim))
+
+
+async def _seats(world: World, claim: str) -> list[tuple[str | None, str | None, bool]]:
+    from tests.test_consensus import seats
+
+    return await seats(world, claim)
+
+
+class TestFastClockPublisher:
+    """Settings: `VERIFICATION_RECHECK_SECONDS` = 5, `CLOCK_SKEW_SECONDS` = 120 (default).
+    The claim is published at P = T0 + 10, so the verification turn starts at V = P + 5."""
+
+    @pytest.fixture
+    def settings(
+        self, settings_factory: Callable[..., Settings], request: pytest.FixtureRequest
+    ) -> Settings:
+        # `serial_rounds` pins the flag-off (serial) flow, as in tests/test_consensus.py
+        serial = request.node.get_closest_marker("serial_rounds") is not None
+        return settings_factory(
+            goal_met_auto_leave=False,
+            verification_recheck_seconds=5,
+            consensus_parallel_verification=not serial,
+        )
+
+    @pytest.mark.parametrize("flow", FLOWS)
+    async def test_a_fast_publisher_does_not_block_a_correct_validator(
+        self,
+        file_sessionmaker: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        flow: str,
+    ) -> None:
+        # the claim is sent as P + 100 (accepted, stored as P)
+        world, claim, seats = await _claim(file_sessionmaker, settings, flow, observed_after=110)
+        due = await due_at(world)
+        assert due == T0 + timedelta(seconds=15)
+        for seat in await _turn(world, flow, due, seats):
+            result = await _vote(world, due=due, seat=seat, observed_after=2)
+            assert not result.replayed
+            assert await _voted(world, claim, seat)
+
+    @pytest.mark.serial_rounds
+    async def test_a_fast_publisher_does_not_block_the_next_regular_member(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """The old W-1 case: a regular interval (30 s) shorter than the clock skew (120 s)."""
+        world, claim, _ = await _claim(file_sessionmaker, settings, "serial", observed_after=110)
+        async with file_sessionmaker() as session:
+            await session.execute(
+                sa.update(TaskQueue)
+                .where(TaskQueue.id == world.queue_id)
+                .values(check_interval_seconds=30, lease_seconds=10)
+            )
+            await session.commit()
+        due = await due_at(world)
+        (validator,) = await _turn(world, "serial", due, [])
+        await _vote(world, due=due, seat=validator, observed_after=2)
+        regular_due = await due_at(world)
+        (member,) = await _turn(world, "serial", regular_due, [])
+        result = await world.publish_raw(
+            member,
+            now=regular_due + timedelta(seconds=3),
+            payload=vote_payload(regular_due, observed_after=2),
+        )
+        assert not result.replayed
+
+    @pytest.mark.serial_rounds
+    @pytest.mark.parametrize("s", [10.999, 11], ids=["accepted", "not_newer"])
+    async def test_slow_validator_margin_honest_publisher(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, s: float
+    ) -> None:
+        """Honest claim, look at P - 4. The validator (look V + 2 = P + 7, clock -s) must be
+        later than P - 4: accepted for s < 11, not_newer at s = 11."""
+        world, _, _ = await _claim(file_sessionmaker, settings, "serial", observed_after=6)
+        due = await due_at(world)
+        (validator,) = await _turn(world, "serial", due, [])
+        if s < 11:  # noqa: PLR2004
+            await _vote(world, due=due, seat=validator, observed_after=2 - s)
+        else:
+            with pytest.raises(StaleObservation) as exc:
+                await _vote(world, due=due, seat=validator, observed_after=2 - s)
+            assert exc.value.reason == "not_newer"
+
+    @pytest.mark.serial_rounds
+    @pytest.mark.parametrize("s", [6.999, 7], ids=["accepted", "not_newer"])
+    async def test_a_maximally_future_claim_leaves_the_validator_r_plus_look_time(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, s: float
+    ) -> None:
+        """Lying claim sent as now + CLOCK_SKEW (stored as P). The validator (look P + 7, clock
+        -s) must be later than P: accepted for s < 7, not_newer at s = 7."""
+        world, _, _ = await _claim(file_sessionmaker, settings, "serial", observed_after=130)
+        due = await due_at(world)
+        (validator,) = await _turn(world, "serial", due, [])
+        if s < 7:  # noqa: PLR2004
+            await _vote(world, due=due, seat=validator, observed_after=2 - s)
+        else:
+            with pytest.raises(StaleObservation) as exc:
+                await _vote(world, due=due, seat=validator, observed_after=2 - s)
+            assert exc.value.reason == "not_newer"
+
+    @pytest.mark.parametrize("flow", FLOWS)
+    async def test_a_vote_older_than_the_claim_is_still_rejected(
+        self,
+        file_sessionmaker: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        flow: str,
+    ) -> None:
+        """D2 guard: a vote dated before the claim's stored look (P - 4) is not_newer, although
+        it is inside the skew window (>= turn start - 120 s)."""
+        world, _, seats = await _claim(file_sessionmaker, settings, flow, observed_after=6)
+        due = await due_at(world)
+        (validator, *_) = await _turn(world, flow, due, seats)
+        with pytest.raises(StaleObservation) as exc:
+            await _vote(world, due=due, seat=validator, observed_after=-11)
+        assert exc.value.reason == "not_newer"
+
+    @pytest.mark.parametrize("flow", FLOWS)
+    async def test_a_vote_dated_before_the_claims_publish_but_after_its_look_is_accepted(
+        self,
+        file_sessionmaker: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        flow: str,
+    ) -> None:
+        """RC-4 guard: the claim looks at P - 4; a vote dated P - 1 (after that look, before the
+        claim's publish, before the validator's turn) is newer than the stored value: accepted."""
+        world, claim, seats = await _claim(file_sessionmaker, settings, flow, observed_after=6)
+        due = await due_at(world)
+        (validator, *_) = await _turn(world, flow, due, seats)
+        await _vote(world, due=due, seat=validator, observed_after=-6)
+        assert await _voted(world, claim, validator)
+
+    @pytest.mark.parallel_rounds
+    async def test_a_realistic_batch_replay_is_rejected(
+        self, file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    ) -> None:
+        """RC-6a: a parallel batch validator replays a time older than the claim's stored look
+        (P - 6 < P - 4) but inside the window; the lease stays open for a fresh vote."""
+        world, claim, seats = await _claim(
+            file_sessionmaker, settings, "parallel", observed_after=6
+        )
+        due = await due_at(world)
+        validators = await _turn(world, "parallel", due, seats)
+        seat = validators[0]
+        with pytest.raises(StaleObservation) as exc:
+            await _vote(world, due=due, seat=seat, observed_after=-11)
+        assert exc.value.reason == "not_newer"
+        assert not await _voted(world, claim, seat)
+        await _vote(world, due=due, seat=seat, observed_after=2)
+        assert await _voted(world, claim, seat)
+
+
+class TestInv15:
+    """INV-15 (ADDENDUM §21): `_check_observation` returns `min(sent, receipt)`; over seeded
+    random clocks, every stored value is at most its publish, and a validator with a correct or
+    fast clock is always accepted (for any integer recheck R >= 1, with or without whole-second
+    stamps). For any clock, acceptance equals `stored_B > stored_A`."""
+
+    def test_the_stored_value_and_the_margins_hold_over_random_clocks(
+        self, settings_factory: Callable[..., Settings]
+    ) -> None:
+        settings = settings_factory()
+        skew = settings.clock_skew_seconds
+        rng = random.Random(237)  # noqa: S311  # seeded, not cryptographic
+        accepted_cases = rejected_cases = 0
+        for _ in range(5000):
+            recheck = rng.choice([1, 5, 10, 30, 120])
+            tick = rng.randint(0, 5)
+            publish = T0 + timedelta(seconds=rng.randint(0, 3600))
+            truncate = rng.random() < 0.5  # noqa: PLR2004
+
+            def stamp(moment: Any, offset: float, truncate: bool = truncate) -> Any:
+                value = moment + timedelta(seconds=offset)
+                return value.replace(microsecond=0) if truncate else value
+
+            look_a = publish - timedelta(seconds=rng.randint(0, 8))
+            e_a = rng.choice([-skew, skew, rng.uniform(-skew, skew)])
+            sent_a = stamp(look_a, e_a)
+            claim_queue = SimpleNamespace(
+                assigned_at=look_a - timedelta(seconds=rng.randint(0, 5)),
+                lease_expires_at=None,
+                lease_seconds=LEASE,
+            )
+            stored_a = status_service._check_observation(
+                sent_a,
+                queue=cast(TaskQueue, claim_queue),
+                latest_observed=None,
+                now=publish,
+                settings=settings,
+            )
+            assert stored_a <= publish
+
+            turn = publish + timedelta(seconds=recheck + rng.randint(0, tick))
+            look_b = turn + timedelta(seconds=rng.randint(0, 4))
+            now_b = look_b + timedelta(seconds=rng.randint(0, 3))
+            e_b = rng.choice([-skew, skew, rng.uniform(-skew, skew)])
+            sent_b = stamp(look_b, e_b)
+            validator_queue = SimpleNamespace(
+                assigned_at=turn, lease_expires_at=None, lease_seconds=LEASE
+            )
+            try:
+                stored_b = status_service._check_observation(
+                    sent_b,
+                    queue=cast(TaskQueue, validator_queue),
+                    latest_observed=stored_a,
+                    now=now_b,
+                    settings=settings,
+                )
+            except StaleObservation as exc:
+                assert exc.reason == "not_newer"
+                stored_b = None
+            is_accepted = stored_b is not None
+            assert is_accepted == (min(sent_b, now_b) > stored_a)
+            if is_accepted:
+                accepted_cases += 1
+                assert stored_b == min(sent_b, now_b)
+                assert stored_b <= now_b
+            else:
+                rejected_cases += 1
+            if e_b >= 0:
+                assert is_accepted
+        assert accepted_cases > 0
+        assert rejected_cases > 0

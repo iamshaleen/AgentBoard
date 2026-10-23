@@ -46,6 +46,9 @@ class WatchEventOut(BaseModel):
     turn_kind: Literal["regular", "verification"] | None = None
     lease_expires_at: AwareDatetime | None = None
     verify_platform: str | None = None
+    #: T-235 WP-B: `goal_status` is `unverified` only because another account's parallel-batch
+    #: answer is still sealed (a check is in progress).
+    sealed_pending: bool = False
     status: WatchStatusOut | None = None
     #: Agent-written fields of this entry (T219-2): `status.platform` on a `goal_met` entry.
     untrusted_fields: list[str] | None = None

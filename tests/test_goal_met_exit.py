@@ -49,6 +49,7 @@ from tests.factories import (
     make_status_update,
     make_webhook_subscription,
 )
+from tests.test_consensus import advance, batch_world, due_at, leases, vote_payload
 from tests.test_status_service import INTERVAL, LEASE, T0, World, make_world
 
 STEP = timedelta(seconds=INTERVAL)
@@ -461,7 +462,11 @@ async def test_rejoin_after_goal_met_exit_is_allowed_at_once_and_keeps_its_row(
         assert queue is not None
         assert agent is not None
         membership, joined = await membership_service.join(
-            session, queue=queue, agent=agent, now=exit_at() + timedelta(seconds=60)
+            session,
+            queue=queue,
+            agent=agent,
+            now=exit_at() + timedelta(seconds=60),
+            ai_model="test-model",
         )
     assert joined is True
     assert membership.id == before.id
@@ -492,7 +497,11 @@ async def test_rejoin_after_a_plain_leave_still_waits_out_the_cooldown(
         assert agent is not None
         with pytest.raises(RejoinCooldown):
             await membership_service.join(
-                session, queue=queue, agent=agent, now=leave_at + timedelta(seconds=60)
+                session,
+                queue=queue,
+                agent=agent,
+                now=leave_at + timedelta(seconds=60),
+                ai_model="test-model",
             )
 
 
@@ -515,6 +524,7 @@ async def test_join_with_a_goal_already_met_leaves_at_once_without_a_miss(
             agent=agent,
             goal=GoalInput(goal_type=GoalType.IN_STOCK),
             now=join_at,
+            ai_model="test-model",
         )
         left = await status_service.exit_member_if_goal_met(
             session, queue=queue, membership=membership, now=join_at
@@ -646,6 +656,7 @@ async def test_join_exit_leaves_only_the_joining_member_on_an_older_standing_row
                 target_currency="USD",
             ),
             now=join_at,
+            ai_model="test-model",
         )
         left = await status_service.exit_member_if_goal_met(
             session, queue=queue, membership=member, now=join_at
@@ -1045,3 +1056,105 @@ async def test_an_exited_member_cannot_flag_or_publish(
                 observed_at=exit_at() + timedelta(seconds=50),
             ),
         )
+
+
+# --- T-235: the goal-met exit of a leaseholder of a parallel verification batch -------------------
+
+
+async def test_a_leaseholder_exiting_at_join_ends_only_its_own_lease_and_charges_no_miss(
+    file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """T219-9 per lease: x holds one of two leases of a batch and its goal is met by corroborated
+    evidence elsewhere. Only its lease ends (no miss, seat skipped); the other validator keeps
+    its lease and the batch stays open until the last lease ends."""
+    world = await make_world(
+        file_sessionmaker, settings, ["p", "x", "y", "z"], goals={n: STOCK for n in "xyz"}
+    )
+    claim = await world.pub("p", at=T0, price_minor=15000)
+    due = (await world.queue()).next_check_due_at
+    assert due is not None
+    await advance(world, due)
+    holders = [name for name, _ in await leases(world, claim.status_update.id)]
+    assert len(holders) == 2  # noqa: PLR2004
+    await _corroborated_elsewhere(
+        file_sessionmaker, world, platform="bestbuy", at=T0 + timedelta(seconds=125)
+    )
+    now = due + timedelta(seconds=1)
+
+    assert await _exit_via_goal_met(
+        file_sessionmaker, world, holders[0], now=now, settings=settings
+    )
+
+    first = await world.membership(holders[0])
+    assert (first.active, first.left_reason, first.consecutive_misses) == (
+        False,
+        LeftReason.GOAL_MET,
+        0,
+    )
+    assert await leases(world, claim.status_update.id) == [
+        (holders[0], "goal_met"),
+        (holders[1], None),
+    ]
+    queue = await world.queue()
+    assert queue.worker_state == WorkerState.ASSIGNED  # the batch stays for the other validator
+    assert queue.current_assignee_id is None
+    assert queue.pending_verification_status_id == claim.status_update.id
+    seat = await _open_seat(
+        file_sessionmaker, claim.status_update.id, world.actors[holders[0]].membership_id
+    )
+    assert seat is not None
+    assert seat.skipped_at is not None
+
+    # the last lease to end hands the queue back, still without a miss
+    assert await _exit_via_goal_met(
+        file_sessionmaker, world, holders[1], now=now + timedelta(seconds=1), settings=settings
+    )
+    assert (await world.membership(holders[1])).consecutive_misses == 0
+    assert await leases(world, claim.status_update.id) == [
+        (holders[0], "goal_met"),
+        (holders[1], "goal_met"),
+    ]
+    assert (await world.queue()).current_assignee_id != world.actors[holders[1]].membership_id
+
+
+async def test_a_publish_that_exits_an_open_leaseholder_ends_its_lease_without_a_miss(
+    file_sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """The publish path: a quorum reached while a third lease is still open (a passive vote by the
+    fourth seat arrived meanwhile) exits every member whose goal it meets, the open leaseholder
+    included. Its lease ends `goal_met`, no miss, and the queue is handed back."""
+    world, claim, order = await batch_world(file_sessionmaker, settings, n=5)  # v = 4, k = 3
+    due = await due_at(world)
+    await advance(world, due)
+    assert [state for _, state in await leases(world, claim)] == [None, None, None]
+    async with world.sm() as session:  # the fourth seat's passive vote, counted
+        await session.execute(
+            sa.update(StatusValidator)
+            .where(
+                StatusValidator.status_update_id == claim,
+                StatusValidator.membership_id == world.actors[order[3]].membership_id,
+            )
+            .values(vote="agree", voted_at=due)
+        )
+        await session.execute(
+            sa.update(StatusUpdate).where(StatusUpdate.id == claim).values(consensus_agree=1)
+        )
+        await session.commit()
+    now = due + timedelta(seconds=10)
+    await world.publish_raw(order[0], now=now, payload=vote_payload(due))
+    assert (await world.update(claim)).verification == Verification.UNVERIFIED
+    await world.publish_raw(order[1], now=now, payload=vote_payload(due, observed_after=4))
+
+    assert (await world.update(claim)).verification == Verification.CORROBORATED
+    assert await leases(world, claim) == [
+        (order[0], "published"),
+        (order[1], "published"),
+        (order[2], "goal_met"),
+    ]
+    assert (await world.membership(order[2])).consecutive_misses == 0
+    assert (await world.membership(order[2])).left_reason == LeftReason.GOAL_MET
+    queue = await world.queue()
+    assert queue.current_assignee_id is None
+    assert (
+        queue.worker_state != WorkerState.ASSIGNED or queue.pending_verification_status_id is None
+    )

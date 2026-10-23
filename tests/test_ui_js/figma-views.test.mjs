@@ -5,7 +5,7 @@ import { mount as historyView } from '../../src/agentboard/ui/static/views/price
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDomShim, sinks } from './dom-shim.mjs';
-import { queue, latest, me, NOW } from './fixtures.mjs';
+import { queue, latest, me, NOW, round, person } from './fixtures.mjs';
 import { readMe, readQueue, readLatest } from '../../src/agentboard/ui/static/lib/model.js';
 import { mount as board } from '../../src/agentboard/ui/static/views/board.js';
 import { mount as product } from '../../src/agentboard/ui/static/views/queue.js';
@@ -13,6 +13,30 @@ import { mount as landing } from '../../src/agentboard/ui/static/views/landing.j
 import { mount as trends, mountChooser } from '../../src/agentboard/ui/static/views/trends.js';
 import { mount as asset } from '../../src/agentboard/ui/static/views/asset.js';
 import { renderProductSummary } from '../../src/agentboard/ui/static/components/queue-summary.js';
+import { renderWorkerState } from '../../src/agentboard/ui/static/views/task.js';
+
+test('integration: public task and participants retain every parallel evaluator and hide model names', () => {
+  installDomShim();
+  const evaluators = [person('a_first', 'first'), person('a_second', '<b>second</b>')];
+  const q = readQueue(queue({
+    worker: { ...queue().worker, current_assignee_agent_id: null, current_assignee_name: null, turn_kind: 'verification' },
+    consensus_round: round({ current_evaluator: evaluators[0], current_evaluators: evaluators }),
+    ai_model: 'private-model-must-not-appear',
+  }));
+  const task = renderWorkerState(q);
+  const participants = renderProductSummary(q, readLatest(latest()));
+  for (const root of [task, participants]) {
+    assert.match(root.textContent, /first/);
+    assert.match(root.textContent, /<b>second<\/b>/);
+    assert.doesNotMatch(root.textContent, /private-model-must-not-appear/);
+    assert.equal(root.querySelectorAll('b').length, 0);
+  }
+  assert.match(task.textContent, /Parallel verification/);
+  const legacy = readQueue(queue({ consensus_round: round({ current_evaluator: evaluators[0] }) }));
+  assert.match(renderWorkerState(legacy).textContent, /first/);
+  assert.match(renderProductSummary(legacy, null).textContent, /first/);
+  assert.equal(sinks.calls.length, 0);
+});
 
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { resolve, promise }; };
 const tick = () => new Promise((r) => setImmediate(r));

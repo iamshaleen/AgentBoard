@@ -34,7 +34,8 @@ Rules:
 ## Model roles and concurrency (USER DIRECTIVE 2026-10-16, binding, NON-NEGOTIABLE)
 - Applies to every task, the orchestrator AND every sub-agent it spawns. Set the model explicitly on every Agent call (`model: "opus" | "sonnet" | "haiku"`); never rely on the inherited default. This section supersedes any earlier model split (e.g. "code = Haiku, review = Sonnet").
 - **Opus 5.5 (`claude-opus-5-5`, `model: "opus"`):** planning, architecture creation and architecture review, orchestration / task delegation, and review of shipped or built items (code review, release review, verification of finished work).
-- **Sonnet 5.5 (`claude-sonnet-5-5`, `model: "sonnet"`):** implementation, code builds, and fixes.
-- **Haiku 5.5 (`claude-haiku-5-5`, `model: "haiku"`):** quick answers, summaries, simple extraction; anything that should be done instantly.
+- **Sonnet 5.5 (`claude-sonnet-5-5`, `model: "sonnet"`):** strictly perform only code/implementation fixes.
+- **Haiku 5.5 (`claude-haiku-5-5`, `model: "haiku"`):** code implementation, code builds, quick answers, summaries, simple extraction; anything that should be done instantly.
 - **One task at a time.** No parallel sub-agents working on multiple tasks, unless the tasks have no correlation or dependency on each other AND the files they ship or modify are fully disjoint. When in doubt, run them sequentially.
 - Each agent states in its log which model it ran as and, if it ran alongside another agent, why the tasks were independent.
+- If multiple tasks are to be performed, plan, arrange and execute the tasks in a logical order in which they should be performed to avoid re-work and have the latest availabkle information at any point in time.

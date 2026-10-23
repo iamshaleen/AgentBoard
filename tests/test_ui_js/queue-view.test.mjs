@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDomShim, allElements } from './dom-shim.mjs';
-import { NOW, queue, status, latest, me } from './fixtures.mjs';
+import { NOW, queue, status, latest, me, round, person } from './fixtures.mjs';
 
 installDomShim();
 const model = await import('../../src/agentboard/ui/static/lib/model.js');
@@ -203,6 +203,20 @@ test('T-123: the queue view arms the button from the poller state it has after t
   tm.advance(42000);
   assert.equal(btn.textContent, 'Try again');
   assert.equal(btn.hasAttribute('disabled'), false);
+});
+
+test('T-235: a parallel verification batch is shown as N validators checking, not as nobody assigned', async () => {
+  const evaluators = [person('a_0b7d9c2e4f11', 'default'), person('a_19be5e7702aa', 'owl')];
+  const batch = queue({
+    worker: { ...queue().worker, current_assignee_agent_id: null, turn_kind: 'verification' },
+    consensus_round: round({ current_evaluator: evaluators[0], current_evaluators: evaluators }),
+  });
+  const t = harness({ queue: () => batch, latest: () => latest() });
+  await t.refresh();
+  const text = t.container.textContent;
+  assert.match(text, /Verifying now \(2 agents, in parallel\)/);
+  assert.match(text, /owl/);
+  assert.match(text, /Checking now:.*default.*owl/, 'the consensus panel names every evaluator');
 });
 
 test('A-2: non-goal changes are announced once, and only on change', async () => {

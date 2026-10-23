@@ -71,7 +71,7 @@ from agentboard.models import (
     Verification,
     WorkerState,
 )
-from agentboard.rotation.state_machine import count_other_eligible
+from agentboard.rotation.state_machine import count_other_eligible, open_batch_leases
 from agentboard.rotation.tick import run_tick_once
 from agentboard.services import agent_service, membership_service, queue_service, status_service
 from agentboard.services.membership_service import GoalInput
@@ -187,7 +187,7 @@ def _cyclic_between(
 
 @dataclass
 class Bot:
-    kind: str  # honest | slow | silent | pingpong | abandoner | stopper
+    kind: str  # honest | slow | silent | pingpong | abandoner | stopper | copier
     name: str
     agent_id: str = ""
     user_id: str = ""
@@ -228,6 +228,8 @@ class QState:
     last_assigned: str | None
     pending: str | None
     version: int
+    #: T-235: the memberships holding an open lease of a parallel batch (`()` outside one)
+    batch: tuple[str, ...] = ()
 
 
 @dataclass(order=True)
@@ -301,6 +303,7 @@ class Simulation:
                         goal=self.goal,
                         settings=self.settings,
                         now=moment,
+                        ai_model="test-model",
                     )
                     self.queue_id = queue.id
                 else:
@@ -314,6 +317,7 @@ class Simulation:
                         requested_interval_seconds=vote,
                         settings=self.settings,
                         now=moment,
+                        ai_model="test-model",
                     )
                 bot.membership_id = membership.id
                 bot.rotation_key = membership.rotation_key
@@ -335,6 +339,7 @@ class Simulation:
                     .execution_options(populate_existing=True)
                 )
             ).scalar_one()
+            holders = tuple(lease.membership_id for lease in await open_batch_leases(session, row))
             return QState(
                 state=row.worker_state,
                 assignee=row.current_assignee_id,
@@ -346,6 +351,7 @@ class Simulation:
                 last_assigned=row.last_assigned_membership_id,
                 pending=row.pending_verification_status_id,
                 version=row.rotation_version,
+                batch=holders,
             )
 
     def _next_tick(self, q: QState) -> datetime | None:
@@ -398,8 +404,26 @@ class Simulation:
         else:  # pragma: no cover - programming error in the test
             raise AssertionError(event.action)
 
+    async def _price_of(self, bot: Bot) -> int:
+        """The price the bot publishes: its own observation, or (a `copier`) the newest price on
+        the board, copied without looking at the retailer."""
+        if bot.kind == "copier":
+            async with self.sm() as session:
+                newest = (
+                    await session.execute(
+                        sa.select(StatusUpdate.price_minor)
+                        .where(StatusUpdate.queue_id == self.queue_id)
+                        .order_by(StatusUpdate.observed_at.desc(), StatusUpdate.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+            if newest is not None:
+                return int(newest)
+        return self.price_for(self.now)
+
     async def _publish(self, bot: Bot) -> None:
         verification_turn = (await self.queue()).pending is not None
+        price_minor = await self._price_of(bot)
         async with self.sm() as session:
             done = await _sim_publish(
                 session,
@@ -407,7 +431,7 @@ class Simulation:
                 membership_id=bot.membership_id,
                 now=self.now,
                 settings=self.settings,
-                price_minor=self.price_for(self.now),
+                price_minor=price_minor,
             )
         if done:
             bot.publishes.append(self.now)
@@ -477,6 +501,7 @@ class Simulation:
                     ),
                     settings=self.settings,
                     now=self.now,
+                    ai_model="test-model",
                 )
         except RejoinCooldown as exc:
             assert self.now < allowed_at, "refused although the cooldown had elapsed"
@@ -560,6 +585,7 @@ class Simulation:
         return self._eligible(m) and m["publish_count"] > 0 and m["misses"] == 0
 
     async def observe(self, q: QState) -> None:
+        # a batch is one assignment however many of its leases ended since (its start is its id)
         current = (q.assignee, q.assigned_at) if q.state == WorkerState.ASSIGNED else (None, None)
         if q.state == WorkerState.ASSIGNED and current != self._last:
             await self._on_assignment(q)
@@ -577,18 +603,13 @@ class Simulation:
             )
 
     async def _on_assignment(self, q: QState) -> None:
-        assert q.assignee is not None
+        if q.assignee is None:
+            await self._on_batch(q)
+            return
         bot = self.by_membership[q.assignee]
         members = await self._members()
         me = next(m for m in members if m["id"] == q.assignee)
-        # INV-1: never assigned to an inactive, disabled or quarantined member.
-        assert me["active"], f"{bot.name} assigned while inactive"
-        assert not me["disabled"], f"{bot.name} assigned while disabled"
-        assert (
-            me["quarantined_until"] is None or me["quarantined_until"] <= self.now
-        ), f"{bot.name} assigned while quarantined"
-        if bot.disabled_at is not None:
-            raise AssertionError(f"{bot.name} assigned after it was disabled")  # S7
+        self._assert_assignable(bot, me)
         # INV-3: no reliable member strictly between the previous cursor and the new
         # assignee was skipped. A Verification turn (§18.3.5) is an extra turn that goes to a
         # seated validator and leaves the cursor alone, so the walk applies to regular turns only.
@@ -609,6 +630,46 @@ class Simulation:
         self.assign_log.append((self.now, q.assignee, q.pending is not None))
         self._react(bot, q)
 
+    def _assert_assignable(self, bot: Bot, me: dict[str, Any]) -> None:
+        # INV-1: never assigned to an inactive, disabled or quarantined member.
+        assert me["active"], f"{bot.name} assigned while inactive"
+        assert not me["disabled"], f"{bot.name} assigned while disabled"
+        assert (
+            me["quarantined_until"] is None or me["quarantined_until"] <= self.now
+        ), f"{bot.name} assigned while quarantined"
+        if bot.disabled_at is not None:
+            raise AssertionError(f"{bot.name} assigned after it was disabled")  # S7
+
+    async def _on_batch(self, q: QState) -> None:
+        """T-235 (INV-13): a parallel verification batch. Every leaseholder is a verification
+        assignment of its own (one session each: cost neutrality is measured per member), the
+        batch is on one claim's seats of distinct users, and it is never larger than the fewest
+        further votes that can decide that claim."""
+        assert q.pending is not None, "an ASSIGNED queue without an assignee must be a batch"
+        assert len(q.batch) >= 1
+        members = {m["id"]: m for m in await self._members()}
+        async with self.sm() as session:
+            claim = await session.get(StatusUpdate, q.pending)
+            assert claim is not None
+            users = {bot.user_id for bot in (self.by_membership[m] for m in q.batch)}
+        assert len(users) == len(q.batch), "INV-13: a batch holds one lease per account"
+        need = policy.verification_batch_size(
+            claim.consensus_agree,
+            claim.consensus_reject,
+            claim.consensus_validators,
+            claim.consensus_required,
+        )
+        assert (
+            len(q.batch) <= need
+        ), f"INV-13: batch of {len(q.batch)} > minimum deciding votes {need}"
+        for membership_id in q.batch:
+            bot = self.by_membership[membership_id]
+            self._assert_assignable(bot, members[membership_id])
+            self.verify_assignments.append((self.now, q.pending))
+            bot.assignments.append(self.now)
+            self.assign_log.append((self.now, membership_id, True))
+            self._react(bot, q)
+
     def _react(self, bot: Bot, q: QState) -> None:
         assert q.lease_expires_at is not None
         if (
@@ -617,7 +678,7 @@ class Simulation:
             and self.now >= T0 + timedelta(hours=bot.disable_after_h)
         ):
             self.schedule(self.now + timedelta(seconds=2), "disable", bot)  # S7: mid-turn
-        elif bot.kind == "honest" or (
+        elif bot.kind in {"honest", "copier"} or (
             bot.kind == "stopper" and len(bot.publishes) < bot.publishes_before_silence
         ):
             self.schedule(self.now + timedelta(seconds=max(1, q.lease // 5)), "publish", bot)
@@ -1052,9 +1113,15 @@ def _price_every_three_intervals(interval: int) -> Callable[[datetime], int]:
 
 
 async def _consensus_run(
-    env: Fixtures, users: int, *, horizon_h: float, seed: int = 1
+    env: Fixtures,
+    users: int,
+    *,
+    horizon_h: float,
+    seed: int = 1,
+    parallel: bool = True,
+    sessionmaker: async_sessionmaker[AsyncSession] | None = None,
 ) -> Simulation:
-    sessionmaker, settings_factory, seeded_uuids = env
+    default_sessionmaker, settings_factory, seeded_uuids = env
     seeded_uuids(seed)
     profile = replace(PROD, horizon_h=horizon_h)
     goal = GoalInput(
@@ -1064,9 +1131,11 @@ async def _consensus_run(
     )
     # Consensus rounds, not the goal-met exit (DESIGN_ADDENDUM §19): every claim here meets every
     # member's goal, so with the exit on nobody would publish a second time.
-    settings = settings_factory(**profile.overrides, goal_met_auto_leave=False)
+    settings = settings_factory(
+        **profile.overrides, goal_met_auto_leave=False, consensus_parallel_verification=parallel
+    )
     sim = Simulation(
-        sessionmaker,
+        sessionmaker or default_sessionmaker,
         settings,
         profile,
         ["honest"] * users,
@@ -1143,13 +1212,19 @@ async def _assert_consensus_invariants(sim: Simulation, label: str) -> float:
     return ratio
 
 
-async def test_s9_five_honest_users_with_rounds_on_every_changed_price(env: Fixtures) -> None:
+PARALLEL = pytest.mark.parametrize("parallel", [False, True], ids=["serial", "parallel"])
+
+
+@PARALLEL
+async def test_s9_five_honest_users_with_rounds_on_every_changed_price(
+    env: Fixtures, parallel: bool
+) -> None:
     """S9: five honest users, every claim meets every other member's goal, a price that changes
     every `3 x interval`. Every round is bounded (INV-9, INV-11), nobody is charged a miss, the
     restated INV-4 holds and the ratio of verification to regular turns is recorded (expected
     well below K: unchanged prices inherit from another user's corroborated update)."""
-    sim = await _consensus_run(env, 5, horizon_h=12)
-    ratio = await _assert_consensus_invariants(sim, "S9 (5 users)")
+    sim = await _consensus_run(env, 5, horizon_h=12, parallel=parallel)
+    ratio = await _assert_consensus_invariants(sim, f"S9 (5 users, parallel={parallel})")
     assert ratio < sim.settings.consensus_max_validators
     # rounds really ran: some claims were decided by a quorum and some by inheritance
     async with sim.sm() as session:
@@ -1212,12 +1287,119 @@ async def test_s9b_goal_met_exit_on_a_short_run_keeps_the_rotation_invariants(
     sim.assert_inv5()
 
 
+@PARALLEL
 async def test_s10_two_users_run_about_one_verification_turn_per_regular_turn(
-    env: Fixtures,
+    env: Fixtures, parallel: bool
 ) -> None:
     """S10 (S5 of the review): with two users `prev` is always the other user's own update or the
     next publisher's own verification vote, so nothing inherits and every regular turn whose
     claim meets the other's goal opens a round of one turn: a ratio of about 1."""
-    sim = await _consensus_run(env, 2, horizon_h=6)
-    ratio = await _assert_consensus_invariants(sim, "S10 (2 users)")
+    sim = await _consensus_run(env, 2, horizon_h=6, parallel=parallel)
+    ratio = await _assert_consensus_invariants(sim, f"S10 (2 users, parallel={parallel})")
     assert 0.5 <= ratio <= 1.0 + 1e-9
+
+
+def _sessions_per_claim(sim: Simulation) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for _, claim_id in sim.verify_assignments:
+        counts[claim_id] = counts.get(claim_id, 0) + 1
+    return counts
+
+
+async def test_s9c_parallel_verification_asks_as_many_validators_per_claim_as_the_serial_flow(
+    env: Fixtures,
+) -> None:
+    """T-235 cost neutrality, measured in the simulator: with the same seed a batch asks the `k`
+    validators that can decide the claim, the serial flow asks them one by one until the claim is
+    decided, so every claim costs the same number of verification sessions either way (here: the
+    quorum, 3 of 4 seats, for every claim that is decided) and no claim costs more than before."""
+    per_claim: dict[bool, dict[str, int]] = {}
+    for parallel in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, settings_factory, _ = env
+            engine = build_engine(
+                settings_factory(database_url=f"sqlite+aiosqlite:///{tmp}/s9c-{parallel}.db")
+            )
+            try:
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                sim = await _consensus_run(
+                    env,
+                    5,
+                    horizon_h=12,
+                    parallel=parallel,
+                    sessionmaker=async_sessionmaker(engine, expire_on_commit=False),
+                )
+                per_claim[parallel] = _sessions_per_claim(sim)
+                await _assert_consensus_invariants(sim, f"S9c (parallel={parallel})")
+            finally:
+                await engine.dispose()
+    serial, parallel_counts = per_claim[False], per_claim[True]
+    assert max(parallel_counts.values()) <= max(serial.values())
+    # the usual claim costs the quorum either way
+    modal = max(set(serial.values()), key=list(serial.values()).count)
+    assert list(parallel_counts.values()).count(modal) >= len(parallel_counts) - 1
+    # rounds end sooner in the parallel flow, so it fits at least as many claims in the same time
+    assert len(parallel_counts) >= len(serial)
+
+
+@PARALLEL
+async def test_s11_silent_validators_and_a_copier_with_rounds_keep_the_invariants(
+    env: Fixtures, parallel: bool
+) -> None:
+    """S11 (T-235): three honest users, two silent validators and a colluder that copies the claim
+    it is asked about. Both flows: the honest are never charged, the silent ones are charged and
+    quarantined, nobody is auto-left by a verification turn (S6), and claims still get decided."""
+    sessionmaker, settings_factory, seeded_uuids = env
+    seeded_uuids(11)
+    profile = replace(PROD, horizon_h=8)
+    goal = GoalInput(
+        goal_type=GoalType.PRICE_AT_OR_BELOW,
+        target_price_minor=ABOVE_EVERY_PRICE,
+        target_currency="USD",
+    )
+    settings = settings_factory(
+        **profile.overrides, goal_met_auto_leave=False, consensus_parallel_verification=parallel
+    )
+    sim = Simulation(
+        sessionmaker,
+        settings,
+        profile,
+        ["honest"] * 3 + ["silent"] * 2 + ["copier"],
+        goal=goal,
+        price_for=_price_every_three_intervals(900),
+    )
+    await sim.setup()
+    await sim.run(profile.horizon_h)
+
+    members = {m["id"]: m for m in await sim._members()}
+    for bot in sim.bots:
+        member = members[bot.membership_id]
+        if bot.kind == "honest":
+            assert member["misses"] == 0, f"{bot.name} was charged a miss"
+    assert sum(members[b.membership_id]["misses"] for b in sim.bots if b.kind == "silent") > 0
+    async with sim.sm() as session:
+        auto_left = (
+            await session.execute(
+                sa.select(sa.func.count())
+                .select_from(Membership)
+                .where(
+                    Membership.queue_id == sim.queue_id,
+                    Membership.left_reason == LeftReason.AUTO_LEFT_INACTIVE,
+                    Membership.user_id.in_([b.user_id for b in sim.bots if b.kind == "honest"]),
+                )
+            )
+        ).scalar_one()
+        decided = (
+            await session.execute(
+                sa.select(sa.func.count())
+                .select_from(StatusUpdate)
+                .where(
+                    StatusUpdate.queue_id == sim.queue_id,
+                    StatusUpdate.verification == Verification.CORROBORATED,
+                )
+            )
+        ).scalar_one()
+    assert auto_left == 0
+    assert decided > 0
+    sim.assert_inv2()

@@ -38,6 +38,7 @@ class TestCreateOrGet:
             title="Sony WH-1000XM5",
             identifiers={"gtin": GTIN},
             creator=agent,
+            ai_model="test-model",
         )
         assert created is True
         assert membership_created is True
@@ -63,6 +64,7 @@ class TestCreateOrGet:
             title="First title",
             identifiers={"gtin": GTIN},
             creator=agent_a,
+            ai_model="test-model",
         )
         queue2, created2, _, _ = await create_or_get(
             db_session,
@@ -70,6 +72,7 @@ class TestCreateOrGet:
             title="Second title, must be ignored",
             identifiers={"gtin": GTIN},
             creator=agent_b,
+            ai_model="test-model",
         )
         assert created1 is True
         assert created2 is False
@@ -88,6 +91,7 @@ class TestCreateOrGet:
             title="T",
             identifiers={"gtin": GTIN},
             creator=creator,
+            ai_model="test-model",
         )
 
         queue, created, membership, membership_created = await create_or_get(
@@ -97,6 +101,7 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=other,
             goal=GoalInput(goal_type=GoalType.IN_STOCK),
+            ai_model="test-model",
         )
 
         assert created is False
@@ -119,6 +124,7 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=creator,
             goal=GoalInput(goal_type=GoalType.IN_STOCK),
+            ai_model="test-model",
         )
         assert membership1.goal_type == GoalType.IN_STOCK
 
@@ -131,6 +137,7 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=creator,
             goal=GoalInput(goal_type=GoalType.ANY_PROMO),
+            ai_model="test-model",
         )
 
         assert created2 is False
@@ -151,6 +158,7 @@ class TestCreateOrGet:
             title="T",
             identifiers={"gtin": GTIN},
             creator=creator,
+            ai_model="test-model",
         )
         membership1.active = False
         await db_session.commit()
@@ -162,6 +170,7 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=creator,
             goal=GoalInput(goal_type=GoalType.ANY_PROMO),
+            ai_model="test-model",
         )
         assert created2 is False
         assert membership_created2 is True
@@ -181,6 +190,7 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=agent,
             settings=settings,
+            ai_model="test-model",
         )
         queue_b, _, _, _ = await create_or_get(
             db_session,
@@ -189,6 +199,7 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=agent,
             settings=settings,
+            ai_model="test-model",
         )
         assert queue_a.id != queue_b.id
 
@@ -201,6 +212,7 @@ class TestCreateOrGet:
                 title="T",
                 identifiers={},
                 creator=agent,
+                ai_model="test-model",
             )
         found = await search(db_session, task_type="price_watch", identifiers={"gtin": GTIN})
         assert found is None
@@ -214,6 +226,7 @@ class TestCreateOrGet:
                 title="<script>alert(1)</script>",
                 identifiers={"gtin": GTIN},
                 creator=agent,
+                ai_model="test-model",
             )
         # Must not have been silently treated as "already exists".
         found = await search(db_session, task_type="price_watch", identifiers={"gtin": GTIN})
@@ -230,7 +243,8 @@ class TestCreateOrGet:
             identifiers={"gtin": GTIN},
             creator=agent,
             check_interval_seconds=10,  # below the floor: a vote clamped to 300, not an error
-            lease_seconds=5,  # deprecated and ignored
+            lease_seconds=5,
+            ai_model="test-model",  # deprecated and ignored
         )
         assert membership.requested_interval_seconds == 300
         assert queue.check_interval_seconds == 300
@@ -247,6 +261,7 @@ class TestSearch:
             title="T",
             identifiers={"gtin": GTIN},
             creator=agent,
+            ai_model="test-model",
         )
         found = await search(db_session, task_type="price_watch", identifiers={"gtin": GTIN})
         assert found is not None

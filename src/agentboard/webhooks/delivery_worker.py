@@ -58,6 +58,7 @@ from agentboard.models import (
     WebhookEventType,
     WebhookSubscription,
 )
+from agentboard.rotation.consensus import register_reveal_waker
 from agentboard.security.events import log_event
 from agentboard.services import status_service
 from agentboard.webhooks.sender import (
@@ -223,6 +224,9 @@ class _Snapshot:
     recipient: Recipient | None
     observed_age_seconds: int
     root_disputed: bool = False
+    #: WP-B: the claim's counters are derived from a batch answer that is still sealed (the payload
+    #: shows `0` and `votes_sealed`).
+    votes_sealed: bool = False
     #: A `goal_met` delivery whose membership the goal-met exit removed (DESIGN_ADDENDUM §19.4): the
     #: send is allowed although the subscription and membership are inactive.
     goal_met_exit: bool = False
@@ -252,6 +256,7 @@ async def _load(
         recipient: Recipient | None = None
         age = 0
         root_disputed = False
+        votes_sealed = False
         goal_met_exit = (
             delivery.event_type == WebhookEventType.GOAL_MET
             and subscription is not None
@@ -288,8 +293,13 @@ async def _load(
                     reader_user_id=membership.user_id,
                     now=now,
                     settings=settings,
+                    hide_sealed=True,  # WP-B: the recipient's own, reader-facing evaluation
                 )
                 recipient = Recipient(goal.reached, goal.status.value, goal.evidence_status_id)
+                votes_sealed = settings.consensus_seal_batches and (
+                    status_update.id
+                    in await status_service.sealed_vote_claim_ids(session, [status_update], now=now)
+                )
                 age = status_service.observed_age_seconds(status_update, now)
                 root_disputed = bool(
                     await status_service.disputed_root_ids(session, [status_update])
@@ -303,6 +313,7 @@ async def _load(
             recipient=recipient,
             observed_age_seconds=age,
             root_disputed=root_disputed,
+            votes_sealed=votes_sealed,
             goal_met_exit=goal_met_exit,
         )
 
@@ -429,6 +440,7 @@ async def _attempt(
         recipient=recipient,
         observed_age_seconds=snap.observed_age_seconds,
         root_disputed=snap.root_disputed,
+        votes_sealed=snap.votes_sealed,
         settings=settings,
     )
     return await post_signed(
@@ -742,3 +754,7 @@ def start(
     worker = WebhookWorker(task, stop_event, wake_event)
     _active = worker
     return worker
+
+
+# Every reveal of a sealed batch answer wakes the worker once its commit is visible (T-235 WP-B).
+register_reveal_waker(wake)

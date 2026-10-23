@@ -19,7 +19,9 @@ from agentboard.models.enums import (
     GoalStatus,
     GoalType,
     IdentitySource,
+    LeaseEndReason,
     LeftReason,
+    RevealReason,
     Verification,
     WebhookDeliveryState,
     WebhookEventType,
@@ -29,11 +31,13 @@ from agentboard.models.enums import (
 from agentboard.models.membership import Membership
 from agentboard.models.queue import TaskQueue
 from agentboard.models.queue_param_refresh import QueueParamRefresh
+from agentboard.models.sealed_update import SealedUpdate
 from agentboard.models.server_heartbeat import ROTATION_HEARTBEAT, ServerHeartbeat
 from agentboard.models.status_flag import StatusFlag
 from agentboard.models.status_update import StatusUpdate
 from agentboard.models.status_validator import StatusValidator
 from agentboard.models.user import User
+from agentboard.models.verification_lease import VerificationLease
 from agentboard.models.webhook_delivery import WebhookDelivery
 from agentboard.models.webhook_subscription import WebhookSubscription
 
@@ -51,8 +55,11 @@ __all__ = [
     "GoalStatus",
     "GoalType",
     "IdentitySource",
+    "LeaseEndReason",
     "Membership",
     "QueueParamRefresh",
+    "RevealReason",
+    "SealedUpdate",
     "ServerHeartbeat",
     "StatusFlag",
     "StatusUpdate",
@@ -60,6 +67,7 @@ __all__ = [
     "TaskQueue",
     "User",
     "Verification",
+    "VerificationLease",
     "WebhookDelivery",
     "WebhookDeliveryState",
     "WebhookEventType",

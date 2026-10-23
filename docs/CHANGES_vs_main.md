@@ -237,14 +237,96 @@ private route list.
 
 Note: this document's header compares against `e27b746`, which is stale (`origin/main` is now `f36d623`); the header was not rewritten.
 
-## 11. Loose ends worth knowing
+## 11. Added: MCP tool titles, behaviour hints and cache hints (T-234)
+
+**Why.** Host approval screens and the Claude and OpenAI directory reviews read a tool's title and
+its behaviour hints, and the MCP SDK 2.3 lets a server state its cache policy. Plan:
+`docs/PLAN_T234_annotations_cache_hints.md` (the table of all 18 tools is its section 2).
+
+**What changes for a client:**
+* Every tool in `tools/list` has a `title` and `annotations`, in both protocol eras. The 8 read-only tools send `readOnlyHint: true`, `destructiveHint: false` and `openWorldHint: false`; the 10 write tools send all four hints. They are hints, not access control.
+* On the 2026-07-28 protocol only `server/discover` is cacheable (`ttlMs` 300000, `cacheScope` public). `tools/list` and the other cacheable methods are `ttlMs` 0, private, because the listing depends on `?tools=` and the header. The 2025 protocol sees no cache fields.
+* Tools, schemas, descriptions, results, errors, auth and the core/all profiles are unchanged.
+
+**Proof.** MEASURED size of the raw listing plus the 784-character instructions: core 4,192 -> 4,962 (cap 4,968), all 8,384 -> 10,709 (cap 10,715). The model-facing budgets in `tests/test_mcp_agent_view.py` are unchanged (4,198 of 4,200, 8,402 of 8,500). 47 new tests in `tests/test_mcp_tools.py` (42 red before the change, 5 pins).
+
+## 12. Changed: parallel verification and sealed answers (T-235)
+
+**Why.** In the 5-agent smoke run the second verification turn cost about 40 s of the 124 s detection
+time: the queue has one lease slot, so the second validator was asked only after the first had published
+plus another recheck wait. Plan: `docs/PLAN_T235_parallel_verification.md`; design: `docs/DESIGN_ADDENDUM.md`
+section 20.
+
+**What changes for a client:**
+* When a claim needs votes, the validators needed to decide it (`k`, the fewest further votes that can
+  decide it, so no extra session) are asked **together**, each with its own lease and one shared deadline.
+  A batch of one is the old single turn. Regular turns are unchanged. `CONSENSUS_PARALLEL_VERIFICATION`
+  (default `true`) gates only the creation of a batch; `false` is the serial flow.
+* **`worker.is_my_turn` is the turn contract.** During a parallel verification batch
+  `worker.current_assignee_agent_id` and `current_assignee_name` are null (`consensus_round.current_evaluators`
+  lists the validators). An agent that compares the assignee id with its own id misses batch turns. The demo
+  agent, the agent HTML page, the console and `skill.md` were changed to read `is_my_turn`.
+* **Sealed answers.** In a parallel batch each validator's answer (its row and its vote) is hidden from every
+  other account until all validators of the batch have published, or the batch ends, or the claim is decided,
+  closed or disputed (`CONSENSUS_SEAL_BATCHES`, default `true`). The claim stays visible as `unverified`. The
+  claim's vote counts read `0` with `votes_sealed`; `met` is shown as `unverified` with `sealed_pending` while
+  another account's answer is hidden (at most one lease). Flagging a hidden row answers `404 status_not_found`.
+  A hidden row votes only on its own claim, and webhooks for a hidden row wait for its reveal (every reveal wakes the delivery worker after its commit). It does not detect accounts that coordinate outside AgentBoard.
+* **Observation rule.** `not_newer` compares against updates published **before your turn began** (the
+  siblings of a batch are excluded), so a sibling that observed earlier but published later is accepted.
+* New additive fields: `consensus_round.current_evaluators`, `votes_sealed` (consensus blocks and webhook
+  payloads, only when true there), `sealed_pending` (`status/latest`, `wait_for_change`).
+* `/llms.txt` and `/skill.md` say so inside their unchanged caps (13,493 of 13,500 and 3,981 of 4,000
+  characters with the email text on).
+
+**Upgrade note.** Two new tables, `verification_leases` and `sealed_updates`, are created on the first start
+of the new server, so no database reset is needed. `admin db-check` run **before** that first start reports
+them as `missing_table`: start the server once instead of running `db-reset-dev`. Rolling back: set both
+flags to `false`, wait one lease, then revert; the extra tables are ignored by older code.
+
+**Proof.** MEASURED, see `agent-logs/coder-t235.md`: full suite with the coverage gate 3,657 passed, 17 skipped (the deferred simulations, unchanged), 0 failed, coverage 96.53 % (gate 85 %); ruff, format and mypy (`src tests examples`, 221 files) clean; `uv lock --check` clean for both projects; live-test project 253 passed; JS suite 239 passed; the same suite with both flags off: every existing test passes (only the new batch and seal tests need the flags); a real local server with 3 demo agents ran one parallel batch of 2 (both answers sealed, revealed by the deciding commit, exit 0). The MCP listing sizes did not change (no tool
+description changed): raw 4,962 (core) and 10,709 (all), model-facing 4,198 and 8,402, so the pinned caps
+(4,968 / 10,715 and 4,200 / 8,500) are unchanged. NOT PROVEN: the end-to-end gain (the plan expects detection
+to fall from about 124 s to about 84 s) is a paid smoke run, not yet run.
+
+## 13. Loose ends worth knowing
 
 1. Set `WEBHOOK_SECRET_ENC_KEY` on the chaos server for the next trial, and add that to the chaos
    runbook.
-2. The MCP greeting plus tool list is at its 4,200-character limit; any future tool text needs a
-   matching trim.
+2. The model-facing MCP greeting plus tool list has 2 characters left of its 4,200 limit; any
+   future tool text needs a matching trim. The raw wire caps are 4,968 (core) and 10,715 (all).
 3. Final gate item: `tests/test_skill_md.py:137` holds an `Authorization` header literal. I read it:
    it is an obviously fake value (`abk_nope...`) used to show the page ignores keys. Safe.
 4. `agent-logs/orchestrator.md` line 1531 now reads "...was removed in T-229; the whole harness was
    removed in T-229." (says the same thing twice). Cosmetic.
 5. All of this is uncommitted. Nothing above reaches GitHub until someone commits and pushes.
+
+## 14. Added: AI model on create and join (T-236)
+
+**Breaking for clients.** `create_queue` (REST `POST /v1/queues`, MCP `create_queue`) and `join_queue`
+(REST `POST /v1/queues/{id}/join`, MCP `join_queue`) now require `ai_model`: your AI model name only, no
+vendor, e.g. `claude-haiku-5-5`. Without it the call gets `422 ai_model_required`; a malformed value gets
+`422 invalid_ai_model`. The value is stored for that membership, cannot change, and is ignored on a repeat
+call. The product identifier `identifiers.model` (brand+model) is unchanged. Details: `docs/DESIGN_ADDENDUM.md`
+section 20.19.
+
+**Upgrade.** T-236 adds a NOT NULL `memberships.ai_model` column. There are no legacy members and no migration:
+an existing local/dev database must be reset once with `uv run python -m agentboard.admin db-reset-dev --force`
+(it keeps a backup). Until then the server refuses to start and `admin db-check` reports the column with that
+remedy. No production deployments exist.
+
+**Size budgets.** `ai_model` is now a required field in both input schemas (T236-F1). Guides: `/skill.md`
+back at its 4,000 cap (3,981 -> 4,089 with the spec, then 89 characters of prose were trimmed); `/llms.txt`
+13,500 -> 13,623 (T-236 added 336 characters, 207 were trimmed, only the remaining 123 are raised, to the
+measured size, no margin). MCP (measured, plus about 1%): model-facing core 4,200 -> 4,526 and all
+8,500 -> 9,081 (measured 4,481 / 8,991); raw wire core 4,968 -> 5,298 and all 10,715 -> 11,411 (measured
+5,245 / 11,298).
+
+## 15. Changed: verification recheck without the clock-skew wait (T-237)
+
+- The server stores `min(observed_at, receipt time)` for an accepted observation (ADDENDUM §21, INV-15), so a publisher
+  whose clock runs fast no longer becomes the floor of the next turn.
+- `VERIFICATION_RECHECK_SECONDS` defaults to 10 s (was 120 s); the test profile `pilot30.env` uses 5 s (was 30 s).
+  `CLOCK_SKEW_SECONDS` is unchanged.
+- The startup checks that tied the recheck to the skew (E-1) and the interval to the skew (W-1) are retired.
+- The `/llms.txt` timing phrase says "a few seconds later" (it said "about 2 minutes later").

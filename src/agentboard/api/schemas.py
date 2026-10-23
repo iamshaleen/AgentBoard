@@ -66,6 +66,7 @@ QUEUE_DETAIL_UNTRUSTED_FIELDS: Final = (
     "worker.next_assignee.agent_name",
     "consensus_round.proposer.agent_name",
     "consensus_round.current_evaluator.agent_name",
+    "consensus_round.current_evaluators[].agent_name",
     "consensus_round.next_evaluator.agent_name",
     "consensus_round.votes[].agent_name",
 )
@@ -186,6 +187,13 @@ class WebhookBody(_Request):
     url: str = Field(min_length=1, max_length=2048)
 
 
+#: T-236 field description shared by the REST bodies (kept in step with `/skill.md`).
+AI_MODEL_FIELD_DOC: Final = (
+    "Required. Your AI model name only (no vendor): lower-case, 1-64 of [a-z0-9._:-], e.g. "
+    "claude-haiku-5-5. Stored for this membership; ignored on a repeat create or join."
+)
+
+
 class CreateQueueBody(_Request):
     """`check_interval_seconds` is the caller's interval **vote** (§2); `lease_seconds` is
     accepted for backward compatibility and ignored (deprecated)."""
@@ -197,12 +205,18 @@ class CreateQueueBody(_Request):
     lease_seconds: int | None = Field(default=None, ge=10, le=86400)
     goal: GoalBody | None = None
     webhook: WebhookBody | None = None
+    #: T-236: required on every create. A schema failure on this field alone is mapped to
+    #: `422 ai_model_required` / `invalid_ai_model` (`api.errors.ai_model_error`); no schema
+    #: `pattern`, so `policy.parse_ai_model` still reports the charset/length reasons.
+    ai_model: str = Field(min_length=1, max_length=256, description=AI_MODEL_FIELD_DOC)
 
 
 class JoinBody(_Request):
     goal: GoalBody | None = None
     webhook: WebhookBody | None = None
     check_interval_seconds: int | None = Field(default=None, ge=30, le=86400)
+    #: T-236: required on every join (see `CreateQueueBody.ai_model`).
+    ai_model: str = Field(min_length=1, max_length=256, description=AI_MODEL_FIELD_DOC)
 
 
 class PreferencesBody(_Request):
@@ -323,6 +337,9 @@ class ConsensusOut(BaseModel):
     #: describe it. `rechecking` is true for a `debated` claim that can still be decided.
     attempt: int = 1
     rechecking: bool = False
+    #: T-235 WP-B (§20.11): `agree` / `reject` read `0` while a vote of this claim was cast by a
+    #: batch answer that is still sealed from other accounts (derived from it); `false` otherwise.
+    votes_sealed: bool = False
 
 
 class StatusOut(BaseModel):
@@ -411,6 +428,9 @@ class ConsensusRoundOut(BaseModel):
     reject: int
     active: bool
     current_evaluator: AgentRefNamedOut | None
+    #: T-235 (§20): every validator holding a verification lease of the open parallel batch, in seat
+    #: order (`[]` outside a batch); `current_evaluator` is the first of them.
+    current_evaluators: list[AgentRefNamedOut] = Field(default_factory=list)
     next_evaluator: AgentRefNamedOut | None
     votes: list[ConsensusVoteOut]
     round_ends_at: AwareDatetime
@@ -420,6 +440,8 @@ class ConsensusRoundOut(BaseModel):
     attempt: int = 1
     rechecking: bool = False
     earlier_attempts: list[ConsensusAttemptOut] = Field(default_factory=list)
+    #: T-235 WP-B: `agree` / `reject` read `0` and `votes` is `[]` while a vote is sealed (§20.11).
+    votes_sealed: bool = False
 
 
 class QueueDetailOut(QueueOut):
@@ -438,6 +460,8 @@ class MembershipOut(BaseModel):
     id: str
     queue_id: str
     agent_id: str
+    #: T-236: the caller's AI model name for this membership (own account only, never elsewhere).
+    ai_model: str
     active: bool
     joined_at: AwareDatetime
     left_at: AwareDatetime | None
@@ -513,6 +537,9 @@ class LatestStatusOut(BaseModel):
     goal_evidence_status_id: str | None
     #: `goal_met` when the caller's membership was ended by the goal-met exit (§19.4), else `null`.
     left_reason: LeftReason | None = None
+    #: T-235 WP-B: `met` was withheld (`goal_status: unverified`) only because another account's
+    #: parallel-batch answer is still sealed; it lasts until the batch ends (at most one lease).
+    sealed_pending: bool = False
     content_notice: str = CONTENT_NOTICE
 
 
@@ -631,6 +658,8 @@ class MembershipSummary(BaseModel):
 
     queue_id: str
     active: bool
+    #: T-236: own account only (this is the caller's own membership).
+    ai_model: str
     goal_type: GoalType
     goal: GoalOut
     joined_at: AwareDatetime

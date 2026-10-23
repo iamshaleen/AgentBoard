@@ -45,6 +45,7 @@ from agentboard.api.deps import HtmlReadAgent, HtmlReadQueue, Session
 from agentboard.config import get_settings
 from agentboard.mcp_server import agent_view
 from agentboard.models import WorkerState
+from agentboard.rotation import state_machine
 from agentboard.schemas.money import format_amount
 from agentboard.services import membership_service
 from agentboard.web.llms_txt import build_llms_txt
@@ -182,9 +183,11 @@ async def queue_page(
     request: Request, queue: HtmlReadQueue, agent: HtmlReadAgent, session: Session
 ) -> Response:
     queue_id = queue.id
-    detail = await ops.get_queue(session, queue)
+    detail = await ops.get_queue(session, queue, viewer=agent.user_id)
     latest = await ops.get_latest_status(session, agent, queue)
-    history = await ops.get_status_history(session, queue, limit=HISTORY_LIMIT)
+    history = await ops.get_status_history(
+        session, queue, viewer=agent.user_id, limit=HISTORY_LIMIT
+    )
     membership = await membership_service.get_membership(
         session, queue_id=queue_id, user_id=agent.user_id
     )
@@ -199,6 +202,17 @@ async def queue_page(
             "target_currency": membership.target_currency,
         }
     is_member = own_goal is not None
+    # R-4 a: "Your turn to check" for the account's holder agent that has the turn: the single
+    # assignee, or (ADDENDUM §20) any open leaseholder of a parallel verification batch, where
+    # `worker.current_assignee_agent_id` is null.
+    is_assignee = (
+        membership is not None
+        and membership.active
+        and membership.agent_id == agent.agent_id
+        and state_machine.holds_assignment(
+            queue, membership.id, await state_machine.batch_members(session, [queue])
+        )
+    )
     return _respond(
         request,
         agent_view.generic(detail.model_dump(mode="json")),
@@ -210,7 +224,7 @@ async def queue_page(
         history=history,
         is_member=is_member,
         own_goal=own_goal,
-        is_assignee=detail.worker.current_assignee_agent_id == agent.agent_id,
+        is_assignee=is_assignee,
     )
 
 

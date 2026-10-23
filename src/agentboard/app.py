@@ -54,7 +54,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentboard.config import Settings, get_settings
 from agentboard.db import get_session
-from agentboard.errors import DomainError, InvalidRequest
+from agentboard.errors import AiModelRequired, DomainError, InvalidAiModel, InvalidRequest
 from agentboard.logging import configure_logging, set_request_id
 from agentboard.readiness import HealthResponse, build_health
 from agentboard.schemas.errors import ErrorBody, ErrorEnvelope
@@ -450,6 +450,28 @@ def render_validation_errors(errors: Sequence[Mapping[str, Any]]) -> list[dict[s
     return rendered
 
 
+def ai_model_error(errors: Sequence[Mapping[str, Any]]) -> DomainError | None:
+    """T-236 (TV-1): the typed `ai_model` error, only when EVERY validation error is on the
+    `ai_model` field (REST `("body", "ai_model")`, MCP `("ai_model",)`). Missing, `null` or blank
+    -> `ai_model_required`; any other type or length failure -> `invalid_ai_model`. When another
+    field also failed, `None`: the generic `invalid_request` applies. The value is never echoed."""
+    if not errors:
+        return None
+    required = False
+    reason = "charset"
+    for error in errors:
+        if tuple(error.get("loc", ())) not in {("body", "ai_model"), ("ai_model",)}:
+            return None
+        kind = error.get("type")
+        if kind in ("missing", "string_too_short") or (
+            kind == "string_type" and error.get("input") is None
+        ):
+            required = True
+        elif kind == "string_too_long":
+            reason = "length"
+    return AiModelRequired() if required else InvalidAiModel(reason)
+
+
 def _domain_error_response(exc: DomainError, request_id: str | None) -> JSONResponse:
     return _error_response(
         exc.status_code, exc.code, exc.message, request_id, exc.details, exc.headers
@@ -496,6 +518,9 @@ async def _validation_exception_handler(request: Request, exc: Exception) -> JSO
             # A typed input-policy error raised inside a pydantic validator: render it as
             # itself (`422 invalid_text {field, reason}`, ...), not as a generic failure.
             return _domain_error_response(inner, request_id)
+    typed = ai_model_error(errors)
+    if typed is not None:
+        return _domain_error_response(typed, request_id)
     return _error_response(
         422,
         "invalid_request",

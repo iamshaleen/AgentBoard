@@ -108,3 +108,21 @@ test('T243 Me keeps standalone default and embedded title/cleanup contract', asy
     v.unmount(); assert.ok(t.pollers.every((p) => p.stopped === 1)); assert.equal(t.taken(), 0);
   }
 });
+
+for (const aiModel of ['gpt-6.1-sol', undefined, '<img src=x onerror=alert(1)>']) {
+  test('integration: composed Account renders nullable AI model as text: ' + String(aiModel), async () => {
+    const raw = me();
+    raw.memberships[0].ai_model = aiModel;
+    const t = fixture({ memberships: async () => ({ body: raw }) });
+    const v = mount(t.root, t.ctx); await settle();
+    t.root.querySelector('[data-fk="row:q_sony"]').click();
+    const child = t.root.querySelector('.account-memberships');
+    if (aiModel === undefined) assert.doesNotMatch(child.textContent, /AI model:|undefined/);
+    else assert.ok(child.textContent.includes('AI model: ' + aiModel));
+    assert.equal(child.querySelectorAll('img').length, 0);
+    assert.equal(t.root.querySelectorAll('h1').length, 1);
+    t.ctl.abort(); v.unmount();
+    assert.ok(t.pollers.every((p) => p.stopped === 1));
+    assert.equal(t.timers.size, 0);
+  });
+}

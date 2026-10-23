@@ -49,7 +49,14 @@ class TestMembershipsPage:
         agent = await make_agent(db_session)
         for n in range(5):
             queue = await make_queue(db_session, now=NOW)
-            await join(db_session, queue=queue, agent=agent, settings=settings, now=_later(n))
+            await join(
+                db_session,
+                queue=queue,
+                agent=agent,
+                settings=settings,
+                now=_later(n),
+                ai_model="test-model",
+            )
         user_id = agent.user_id
         first = await agent_service.memberships_page(
             db_session, user_id=user_id, limit=2, cursor=None
@@ -81,8 +88,16 @@ class TestMembershipsPage:
         second = await make_agent(db_session, user_id=first.user_id)
         stranger = await make_agent(db_session)
         queue = await make_queue(db_session, now=NOW)
-        await join(db_session, queue=queue, agent=first, settings=settings, now=NOW)
-        await join(db_session, queue=await make_queue(db_session, now=NOW), agent=stranger, now=NOW)
+        await join(
+            db_session, queue=queue, agent=first, settings=settings, now=NOW, ai_model="test-model"
+        )
+        await join(
+            db_session,
+            queue=await make_queue(db_session, now=NOW),
+            agent=stranger,
+            now=NOW,
+            ai_model="test-model",
+        )
         page = await agent_service.memberships_page(
             db_session, user_id=second.user_id, limit=10, cursor=None
         )
@@ -96,8 +111,12 @@ class TestMembershipsPage:
         agent = await make_agent(db_session)
         live = await make_queue(db_session, now=NOW)
         gone = await make_queue(db_session, now=NOW)
-        await join(db_session, queue=live, agent=agent, settings=settings, now=NOW)
-        member, _ = await join(db_session, queue=gone, agent=agent, settings=settings, now=NOW)
+        await join(
+            db_session, queue=live, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
+        member, _ = await join(
+            db_session, queue=gone, agent=agent, settings=settings, now=NOW, ai_model="test-model"
+        )
         member.active = False
         await db_session.commit()
         both = await agent_service.memberships_page(
@@ -125,9 +144,30 @@ class TestDisable:
         other = await make_agent(session)
         assigned_queue = await make_queue(session, now=NOW)
         idle_queue = await make_queue(session, now=NOW)
-        v1, _ = await join(session, queue=assigned_queue, agent=victim, settings=settings, now=NOW)
-        await join(session, queue=assigned_queue, agent=other, settings=settings, now=NOW)
-        v2, _ = await join(session, queue=idle_queue, agent=victim, settings=settings, now=NOW)
+        v1, _ = await join(
+            session,
+            queue=assigned_queue,
+            agent=victim,
+            settings=settings,
+            now=NOW,
+            ai_model="test-model",
+        )
+        await join(
+            session,
+            queue=assigned_queue,
+            agent=other,
+            settings=settings,
+            now=NOW,
+            ai_model="test-model",
+        )
+        v2, _ = await join(
+            session,
+            queue=idle_queue,
+            agent=victim,
+            settings=settings,
+            now=NOW,
+            ai_model="test-model",
+        )
         return victim, other, assigned_queue, idle_queue, v1, v2
 
     async def test_disable_vacates_rotation_and_deactivates_memberships_and_webhooks(
@@ -215,6 +255,7 @@ class TestDisable:
                 requested_interval_seconds=vote,
                 settings=settings,
                 now=NOW,
+                ai_model="test-model",
             )
         await agent_service.set_disabled(
             db_session,
@@ -305,10 +346,20 @@ class TestDisableOneAgentOfAUser:
         held_by_laptop = await make_queue(db_session, now=NOW)
         held_by_phone = await make_queue(db_session, now=NOW)
         m_laptop, _ = await join(
-            db_session, queue=held_by_laptop, agent=laptop, settings=settings, now=NOW
+            db_session,
+            queue=held_by_laptop,
+            agent=laptop,
+            settings=settings,
+            now=NOW,
+            ai_model="test-model",
         )
         m_phone, _ = await join(
-            db_session, queue=held_by_phone, agent=phone, settings=settings, now=NOW
+            db_session,
+            queue=held_by_phone,
+            agent=phone,
+            settings=settings,
+            now=NOW,
+            ai_model="test-model",
         )
         await agent_service.set_disabled(
             db_session,
@@ -337,7 +388,9 @@ class TestSetUserDisabled:
         one = await make_agent(session, user=user, name="default")
         two = await make_agent(session, user=user, name="laptop")
         queue = await make_queue(session, now=NOW)
-        member, _ = await join(session, queue=queue, agent=one, settings=settings, now=NOW)
+        member, _ = await join(
+            session, queue=queue, agent=one, settings=settings, now=NOW, ai_model="test-model"
+        )
         console = await make_console_session(session, user=user)
         await session.commit()
         return user, one, two, member, console

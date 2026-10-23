@@ -20,6 +20,15 @@ drives them against the database):
   claim (reliable ones first), and only while `policy.round_continues` holds (B1); a Verification
   turn does **not** move the cursor (it is an extra turn, see `_reassign`). A verification-turn
   miss counts like any miss but never triggers auto-leave (S6).
+- **Parallel verification (T-235, ADDENDUM §20).** When a claim needs votes the rotation asks the
+  `k = policy.verification_batch_size(...)` validators that can decide it **together**: each gets
+  its own row in `verification_leases` (granted in the same SAVEPOINT, one shared deadline in
+  `task_queues.lease_expires_at`), the queue is `ASSIGNED` with `current_assignee_id = NULL` (a
+  *batch*, `is_batch`) and no regular turn is assigned. A batch of one is today's single-assignee
+  turn. Each leaseholder is a separate miss / vacate / goal-met exit (`_plan_batch`); the batch ends
+  when its last lease ends. **Lock order (INV-13), on every path that writes a batch queue's rows:**
+  queue row (`lock_queue`, `FOR NO KEY UPDATE`) -> lease rows -> `sealed_updates` -> seats
+  (`status_validators`) -> `status_updates` counters -> memberships.
 - When every member is quarantined nothing is reset: the queue waits until the earliest
   quarantine ends (INV-7).
 - **Auto-leave (DR-8):** a lease-expiry miss that takes a member to quarantine level
@@ -54,13 +63,16 @@ lease. Callers that just changed the assignee's eligibility (leave, disable, dea
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, cast
 
 import sqlalchemy as sa
 from sqlalchemy import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from agentboard import policy
 from agentboard.config import Settings, get_settings
@@ -68,12 +80,15 @@ from agentboard.db import to_aware_utc, utcnow
 from agentboard.errors import QueueNotFound
 from agentboard.models import (
     Agent,
+    LeaseEndReason,
     LeftReason,
     Membership,
+    RevealReason,
     StatusUpdate,
     StatusValidator,
     TaskQueue,
     Verification,
+    VerificationLease,
     WebhookSubscription,
     WorkerState,
 )
@@ -82,8 +97,16 @@ from agentboard.rotation import consensus as consensus_rules
 
 __all__ = [
     "advance_rotation",
+    "batch_lease_filter",
+    "batch_members",
     "count_other_eligible",
+    "end_leases",
     "guarded_queue_update",
+    "holds_assignment",
+    "holds_turn",
+    "is_batch",
+    "lock_queue",
+    "open_batch_leases",
     "predict_next",
     "to_aware_utc",
 ]
@@ -91,6 +114,8 @@ __all__ = [
 logger = logging.getLogger("agentboard.rotation")
 
 _MAX_RETRIES = 5
+#: A group of at least this many validators is a parallel batch; one is today's single turn.
+_MIN_BATCH = 2
 
 
 class _LostGuard(Exception):
@@ -114,9 +139,20 @@ class _Plan:
     #: `membership_updates`); the SAVEPOINT also drops their webhook subscription and refreshes the
     #: queue's params.
     auto_left: tuple[tuple[str, str, int], ...] = ()
-    #: R3: `(claim_id, membership_id)` of the verification seat that missed or vacated its turn;
-    #: its `skipped_at` is written in the same SAVEPOINT as the miss counters.
-    skip_validator: tuple[str, str] | None = None
+    #: R3: `(claim_id, membership_id)` of the verification seats that missed or vacated their turn;
+    #: their `skipped_at` is written in the same SAVEPOINT as the miss counters.
+    skip_validators: tuple[tuple[str, str], ...] = ()
+    #: T-235: `(claim_id, attempt, membership_id, reason)` of the batch leases this plan ends
+    #: (written before the seat skips and the miss counters: the INV-13 lock order).
+    lease_ends: tuple[tuple[str, int, str, LeaseEndReason], ...] = ()
+    #: T-235: the batch stays open (some leases are still running): only the version bumps.
+    keep_batch: bool = False
+    #: WP-B: the batch ends with this plan (no lease stays open): its sealed answers are revealed.
+    reveal_batch: bool = False
+    #: T-235: membership ids that vacated a batch lease here (each logs `membership.abandoned`).
+    abandoned: tuple[str, ...] = ()
+    #: T-235: per-membership log records of a batch plan (`rotation.lease_expired` / `.vacated`).
+    member_logs: tuple[tuple[str, dict[str, Any]], ...] = ()
 
 
 async def guarded_queue_update(
@@ -139,6 +175,207 @@ async def guarded_queue_update(
     # always yields a `CursorResult` (which carries `.rowcount`) at runtime; narrow the type
     # rather than losing type-checking on the return.
     return cast(CursorResult[Any], result).rowcount == 1
+
+
+# --- parallel verification batches (T-235, DESIGN_ADDENDUM §20) ---------------------------------
+
+
+def is_batch(queue: TaskQueue) -> bool:
+    """The queue is in a parallel verification batch (§20.4): `ASSIGNED`, no single assignee and a
+    round pointer. A pure test on the queue row; the leaseholders are in `verification_leases`."""
+    return (
+        queue.worker_state == WorkerState.ASSIGNED
+        and queue.current_assignee_id is None
+        and queue.pending_verification_status_id is not None
+    )
+
+
+def batch_lease_filter(
+    queue: TaskQueue, *, include_ended: bool = False
+) -> list[sa.ColumnElement[bool]]:
+    """The rows that belong to `queue`'s batch: open (or, with `include_ended`, ended too), on the
+    pointer's claim and granted at the batch start (`assigned_at`), so a stale open row from an
+    earlier life is never one."""
+    assert queue.assigned_at is not None  # noqa: S101  # callers test `is_batch` first
+    criteria = [
+        VerificationLease.queue_id == queue.id,
+        VerificationLease.status_update_id == queue.pending_verification_status_id,
+        VerificationLease.granted_at == to_aware_utc(queue.assigned_at),
+    ]
+    if not include_ended:
+        criteria.append(VerificationLease.ended_at.is_(None))
+    return criteria
+
+
+async def open_batch_leases(
+    session: AsyncSession, queue: TaskQueue, *, include_ended: bool = False
+) -> list[VerificationLease]:
+    """The open leases of `queue`'s batch in seat `position` order (empty outside a batch); with
+    `include_ended` every lease of the batch, the ones that already published included."""
+    if not is_batch(queue) or queue.assigned_at is None:
+        return []
+    stmt = (
+        sa.select(VerificationLease)
+        .join(
+            StatusValidator,
+            sa.and_(
+                StatusValidator.status_update_id == VerificationLease.status_update_id,
+                StatusValidator.attempt == VerificationLease.attempt,
+                StatusValidator.membership_id == VerificationLease.membership_id,
+            ),
+        )
+        .where(*batch_lease_filter(queue, include_ended=include_ended))
+        .order_by(StatusValidator.position)
+        .execution_options(populate_existing=True)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def batch_members(session: AsyncSession, queues: Sequence[TaskQueue]) -> dict[str, set[str]]:
+    """`{queue id: membership ids holding an open lease}` for the queues of `queues` that are in a
+    batch (one query for all of them). Callers pass what they have; a queue that is not in a batch
+    is skipped and **no query is issued when none is** (R-6: the common path keeps its statement
+    count). Every batch queue is a key of the result, possibly with an empty set."""
+    batch = [q for q in queues if is_batch(q) and q.assigned_at is not None]
+    if not batch:
+        return {}
+    by_id = {q.id: q for q in batch}
+    result: dict[str, set[str]] = {q.id: set() for q in batch}
+    rows = (
+        await session.execute(
+            sa.select(
+                VerificationLease.queue_id,
+                VerificationLease.membership_id,
+                VerificationLease.status_update_id,
+                VerificationLease.granted_at,
+            ).where(
+                VerificationLease.queue_id.in_(list(by_id)), VerificationLease.ended_at.is_(None)
+            )
+        )
+    ).all()
+    for queue_id, membership_id, claim_id, granted_at in rows:
+        queue = by_id[queue_id]
+        assert queue.assigned_at is not None  # noqa: S101
+        if claim_id == queue.pending_verification_status_id and to_aware_utc(
+            granted_at
+        ) == to_aware_utc(queue.assigned_at):
+            result[queue_id].add(membership_id)
+    return result
+
+
+def holds_assignment(
+    queue: TaskQueue, membership_id: str, members: Mapping[str, set[str]] | None = None
+) -> bool:
+    """`membership_id` is the queue's assignee, or holds an open lease of its batch (`members` is
+    `batch_members`'s result for the queue). No time check."""
+    if queue.worker_state != WorkerState.ASSIGNED:
+        return False
+    if queue.current_assignee_id is not None:
+        return queue.current_assignee_id == membership_id
+    return members is not None and membership_id in members.get(queue.id, ())
+
+
+def holds_turn(
+    queue: TaskQueue,
+    membership_id: str,
+    members: Mapping[str, set[str]] | None,
+    now: datetime,
+) -> bool:
+    """The one turn test for readers (`whoami`, queue views, `wait_for_change`): the membership is
+    the assignee or a batch leaseholder **and** the lease is still running at `now` (an expired but
+    unprocessed lease is not your turn: a publish would get `409 lease_expired`)."""
+    if not holds_assignment(queue, membership_id, members):
+        return False
+    return queue.lease_expires_at is not None and to_aware_utc(queue.lease_expires_at) > now
+
+
+def _lock_queue_statement(queue_id: str, dialect_name: str) -> sa.Select[tuple[TaskQueue]]:
+    stmt = (
+        sa.select(TaskQueue)
+        .where(TaskQueue.id == queue_id)
+        .execution_options(populate_existing=True)
+    )
+    if dialect_name != "sqlite":
+        # `FOR NO KEY UPDATE`, never `FOR UPDATE`: the status INSERT's FK takes `FOR KEY SHARE` on
+        # this row, which conflicts with `FOR UPDATE` and would deadlock every pair of concurrent
+        # batch publishes (R-1). SQLite needs no clause: `BEGIN IMMEDIATE` already serialises.
+        stmt = stmt.with_for_update(key_share=True)
+    return stmt
+
+
+async def lock_queue(session: AsyncSession, queue_id: str) -> TaskQueue:
+    """Lock the queue row and return it fresh (`populate_existing`). **The first statement of every
+    path that writes a batch queue's rows** (publish, tick miss, grant, vacate by leave or agent
+    disable, goal-met exit, dispute), then lease rows -> `sealed_updates` -> seats -> counters ->
+    memberships: one lock order for all of them (INV-13, R-2, RR-1). Raises `QueueNotFound`."""
+    stmt = _lock_queue_statement(queue_id, session.sync_session.get_bind().dialect.name)
+    queue = (await session.execute(stmt)).scalar_one_or_none()
+    if queue is None:
+        raise QueueNotFound(details={"queue_id": queue_id})
+    return queue
+
+
+def _lock_version_statement(queue_id: str, dialect_name: str) -> sa.Select[tuple[int]]:
+    stmt = sa.select(TaskQueue.rotation_version).where(TaskQueue.id == queue_id)
+    if dialect_name != "sqlite":
+        stmt = stmt.with_for_update(key_share=True)  # `FOR NO KEY UPDATE`, see `lock_queue`
+    return stmt
+
+
+async def _lock_queue_version(session: AsyncSession, queue_id: str) -> int | None:
+    """`lock_queue`'s lock without touching the caller's `TaskQueue` object, returning the locked
+    `rotation_version`: the rotation guard compares it with the version the plan was computed from
+    (refreshing the object would defeat that guard). Taken first, unconditionally, by every plan
+    (INV-13): the grant of a batch included, so two concurrent advances of a due queue cannot both
+    insert leases."""
+    stmt = _lock_version_statement(queue_id, session.sync_session.get_bind().dialect.name)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def end_leases(
+    session: AsyncSession,
+    queue: TaskQueue,
+    membership_ids: Iterable[str],
+    reason: LeaseEndReason,
+    *,
+    now: datetime,
+    skip_seats: bool = True,
+) -> list[str]:
+    """End the open leases of `membership_ids` in `queue`'s batch (conditional UPDATE: a lease ends
+    once) and, with `skip_seats`, skip their unvoted seats. Returns the ids that were ended. The
+    caller holds the queue lock (`lock_queue`) and writes the queue row afterwards."""
+    pointer = queue.pending_verification_status_id
+    if pointer is None or queue.assigned_at is None:
+        return []
+    ended: list[str] = []
+    for membership_id in membership_ids:
+        result = await session.execute(
+            sa.update(VerificationLease)
+            .where(
+                VerificationLease.status_update_id == pointer,
+                VerificationLease.membership_id == membership_id,
+                VerificationLease.queue_id == queue.id,
+                VerificationLease.ended_at.is_(None),
+                VerificationLease.granted_at == to_aware_utc(queue.assigned_at),
+            )
+            .values(ended_at=now, end_reason=reason)
+            .execution_options(synchronize_session=False)
+        )
+        if cast(CursorResult[Any], result).rowcount == 1:
+            ended.append(membership_id)
+    if skip_seats and ended:
+        await session.execute(
+            sa.update(StatusValidator)
+            .where(
+                StatusValidator.status_update_id == pointer,
+                StatusValidator.membership_id.in_(ended),
+                StatusValidator.vote.is_(None),
+                StatusValidator.skipped_at.is_(None),
+            )
+            .values(skipped_at=now)
+            .execution_options(synchronize_session=False)
+        )
+    return ended
 
 
 async def count_other_eligible(
@@ -261,25 +498,83 @@ def _round_end_reason(claim: StatusUpdate) -> str:
     return "stale"
 
 
-async def _pick_validator(
+def spread_validators(
+    rows: Sequence[tuple[str, str]],
+    *,
+    claim_model: str,
+    limit: int,
+    picked_models: Sequence[str] = (),
+) -> list[tuple[str, str]]:
+    """T-236 (PLAN_T235 section 12.4): the order in which the validators are asked.
+
+    `rows` are `(membership_id, ai_model)` in position order. Each pick is the candidate that
+    minimises `(tier, models already picked, position)`, where tier is 0 for a model name
+    different from the claim's and 1 for the same name, and `models already picked` counts the
+    picks with that name so far (this batch's `picked_models` included). Greedy and deterministic.
+    The **set** of candidates is not changed here, only their order. `limit` caps the result."""
+    remaining = list(enumerate(rows))
+    counts: dict[str, int] = {}
+    for model in picked_models:
+        counts[model] = counts.get(model, 0) + 1
+    picked: list[tuple[str, str]] = []
+    while remaining and len(picked) < limit:
+        best = min(
+            remaining,
+            key=lambda item: (
+                0 if item[1][1] != claim_model else 1,
+                counts.get(item[1][1], 0),
+                item[0],
+            ),
+        )
+        remaining.remove(best)
+        picked.append(best[1])
+        counts[best[1][1]] = counts.get(best[1][1], 0) + 1
+    return picked
+
+
+async def _pick_validators(
     session: AsyncSession,
     claim_id: str,
     attempt: int,
     *,
     now: datetime,
     verified_only: bool,
+    limit: int = 1,
     exclude_membership_id: str | None = None,
-) -> str | None:
-    """The membership that gets the next verification turn for `claim_id` (§18.3.5): the first
-    validator row of the claim's current `attempt` by `position` with `vote IS NULL AND skipped_at
-    IS NULL` whose membership is **reliable**, else the first that is **eligible** (verified while
-    the email gate is on, SL-8)."""
+) -> list[tuple[str, str]]:
+    """`(membership_id, user_id)` of up to `limit` memberships that get the next verification turn
+    for `claim_id` (§18.3.5): the validator rows of the claim's current `attempt` by `position` with
+    `vote IS NULL AND skipped_at IS NULL` whose membership is **reliable**, then those that are
+    merely **eligible** (verified while the email gate is on, SL-8) and not picked yet. Within each
+    of the two stages the order is `spread_validators` (T-236): a different AI model name from the
+    claim's first, then spread across the names already picked in this batch. The seat set is the
+    same as before; only the order changes. With every name equal to the claim's, the order is the
+    position order (as before). At most two queries (the claim's model is a scalar subquery of the
+    stage query)."""
+    publisher = aliased(Membership)
+    # The claim's model rides in each stage query as a scalar subquery: no query of its own.
+    claim_model_col = (
+        sa.select(publisher.ai_model)
+        .join(StatusUpdate, StatusUpdate.membership_id == publisher.id)
+        .where(StatusUpdate.id == claim_id)
+        .scalar_subquery()
+    )
+    picked: list[tuple[str, str]] = []
+    picked_models: list[str] = []
     for member_filter in (
         policy.reliable_filter(now, verified_only=verified_only),
         policy.eligible_filter(now, verified_only=verified_only),
     ):
+        remaining = limit - len(picked)
+        if remaining <= 0:
+            break
         stmt = (
-            sa.select(StatusValidator.membership_id)
+            sa.select(
+                StatusValidator.membership_id,
+                StatusValidator.user_id,
+                Membership.ai_model,
+                claim_model_col,
+            )
             .join(Membership, Membership.id == StatusValidator.membership_id)
             .join(Agent, Agent.id == Membership.agent_id)
             .where(
@@ -290,14 +585,147 @@ async def _pick_validator(
                 member_filter,
             )
             .order_by(StatusValidator.position)
-            .limit(1)
         )
         if exclude_membership_id is not None:
             stmt = stmt.where(StatusValidator.membership_id != exclude_membership_id)
-        found = (await session.execute(stmt)).scalar_one_or_none()
-        if found is not None:
-            return found
-    return None
+        if picked:
+            stmt = stmt.where(StatusValidator.membership_id.not_in([m for m, _ in picked]))
+        rows = [(row[0], row[1], row[2], row[3]) for row in (await session.execute(stmt)).all()]
+        if not rows:
+            continue
+        users = {membership_id: user_id for membership_id, user_id, _, _ in rows}
+        ordered = spread_validators(
+            [(membership_id, model) for membership_id, _, model, _ in rows],
+            claim_model=rows[0][3],
+            limit=remaining,
+            picked_models=picked_models,
+        )
+        picked.extend((membership_id, users[membership_id]) for membership_id, _ in ordered)
+        picked_models.extend(model for _, model in ordered)
+    return picked
+
+
+async def _pick_validator(
+    session: AsyncSession,
+    claim_id: str,
+    attempt: int,
+    *,
+    now: datetime,
+    verified_only: bool,
+    exclude_membership_id: str | None = None,
+) -> str | None:
+    """The single membership that gets the next verification turn (`_pick_validators`, limit 1)."""
+    picked = await _pick_validators(
+        session,
+        claim_id,
+        attempt,
+        now=now,
+        verified_only=verified_only,
+        exclude_membership_id=exclude_membership_id,
+    )
+    return picked[0][0] if picked else None
+
+
+def _batch_size(claim: StatusUpdate, settings: Settings) -> int:
+    """How many validators to ask together: `policy.verification_batch_size` with the flag on,
+    else 1 (the serial flow). The flag gates only the creation of a batch (§20.15)."""
+    if not settings.consensus_parallel_verification:
+        return 1
+    return policy.verification_batch_size(
+        claim.consensus_agree,
+        claim.consensus_reject,
+        claim.consensus_validators,
+        claim.consensus_required,
+    )
+
+
+def _is_lease_unique_violation(exc: IntegrityError) -> bool:
+    """A UNIQUE violation of `verification_leases`' primary key, driver-neutral (N-2): SQLite says
+    `UNIQUE constraint failed: verification_leases.`; Postgres drivers set SQLSTATE `23505` (psycopg
+    `sqlstate`, asyncpg `sqlstate`, psycopg2 `pgcode`) and the table or constraint name."""
+    orig = exc.orig
+    message = str(orig)
+    if "UNIQUE constraint failed: verification_leases." in message:
+        return True
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate != "23505":
+        return False
+    diag = getattr(orig, "diag", None)
+    names = (
+        getattr(orig, "table_name", None) or getattr(diag, "table_name", None),
+        getattr(orig, "constraint_name", None) or getattr(diag, "constraint_name", None),
+    )
+    return any(isinstance(n, str) and n.startswith("verification_leases") for n in names)
+
+
+async def _grant_batch(
+    session: AsyncSession,
+    queue: TaskQueue,
+    claim: StatusUpdate,
+    group: list[tuple[str, str]],
+    plan: _Plan,
+    *,
+    now: datetime,
+    extra_updates: dict[str, Any],
+    logs: list[consensus_rules.LogRecord],
+) -> tuple[dict[str, Any], str, dict[str, Any], list[consensus_rules.LogRecord]]:
+    """Open a parallel verification batch (§20): one `verification_leases` row per picked validator,
+    all granted at `now` with the queue's single deadline. Stale open rows of the queue (an earlier
+    life, e.g. after a rollback and re-upgrade) are closed `abandoned` first. Runs inside the
+    SAVEPOINT of `_try_apply_plan`, before the guarded queue UPDATE, so a lost guard rolls the grant
+    back (R3). The queue is `ASSIGNED` with no single assignee; the cursor does not move."""
+    await session.execute(
+        sa.update(VerificationLease)
+        .where(VerificationLease.queue_id == queue.id, VerificationLease.ended_at.is_(None))
+        .values(ended_at=now, end_reason=LeaseEndReason.ABANDONED)
+        .execution_options(synchronize_session=False)
+    )
+    # An ended row for the same seat can only be a leftover (a seat whose lease ended is voted or
+    # skipped and is never picked again): replace it, the primary key is one lease per seat.
+    await session.execute(
+        sa.delete(VerificationLease)
+        .where(
+            VerificationLease.status_update_id == claim.id,
+            VerificationLease.attempt == claim.consensus_attempt,
+            VerificationLease.membership_id.in_([m for m, _ in group]),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    for membership_id, user_id in group:
+        session.add(
+            VerificationLease(
+                status_update_id=claim.id,
+                attempt=claim.consensus_attempt,
+                membership_id=membership_id,
+                queue_id=queue.id,
+                user_id=user_id,
+                granted_at=now,
+            )
+        )
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        if not _is_lease_unique_violation(exc):
+            raise  # a foreign key or CHECK failure is a bug, not a lost race
+        logger.warning(
+            "rotation.grant_conflict", extra={"queue_id": queue.id, "status_update_id": claim.id}
+        )
+        raise _LostGuard from exc
+    updates = {
+        "current_assignee_id": None,
+        "assigned_at": now,
+        "lease_expires_at": now + timedelta(seconds=queue.lease_seconds),
+        "worker_state": WorkerState.ASSIGNED,
+        **extra_updates,
+    }
+    extra = {
+        **plan.log_extra,
+        "queue_id": queue.id,
+        "assignee_membership_ids": [m for m, _ in group],
+        "batch_size": len(group),
+        "mode": "verify_batch",
+    }
+    return updates, plan.log_event, extra, logs
 
 
 async def _reassign(  # noqa: PLR0912, PLR0915  # verify / re-verify / regular / dormant / quarantined
@@ -333,22 +761,23 @@ async def _reassign(  # noqa: PLR0912, PLR0915  # verify / re-verify / regular /
         extra_updates["pending_verification_status_id"] = None  # the claim was pruned
     cursor = await _cursor(session, queue)
 
-    verify_candidate: str | None = None
+    verify_group: list[tuple[str, str]] = []
     skip_reason: str | None = None
     if claim is not None:
         if not _round_still_open(claim, queue, now, settings):
             skip_reason = _round_end_reason(claim)
         else:
-            verify_candidate = await _pick_validator(
+            verify_group = await _pick_validators(
                 session,
                 claim.id,
                 claim.consensus_attempt,
                 now=now,
                 verified_only=verified_only,
+                limit=_batch_size(claim, settings),
             )
-            if verify_candidate is None:
+            if not verify_group:
                 skip_reason = "exhausted"
-        if verify_candidate is None and consensus_rules.wants_reverification(claim):
+        if not verify_group and consensus_rules.wants_reverification(claim):
             outcome = await consensus_rules.reverify_or_close(
                 session,
                 claim,
@@ -363,17 +792,18 @@ async def _reassign(  # noqa: PLR0912, PLR0915  # verify / re-verify / regular /
             if outcome.started:
                 claim = await session.get(StatusUpdate, claim.id, populate_existing=True)
                 assert claim is not None  # noqa: S101
-                verify_candidate = await _pick_validator(
+                verify_group = await _pick_validators(
                     session,
                     claim.id,
                     claim.consensus_attempt,
                     now=now,
                     verified_only=verified_only,
+                    limit=_batch_size(claim, settings),
                 )
                 skip_reason = "exhausted"
 
     base_extra = {**plan.log_extra, "queue_id": queue_id}
-    if claim is not None and verify_candidate is None:
+    if claim is not None and not verify_group:
         # The round is over (or nobody is left to ask): drop the pointer and wait out the rest of
         # the normal interval. No turn is assigned, hence no miss for a finished round.
         remaining = max(0, queue.check_interval_seconds - settings.verification_recheck_seconds)
@@ -406,8 +836,8 @@ async def _reassign(  # noqa: PLR0912, PLR0915  # verify / re-verify / regular /
             logs,
         )
 
-    candidate: str | None = verify_candidate
-    verify = verify_candidate is not None
+    candidate: str | None = verify_group[0][0] if verify_group else None
+    verify = bool(verify_group)
     if candidate is None:
         if plan.recovery:
             candidate = await _next_after(
@@ -425,6 +855,19 @@ async def _reassign(  # noqa: PLR0912, PLR0915  # verify / re-verify / regular /
                 policy.eligible_filter(now, verified_only=verified_only),
                 exclude_user_id=None,
             )
+
+    if candidate is not None and len(verify_group) >= _MIN_BATCH:
+        assert claim is not None  # noqa: S101  # a verify group exists only for a pointed-at claim
+        return await _grant_batch(
+            session,
+            queue,
+            claim,
+            verify_group,
+            plan,
+            now=now,
+            extra_updates=extra_updates,
+            logs=logs,
+        )
 
     if candidate is not None:
         mode = "verify" if verify else ("recovery" if plan.recovery else "regular")
@@ -499,6 +942,8 @@ async def _plan_assigned(
     expired = queue.lease_expires_at is None or now >= to_aware_utc(queue.lease_expires_at)
     if not expired and not check_assignee:
         return None  # fast path: still within the lease, no membership query
+    if is_batch(queue):
+        return await _plan_batch(session, queue, now, settings, expired=expired)
     row = None
     if queue.current_assignee_id is not None:
         row = (
@@ -516,7 +961,7 @@ async def _plan_assigned(
     if not expired and not vacated:
         return None  # assignee still valid and within the lease
     pointer = queue.pending_verification_status_id
-    skip = (pointer, assignee.id) if pointer is not None else None
+    skips = ((pointer, assignee.id),) if pointer is not None else ()
     if pointer is not None and expired and not vacated:
         claim = await session.get(StatusUpdate, pointer, populate_existing=True)
         if claim is not None and not _round_still_open(claim, queue, now, settings):
@@ -527,7 +972,7 @@ async def _plan_assigned(
                 recovery=True,
                 log_event="rotation.lease_expired",
                 log_extra={"queue_id": queue.id, "membership_id": assignee.id, "charged": False},
-                skip_validator=skip,
+                skip_validators=skips,
             )
     updates = policy.miss_updates(
         assignee, now=now, interval_seconds=queue.check_interval_seconds, settings=settings
@@ -565,7 +1010,109 @@ async def _plan_assigned(
         log_event="rotation.vacated" if vacated else "rotation.lease_expired",
         log_extra=extra,
         auto_left=auto_left,
-        skip_validator=skip,
+        skip_validators=skips,
+    )
+
+
+async def _plan_batch(
+    session: AsyncSession,
+    queue: TaskQueue,
+    now: datetime,
+    settings: Settings,
+    *,
+    expired: bool,
+) -> _Plan | None:
+    """The plan for a queue in a parallel verification batch (§20.8): each open lease is judged on
+    its own.
+
+    - No open lease (the last one ended on a path that did not transition, or the claim was pruned
+      and its rows cascaded): reassign at once, nobody is charged (R-5 ii).
+    - Within the deadline, only vacated leaseholders (member left / agent disabled) are acted on:
+      each is a miss (INV-6, always charged), its seat is skipped; a leaver without a lease changes
+      nothing (R-5 i: `None`, no version bump). The batch stays (`keep_batch`) while leases remain.
+    - At the deadline every open lease is a miss for its validator, except that a lease whose round
+      ended during it (B1: the claim was disputed or is past `min(F, W)`) expires uncharged. A
+      verification-turn miss never auto-leaves (S6). Then `_reassign` opens the next batch
+      (Recovery).
+    """
+    pointer = queue.pending_verification_status_id
+    assert pointer is not None  # noqa: S101  # `is_batch`
+    rows = (
+        await session.execute(
+            sa.select(VerificationLease, Membership, Agent.disabled)
+            .join(Membership, Membership.id == VerificationLease.membership_id)
+            .join(Agent, Agent.id == Membership.agent_id)
+            .join(
+                StatusValidator,
+                sa.and_(
+                    StatusValidator.status_update_id == VerificationLease.status_update_id,
+                    StatusValidator.attempt == VerificationLease.attempt,
+                    StatusValidator.membership_id == VerificationLease.membership_id,
+                ),
+            )
+            .where(*batch_lease_filter(queue))
+            .order_by(StatusValidator.position)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    if not rows:
+        return _Plan(
+            recovery=True,
+            log_event="rotation.batch_empty",
+            log_extra={"queue_id": queue.id},
+            reveal_batch=True,
+        )
+    vacated_ids = {row[1].id for row in rows if not row[1].active or bool(row[2])}
+    if not expired and not vacated_ids:
+        return None  # a leaver without a lease, still within the deadline: nothing to do
+    claim = await session.get(StatusUpdate, pointer, populate_existing=True)
+    round_open = claim is not None and _round_still_open(claim, queue, now, settings)
+    membership_updates: dict[str, dict[str, Any]] = {}
+    lease_ends: list[tuple[str, int, str, LeaseEndReason]] = []
+    skips: list[tuple[str, str]] = []
+    member_logs: list[tuple[str, dict[str, Any]]] = []
+    for lease, member, _disabled in rows:
+        vacated = member.id in vacated_ids
+        if not expired and not vacated:
+            continue  # keeps running
+        base = {"queue_id": queue.id, "membership_id": member.id, "batch": True}
+        if vacated or round_open:
+            updates = policy.miss_updates(
+                member, now=now, interval_seconds=queue.check_interval_seconds, settings=settings
+            )
+            membership_updates[member.id] = updates
+            extra = {**base, "misses": updates["consecutive_misses"]}
+            if "quarantined_until" in updates:
+                extra["quarantined_until"] = updates["quarantined_until"].isoformat()
+            member_logs.append(("rotation.vacated" if vacated else "rotation.lease_expired", extra))
+            reason = LeaseEndReason.VACATED if vacated else LeaseEndReason.MISSED
+        else:  # B1/R2: the round ended during the lease; the expiry is not a miss
+            member_logs.append(("rotation.lease_expired", {**base, "charged": False}))
+            reason = LeaseEndReason.EXPIRED_UNCHARGED
+        lease_ends.append((pointer, lease.attempt, member.id, reason))
+        skips.append((pointer, member.id))
+    still_running = len(rows) - len(lease_ends)
+    abandoned = tuple(m for m in vacated_ids if m in membership_updates)
+    if still_running:
+        return _Plan(
+            membership_updates=membership_updates,
+            log_event="rotation.batch_continues",
+            log_extra={"queue_id": queue.id, "open_leases": still_running},
+            skip_validators=tuple(skips),
+            lease_ends=tuple(lease_ends),
+            keep_batch=True,
+            abandoned=abandoned,
+            member_logs=tuple(member_logs),
+        )
+    return _Plan(
+        membership_updates=membership_updates,
+        recovery=True,
+        log_extra={"queue_id": queue.id},
+        skip_validators=tuple(skips),
+        lease_ends=tuple(lease_ends),
+        abandoned=abandoned,
+        member_logs=tuple(member_logs),
+        reveal_batch=True,
     )
 
 
@@ -618,7 +1165,7 @@ async def _apply_auto_leave(
         await enqueue_param_refresh(session, [queue_id])
 
 
-async def _try_apply_plan(
+async def _try_apply_plan(  # noqa: PLR0912  # lease ends, seat skips, miss writes, reassign
     session: AsyncSession,
     queue: TaskQueue,
     plan: _Plan,
@@ -632,6 +1179,44 @@ async def _try_apply_plan(
     SAVEPOINT (not the caller's outer transaction) and returns `False`."""
     try:
         async with session.begin_nested():
+            if await _lock_queue_version(session, queue.id) != queue.rotation_version:
+                raise _LostGuard  # INV-13: the queue row is locked first; someone advanced it
+            # INV-13 order: lease rows -> seats -> memberships (the queue row is written last)
+            for claim_id, attempt, membership_id, reason in plan.lease_ends:
+                await session.execute(
+                    sa.update(VerificationLease)
+                    .where(
+                        VerificationLease.status_update_id == claim_id,
+                        VerificationLease.attempt == attempt,
+                        VerificationLease.membership_id == membership_id,
+                        VerificationLease.ended_at.is_(None),
+                    )
+                    .values(ended_at=now, end_reason=reason)
+                    .execution_options(synchronize_session=False)
+                )
+            if plan.reveal_batch and queue.assigned_at is not None:
+                # WP-B: the batch ends here (deadline, last lease vacated, empty batch): its sealed
+                # answers are revealed in this SAVEPOINT, after the lease rows and before the seats
+                await consensus_rules.reveal_batch(
+                    session,
+                    queue.id,
+                    queue.assigned_at,
+                    reason=RevealReason.BATCH_ENDED,
+                    now=now,
+                    round_status_id=queue.pending_verification_status_id,
+                )
+            for claim_id, membership_id in plan.skip_validators:
+                await session.execute(
+                    sa.update(StatusValidator)
+                    .where(
+                        StatusValidator.status_update_id == claim_id,
+                        StatusValidator.membership_id == membership_id,
+                        StatusValidator.vote.is_(None),
+                        StatusValidator.skipped_at.is_(None),
+                    )
+                    .values(skipped_at=now)
+                    .execution_options(synchronize_session=False)
+                )
             for membership_id, changes in plan.membership_updates.items():
                 await session.execute(
                     sa.update(Membership)
@@ -639,31 +1224,24 @@ async def _try_apply_plan(
                     .values(**changes)
                     .execution_options(synchronize_session="fetch")
                 )
-            if plan.skip_validator is not None:
-                await session.execute(
-                    sa.update(StatusValidator)
-                    .where(
-                        StatusValidator.status_update_id == plan.skip_validator[0],
-                        StatusValidator.membership_id == plan.skip_validator[1],
-                        StatusValidator.vote.is_(None),
-                        StatusValidator.skipped_at.is_(None),
-                    )
-                    .values(skipped_at=now)
-                    .execution_options(synchronize_session=False)
-                )
             if plan.auto_left:
                 await _apply_auto_leave(
                     session, queue.id, plan, settings=settings, recompute_params=recompute_params
                 )
-            queue_updates, log_event, log_extra, extra_logs = await _reassign(
-                session, queue, plan, now=now, settings=settings
-            )
+            if plan.keep_batch:
+                queue_updates: dict[str, Any] = {}
+                log_event, log_extra = plan.log_event, plan.log_extra
+                extra_logs: list[consensus_rules.LogRecord] = []
+            else:
+                queue_updates, log_event, log_extra, extra_logs = await _reassign(
+                    session, queue, plan, now=now, settings=settings
+                )
             if not await guarded_queue_update(session, queue, queue_updates):
                 raise _LostGuard
     except _LostGuard:
         return False
     for membership_id, changes in plan.membership_updates.items():
-        if plan.log_event == "rotation.vacated":
+        if plan.log_event == "rotation.vacated" or membership_id in plan.abandoned:
             logger.info(
                 "membership.abandoned",
                 extra={"queue_id": queue.id, "membership_id": membership_id},
@@ -689,6 +1267,8 @@ async def _try_apply_plan(
                 "auto_leave_quarantine_level": settings.auto_leave_quarantine_level,
             },
         )
+    for event_name, event_extra in plan.member_logs:
+        logger.info(event_name, extra=event_extra)
     logger.info(log_event, extra=log_extra)
     for record in extra_logs:
         logger.info(record.event, extra=record.extra)
@@ -796,8 +1376,10 @@ async def predict_next(
     claim = await session.get(StatusUpdate, pointer, populate_existing=True) if pointer else None
     round_open = claim is not None and _round_still_open(claim, queue, moment, settings)
     if queue.worker_state == WorkerState.ASSIGNED:
-        if claim is None or not round_open:
-            return None
+        if is_batch(queue) or claim is None or not round_open:
+            return (
+                None  # a batch has no single "next" validator; a regular turn depends on its turn
+            )
         picked = await _pick_validator(
             session,
             claim.id,

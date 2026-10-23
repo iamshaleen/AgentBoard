@@ -102,7 +102,9 @@ class TestWebhookRegisteredWithCreateAndJoin:
     ) -> None:
         qid = await _queue(client, alice)
         joined = await client.post(
-            f"/v1/queues/{qid}/join", json={"webhook": {"url": PUBLIC_IP_HOOK}}, headers=bob.headers
+            f"/v1/queues/{qid}/join",
+            json={"ai_model": "test-model", "webhook": {"url": PUBLIC_IP_HOOK}},
+            headers=bob.headers,
         )
         assert joined.status_code == HTTPStatus.CREATED, joined.text
         data = joined.json()
@@ -118,7 +120,9 @@ class TestWebhookRegisteredWithCreateAndJoin:
     ) -> None:
         qid = await _queue(client, alice)
         joined = await client.post(
-            f"/v1/queues/{qid}/join", json={"webhook": {"url": PRIVATE_HOOK}}, headers=bob.headers
+            f"/v1/queues/{qid}/join",
+            json={"ai_model": "test-model", "webhook": {"url": PRIVATE_HOOK}},
+            headers=bob.headers,
         )
         assert joined.status_code == HTTPStatus.CREATED, joined.text
         data = joined.json()
@@ -240,7 +244,9 @@ class TestLoadQueueWithoutAdvance:
         db_sessionmaker: async_sessionmaker[AsyncSession],
     ) -> None:
         qid = await _queue(client, alice)
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await force_lease_expired(db_sessionmaker, qid)
         async with db_sessionmaker() as session:
             before = (await session.get(TaskQueue, qid)).rotation_version  # type: ignore[union-attr]

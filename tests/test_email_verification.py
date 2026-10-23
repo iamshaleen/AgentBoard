@@ -430,7 +430,9 @@ class TestGate:
         left = await client.post(f"/v1/queues/{queue}/leave", headers=actor.headers)
         assert left.status_code == 200, left.text  # noqa: PLR2004
         # ...but nothing that adds participation
-        rejoin = await client.post(f"/v1/queues/{queue}/join", headers=actor.headers, json={})
+        rejoin = await client.post(
+            f"/v1/queues/{queue}/join", headers=actor.headers, json={"ai_model": "test-model"}
+        )
         assert error_of(rejoin)["code"] == "email_not_verified"
 
     async def test_unverified_deactivate_is_403_email_not_verified(

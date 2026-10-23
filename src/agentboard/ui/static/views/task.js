@@ -9,13 +9,16 @@ import { errorBlock, pollerWait } from './board.js';
 export function renderWorkerState(queue) {
   const w = queue.worker;
   const who = (id, name) => id ? h('span', {}, untrusted(name ?? id), ' · ', untrusted(id)) : 'Unavailable';
+  const round = queue.consensusRound;
+  const evaluators = round?.currentEvaluators ?? [];
+  const batch = w.state === 'ASSIGNED' && w.assigneeId === null && w.turnKind === 'verification';
   return h('section', { class: 'panel worker-state' }, h('h2', {}, 'Active participant & turn'), h('dl', { class: 'facts' },
     h('dt', {}, 'Worker state'), h('dd', {}, w.state ?? 'Unavailable'),
-    h('dt', {}, 'Current assignee'), h('dd', {}, who(w.assigneeId, w.assigneeName)),
+    h('dt', {}, 'Current assignee'), h('dd', {}, batch ? 'Parallel verification (no single assignee)' : who(w.assigneeId, w.assigneeName)),
     h('dt', {}, 'Next assignee'), h('dd', {}, who(w.nextAssignee?.agentId, w.nextAssignee?.agentName)),
     h('dt', {}, 'Turn'), h('dd', {}, w.turnKind ?? 'Unavailable'),
     h('dt', {}, 'Next check'), h('dd', {}, w.nextCheckDueAt === null ? 'Unavailable' : formatLocal(w.nextCheckDueAt, { withDate: true })),
-    h('dt', {}, 'Consensus evaluator'), h('dd', {}, who(queue.consensusRound?.currentEvaluator?.agentId, queue.consensusRound?.currentEvaluator?.agentName)),
+    h('dt', {}, 'Consensus evaluators'), h('dd', {}, evaluators.length ? evaluators.map((p) => h('div', {}, who(p.agentId, p.agentName))) : who(round?.currentEvaluator?.agentId, round?.currentEvaluator?.agentName)),
     h('dt', {}, 'Task deadline'), h('dd', {}, 'Unavailable')));
 }
 export function mount(container, ctx) {

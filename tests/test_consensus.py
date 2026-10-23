@@ -13,6 +13,7 @@ verification turn); ``advance`` / ``act`` drive the real rotation.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import timedelta
@@ -20,11 +21,13 @@ from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentboard import policy
 from agentboard.api import operations as ops
 from agentboard.config import Settings
+from agentboard.errors import LeaseExpired, NotYourTurn
 from agentboard.models import (
     Agent,
     ConsensusDecidedBy,
@@ -37,10 +40,11 @@ from agentboard.models import (
     StatusValidator,
     TaskQueue,
     Verification,
+    VerificationLease,
     WorkerState,
 )
 from agentboard.rotation.state_machine import advance_rotation
-from agentboard.services import status_service
+from agentboard.services import agent_service, membership_service, status_service
 from agentboard.services.status_service import StatusPublishInput
 from tests.factories import make_status_update
 from tests.test_status_service import (
@@ -68,10 +72,12 @@ STOCK: dict[str, Any] = {"goal_type": GoalType.IN_STOCK}
 
 
 @pytest.fixture
-def settings(settings_factory: Callable[..., Settings]) -> Settings:
+def settings(settings_factory: Callable[..., Settings], request: pytest.FixtureRequest) -> Settings:
     # The goal-met exit (DESIGN_ADDENDUM §19) is covered by tests/test_goal_met_exit.py; these
     # tests pin consensus / trust rules, where members must keep publishing after a quorum.
-    return settings_factory(goal_met_auto_leave=False)
+    # Parallel verification (§20, T-235) is on by default; `serial_rounds` pins the rollback path.
+    serial = request.node.get_closest_marker("serial_rounds") is not None
+    return settings_factory(goal_met_auto_leave=False, consensus_parallel_verification=not serial)
 
 
 # --- helpers ----------------------
@@ -298,6 +304,7 @@ class TestWorkedExamples:
         assert queue.last_round_status_id == claim.id
         assert [v for _, v, _ in await seats(world, claim.id, 1)] == ["agree", "reject"]
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_five_users_two_of_four_with_a_miss_in_between(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -348,6 +355,7 @@ class TestWorkedExamples:
         assert first_att.consensus_root_status_id in {claim.id, first_att.id}
         assert (await world.queue()).pending_verification_status_id is None
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_five_users_d_rejects_exhausts_with_half_agreeing_and_is_debated(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -394,6 +402,7 @@ class TestWorkedExamples:
         claim = await world.update(a.status_update.id)
         assert (claim.consensus_validators, claim.consensus_required) == (3, 2)  # ceil(1.5)
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_ten_users_nine_validators_five_rejects_reject(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -412,6 +421,7 @@ class TestWorkedExamples:
         await act(world, await due_at(world), price_minor=29000)
         assert (await world.update(claim.id)).verification == Verification.REJECTED
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_ten_users_three_rejects_four_silent_expires_unverified(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -442,6 +452,7 @@ class TestWorkedExamples:
         state = policy.consensus_state(expired, now=now, window_seconds=WINDOW)
         assert state in {ConsensusState.PENDING, ConsensusState.EXPIRED}
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_goal_change_after_the_snapshot_keeps_the_seat(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -1329,6 +1340,58 @@ class TestGoalMonotonic:
             "bestbuy-2",
         ]
 
+    async def test_the_deciding_validator_observed_earlier_than_its_sibling(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """R-7 (T-235): in a parallel batch B observed earlier than A, published last and decides
+        `T`. A's later-observed row is the newest of the platform. Every member still reads `met`
+        (through the agreeing run), and B's vote on A's own claim is counted once."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        first = await world.publish_raw(
+            order[0], now=due + timedelta(seconds=8), payload=vote_payload(due, observed_after=6)
+        )
+        second = await world.publish_raw(
+            order[1], now=due + timedelta(seconds=12), payload=vote_payload(due, observed_after=4)
+        )
+        assert (await world.update(claim)).verification == Verification.CORROBORATED
+        a_claim = await world.update(first.status_update.id)
+        # A's row agreed with `T` and `T` decided, so A's row is corroborated by attestation. B's
+        # sealed answer voted only on `T` (F1, Q-F1-1): it cast no vote on A's own claim
+        assert a_claim.verification == Verification.CORROBORATED
+        b_seat = [s for s in await seats(world, a_claim.id) if s[0] == order[1]]
+        assert b_seat == [(order[1], None, False)]
+        assert a_claim.consensus_agree == 0
+        assert (await world.update(second.status_update.id)).verification == (
+            Verification.CORROBORATED
+        )
+        at = due + timedelta(seconds=30)
+        for name in ["u0", *order]:
+            read = await world.goal(name, at=at)
+            assert (read.reached, read.status) == (True, GoalStatus.MET), name
+
+    async def test_the_goal_met_exit_runs_once_for_an_out_of_order_decider(
+        self,
+        file_sessionmaker: Any,
+        settings_factory: Callable[..., Settings],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        world, claim, order = await batch_world(
+            file_sessionmaker, settings_factory(goal_met_auto_leave=True)
+        )
+        due = await due_at(world)
+        await advance(world, due)
+        caplog.set_level(logging.INFO, logger="agentboard.services.status")
+        await world.publish_raw(
+            order[0], now=due + timedelta(seconds=8), payload=vote_payload(due, observed_after=6)
+        )
+        await world.publish_raw(
+            order[1], now=due + timedelta(seconds=12), payload=vote_payload(due, observed_after=4)
+        )
+        exits = [r for r in caplog.records if r.getMessage() == "membership.goal_met_left"]
+        assert len(exits) == 1
+
 
 GoalStatus_MET = GoalStatus.MET
 
@@ -1348,6 +1411,7 @@ class TestRounds:
         r = await world.pub("u0", at=T0, price_minor=25000)
         return world, r.status_update.id, await seat_names(world, r.status_update.id)
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_the_round_assigns_by_position_reliable_first(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -1357,6 +1421,7 @@ class TestRounds:
         assert name_of(world, queue.current_assignee_id) == order[1]
         assert queue.last_assigned_membership_id != queue.current_assignee_id  # cursor unmoved
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_miss_skips_the_seat_and_the_recovery_turn_goes_on(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -1370,6 +1435,7 @@ class TestRounds:
         assert (await world.membership(order[0])).consecutive_misses == 1
         assert (await seats(world, claim))[0][2] is True
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_vacate_skips_the_seat_and_always_costs_the_miss(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -1398,12 +1464,15 @@ class TestRounds:
         assert queue.worker_state == WorkerState.IDLE
         assert queue.current_assignee_id is None
         assert queue.pending_verification_status_id is None
-        assert queue.next_check_due_at == due + timedelta(seconds=INTERVAL - 120)
+        assert queue.next_check_due_at == due + timedelta(
+            seconds=INTERVAL - settings.verification_recheck_seconds
+        )
         skipped = [r for r in caplog.records if r.getMessage() == "rotation.verification_skipped"]
         assert [r.reason for r in skipped] == ["disputed"]  # type: ignore[attr-defined]
         for name in order:
             assert (await world.membership(name)).consecutive_misses == 0
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_lease_expiring_after_a_dispute_is_not_a_miss(
         self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1422,6 +1491,7 @@ class TestRounds:
         assert next(s for s in await seats(world, claim) if s[0] == assignee)[2] is True
         assert any(r.getMessage() == "rotation.verification_skipped" for r in caplog.records)
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_chain_of_misses_stops_at_min_f_w(
         self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1482,6 +1552,7 @@ class TestRounds:
             if r.getMessage() == "rotation.verification_skipped"
         ] == ["decided"]
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_verification_turn_publish_never_starts_a_round(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -1501,8 +1572,11 @@ class TestRounds:
         world, claim, order = await self._round(file_sessionmaker, settings)
         queue = await world.queue()
         assert queue.pending_verification_status_id == claim
-        assert queue.next_check_due_at == T0 + timedelta(seconds=10 + 120)
+        assert queue.next_check_due_at == T0 + timedelta(
+            seconds=10 + settings.verification_recheck_seconds
+        )
 
+    @pytest.mark.serial_rounds  # flag-off path, T-235
     async def test_a_verification_miss_never_auto_leaves(
         self, file_sessionmaker: Any, settings: Any
     ) -> None:
@@ -1547,6 +1621,542 @@ class TestRounds:
         assert (await world.membership(victim)).active is False
 
 
+# --- T-235: parallel verification batches (ADDENDUM §20) ----------------------
+
+
+async def leases(world: World, claim_id: str, attempt: int | None = None) -> list[tuple[str, Any]]:
+    """`(name, end_reason)` per lease row of `claim_id` (position order); `end_reason` is `None`
+    while the lease is open. Plain SQL: the table is read the way an operator would."""
+    sql = (
+        "SELECT l.membership_id, l.end_reason FROM verification_leases l "
+        "JOIN status_validators v ON v.status_update_id = l.status_update_id "
+        "AND v.attempt = l.attempt AND v.membership_id = l.membership_id "
+        "WHERE l.status_update_id = :claim"
+    )
+    params: dict[str, Any] = {"claim": claim_id}
+    if attempt is not None:
+        sql += " AND l.attempt = :attempt"
+        params["attempt"] = attempt
+    sql += " ORDER BY l.attempt, v.position"
+    async with world.sm() as session:
+        rows = (await session.execute(sa.text(sql), params)).all()
+    return [(str(name_of(world, row[0])), row[1]) for row in rows]
+
+
+def _inject_lease_flush_error(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    """Make the first flush that holds a new `VerificationLease` fail once with `message`."""
+    original = AsyncSession.flush
+    fired: list[bool] = []
+
+    async def flush(self: AsyncSession, objects: Any = None) -> None:
+        if not fired and any(isinstance(o, VerificationLease) for o in self.new):
+            fired.append(True)
+            raise IntegrityError("INSERT INTO verification_leases", {}, Exception(message))
+        await original(self, objects)
+
+    monkeypatch.setattr(AsyncSession, "flush", flush)
+
+
+async def batch_world(
+    file_sessionmaker: Any, settings: Any, n: int = 4, *, reliable: bool = True
+) -> tuple[World, str, list[str]]:
+    """`n` members with one goal; `u0` publishes a claim (`v = n - 1` seats) and the queue is left
+    exactly as the services set it: IDLE, the round pointer on the claim, recheck due."""
+    names = [f"u{i}" for i in range(n)]
+    world = await make_world(
+        file_sessionmaker, settings, names, goals={n_: price_goal(26000) for n_ in names}
+    )
+    if reliable:
+        for name in names:
+            await set_membership(world, name, publish_count=3)
+    result = await world.pub("u0", at=T0, price_minor=25000)
+    claim = result.status_update.id
+    return world, claim, await seat_names(world, claim)
+
+
+def vote_payload(now: Any, *, observed_after: float = 5, **fields: Any) -> StatusPublishInput:
+    defaults: dict[str, Any] = {
+        "platform": "amazon",
+        "in_stock": True,
+        "price_minor": 25000,
+        "currency": "USD",
+        "observed_at": now + timedelta(seconds=observed_after),
+    }
+    defaults.update(fields)
+    return StatusPublishInput(**defaults)
+
+
+@pytest.mark.parallel_rounds
+class TestParallelRounds:
+    async def test_a_round_of_three_validators_assigns_two_at_once(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        before = await world.queue()
+        due = await due_at(world)
+        queue = await advance(world, due)
+        assert queue.worker_state == WorkerState.ASSIGNED
+        assert queue.current_assignee_id is None  # nobody is "the" assignee in a batch
+        assert queue.pending_verification_status_id == claim
+        assert queue.assigned_at == due
+        assert queue.lease_expires_at == due + timedelta(seconds=LEASE)
+        assert queue.last_assigned_membership_id == before.last_assigned_membership_id  # cursor
+        assert await leases(world, claim) == [(order[0], None), (order[1], None)]
+
+    async def test_the_batch_is_reliable_members_first(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, order[0], publish_count=0)  # not reliable (never published)
+        await advance(world, await due_at(world))
+        assert sorted(n for n, _ in await leases(world, claim)) == sorted(order[1:3])
+
+    async def test_both_validators_publish_concurrently_and_the_quorum_decides_once(
+        self, file_sessionmaker: Any, settings: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        caplog.set_level(logging.INFO, logger="agentboard.services.status")
+        now = due + timedelta(seconds=10)
+        first, second = await asyncio.gather(
+            world.publish_raw(order[0], now=now, payload=vote_payload(due, observed_after=5)),
+            # observed earlier but published at the same time: the DR-9 floor must allow it
+            world.publish_raw(order[1], now=now, payload=vote_payload(due, observed_after=4)),
+        )
+        assert not first.replayed
+        assert not second.replayed
+        row = await world.update(claim)
+        assert (row.consensus_agree, row.consensus_reject) == (2, 0)
+        assert row.verification == Verification.CORROBORATED
+        decided = [
+            r
+            for r in caplog.records
+            if r.getMessage() == "status.consensus_decided" and r.status_update_id == claim  # type: ignore[attr-defined]
+        ]
+        assert len(decided) == 1
+        assert [s[1] for s in await seats(world, claim)][:2] == ["agree", "agree"]
+        assert await leases(world, claim) == [(order[0], "published"), (order[1], "published")]
+        queue = await world.queue()
+        assert queue.worker_state == WorkerState.IDLE
+        assert queue.current_assignee_id is None
+        assert queue.pending_verification_status_id is None
+        assert queue.next_check_due_at == now + timedelta(seconds=INTERVAL)
+
+    async def test_the_goal_met_exit_runs_once_for_a_concurrent_quorum(
+        self,
+        file_sessionmaker: Any,
+        settings_factory: Callable[..., Settings],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        world, claim, order = await batch_world(
+            file_sessionmaker, settings_factory(goal_met_auto_leave=True)
+        )
+        due = await due_at(world)
+        await advance(world, due)
+        caplog.set_level(logging.INFO, logger="agentboard.services.status")
+        now = due + timedelta(seconds=10)
+        await asyncio.gather(
+            world.publish_raw(order[0], now=now, payload=vote_payload(due)),
+            world.publish_raw(order[1], now=now, payload=vote_payload(due, observed_after=4)),
+        )
+        exits = [r for r in caplog.records if r.getMessage() == "membership.goal_met_left"]
+        assert len(exits) == 1
+
+    async def test_a_validator_cannot_publish_twice_in_a_batch(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        now = due + timedelta(seconds=10)
+        results = await asyncio.gather(
+            world.publish_raw(order[0], now=now, payload=vote_payload(due)),
+            world.publish_raw(order[0], now=now, payload=vote_payload(due, observed_after=6)),
+            return_exceptions=True,
+        )
+        accepted = [r for r in results if not isinstance(r, BaseException)]
+        refused = [r for r in results if isinstance(r, BaseException)]
+        assert len(accepted) == 1
+        assert len(refused) == 1
+        assert isinstance(refused[0], NotYourTurn)
+        row = await world.update(claim)
+        assert (row.consensus_agree, row.consensus_reject) == (1, 0)  # no double vote
+        assert await world.update_count() == 2  # the claim and one validator row
+
+    async def test_a_keyed_retry_replays(self, file_sessionmaker: Any, settings: Any) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        payload = vote_payload(due, idempotency_key="batch-retry-1")
+        first = await world.publish_raw(order[0], now=due + timedelta(seconds=10), payload=payload)
+        again = await world.publish_raw(order[0], now=due + timedelta(seconds=15), payload=payload)
+        assert again.replayed
+        assert again.status_update.id == first.status_update.id
+        assert (await world.update(claim)).consensus_agree == 1
+
+    async def test_a_non_leaseholder_and_the_proposer_get_not_your_turn_during_a_batch(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        now = due + timedelta(seconds=10)
+        for outsider in (order[2], "u0"):  # the third seat holder, and the claim's proposer
+            with pytest.raises(NotYourTurn):
+                await world.publish_raw(outsider, now=now, payload=vote_payload(due))
+        assert await world.update_count() == 1
+        assert [state for _, state in await leases(world, claim)] == [None, None]
+
+    async def test_a_leaseholder_after_the_deadline_gets_lease_expired(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        with pytest.raises(LeaseExpired):
+            await world.publish_raw(
+                order[0], now=due + timedelta(seconds=LEASE + 1), payload=vote_payload(due)
+            )
+
+    async def test_the_lease_consumed_by_a_competitor_rolls_back_the_insert(
+        self, file_sessionmaker: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Atomic consumption: a duplicate of the same validator consumed the lease between our
+        pre-check and our conditional UPDATE (the pre-check is made to see a stale view), so ours
+        matches no row; the SAVEPOINT rolls the INSERT back (no orphan row, no vote)."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        async with world.sm() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE verification_leases SET ended_at = :at, end_reason = 'published' "
+                    "WHERE status_update_id = :claim AND membership_id = :member"
+                ),
+                {
+                    "at": due.replace(tzinfo=None) + timedelta(seconds=9),
+                    "claim": claim,
+                    "member": world.actors[order[0]].membership_id,
+                },
+            )
+            await session.commit()
+
+        async def stale_view(*_args: Any, **_kwargs: Any) -> bool:
+            return True
+
+        monkeypatch.setattr(status_service, "_holds_open_lease", stale_view)
+        with pytest.raises(NotYourTurn):
+            await world.publish_raw(
+                order[0], now=due + timedelta(seconds=10), payload=vote_payload(due)
+            )
+        assert await world.update_count() == 1  # no orphan row
+        assert (await world.update(claim)).consensus_agree == 0  # no vote
+        assert [v for _, v, _ in await seats(world, claim)][:2] == [None, None]
+
+    async def test_publish_racing_the_tick_at_the_deadline(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """Either the publish or the miss wins for a lease, never both; the counters agree."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        deadline = due + timedelta(seconds=LEASE)
+        outcome, _ = await asyncio.gather(
+            world.publish_raw(
+                order[0], now=deadline - timedelta(seconds=1), payload=vote_payload(due)
+            ),
+            advance(world, deadline),
+            return_exceptions=True,
+        )
+        state = dict(await leases(world, claim))
+        misses = (await world.membership(order[0])).consecutive_misses
+        agree = (await world.update(claim)).consensus_agree
+        if isinstance(outcome, BaseException):
+            assert isinstance(outcome, NotYourTurn | LeaseExpired)
+            assert (state[order[0]], misses, agree) == ("missed", 1, 0)
+        else:
+            assert (state[order[0]], misses, agree) == ("published", 0, 1)
+        # the validator that stayed silent was charged exactly once either way
+        assert state[order[1]] == "missed"
+        assert (await world.membership(order[1])).consecutive_misses == 1
+
+    async def test_one_silent_validator_is_charged_one_miss_and_the_next_batch_starts(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        await world.publish_raw(
+            order[0], now=due + timedelta(seconds=10), payload=vote_payload(due)
+        )
+        queue = await advance(world, due + timedelta(seconds=LEASE + 1))
+        assert (await world.membership(order[0])).consecutive_misses == 0
+        assert (await world.membership(order[1])).consecutive_misses == 1
+        assert (await world.membership(order[2])).consecutive_misses == 0
+        assert await leases(world, claim) == [(order[0], "published"), (order[1], "missed")]
+        assert await seats(world, claim) == [
+            (order[0], "agree", False),
+            (order[1], None, True),  # the silent validator's seat is skipped
+            (order[2], None, False),
+        ]
+        # one agree so far (needs 2): the last seat is asked alone, today's single turn
+        assert queue.pending_verification_status_id == claim
+        assert name_of(world, queue.current_assignee_id) == order[2]
+        assert queue.worker_state == WorkerState.ASSIGNED
+
+    async def test_a_silent_batch_is_quarantined_per_validator_and_never_auto_leaves(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        level = settings.auto_leave_quarantine_level
+        due = await due_at(world)
+        await advance(world, due)
+        for name in order[:2]:  # both leaseholders are one miss from the quarantine level
+            await set_membership(
+                world,
+                name,
+                consecutive_misses=settings.max_consecutive_misses - 1,
+                quarantine_level=level - 1,
+            )
+        await advance(world, due + timedelta(seconds=LEASE + 1))
+        for name in order[:2]:
+            member = await world.membership(name)
+            assert member.quarantine_level == level
+            assert member.quarantined_until is not None
+            assert member.active is True  # S6: a verification-turn miss never auto-leaves
+        assert (await world.membership(order[2])).quarantined_until is None
+
+    async def test_an_expiry_after_a_dispute_is_not_a_miss(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        await set_fields(world, claim, disputed_at=due + timedelta(seconds=30))
+        queue = await advance(world, due + timedelta(seconds=LEASE + 1))
+        for name in order[:2]:
+            member = await world.membership(name)
+            assert (member.consecutive_misses, member.quarantined_until) == (0, None)
+        assert await leases(world, claim) == [
+            (order[0], "expired_uncharged"),
+            (order[1], "expired_uncharged"),
+        ]
+        assert queue.worker_state == WorkerState.IDLE
+        assert queue.pending_verification_status_id is None  # the round ended
+
+    async def test_a_batch_with_no_open_lease_reassigns_at_once_without_a_miss(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """R-5 ii: the last lease ended on a path that did not transition the queue."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        async with world.sm() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE verification_leases SET ended_at = :at, end_reason = 'abandoned' "
+                    "WHERE status_update_id = :claim"
+                ),
+                {"at": due.replace(tzinfo=None) + timedelta(seconds=3), "claim": claim},
+            )
+            await session.commit()
+        queue = await advance(world, due + timedelta(seconds=5), check_assignee=True)
+        for name in order:
+            assert (await world.membership(name)).consecutive_misses == 0
+        # the same two seats are asked again as a fresh batch
+        assert queue.worker_state == WorkerState.ASSIGNED
+        assert queue.assigned_at == due + timedelta(seconds=5)
+        assert [state for _, state in await leases(world, claim)] == [None, None]
+
+    async def test_a_pruned_claim_ends_the_batch_without_a_miss(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """R-5 ii: the claim was pruned, so its lease rows cascaded away."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        async with world.sm() as session:
+            await session.execute(sa.delete(StatusUpdate).where(StatusUpdate.id == claim))
+            await session.commit()
+        queue = await advance(world, due + timedelta(seconds=5), check_assignee=True)
+        assert queue.pending_verification_status_id is None
+        for name in order:
+            assert (await world.membership(name)).consecutive_misses == 0
+
+    async def test_a_leaseholder_leaving_is_charged_and_the_rest_continue(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        queue = await advance(world, due)
+        async with world.sm() as session:
+            leaver = await session.get(Membership, world.actors[order[0]].membership_id)
+            held = await session.get(TaskQueue, world.queue_id)
+            assert leaver is not None
+            assert held is not None
+            after = await membership_service.leave(
+                session,
+                queue=held,
+                membership=leaver,
+                settings=world.settings,
+                now=due + timedelta(seconds=5),
+            )
+        assert (await world.membership(order[0])).consecutive_misses == 1  # INV-6: always charged
+        assert await leases(world, claim) == [(order[0], "vacated"), (order[1], None)]
+        assert (await seats(world, claim))[0][2] is True  # its seat is skipped
+        # the batch stays: same start, same deadline, the other validator still holds its lease
+        assert after.worker_state == WorkerState.ASSIGNED
+        assert after.current_assignee_id is None
+        assert after.assigned_at == queue.assigned_at
+        assert after.lease_expires_at == queue.lease_expires_at
+
+    async def test_a_leaseholder_whose_agent_is_disabled_is_charged_and_the_rest_continue(
+        self, file_sessionmaker: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        monkeypatch.setattr(agent_service, "utcnow", lambda: due + timedelta(seconds=5))
+        async with world.sm() as session:
+            await agent_service.set_disabled(
+                session,
+                agent_id=world.actors[order[1]].agent_id,
+                disabled=True,
+                reason="test",
+                actor="operator",
+                settings=world.settings,
+            )
+        assert (await world.membership(order[1])).consecutive_misses == 1
+        states = dict(await leases(world, claim))
+        assert states[order[1]] == "vacated"
+        assert states[order[0]] is None
+
+    async def test_a_non_leaseholder_leaving_during_a_batch_changes_nothing(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """R-5 i: a leaver without a lease, within the deadline: no version bump, no reassign."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        queue = await advance(world, due)
+        async with world.sm() as session:
+            leaver = await session.get(Membership, world.actors[order[2]].membership_id)
+            held = await session.get(TaskQueue, world.queue_id)
+            assert leaver is not None
+            assert held is not None
+            await membership_service.leave(
+                session,
+                queue=held,
+                membership=leaver,
+                settings=world.settings,
+                now=due + timedelta(seconds=5),
+            )
+        after = await world.queue()
+        assert after.rotation_version == queue.rotation_version
+        assert after.assigned_at == queue.assigned_at
+        assert [state for _, state in await leases(world, claim)] == [None, None]
+        assert (await world.membership(order[2])).consecutive_misses == 0
+
+    async def test_a_batch_of_one_is_the_classic_turn(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """After a split (one agree, one reject of three) the next batch is `k == 1`: today's
+        representation, one assignee and no lease row."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        now = due + timedelta(seconds=10)
+        await world.publish_raw(order[0], now=now, payload=vote_payload(due))
+        await world.publish_raw(
+            order[1], now=now, payload=vote_payload(due, observed_after=6, price_minor=30000)
+        )
+        row = await world.update(claim)
+        assert (row.consensus_agree, row.consensus_reject) == (1, 1)
+        queue = await advance(world, await due_at(world))
+        assert name_of(world, queue.current_assignee_id) == order[2]
+        assert queue.assigned_at is not None
+        assert len(await leases(world, claim)) == 2  # only the first batch has lease rows
+
+    async def test_flag_off_keeps_the_serial_round(
+        self, file_sessionmaker: Any, settings_factory: Callable[..., Settings]
+    ) -> None:
+        world, claim, order = await batch_world(
+            file_sessionmaker,
+            settings_factory(goal_met_auto_leave=False, consensus_parallel_verification=False),
+        )
+        queue = await advance(world, await due_at(world))
+        assert name_of(world, queue.current_assignee_id) == order[0]  # one at a time
+        assert await leases(world, claim) == []
+
+    async def test_turning_the_flag_off_finishes_an_open_batch(
+        self, file_sessionmaker: Any, settings: Any, settings_factory: Callable[..., Settings]
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        await advance(world, due)
+        world.settings = settings_factory(
+            goal_met_auto_leave=False, consensus_parallel_verification=False
+        )
+        now = due + timedelta(seconds=10)
+        await asyncio.gather(
+            world.publish_raw(order[0], now=now, payload=vote_payload(due)),
+            world.publish_raw(order[1], now=now, payload=vote_payload(due, observed_after=4)),
+        )
+        assert (await world.update(claim)).verification == Verification.CORROBORATED
+        assert (await world.queue()).worker_state == WorkerState.IDLE
+
+    async def test_two_callers_advancing_the_same_due_queue_grant_one_batch(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """F1-2 (c): the tick and a lazily rotating read both advance a due queue; exactly one batch
+        of `k` leases is granted and neither call errors."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        results = await asyncio.gather(
+            advance(world, due), advance(world, due), advance(world, due), return_exceptions=True
+        )
+        assert not [r for r in results if isinstance(r, BaseException)], results
+        assert await leases(world, claim) == [(order[0], None), (order[1], None)]
+
+    async def test_a_unique_conflict_on_the_lease_insert_is_retried_once(
+        self,
+        file_sessionmaker: Any,
+        settings: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """FV-2 (a): a unique violation of `verification_leases` at the grant is a lost race: the
+        SAVEPOINT rolls back, the call re-plans and grants one batch; logged as a WARNING."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        _inject_lease_flush_error(
+            monkeypatch,
+            "UNIQUE constraint failed: verification_leases.status_update_id, "
+            "verification_leases.attempt, verification_leases.membership_id",
+        )
+        caplog.set_level(logging.WARNING, logger="agentboard.rotation")
+        queue = await advance(world, due)
+        assert queue.current_assignee_id is None
+        assert queue.assigned_at == due
+        assert await leases(world, claim) == [(order[0], None), (order[1], None)]
+        assert [r for r in caplog.records if r.getMessage() == "rotation.grant_conflict"]
+        # (c) the retry left a consistent state: another advance is a no-op
+        again = await advance(world, due + timedelta(seconds=1))
+        assert again.rotation_version == queue.rotation_version
+        assert len(await leases(world, claim)) == 2
+
+    async def test_any_other_integrity_error_at_the_grant_still_raises(
+        self, file_sessionmaker: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FV-2 (b): a foreign key or CHECK failure is a bug, not a lost race."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        due = await due_at(world)
+        _inject_lease_flush_error(monkeypatch, "FOREIGN KEY constraint failed")
+        with pytest.raises(IntegrityError):
+            await advance(world, due)
+        assert await leases(world, claim) == []
+
+
 # --- read model (B2) ----------------------
 
 
@@ -1555,7 +2165,9 @@ class TestConsensusRound:
         async with world.sm() as session:
             queue = await session.get(TaskQueue, world.queue_id)
             assert queue is not None
-            return await ops.get_queue(session, queue, now=now, settings=world.settings)
+            return await ops.get_queue(
+                session, queue, viewer=status_service.EVERYTHING, now=now, settings=world.settings
+            )
 
     async def test_null_when_no_round_ever_ran(self, file_sessionmaker: Any, settings: Any) -> None:
         world = await make_world(file_sessionmaker, settings, ["a", "b"])
@@ -1726,3 +2338,119 @@ async def test_rotation_prune_cascades_validators(file_sessionmaker: Any, settin
             await session.execute(sa.select(sa.func.count()).select_from(StatusValidator))
         ).scalar_one()
     assert count == 0
+
+
+# --- T-236: the declared AI model and the ask order (PLAN_T235 12.4, T236-F1-4, -7, -8) ----------
+
+CLAIM_MODEL = "claude-x"
+OTHER_MODEL = "gpt-y"
+
+
+async def asked(world: World, claim: str) -> list[str]:
+    return sorted(n for n, _ in await leases(world, claim))
+
+
+@pytest.mark.parallel_rounds
+class TestAskOrderByModel:
+    async def test_a_reliable_same_model_seat_is_asked_before_an_eligible_different_model_one(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """T236-F1-4 (user decision): reliability first, so diversity applies inside a stage."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, "u0", ai_model=CLAIM_MODEL)
+        await set_membership(world, order[0], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[1], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[2], ai_model=OTHER_MODEL, publish_count=0)
+        await advance(world, await due_at(world))
+        assert await asked(world, claim) == sorted(order[:2])
+
+    async def test_within_a_stage_a_different_model_is_asked_first(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, "u0", ai_model=CLAIM_MODEL)
+        await set_membership(world, order[0], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[1], ai_model=CLAIM_MODEL)
+        await set_membership(world, order[2], ai_model=OTHER_MODEL)
+        await advance(world, await due_at(world))
+        assert await asked(world, claim) == sorted([order[0], order[2]])
+
+    async def test_the_names_are_spread_inside_a_batch(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        """Three different names, two of them equal: the batch takes one of each name."""
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        await set_membership(world, "u0", ai_model=CLAIM_MODEL)
+        await set_membership(world, order[0], ai_model="gpt-a")
+        await set_membership(world, order[1], ai_model="gpt-a")
+        await set_membership(world, order[2], ai_model="gpt-b")
+        await advance(world, await due_at(world))
+        assert await asked(world, claim) == sorted([order[0], order[2]])
+
+    async def test_the_seat_set_does_not_depend_on_the_declared_models(
+        self, file_sessionmaker: Any, settings: Any
+    ) -> None:
+        import inspect
+
+        from agentboard.rotation.consensus import select_validators
+
+        assert not [p for p in inspect.signature(select_validators).parameters if "model" in p]
+        world, claim, order = await batch_world(file_sessionmaker, settings)
+        for index, name in enumerate(order):
+            await set_membership(world, name, ai_model=f"m-{index}")
+        await set_membership(world, "u0", ai_model=OTHER_MODEL)
+        await advance(world, await due_at(world))
+        assert await seat_names(world, claim) == order
+        assert set(await asked(world, claim)) <= set(order)
+
+
+def test_the_outcome_does_not_depend_on_the_vote_order() -> None:
+    """T236-F1-7 (c): the ask order (which a declared model can move) never changes the decision.
+    Every assignment of votes to seats, every order they arrive in, stop at the first decision."""
+    from itertools import permutations, product
+
+    def run(votes: tuple[str, ...], validators: int, required: int) -> Verification | None:
+        agree = reject = 0
+        for vote in votes:
+            agree += vote == "agree"
+            reject += vote == "reject"
+            outcome = policy.consensus_outcome(agree, reject, validators, required)
+            if outcome is not None:
+                return outcome
+        return policy.consensus_outcome_at_end(agree, reject, validators, required)
+
+    for validators in range(1, 6):
+        majority = policy.consensus_majority(validators)
+        for required in (max(2, majority), majority + 1):  # the real rule never goes below this
+            for assignment in product(("agree", "reject"), repeat=validators):
+                outcomes = {
+                    run(order, validators, required) for order in set(permutations(assignment))
+                }
+                assert len(outcomes) == 1, (validators, required, assignment, outcomes)
+
+
+async def test_picking_validators_issues_one_query_per_stage(
+    file_sessionmaker: Any, settings: Any
+) -> None:
+    """T236-F1-8: the claim's model rides in the stage query, not in a query of its own."""
+    from agentboard.rotation.state_machine import _pick_validators
+
+    world, claim, _ = await batch_world(file_sessionmaker, settings)
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        statements.append(statement.lower())
+
+    now = await due_at(world)
+    engine = world.sm.kw["bind"].sync_engine
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        async with world.sm() as session:
+            picked = await _pick_validators(
+                session, claim, 1, now=now, verified_only=False, limit=1
+            )
+        assert len(picked) == 1
+        selects = [stmt for stmt in statements if stmt.startswith("select")]
+        assert len(selects) == 1  # the reliable stage filled the limit: one query
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)

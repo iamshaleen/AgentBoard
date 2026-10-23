@@ -269,7 +269,14 @@ class TestRejoinAndLiveness:
                 agent = await session.get(Agent, case.dead_agent_id)
                 assert queue is not None
                 assert agent is not None
-                return await join(session, queue=queue, agent=agent, settings=settings, now=at)
+                return await join(
+                    session,
+                    queue=queue,
+                    agent=agent,
+                    settings=settings,
+                    now=at,
+                    ai_model="test-model",
+                )
 
         with pytest.raises(RejoinCooldown):
             await rejoin(NOW + timedelta(seconds=60))

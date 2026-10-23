@@ -98,7 +98,9 @@ class TestWorkerBlock:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        joined = await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        joined = await client.post(
+            f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         assert joined.status_code == HTTPStatus.CREATED, joined.text
         worker = _worker_for(await _me(client, bob), queue_id)
         assert worker is not None
@@ -118,7 +120,10 @@ class TestWorkerBlock:
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
         await client.post(
             f"/v1/queues/{queue_id}/join",
-            json={"goal": {"goal_type": "in_stock"}},  # a validator: the claim meets its goal
+            json={
+                "ai_model": "test-model",
+                "goal": {"goal_type": "in_stock"},
+            },  # a validator: the claim meets its goal
             headers=bob.headers,
         )
         published = await client.post(
@@ -179,7 +184,9 @@ class TestWorkerBlock:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         async with db_sessionmaker() as session:
             now = utcnow()
             queue = await session.get(TaskQueue, queue_id)
@@ -242,7 +249,9 @@ class TestInactiveAndPaging:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         first = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{first}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{first}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         second = (await rest_create_queue(client, bob, "0012345678905")).json()["id"]
         left = await client.post(f"/v1/queues/{first}/leave", headers=bob.headers)
         assert left.status_code == HTTPStatus.OK, left.text
@@ -366,7 +375,9 @@ class TestNoRotationSideEffects:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         queue_id = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{queue_id}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{queue_id}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         async with db_sessionmaker() as session:
             queue = await session.get(TaskQueue, queue_id)
             assert queue is not None
@@ -381,6 +392,10 @@ class TestNoRotationSideEffects:
             assert queue is not None
             assert queue.rotation_version == version
             assert queue.worker_state == WorkerState.ASSIGNED
+
+
+#: `whoami` statements for an agent with two active memberships, counted before T-235 (R-6).
+WHOAMI_STATEMENTS_PRE_T235 = 8
 
 
 class TestQueryCount:
@@ -439,6 +454,66 @@ class TestQueryCount:
             db_engine, db_sessionmaker, large
         )
 
+    async def test_outside_a_batch_whoami_issues_the_pre_t235_number_of_statements(
+        self, db_engine: AsyncEngine, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """R-6: the lease lookup of a parallel batch runs only for a queue in a batch, so the
+        common path keeps its statement count (measured before T-235)."""
+        agent = await self._agent_with(db_sessionmaker, 2)
+        assert (
+            await self._statements(db_engine, db_sessionmaker, agent) == WHOAMI_STATEMENTS_PRE_T235
+        )
+
+
+@pytest.mark.parallel_rounds
+class TestParallelBatchTurn:
+    """T-235 (ADDENDUM §20): every leaseholder of a parallel batch sees its own turn."""
+
+    async def test_both_leaseholders_see_a_verification_turn_with_the_same_deadline(
+        self, client: AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        alice = await make_actor(db_sessionmaker, "alice")
+        named = {n: await make_actor(db_sessionmaker, n) for n in ("bob", "carol", "dave")}
+        others = list(named.values())
+        queue_id = (await rest_create_queue(client, alice)).json()["id"]
+        for actor in others:
+            joined = await client.post(
+                f"/v1/queues/{queue_id}/join",
+                json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
+                headers=actor.headers,
+            )
+            assert joined.status_code == HTTPStatus.CREATED, joined.text
+        published = await client.post(
+            f"/v1/queues/{queue_id}/status",
+            json=publish_body(platform="bestbuy"),
+            headers=alice.headers,
+        )
+        assert published.status_code == HTTPStatus.CREATED, published.text
+        update_id = published.json()["status_update"]["id"]
+        settings = Settings(_env_file=None)
+        tick_at = utcnow() + timedelta(seconds=settings.verification_recheck_seconds + 1)
+        await run_tick_once(db_sessionmaker, settings=settings, now=tick_at)
+
+        workers = {
+            label: _worker_for(await _me(client, actor), queue_id)
+            for label, actor in {"alice": alice, **named}.items()
+        }
+        turns = {name: w for name, w in workers.items() if w is not None and w["is_my_turn"]}
+        assert len(turns) == 2  # v = 3, required = 2: two votes decide, two validators are asked
+        assert "alice" not in turns
+        deadlines = {w["lease_expires_at"] for w in turns.values()}
+        assert len(deadlines) == 1
+        for worker in turns.values():
+            assert worker["turn_kind"] == "verification"
+            assert worker["verify_platform"] == "bestbuy"
+            assert worker["verify_status_id"] == update_id
+            assert worker["state"] == "ASSIGNED"
+        silent = next(n for n in ("bob", "carol", "dave") if n not in turns)
+        waiting = workers[silent]
+        assert waiting is not None
+        assert waiting["is_my_turn"] is False
+        assert waiting["turn_kind"] is None
+
 
 class TestMcpParity:
     async def test_whoami_active_only_equals_the_rest_response(
@@ -450,7 +525,9 @@ class TestMcpParity:
         alice = await make_actor(db_sessionmaker, "alice")
         bob = await make_actor(db_sessionmaker, "bob")
         first = (await rest_create_queue(client, alice)).json()["id"]
-        await client.post(f"/v1/queues/{first}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{first}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await rest_create_queue(client, bob, "0012345678905")
         await client.post(f"/v1/queues/{first}/leave", headers=bob.headers)
         frozen: datetime = utcnow()

@@ -27,7 +27,8 @@ export function renderObservedParticipants(queue, statuses = []) {
   const r = queue.consensusRound;
   if (r) {
     add(r.proposer?.agentId, r.proposer?.agentName, 'Proposer');
-    add(r.currentEvaluator?.agentId, r.currentEvaluator?.agentName, r.active ? 'Current evaluator' : 'Observed evaluator');
+    const evaluators = r.currentEvaluators?.length ? r.currentEvaluators : r.currentEvaluator ? [r.currentEvaluator] : [];
+    for (const e of evaluators) add(e.agentId, e.agentName, r.active ? 'Current evaluator' : 'Observed evaluator');
     add(r.nextEvaluator?.agentId, r.nextEvaluator?.agentName, 'Next evaluator');
     for (const v of r.votes) add(v.agentId, v.agentName, 'Consensus evaluator');
   }

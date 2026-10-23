@@ -486,7 +486,9 @@ class TestMembership:
     ) -> None:
         qid = await _queue(client, alice)
         joined = await client.post(
-            f"/v1/queues/{qid}/join", json={"goal": {"goal_type": "in_stock"}}, headers=bob.headers
+            f"/v1/queues/{qid}/join",
+            json={"ai_model": "test-model", "goal": {"goal_type": "in_stock"}},
+            headers=bob.headers,
         )
         assert joined.status_code == HTTPStatus.CREATED
         assert joined.json()["joined"] is True
@@ -495,7 +497,9 @@ class TestMembership:
             "members_count"
         ] == TWO_MEMBERS
 
-        again = await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        again = await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         assert again.status_code == HTTPStatus.OK
         assert again.json()["joined"] is False
 
@@ -507,19 +511,25 @@ class TestMembership:
         ] == 1
 
         # Rejoining inside REJOIN_COOLDOWN_SECONDS is refused (BL-1): 409 + Retry-After.
-        refused = await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        refused = await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         assert refused.status_code == HTTPStatus.CONFLICT
         assert error_of(refused)["code"] == "rejoin_cooldown"
         assert int(refused.headers["Retry-After"]) >= 1
         assert error_of(refused)["details"]["queue_id"] == qid
 
         monkeypatch.setattr(get_settings(), "rejoin_cooldown_seconds", 0)
-        rejoined = await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        rejoined = await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         assert rejoined.status_code == HTTPStatus.CREATED
         assert rejoined.json()["joined"] is True
 
     async def test_join_unknown_queue_is_404(self, client: AsyncClient, alice: Actor) -> None:
-        response = await client.post("/v1/queues/nope/join", json={}, headers=alice.headers)
+        response = await client.post(
+            "/v1/queues/nope/join", json={"ai_model": "test-model"}, headers=alice.headers
+        )
         assert response.status_code == HTTPStatus.NOT_FOUND
         assert error_of(response)["code"] == "queue_not_found"
 
@@ -529,7 +539,7 @@ class TestMembership:
         qid = await _queue(client, alice)
         response = await client.post(
             f"/v1/queues/{qid}/join",
-            json={"goal": {"goal_type": "price_at_or_below"}},
+            json={"ai_model": "test-model", "goal": {"goal_type": "price_at_or_below"}},
             headers=bob.headers,
         )
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -552,7 +562,9 @@ class TestMembership:
         self, client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: Any
     ) -> None:
         qid = await _queue(client, alice)
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         assert (
             await client.post(f"/v1/queues/{qid}/leave", headers=alice.headers)
         ).status_code == HTTPStatus.OK
@@ -699,7 +711,9 @@ class TestPublish:
         self, client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: Any
     ) -> None:
         qid = await _queue(client, alice)  # alice holds the lease
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         response = await client.post(
             f"/v1/queues/{qid}/status", json=publish_body(), headers=bob.headers
         )
@@ -744,7 +758,9 @@ class TestPublish:
     ) -> None:
         """FR-7 over HTTP: a lapsed lease moves to the next member; the late one is refused."""
         qid = await _queue(client, alice)
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await force_lease_expired(db_sessionmaker, qid)
         late = await client.post(
             f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers
@@ -760,7 +776,9 @@ class TestPublish:
         self, client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: Any
     ) -> None:
         qid = await _queue(client, alice)
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         await client.post(f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers)
         idle = (await client.get(f"/v1/queues/{qid}", headers=bob.headers)).json()
         assert idle["worker"]["state"] == "IDLE"
@@ -844,10 +862,11 @@ class TestReadStatus:
         await client.post(
             f"/v1/queues/{qid}/join",
             json={
+                "ai_model": "test-model",
                 "goal": {
                     "goal_type": "price_at_or_below",
                     "target": {"amount_minor": 20000, "currency": "USD"},
-                }
+                },
             },
             headers=bob.headers,
         )
@@ -921,7 +940,9 @@ class TestFlags:
     ) -> tuple[str, str]:
         qid = await _queue(client, alice)
         for member in members:
-            await client.post(f"/v1/queues/{qid}/join", json={}, headers=member.headers)
+            await client.post(
+                f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=member.headers
+            )
         response = await client.post(
             f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers
         )
@@ -1122,7 +1143,9 @@ class TestAgentLifecycle:
         self, client: AsyncClient, alice: Actor, bob: Actor, db_sessionmaker: Any
     ) -> None:
         qid = await _queue(client, alice)  # alice's `default` agent holds the lease
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         laptop = await make_agent_actor(db_sessionmaker, alice, "laptop")
         # S8: a header-less bot must not irreversibly disable the shared `default` agent
         nameless = await client.post(
@@ -1236,7 +1259,9 @@ class TestPreferences:
         self, client: AsyncClient, alice: Actor, bob: Actor
     ) -> None:
         qid = await _queue(client, alice)
-        await client.post(f"/v1/queues/{qid}/join", json={}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=bob.headers
+        )
         first = await client.put(
             f"/v1/queues/{qid}/preferences",
             json={"check_interval_seconds": 3000},
@@ -1289,7 +1314,11 @@ class TestPreferences:
 class TestReadContract:
     async def _published(self, client: AsyncClient, alice: Actor, bob: Actor) -> tuple[str, str]:
         qid = await _queue(client, alice, goal=GOAL_PRICE)
-        await client.post(f"/v1/queues/{qid}/join", json={"goal": GOAL_PRICE}, headers=bob.headers)
+        await client.post(
+            f"/v1/queues/{qid}/join",
+            json={"ai_model": "test-model", "goal": GOAL_PRICE},
+            headers=bob.headers,
+        )
         response = await client.post(
             f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers
         )
@@ -1330,6 +1359,7 @@ class TestReadContract:
             "worker.next_assignee.agent_name",
             "consensus_round.proposer.agent_name",
             "consensus_round.current_evaluator.agent_name",
+            "consensus_round.current_evaluators[].agent_name",
             "consensus_round.next_evaluator.agent_name",
             "consensus_round.votes[].agent_name",
         ]
@@ -1410,7 +1440,9 @@ class TestConcurrentAdvance:
             qid = await _queue(client, members[0])
             for member in members[1:]:
                 joined = await client.post(
-                    f"/v1/queues/{qid}/join", json={}, headers=member.headers
+                    f"/v1/queues/{qid}/join",
+                    json={"ai_model": "test-model"},
+                    headers=member.headers,
                 )
                 assert joined.status_code in {HTTPStatus.OK, HTTPStatus.CREATED}, joined.text
             for round_no in range(RACE_ROUNDS):
@@ -1505,7 +1537,9 @@ class TestPublishContract:
         monkeypatch.setattr(webhook_bridge, "wake", lambda: woken.append("wake"))
         qid = await _queue(client, alice)
         for member in (bob, carol):
-            await client.post(f"/v1/queues/{qid}/join", json={}, headers=member.headers)
+            await client.post(
+                f"/v1/queues/{qid}/join", json={"ai_model": "test-model"}, headers=member.headers
+            )
         sid = (
             await client.post(
                 f"/v1/queues/{qid}/status", json=publish_body(), headers=alice.headers

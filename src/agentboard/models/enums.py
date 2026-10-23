@@ -132,6 +132,37 @@ class LeftReason(StrEnum):
     AGENT_DEACTIVATED = "agent_deactivated"
 
 
+class LeaseEndReason(StrEnum):
+    """How a verification lease of a parallel batch ended (DESIGN_ADDENDUM §20). `NULL` = open.
+
+    `published` (the validator's own publish consumed it), `missed` (the batch deadline passed:
+    one miss), `expired_uncharged` (the deadline passed after the round had ended, B1: no miss),
+    `vacated` (the member left or its agent was disabled: a miss, INV-6), `goal_met` (the member
+    left by goal-met exit: no miss), `abandoned` (a stale open row closed when a new batch was
+    granted), `round_ended` (the round ended and the batch was closed without a miss)."""
+
+    PUBLISHED = "published"
+    MISSED = "missed"
+    EXPIRED_UNCHARGED = "expired_uncharged"
+    VACATED = "vacated"
+    GOAL_MET = "goal_met"
+    ABANDONED = "abandoned"
+    ROUND_ENDED = "round_ended"
+
+
+class RevealReason(StrEnum):
+    """Why a sealed batch answer was revealed (ADDENDUM §20.11, `sealed_updates.reveal_reason`):
+    every validator of the batch has published (`all_published`), the batch ended otherwise
+    (`batch_ended`: deadline, last lease vacated or exited, empty batch), or the round was
+    `decided`, `closed` or `disputed` (even mid-batch)."""
+
+    ALL_PUBLISHED = "all_published"
+    BATCH_ENDED = "batch_ended"
+    DECIDED = "decided"
+    CLOSED = "closed"
+    DISPUTED = "disputed"
+
+
 class GoalStatus(str, Enum):
     """Result classes of the per-reader goal evaluation (DESIGN_ADDENDUM §3.6).
 

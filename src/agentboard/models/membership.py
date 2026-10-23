@@ -7,6 +7,9 @@ user that currently uses the membership; it changes only on a (re)join. Re-joini
 reactivates the same row (`active=true`, new `joined_at`) rather than inserting a duplicate —
 enforced by `membership_service`, not by this model.
 
+T-236 (PLAN_T235 section 12): `ai_model` is the AI model name the caller sent on the (re)join that
+set this membership's life. It lives here, never on the agent, account or user.
+
 Rotation state (§1): `rotation_key` is the member's **immutable** position in the
 queue's circular order (set once by the `before_insert` hook below); the miss,
 publish and quarantine counters live here so they survive leave/rejoin.
@@ -46,6 +49,10 @@ class Membership(Base):
             "OR (requested_interval_seconds >= 30 AND requested_interval_seconds <= 86400)",
             name="ck_memberships_requested_interval_range",
         ),
+        # T-236 (INV-14): every membership has an AI model name, active or left.
+        sa.CheckConstraint(
+            "length(ai_model) BETWEEN 1 AND 64", name="ck_memberships_ai_model_length"
+        ),
         sa.Index("ix_memberships_queue_id_joined_at_id", "queue_id", "joined_at", "id"),
         # Rotation pick: next eligible member after the cursor (§1.2), indexed SQL.
         sa.Index(
@@ -77,6 +84,10 @@ class Membership(Base):
         nullable=False,
         index=True,
     )
+    #: T-236: the caller's AI model NAME (`policy.parse_ai_model`), stored by the (re)join that
+    #: creates this membership's life and never changed for that life. Self-reported; it only
+    #: orders verification turns. NOT NULL, no default: every insert must supply it (INV-14).
+    ai_model: Mapped[str] = mapped_column(sa.String(64), nullable=False)
     active: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=True, server_default=sa.true()
     )

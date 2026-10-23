@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  readStatus, readQueue, readQueueList, readLatest, readHistory, readMe, readDeliveries, readSearch, goalView, rotationView, webhookHealth,
+  readStatus, readRound, readQueue, readQueueList, readLatest, readHistory, readMe, readDeliveries, readSearch, goalView, rotationView, webhookHealth,
   stalePlatforms, sparkSeries, trustBadge, findEvidence, evidenceCardId, sortQueues, partsToText, GOAL_STATUSES,
 } from '../../src/agentboard/ui/static/lib/model.js';
 import { S } from '../../src/agentboard/ui/static/lib/strings.js';
-import { NOW, status, queue, latest, me, delivery, legacyQueue } from './fixtures.mjs';
+import { NOW, status, queue, latest, me, delivery, legacyQueue, round, person } from './fixtures.mjs';
 
 const ID = 'a_0b7d9c2e4f11';
 
@@ -222,6 +222,37 @@ test('rotationView covers every rotation row', () => {
   assert.equal(r.archived, true);
   r = rotationView(at({ state: 'WEIRD' }), { now: t });
   assert.equal(r.kind, 'unknown');
+});
+
+test('T-235: readRound lists every evaluator of a parallel batch, falling back to the single one', () => {
+  const batch = readRound(round({ current_evaluator: person('a_1', 'one'), current_evaluators: [person('a_1', 'one'), person('a_2', 'two')] }));
+  assert.deepEqual(batch.currentEvaluators.map((e) => e.agentId), ['a_1', 'a_2']);
+  const legacy = readRound(round({ current_evaluator: person('a_1', 'one') }));
+  assert.deepEqual(legacy.currentEvaluators.map((e) => e.agentId), ['a_1']);
+  assert.deepEqual(readRound(round({ current_evaluator: null })).currentEvaluators, []);
+});
+
+test('T-235: rotationView of a parallel verification batch has no assignee and takes "me" from the evaluators', () => {
+  const batchQueue = (evaluators) => readQueue(queue({
+    worker: { ...queue().worker, current_assignee_agent_id: null, turn_kind: 'verification' },
+    consensus_round: round({ current_evaluator: evaluators[0] ?? null, current_evaluators: evaluators }),
+  }));
+  const own = person(ID, 'default');
+  const two = batchQueue([person('a_x', 'x'), own]);
+  let r = rotationView(two, { meAgentId: ID, now: NOW });
+  assert.equal(r.batch, true);
+  assert.equal(r.kind, 'assigned');
+  assert.equal(r.assigneeId, null);
+  assert.equal(r.evaluators.length, 2);
+  assert.equal(r.isMe, true);
+  assert.equal(r.badgeKey, 'youChecking');
+  r = rotationView(batchQueue([person('a_x', 'x'), person('a_y', 'y')]), { meAgentId: ID, now: NOW });
+  assert.equal(r.isMe, false);
+  assert.equal(r.badgeKey, 'checkingNow');
+  // a single assignee is not a batch, and its turn still comes from the assignee id
+  r = rotationView(readQueue(queue()), { meAgentId: ID, now: NOW });
+  assert.equal(r.batch, false);
+  assert.equal(r.isMe, true);
 });
 
 test('trustBadge and stalePlatforms and sparkSeries', () => {

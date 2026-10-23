@@ -44,7 +44,16 @@ from agentboard.errors import (
     NotAMember,
     StatusNotFound,
 )
-from agentboard.models import Agent, FlagReason, Membership, StatusFlag, StatusUpdate
+from agentboard.models import (
+    Agent,
+    FlagReason,
+    Membership,
+    RevealReason,
+    StatusFlag,
+    StatusUpdate,
+)
+from agentboard.rotation.consensus import reveal_round
+from agentboard.rotation.state_machine import lock_queue
 from agentboard.schemas.text import validate_flag_note
 
 logger = logging.getLogger("agentboard.services.flag")
@@ -188,6 +197,10 @@ async def _flag(
     _check_allowed(update, membership=membership, settings=settings, moment=moment)
     clean_note = None if note is None else validate_flag_note(note)
     queue_id = update.queue_id
+    # RR-2 (INV-13 lock order, T-235): a dispute ends a verification batch's round, so the queue
+    # row is locked before the flag, the counter and `disputed_at` are written: it serialises with
+    # a sibling's batch publish
+    await lock_queue(session, queue_id)
 
     try:
         async with session.begin_nested():
@@ -228,6 +241,13 @@ async def _flag(
                     .values(disputed_at=moment)
                 )
                 newly_disputed = cast(CursorResult[Any], result).rowcount == 1
+                if newly_disputed:
+                    # WP-B (RR-2): a disputed round has nothing left to protect, even mid-batch:
+                    # its sealed answers are revealed in the dispute's own commit (the queue row is
+                    # locked, so no sibling publish can slip in between)
+                    await reveal_round(
+                        session, status_update_id, reason=RevealReason.DISPUTED, now=moment
+                    )
             # Captured inside the same unit as `flags_count`: this caller's own view. A flag
             # that races in after our commit must not leak into what we report.
             disputed = newly_disputed or (

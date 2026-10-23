@@ -571,6 +571,7 @@ class TestGoalTargetBothFaces:
         joined = await mcp.ok(
             "join_queue",
             {
+                "ai_model": "test-model",
                 "queue_id": response.json()["id"],
                 "goal_type": "price_at_or_below",
                 "target_price": "99.99",
@@ -588,6 +589,7 @@ class TestGoalTargetBothFaces:
         bad_join = await mcp.call(
             "join_queue",
             {
+                "ai_model": "test-model",
                 "queue_id": response.json()["id"],
                 "goal_type": "price_at_or_below",
                 "target_price": "$5",
