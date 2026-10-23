@@ -1,0 +1,65 @@
+/* T241: Figma Make composition, using local fonts and the shared light/dark tokens. */
+body { background-image: linear-gradient(var(--surface-2) 1px, transparent 1px), linear-gradient(90deg, var(--surface-2) 1px, transparent 1px); background-size: 32px 32px; }
+::selection { background: #ff4f1f; color: #11151b; }
+.header-inner { padding-block: 16px; }
+.brand { font-weight: 800; text-transform: uppercase; letter-spacing: -.045em; }
+.nav ul { flex-wrap: wrap; background: none; border: 0; gap: 4px; padding: 0; }
+.nav a { border-radius: 0; font-family: var(--font-mono); font-size: .75rem; letter-spacing: .025em; text-transform: uppercase; }
+.nav a[aria-current="page"] { border-color: var(--text); background: var(--text); color: var(--bg); }
+h1 { font-weight: 800; letter-spacing: -.055em; }
+.panel, .queue-card { border-color: var(--border-strong); }
+.btn { border-color: var(--border-strong); font-family: var(--font-mono); }
+.btn-primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn-primary:hover { background: var(--primary-hover); }
+.eyebrow { font-family: var(--font-mono); font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; color: var(--text-muted); }
+.grid-paper { background-image: linear-gradient(var(--surface-2) 1px, transparent 1px), linear-gradient(90deg, var(--surface-2) 1px, transparent 1px); background-size: 32px 32px; }
+.hatch { background-color: var(--surface); background-image: repeating-linear-gradient(135deg, transparent 0 7px, var(--surface-2) 7px 9px); }
+.landing { justify-items: center; text-align: center; padding: 48px 16px 64px; border: 1px solid var(--border-strong); gap: 36px; }
+.landing > h1 { font-size: clamp(4rem, 12vw, 9.5rem); line-height: .86; text-transform: uppercase; }
+.counter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 46rem); text-align: left; gap: 1px; background: var(--border-strong); border: 1px solid var(--border-strong); }
+.counter-grid .panel { border: 0; box-shadow: none; }
+.counter-value { font-family: var(--font-mono); font-size: clamp(1.2rem, 2.5vw, 2rem); font-weight: 700; overflow-wrap: anywhere; }
+.tagline { font-size: clamp(1.25rem, 3vw, 2rem); max-width: 40rem; font-weight: 700; }
+.accent-mark { background: #ff4f1f; color: #11151b; padding-inline: 5px; }
+.category-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.category-tabs a { min-height: 44px; display: inline-flex; align-items: center; border: 1px solid var(--border-strong); padding: 8px 20px; font-family: var(--font-mono); text-transform: uppercase; font-size: .75rem; text-decoration: none; background: var(--surface); }
+.category-tabs a[aria-current="page"] { color: var(--bg); background: var(--text); }
+.category-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.category-card { display: grid; gap: 24px; align-content: start; min-height: 280px; box-shadow: var(--shadow-1); }
+.category-card h2 { font-size: 1.6rem; }
+.capability { display: grid; align-content: start; gap: 20px; min-height: 200px; }
+.shopping .board-table { display: none; }
+.shopping .board-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.shopping .queue-card { background: var(--surface); padding: 16px; display: grid; gap: 12px; }
+.image-placeholder { display: grid; place-items: center; min-height: 140px; padding: 24px; border: 1px solid var(--border-strong); color: var(--text-muted); text-align: center; font-family: var(--font-mono); font-size: .875rem; }
+.asset-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); gap: 24px; }
+.asset-chart { min-height: 280px; display: grid; align-content: center; justify-items: center; gap: 24px; }
+.product-summary { display: grid; gap: 24px; }
+.product-hero { display: grid; grid-template-columns: 1fr 2fr; gap: 24px; }
+.product-hero .panel { display: grid; gap: 16px; }
+.display-price { font-family: var(--font-mono); font-weight: 700; font-size: clamp(1.25rem, 3vw, 2.5rem); overflow-wrap: anywhere; }
+.trust-label { font-weight: 700; color: var(--warn-fg); }
+.source-row { border-top: 1px solid var(--border-strong); padding-block: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+.paging { display: grid; gap: 12px; }
+.actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.range-chart { display: block; width: min(100%, 40rem); height: 140px; }
+.range-bar { stroke: var(--accent); stroke-width: 5; }
+.range-bar.disputed { stroke: var(--bad-fg); stroke-width: 2; stroke-dasharray: 3 3; }
+.history-source { display: grid; gap: 16px; }
+.history-source .sparkline { width: 240px; max-width: 100%; height: 64px; }
+.task-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 24px; }
+.worker-state { display: grid; gap: 24px; }
+.signin h1 { letter-spacing: -.04em; }
+@media (max-width: 1150px) { .header-inner { grid-template-columns: 1fr auto; } .nav { grid-column: 1 / -1; order: 3; } .header-identity { grid-column: 1 / -1; grid-row: auto; } }
+@media (max-width: 800px) { .category-grid, .shopping .board-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .asset-grid { grid-template-columns: 1fr; } }
+@media (max-width: 580px) { .category-grid, .shopping .board-cards, .product-hero, .task-grid, .counter-grid { grid-template-columns: 1fr; } .landing { padding: 32px 12px; } .nav li { flex: 1 0 25%; } .category-tabs a { padding-inline: 12px; } .theme .select { max-width: 9rem; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+/* Embedded authentication keeps its own reading order and form alignment. */
+.landing-auth { width: min(100%, 46rem); min-width: 0; text-align: left; justify-self: center; }
+.landing-auth .signin { width: 100%; max-width: none; margin: 0; }
+.landing-auth h2 { font-size: 1.5rem; letter-spacing: normal; line-height: 1.3; text-transform: none; }
+
+.account-memberships { min-width: 0; border-top: 1px solid var(--border-strong); padding-top: var(--sp-5); }
+.account-grid > *, .header-inner > * { min-width: 0; }
+@media (max-width: 580px) { .header-tools { flex-wrap: wrap; justify-content: end; } .landing-auth .signin { padding: 16px; } }

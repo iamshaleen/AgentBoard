@@ -49,7 +49,7 @@ export function mount(container, ctx) {
     h('div', { class: 'field' }, h('label', { for: 'fd-mpn' }, S.find.mpn), mpn),
     h('div', { class: 'field' }, h('label', { for: 'fd-model' }, S.find.model), model),
     submit);
-  replace(container, h('section', { class: 'view' }, h('h1', { tabindex: -1 }, S.find.title), h('p', { class: 'lead' }, S.find.lead), h('p', {}, h('a', { href: '#/' }, '‹ ' + S.find.back)), form, result));
+  replace(container, h('section', { class: 'view' }, h('h1', { tabindex: -1 }, S.find.title), h('p', { class: 'lead' }, S.find.lead), h('p', {}, h('a', { href: buildHash('board') }, '‹ ' + S.find.back)), form, result));
 
   function fields() {
     /** @type {Record<string,string>} */

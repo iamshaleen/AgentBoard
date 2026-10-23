@@ -194,8 +194,9 @@ function accountHarness({ kind = 'session', acct = account(), api = {}, pendingK
   const ctx = {
     setTitle() {}, signal: ac.signal, timers, now: () => NOW, ticker: { register: () => () => {} }, announce: (t) => announced.push(t),
     copy: null, takePendingKey: () => pendingKey, signOutEverywhere: async () => { calls.push('everywhere'); return { ok: true }; },
-    store: { get: () => ({ session: kind === 'session' ? { kind, agentId: null, email: acct.email } : { kind, agentId: 'a_0b7d9c2e4f11' } }) },
+    store: { get: () => ({ session: kind === 'session' ? { status: 'signed_in', kind, agentId: null, email: acct.email } : { status: 'signed_in', kind, agentId: 'a_0b7d9c2e4f11' } }) },
     api: {
+      get: async () => ({ body: { agent_id: kind === 'key' ? 'a_0b7d9c2e4f11' : null, user_id: 'u_test', memberships: [] } }),
       getAccount: async () => ({ body: acct }),
       createKey: async (pw) => { calls.push(['create', pw]); return { body: { api_key: KEY, key_prefix: 'ab_stubKEY2', created_at: 'x' } }; },
       revealKey: async (pw) => { calls.push(['reveal', pw]); return { body: { api_key: KEY } }; },
@@ -203,6 +204,8 @@ function accountHarness({ kind = 'session', acct = account(), api = {}, pendingK
       ...api,
     },
   };
+  Object.assign(ctx, { setMe() {}, setContentNotice() {}, freshness: { show() {}, hide() {} },
+    makePoller({ task }) { return { start: () => task().catch(() => {}), stop() {}, refreshNow: () => task().catch(() => {}), state: () => ({ phase: 'waiting' }) }; } });
   const view = mountAccount(container, ctx);
   return { container, ctx, view, timers, ac, announced, calls };
 }
@@ -224,7 +227,7 @@ test('account view: panels, agents table, key facts, "Last shown", sign-ins plur
   assert.equal(by(h.container, 'th[scope=col]').length, 5);
   assert.deepEqual(by(h.container, 'td').filter((c) => /Active|Disabled/.test(c.textContent)).map((c) => c.textContent), ['Active', 'Disabled']);
   // T-169: nothing is printed for a value the server has not set
-  for (const s of ['rotated', 'never', 'Last shown never', 'Last shown: not yet']) assert.ok(!t.includes(s), s);
+  for (const s of ['rotated', 'never', 'Last shown never', 'Last shown: not yet']) assert.ok(!h.container.querySelector('.account-grid').textContent.includes(s), s);
   assert.equal(h.container.getAttribute('aria-busy'), null);
   assert.ok(by(h.container, 'h1')[0].textContent === 'Account');
 });
@@ -234,7 +237,7 @@ test('T-169: "last sign-in" only when last_login_at is set; "rotated" only when 
   await tick();
   let t = h.container.textContent;
   assert.match(t, /Created [A-Z][a-z]{2} \d/);
-  assert.ok(!t.includes('last sign-in') && !t.includes('never') && !t.includes('—'.repeat(2)));
+  assert.ok(!t.includes('last sign-in') && !h.container.querySelector('.account-grid').textContent.includes('never') && !t.includes('—'.repeat(2)));
   h = accountHarness({ acct: account({ key: { key_prefix: 'ab_stubKEY2', created_at: '2026-09-28T00:00:00Z', rotated_at: '2026-09-30T00:00:00Z', revealed_at: null, viewable: true } }) });
   await tick();
   t = h.container.textContent;
@@ -253,7 +256,7 @@ test('account view: key facts for no key / not viewable / key sign-in', async ()
   assert.ok(button(h.container, 'Rotate key'));
   assert.ok(h.container.textContent.includes(S.acct.notViewable));
   assert.ok(h.container.textContent.includes('Last shown: not yet'));
-  assert.ok(!h.container.textContent.includes('never'));
+  assert.ok(!h.container.querySelector('.account-grid').textContent.includes('never'));
   h = accountHarness({ kind: 'key', acct: account({ session: null }) });
   await tick();
   assert.ok(h.container.textContent.includes(S.acct.needSession));
@@ -278,7 +281,7 @@ test('rotate: password form, key in an <output> only while shown, [I\'ve saved i
   assert.match(h.container.textContent, /Authorization: Bearer <key>/);
   assert.match(h.container.textContent, /Hides in 60 s/);
   assert.ok(h.container.textContent.includes("I've saved it"));
-  assert.equal(by(h.container, 'input').filter((i) => i.value !== '').length, 0, 'no input still holds the password');
+  assert.equal(by(h.container.querySelector('.account-grid'), 'input').filter((i) => i.value !== '').length, 0, 'no input still holds the password');
   button(h.container, "I've saved it").click();
   assert.ok(!h.container.textContent.includes(KEY));
   assert.equal(by(h.container, 'output').length, 0);
@@ -515,9 +518,9 @@ test('shell: identity line and nav for a session and for a key', () => {
     return slot;
   };
   const s = header({ kind: 'session', email: 'ok@example.test' });
-  assert.deepEqual(by(s, 'nav a').map((a) => a.textContent), ['Board', 'My account', 'Account', 'Help']);
+  assert.deepEqual(by(s, 'nav a').map((a) => a.textContent), ['Landing', 'Trends', 'Find', 'Board', 'Account', 'Help', 'About Us']);
   assert.equal(by(s, 'nav a').find((a) => a.textContent === 'Account').getAttribute('aria-current'), 'page');
-  assert.deepEqual(by(header({ kind: 'key', agentId: 'a_1' }), 'nav a').map((a) => a.textContent), ['Board', 'My agent', 'Account', 'Help']);
+  assert.deepEqual(by(header({ kind: 'key', agentId: 'a_1' }), 'nav a').map((a) => a.textContent), ['Landing', 'Trends', 'Find', 'Board', 'Account', 'Help', 'About Us']);
 });
 
 test('help: Rejected badge and goal status, "Accounts and agents", sign-in text', async () => {

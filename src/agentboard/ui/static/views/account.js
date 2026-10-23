@@ -1,6 +1,6 @@
 // @ts-check
 // Account (UI_SPEC 10.4): the person's account, agents, API key (create / show again / rotate, each
-// with the password), password change and sign-ins. No polling. A key shown on screen lives ONLY in
+// with the password), password change and sign-ins. Only the sibling membership section polls. A key shown on screen lives ONLY in
 // the `reveal` variable below: never in storage, the URL, the store or a log, and it is dropped when
 // hidden, when the view is left, on sign-out or on 401.
 import { h, replace, uid } from '../dom.js';
@@ -19,6 +19,7 @@ import { keepFocus } from '../components/focus.js';
 import { errorBlock } from './board.js';
 import { lockout, newPasswordProblem, passwordField } from './signin.js';
 import { emailStateLine } from './mail.js';
+import { mount as mountMemberships } from './me.js';
 
 const A = S.acct;
 const REVEAL_MS = 60000;
@@ -53,6 +54,8 @@ export function renderAgentsTable(agents, { thisAgentId = null, copy = null } = 
 /** @param {HTMLElement} container @param {any} ctx */
 export function mount(container, ctx) {
   ctx.setTitle(S.views.account);
+  let disposed = false;
+  const active = () => !disposed && !ctx.signal.aborted;
   const session = () => ctx.store.get().session;
   const isSession = session().kind === 'session';
   /** @type {any} */ let account = null;
@@ -75,8 +78,11 @@ export function mount(container, ctx) {
     h('div', { class: 'col-side' }, boxes.key, boxes.pw, boxes.signins));
   const errBox = h('div', {});
   container.setAttribute('aria-busy', 'true');
-  replace(container, h('section', { class: 'view account' }, h('h1', { tabindex: -1 }, A.title), errBox, grid));
+  const memberships = h('div', { class: 'account-memberships' });
+  replace(container, h('section', { class: 'view account' }, h('h1', { tabindex: -1 }, A.title), errBox, grid, memberships));
   for (const [k, b] of Object.entries(boxes)) replace(b, panel({ title: k === 'who' ? A.yourAccount : k === 'agents' ? A.agentsCaption : k === 'key' ? A.keyHeading : k === 'pw' ? A.passwordHeading : A.signinsHeading, children: [skeleton({ rows: 2, kind: 'line' })] }));
+
+  const membershipView = mountMemberships(memberships, ctx, { embedded: true });
 
   // ---- the displayed key
   function dropKey() {
@@ -115,6 +121,7 @@ export function mount(container, ctx) {
       copyBtn.addEventListener('click', () => {
         if (!reveal) return;
         ctx.copy(reveal.key).then(() => {
+          if (!active() || reveal !== r) return;
           copied.textContent = S.app.copied;
           if (copyTimer !== null) ctx.timers.cancel(copyTimer);
           copyTimer = ctx.timers.after(() => {
@@ -171,7 +178,7 @@ export function mount(container, ctx) {
         form.removeAttribute('aria-busy');
         for (const i of inputs) i.field.input.value = '';
       }
-      if (!res || res.ok) return;
+      if (!active() || !res || res.ok) return;
       submit.textContent = submitLabel;
       if (res.disableUntil) return lockout(res, submit, err, res.template, submitLabel);
       submit.removeAttribute('disabled');
@@ -182,6 +189,7 @@ export function mount(container, ctx) {
 
   /** Map a failed account POST to the form result. @param {any} e @param {'reveal'|'create'|'password'} kind */
   function failure(e, kind) {
+    if (!active()) return { ok: true };
     if (e && e.name === 'AbortError') return { ok: true };
     if (isWrongPassword(e)) return { message: kind === 'password' ? A.currentWrong : A.wrongPassword };
     if (e.kind === 'auth') return { ok: true }; // sign-in ended: the global flow takes over
@@ -199,10 +207,12 @@ export function mount(container, ctx) {
   async function submitKey(/** @type {'create'|'rotate'|'show'} */ mode, /** @type {string} */ password) {
     try {
       const { body } = mode === 'show' ? await ctx.api.revealKey(password, ctx.signal) : await ctx.api.createKey(password, ctx.signal);
+      if (!active()) return { ok: true };
       const key = typeof body.api_key === 'string' ? body.api_key : '';
       keyForm = null;
       if (key) startReveal(key, mode === 'show' ? 'show' : 'new');
       await load(false);
+      if (!active()) return { ok: true };
       renderKey();
       renderPassword();
       return { ok: true };
@@ -296,9 +306,11 @@ export function mount(container, ctx) {
           run: async (v) => {
             try {
               await ctx.api.changePassword(v[0], v[1], ctx.signal);
+              if (!active()) return { ok: true };
               pwForm = false;
               pwDone = true;
               await load(false);
+              if (!active()) return { ok: true };
               renderPassword();
               renderSignins();
               return { ok: true };
@@ -348,6 +360,7 @@ export function mount(container, ctx) {
       b.addEventListener('click', async () => {
         b.setAttribute('disabled', '');
         const r = await ctx.signOutEverywhere();
+        if (ctx.signal.aborted || r?.cancelled) return;
         if (r && r.ok === false) {
           b.removeAttribute('disabled');
           everywhereErr = A.everywhereFailed;
@@ -360,9 +373,11 @@ export function mount(container, ctx) {
     replace(boxes.signins, panel({ title: A.signinsHeading, children: kids }));
   }
   function renderAll() {
+    if (!active()) return;
     replace(errBox);
     if (!account) {
       if (loadErr) {
+        container.removeAttribute('aria-busy');
         grid.setAttribute('hidden', '');
         replace(errBox, errorBlock(loadErr, ctx, () => load(true).then(renderAll).catch(() => {}), 'alert'), revealNode());
       }
@@ -377,12 +392,13 @@ export function mount(container, ctx) {
   async function load(first) {
     try {
       const { body } = await ctx.api.getAccount(ctx.signal);
+      if (!active()) return;
       account = readAccount(body);
       loadErr = null;
       if (ctx.noteAccount) ctx.noteAccount(body);
     } catch (e) {
       const err = /** @type {any} */ (e);
-      if (err && err.name === 'AbortError') return;
+      if (!active() || err && err.name === 'AbortError') return;
       if (first && err && err.kind) loadErr = err;
       else if (!first) return;
     }
@@ -394,6 +410,8 @@ export function mount(container, ctx) {
   load(true).then(renderAll).catch(() => {});
   return {
     unmount() {
+      disposed = true;
+      membershipView.unmount();
       dropKey();
     },
   };

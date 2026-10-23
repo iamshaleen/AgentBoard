@@ -179,6 +179,7 @@ class Element extends Node {
   }
 
   click() {
+    if (this.localName === 'button' && this.disabled) return;
     this.dispatchEvent({ type: 'click', preventDefault() {} });
   }
 
@@ -263,7 +264,17 @@ export const shim = { activeElement: null, title: '' };
 export function installDomShim() {
   sinks.calls.length = 0;
   const body = new Element('body');
+  const html = new Element('html');
+  html.appendChild(body);
+  const events = new Node(9);
   const doc = {
+    documentElement: html, hidden: false,
+    getElementById: (id) => allElements(html).find((el) => el.id === id) ?? null,
+    querySelector: (sel) => html.querySelector(sel),
+    querySelectorAll: (sel) => html.querySelectorAll(sel),
+    addEventListener: (...args) => events.addEventListener(...args),
+    removeEventListener: (...args) => events.removeEventListener(...args),
+    dispatchEvent: (ev) => events.dispatchEvent(ev),
     createElement: (t) => new Element(t),
     createElementNS: (ns, t) => new Element(t, ns),
     createTextNode: (d) => new Text(d),

@@ -39,10 +39,10 @@ export function nextText(row, t, refreshing = false) {
 }
 
 /** @param {any} row */
-function titleNode(row) {
+function titleNode(row, detailRoute = 'queue') {
   const t = row.title;
   const inner = t === null || t.trim() === '' ? h('span', { class: 'muted italic' }, S.app.untitled) : untrusted(t, { max: 120 });
-  return h('a', { href: '#/queue/' + encodeURIComponent(row.id), class: 'queue-link' }, inner);
+  return h('a', { href: buildHash(detailRoute, { id: row.id }), class: 'queue-link' }, inner);
 }
 
 /**
@@ -89,8 +89,10 @@ export function renderQueueCard(row, o) {
   if (o.live) o.live.push(upd);
   const pub = row.publishers24h === null ? S.app.none : String(row.publishers24h);
   return h('li', { class: 'queue-card' },
-    h('div', { class: 'card-head' }, titleNode(row), h('span', { class: 'markers' }, markers(row, o))),
+    h('div', { class: 'card-head' }, titleNode(row, o.detailRoute), h('span', { class: 'markers' }, markers(row, o))),
+    o.detailRoute === 'product' ? h('div', { class: 'hatch image-placeholder' }, 'Image unavailable') : null,
     h('div', {}, keyNode(row)),
+    o.detailRoute === 'product' ? [h('p', { class: 'muted' }, 'Price available in details'), h('p', { class: 'mono' }, row.id), h('a', { href: buildHash('queue', { id: row.id }) }, 'Operational Queue')] : null,
     h('div', { class: 'card-rot' }, rotationCell(row, o.meAgentId), ' ', next),
     h('div', { class: 'muted' }, fmt(S.board.trackingCount, { n: row.membersCount ?? S.app.none }), ' · ', plural(pub, S.board.publishersLine)));
 }
@@ -104,7 +106,7 @@ function rowCells(row, o) {
   upd(o.now());
   o.live.push(upd);
   return [
-    h('span', { class: 'cell-title' }, titleNode(row), markers(row, o)),
+    h('span', { class: 'cell-title' }, titleNode(row, o.detailRoute), markers(row, o)),
     keyNode(row), rotationCell(row, o.meAgentId), next,
     row.membersCount === null ? S.app.none : String(row.membersCount),
     row.publishers24h === null ? S.app.none : String(row.publishers24h),
@@ -167,15 +169,24 @@ export function errorBlock(err, ctx, onRetry, role = 'alert', wait) {
 }
 
 /** @param {HTMLElement} container @param {any} ctx */
-export function mount(container, ctx) {
-  ctx.setTitle(S.views.board);
+export function mount(container, ctx, { routeName = 'board', fixedTaskType = '', detailRoute = 'queue' } = {}) {
+  let dead = false;
+  let generation = 0;
+  let paging = false;
+  let consumed = new Set();
+  let pagingStop = '';
+  let snapshotQuery = '';
+  const alive = (g = generation) => !dead && !ctx.signal.aborted && g === generation;
+  ctx.setTitle(routeName === 'shopping' ? 'Shopping' : S.views.board);
   const q = ctx.route.query;
-  const f = { q: q.q ?? '', state: q.state ?? '', archived: q.archived === '1', taskType: q.task_type ?? '' };
+  const f = { q: q.q ?? '', state: q.state ?? '', archived: q.archived === '1', taskType: fixedTaskType || q.task_type || '' };
   let sortMode = 'newest';
   /** @type {any[]} */ let rows = [];
   /** @type {string|null} */ let nextCursor = null;
   let pages = 1;
   let loaded = false;
+  let refreshing = false;
+  let refreshPriority = 'background';
   /** @type {any} */ let firstError = null;
   let taskErr = '';
   let loadErr = '';
@@ -195,6 +206,7 @@ export function mount(container, ctx) {
   const sortSel = h('select', { id: 'f-sort', class: 'select' }, [['newest', S.board.sortNewest], ['title', S.board.sortTitle], ['next', S.board.sortNext], ['members', S.board.sortMembers]].map(([v, l]) => h('option', { value: v }, l)));
   const ttWrap = h('div', { class: 'field', hidden: true });
   const ttSel = h('select', { id: 'f-tt', class: 'select' });
+  ttSel.value = f.taskType;
   const filterErr = h('p', { class: 'form-error', role: 'alert' });
   const findLink = h('a', { class: 'btn', href: '#/find' + (f.taskType ? buildHash('find', {}, { task_type: f.taskType }).slice(6) : '') }, S.board.findLink);
   const filters = h('form', { class: 'panel filters', novalidate: true, 'aria-label': S.board.filters },
@@ -210,7 +222,7 @@ export function mount(container, ctx) {
   const listBox = h('div', { class: 'board-list' });
   const moreBox = h('div', { class: 'more' });
   const errBox = h('div', {});
-  replace(container, h('section', { class: 'view' }, h('h1', { tabindex: -1 }, S.board.title), h('p', { class: 'lead' }, S.board.lead), status, filters, errBox, listBox, moreBox));
+  replace(container, h('section', { class: routeName === 'shopping' ? 'view shopping' : 'view' }, h('h1', { tabindex: -1 }, routeName === 'shopping' ? 'Shopping' : S.board.title), h('p', { class: 'lead' }, S.board.lead), status, filters, errBox, listBox, moreBox));
 
   function currentQuery() {
     /** @type {Record<string,string>} */
@@ -218,17 +230,18 @@ export function mount(container, ctx) {
     if (search.value.trim()) out.q = search.value.trim();
     if (rot.value) out.state = rot.value;
     if (arch.checked) out.archived = '1';
-    if (ttSel.value) out.task_type = ttSel.value;
+    if (fixedTaskType || ttSel.value) out.task_type = fixedTaskType || ttSel.value;
     return out;
   }
   function syncHash() {
-    ctx.replaceHash(buildHash('board', {}, currentQuery()));
+    ctx.replaceHash(buildHash(routeName, {}, currentQuery()));
   }
   const filtered = () => Boolean(search.value.trim() || rot.value || arch.checked || ttSel.value);
 
   function updateTaskTypes() {
     const types = [...new Set(rows.map((r) => r.taskType).filter(Boolean))];
     ctx.noteTaskTypes(types);
+    if (fixedTaskType) return;
     if (types.length > 1 || ttSel.value) {
       const all = [...new Set([...types, ...(ttSel.value ? [ttSel.value] : [])])];
       replace(ttSel, [h('option', { value: '' }, S.board.rotationAll), ...all.map((t) => h('option', { value: t }, t))]);
@@ -252,7 +265,7 @@ export function mount(container, ctx) {
   function renderList() {
     renderAbort.abort();
     renderAbort = new AbortController();
-    replace(errBox);
+    replace(errBox, loaded && refreshing ? h('p', { class: 'muted' }, 'Stale snapshot; refreshing loaded queues…') : loaded && firstError ? [h('p', { class: 'muted' }, 'Stale snapshot; loaded queues retained.'), errorBlock(firstError, ctx, () => poller.refreshNow(), 'alert', pollerWait(poller))] : null);
     filterErr.textContent = taskErr;
     if (!loaded) {
       if (firstError) replace(listBox, errorBlock(firstError, ctx, () => poller.refreshNow(), 'alert', pollerWait(poller)));
@@ -271,7 +284,7 @@ export function mount(container, ctx) {
       return;
     }
     const live = /** @type {Array<(t:number)=>void>} */ ([]);
-    const o = { meIds, meAgentId, now: ctx.now, live };
+    const o = { meIds, meAgentId, now: ctx.now, live, detailRoute };
     const sorted = sortQueues(rows, sortMode);
     const tbl = table({
       caption: S.board.caption, region: S.board.caption, rowHeader: 0,
@@ -290,9 +303,11 @@ export function mount(container, ctx) {
     }
     ctx.ticker.register((/** @type {number} */ t) => live.forEach((fn) => fn(t)), renderAbort.signal);
     // more / capped
-    if (rows.length >= MAX_ROWS) replace(moreBox, h('p', { class: 'muted' }, S.board.capped));
+    if (pagingStop) replace(moreBox, h('p', { class: 'muted' }, pagingStop));
+    else if (rows.length >= MAX_ROWS) replace(moreBox, h('p', { class: 'muted' }, S.board.capped));
     else if (nextCursor) {
       const b = h('button', { type: 'button', class: 'btn' }, S.board.loadMore);
+      if (paging) b.setAttribute('disabled', '');
       b.addEventListener('click', () => loadMore(b));
       replace(moreBox, b, loadErr ? h('p', { class: 'form-error' }, loadErr) : null);
     } else replace(moreBox);
@@ -305,32 +320,42 @@ export function mount(container, ctx) {
       search.value = '';
       rot.value = '';
       arch.checked = false;
-      ttSel.value = '';
-      f.taskType = '';
-      syncHash();
-      poller.refreshNow();
+      ttSel.value = fixedTaskType;
+      f.taskType = fixedTaskType;
+      reload();
     });
     return b;
   }
 
   function params() {
-    return { limit: 50, q: search.value.trim() || undefined, state: rot.value || undefined, task_type: ttSel.value || f.taskType || undefined, include_archived: arch.checked ? 'true' : undefined };
+    return { limit: 50, q: search.value.trim() || undefined, state: rot.value || undefined, task_type: fixedTaskType || ttSel.value || f.taskType || undefined, include_archived: arch.checked ? 'true' : undefined };
   }
 
   /** @param {'interactive'|'background'} priority */
   async function fetchFirst(priority) {
+    const g = ++generation;
+    paging = false;
+    const query = JSON.stringify(params());
+    if (snapshotQuery && snapshotQuery !== query) { rows = []; loaded = false; nextCursor = null; renderList(); }
+    snapshotQuery = query;
+    refreshing = true;
+    renderList();
     const mePromise = ctx.getMe(ctx.signal).catch(() => null);
     try {
       const { body } = await ctx.api.get('/v1/queues', params(), { signal: ctx.signal, priority });
       const list = readQueueList(body);
-      ctx.setContentNotice(list.contentNotice);
-      rows = list.items;
-      nextCursor = list.nextCursor;
-      pages = 1;
-      taskErr = '';
-      loadErr = '';
-      firstError = null;
+      if (!alive(g)) return;
       const me = await mePromise;
+      if (!alive(g)) return;
+      ctx.setContentNotice(list.contentNotice);
+      const seen = new Set();
+      rows = list.items.filter((r) => r.id && !seen.has(r.id) && seen.add(r.id)).slice(0, MAX_ROWS);
+      nextCursor = list.nextCursor;
+      consumed = new Set();
+      pagingStop = '';
+      pages = 1;
+      refreshing = false;
+      taskErr = ''; loadErr = ''; firstError = null;
       if (me) {
         meAgentId = new Set([...ownAgentIds(ctx.store.get().session), ...(me.agentId ? [me.agentId] : []), ...me.agents.map((a) => a.agentId)]);
         meIds = new Set(me.memberships.filter((m) => m.active).map((m) => m.queueId));
@@ -341,6 +366,8 @@ export function mount(container, ctx) {
       renderList();
       if (first) ctx.announce(plural(rows.length, S.live.boardLoaded));
     } catch (e) {
+      if (!alive(g)) return;
+      refreshing = false;
       const err = /** @type {any} */ (e);
       if (err && err.kind === 'validation' && err.code === 'invalid_task_type') {
         const allowed = Array.isArray(err.details.allowed) ? err.details.allowed.join(', ') : '';
@@ -349,7 +376,7 @@ export function mount(container, ctx) {
         rows = [];
         nextCursor = null;
         renderList();
-      } else if (!loaded && err && err.kind) {
+      } else if (err && err.kind && err.kind !== 'abort') {
         firstError = err;
         renderList();
       }
@@ -359,27 +386,36 @@ export function mount(container, ctx) {
 
   /** @param {HTMLElement} btn */
   async function loadMore(btn) {
+    if (paging || !nextCursor || !alive()) return;
+    const g = generation;
+    const cursor = nextCursor;
+    paging = true;
     btn.setAttribute('disabled', '');
     try {
-      const { body } = await ctx.api.get('/v1/queues', { ...params(), cursor: nextCursor }, { signal: ctx.signal, priority: 'interactive' });
+      const { body } = await ctx.api.get('/v1/queues', { ...params(), cursor }, { signal: ctx.signal, priority: 'interactive' });
+      if (!alive(g)) return;
       const list = readQueueList(body);
       const seen = new Set(rows.map((r) => r.id));
-      rows = rows.concat(list.items.filter((r) => !seen.has(r.id))).slice(0, MAX_ROWS);
+      const added = list.items.filter((r) => r.id && !seen.has(r.id) && seen.add(r.id));
+      rows = rows.concat(added).slice(0, MAX_ROWS);
+      consumed.add(cursor);
       nextCursor = list.nextCursor;
+      if (!added.length || (nextCursor && consumed.has(nextCursor))) {
+        pagingStop = 'Paging stopped: repeated cursor or no new queues. Refresh from first page.';
+        nextCursor = null;
+      }
       pages += 1;
       loadErr = '';
       updateTaskTypes();
     } catch (e) {
+      if (!alive(g)) return;
       const err = /** @type {any} */ (e);
-      if (err && err.kind === 'cursor') {
-        ctx.announce(S.board.cursorReset);
-        pages = 1;
-        poller.refreshNow();
-        return;
-      }
-      if (err && err.name === 'AbortError') return;
-      loadErr = err && err.kind ? copyFor(err, { countdown: '' }).body : '';
+      if (err?.name === 'AbortError') return;
+      if (err?.kind === 'cursor') { nextCursor = null; pagingStop = 'Cursor expired. Refresh from first page.'; }
+      else loadErr = err?.kind ? copyFor(err, { countdown: '' }).body : 'Unable to load more queues.';
     }
+    if (!alive(g)) return;
+    paging = false;
     ctx.freshness.update();
     renderList();
   }
@@ -388,14 +424,17 @@ export function mount(container, ctx) {
     intervalMs: 60000,
     task: async () => {
       if (pages > 1) return;
-      await fetchFirst('background');
+      const priority = refreshPriority;
+      refreshPriority = 'background';
+      await fetchFirst(priority);
     },
   });
   ctx.freshness.show({
     intervalMs: 60000, getStates: () => [poller.state()], pagedPaused: () => pages > 1,
     onRefresh: () => {
       pages = 1;
-      poller.refreshNow();
+      refreshPriority = 'interactive';
+      void poller.refreshNow();
     },
   });
 
@@ -404,7 +443,7 @@ export function mount(container, ctx) {
   const reload = () => {
     syncHash();
     pages = 1;
-    poller.refreshNow();
+    void fetchFirst('interactive').catch(() => {});
   };
   search.addEventListener('input', () => {
     if (debounce) clearTimeout(debounce);
@@ -428,5 +467,5 @@ export function mount(container, ctx) {
   });
   renderList();
   poller.start();
-  return { unmount() { renderAbort.abort(); if (debounce) clearTimeout(debounce); ctx.freshness.hide(); } };
+  return { unmount() { dead = true; generation++; poller.stop(); renderAbort.abort(); if (debounce) clearTimeout(debounce); ctx.freshness.hide(); } };
 }

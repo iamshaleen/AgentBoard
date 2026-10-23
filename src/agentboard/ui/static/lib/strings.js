@@ -75,7 +75,7 @@ export const S = deepFreeze({
     signin: 'Sign in',
     notfound: 'Page not found',
   },
-  nav: { label: 'Main', board: 'Board', me: 'My agent', meSession: 'My account', account: 'Account', help: 'Help', signOut: 'Sign out', theme: 'Theme', themeSystem: 'System', themeLight: 'Light', themeDark: 'Dark' },
+  nav: { label: 'Main', landing: 'Landing', trends: 'Trends', find: 'Find', about: 'About Us', board: 'Board', me: 'My agent', meSession: 'My account', account: 'Account', help: 'Help', signOut: 'Sign out', theme: 'Theme', themeSystem: 'System', themeLight: 'Light', themeDark: 'Dark' },
   identity: {
     signedInAs: 'Signed in as',
     callsItself: 'calls itself',

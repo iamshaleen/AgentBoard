@@ -37,7 +37,7 @@ export function lockout(res, button, err, template, idleLabel) {
     return true;
   };
   tick(res.now());
-  res.ticker.register((/** @type {number} */ t) => tick(t));
+  const off = res.ticker.register((/** @type {number} */ t) => { if (tick(t)) off(); });
   err.focus();
 }
 
@@ -79,8 +79,9 @@ export function renderSignin({ onSubmit, message, messageRole }) {
     try {
       res = await onSubmit(key, remember.checked);
     } finally {
-      form.removeAttribute('aria-busy');
+      if (!res?.cancelled) form.removeAttribute('aria-busy');
     }
+    if (res.cancelled) return;
     if (res.ok) {
       input.value = '';
       return;
@@ -184,9 +185,10 @@ export function renderLoginForm({ onSubmit, onSwitch, onForgot, email = '', mess
     try {
       res = await onSubmit(mail, password, remember.checked);
     } finally {
-      form.removeAttribute('aria-busy');
+      if (!res?.cancelled) form.removeAttribute('aria-busy');
     }
     pw.input.value = '';
+    if (res.cancelled) return;
     if (res.ok) {
       emailIn.value = '';
       return;
@@ -233,8 +235,9 @@ export function renderForgotForm({ onSubmit, back, email = '', now, ticker, lead
     try {
       res = await onSubmit(mail);
     } finally {
-      form.removeAttribute('aria-busy');
+      if (!res?.cancelled) form.removeAttribute('aria-busy');
     }
+    if (res.cancelled) return;
     submit.textContent = M.sendLink;
     if (res.ok) {
       status.textContent = fmt(M.resetSent, { email: mail });
@@ -258,8 +261,10 @@ export function forgotSubmit(ctx) {
   return async (/** @type {string} */ email) => {
     try {
       await ctx.api.requestPasswordReset(email, ctx.signal);
+      if (ctx.signal?.aborted) return { ok: false, cancelled: true };
       return { ok: true };
     } catch (e) {
+      if (ctx.signal?.aborted) return { ok: false, cancelled: true };
       const err = /** @type {any} */ (e);
       if (err.code === 'invalid_email') return { ok: false, message: S.acct.badEmail };
       if (err.code === 'mail_unavailable') return { ok: false, noMail: true, message: S.mail.noMailReset };
@@ -316,10 +321,11 @@ export function renderSignupForm({ onSubmit, onSwitch, onForgot, email = '' }) {
     try {
       res = await onSubmit(mail, password, makeKey.checked);
     } finally {
-      form.removeAttribute('aria-busy');
+      if (!res?.cancelled) form.removeAttribute('aria-busy');
     }
     pw.input.value = '';
     confirm.input.value = '';
+    if (res.cancelled) return;
     if (res.ok) {
       emailIn.value = '';
       return;
@@ -333,9 +339,9 @@ export function renderSignupForm({ onSubmit, onSwitch, onForgot, email = '' }) {
   return { form, email: emailIn, password: pw.input, confirm: confirm.input, submit, err };
 }
 
-/** @param {HTMLElement} container @param {any} ctx @param {{message?:string, messageRole?:string, tab?:'email'|'key', email?:string}} [opts] */
+/** @param {HTMLElement} container @param {any} ctx @param {{message?:string, messageRole?:string, tab?:'email'|'key', email?:string, embedded?:boolean}} [opts] */
 export function mount(container, ctx, opts = {}) {
-  ctx.setTitle(S.views.signin);
+  if (!opts.embedded) ctx.setTitle(S.views.signin);
   /** @type {'email'|'key'} */
   let tab = opts.tab === 'key' ? 'key' : 'email';
   let mode = 'login'; // login | signup | forgot, inside the Email tab
@@ -343,7 +349,8 @@ export function mount(container, ctx, opts = {}) {
     message: tab === 'key' ? opts.message : undefined, messageRole: opts.messageRole,
     onSubmit: async (key, remember) => {
       const r = await ctx.signIn(key, remember);
-      if (r.ok) return r;
+      if (ctx.signal?.aborted) return { ok: false, cancelled: true };
+      if (r.ok || r.cancelled) return r;
       const e = r.error;
       if (e.kind === 'rate_limited') return { ok: false, disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
       return { ok: false, message: signinMessage(e) };
@@ -351,7 +358,8 @@ export function mount(container, ctx, opts = {}) {
   });
   /** @param {(m:{message:string, rate:boolean, clearPassword?:boolean})=>any} map */
   const outcome = (map) => (/** @type {any} */ r) => {
-    if (r.ok) return r;
+    if (ctx.signal?.aborted) return { ok: false, cancelled: true };
+    if (r.ok || r.cancelled) return r;
     const e = r.error;
     const m = map(e);
     if (m.rate) return { ok: false, disableUntil: ctx.now() + (e.retryAfterMs ?? 30000), now: ctx.now, ticker: ctx.ticker, message: '' };
@@ -413,7 +421,8 @@ export function mount(container, ctx, opts = {}) {
   buttons.forEach((b, i) => {
     b.addEventListener('click', () => {
       selectTab(/** @type {'email'|'key'} */ (tabs[i][0]));
-      if (tabs[i][0] === 'email') showEmailMode();
+      if (tabs[i][0] === 'email') showEmailMode(true);
+      else keyUi.input.focus();
     });
     b.addEventListener('keydown', (ev) => {
       if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
@@ -425,13 +434,13 @@ export function mount(container, ctx, opts = {}) {
   showEmailMode();
   selectTab(tab);
   replace(container, h('section', { class: 'view signin' },
-    h('h1', { tabindex: -1 }, S.signin.title), h('p', {}, S.signin.lead),
+    h(opts.embedded ? 'h2' : 'h1', { tabindex: -1 }, S.signin.title), h('p', {}, S.signin.lead),
     h('div', { role: 'tablist', 'aria-label': S.acct.tabsLabel, class: 'tabs' }, buttons), panels,
     h('p', { class: 'muted' }, S.signin.noKey, ' ', h('a', { href: '/llms.txt' }, '/llms.txt'), '. ', h('a', { href: '#/help' }, S.signin.helpLink))));
   return {
     unmount() {},
     get focusTarget() {
-      return tab === 'key' ? keyUi.input : emailFirst;
+      return opts.embedded ? null : tab === 'key' ? keyUi.input : emailFirst;
     },
   };
 }

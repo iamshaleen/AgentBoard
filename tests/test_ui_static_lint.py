@@ -184,8 +184,9 @@ def test_html_no_inline() -> None:
     assert "javascript:" not in html
 
 
-def test_css_no_external() -> None:
-    css = _text(STATIC / "styles.css")
+@pytest.mark.parametrize("path", sorted(STATIC.rglob("*.css")), ids=lambda p: p.name)
+def test_css_no_external(path: Path) -> None:
+    css = _text(path)
     for token in ("url(", "@import", "expression(", "http:", "https:", "@font-face"):
         assert token not in css, token
 
@@ -238,7 +239,7 @@ def test_only_allowed_suffixes() -> None:
 
 # Raised for the account and consensus views (UI_SPEC 10.9, T-148); see docs/UI.md.
 # was 325 KB until the email views (UI_SPEC 10.10, T-182) took 21.5 KB
-BUNDLE_BUDGET = 360 * 1024  # raised from 350 KB for the T-212 visual refresh (UI_SPEC 11)
+BUNDLE_BUDGET = 420 * 1024  # T241 approved eight-screen ceiling; still 40 KiB per file
 
 
 def test_size_budget() -> None:
@@ -570,3 +571,143 @@ class TestThemeTokens:
         eyebrow = self.css.index(".eyebrow, legend, .toc > p")
         assert self.css.index("\nlegend {") < eyebrow
         assert self.css.index("table.data thead th {") < eyebrow
+
+    def test_t243_dark_surfaces_success_and_neutral_have_no_color_cast(self) -> None:
+        block = re.search(r':root\[data-theme="dark"\] \{(.*?)\}', self.css, re.DOTALL)
+        assert block
+        dark = self._decls(block.group(1))
+        for name in (
+            "bg",
+            "surface",
+            "surface-2",
+            "border",
+            "border-strong",
+            "text",
+            "text-muted",
+            "primary",
+            "on-primary",
+            "primary-hover",
+            "guide",
+            "track",
+            "thumb",
+            "ok-fg",
+            "ok-bg",
+            "neutral-fg",
+            "neutral-bg",
+            "spark",
+            "skeleton",
+        ):
+            value = dark["--" + name]
+            channels = [int(value[i : i + 2], 16) for i in (1, 3, 5)]
+            assert channels[0] == channels[1] == channels[2], (name, value)
+        for name in ("accent", "focus", "topbar", "warn-fg", "bad-fg", "info-fg", "ctl-fg"):
+            value = dark["--" + name]
+            red, green, blue = (int(value[i : i + 2], 16) for i in (1, 3, 5))
+            assert red > green > blue, (name, value)
+
+    @staticmethod
+    def _contrast(foreground: str, background: str) -> float:
+        def luminance(color: str) -> float:
+            rgb = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+            return sum(
+                c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True)
+            )
+
+        high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    def test_t243_dark_text_controls_focus_and_semantic_pairs_have_contrast(self) -> None:
+        block = re.search(r':root\[data-theme="dark"\] \{(.*?)\}', self.css, re.DOTALL)
+        assert block
+        dark = self._decls(block.group(1))
+        pairs = [
+            (fg, bg, 4.5)
+            for fg in ("text", "text-muted", "accent")
+            for bg in ("bg", "surface", "surface-2")
+        ]
+        pairs += [
+            (tone + "-fg", tone + "-bg", 4.5)
+            for tone in ("ok", "warn", "bad", "info", "neutral", "ctl")
+        ]
+        pairs += [
+            ("on-primary", "primary", 4.5),
+            ("on-primary", "primary-hover", 4.5),
+            ("on-accent", "accent", 4.5),
+        ]
+        pairs += [
+            (fg, bg, 3)
+            for fg in ("border", "focus", "spark")
+            for bg in ("bg", "surface", "surface-2")
+        ]
+        # Regression R3 (/qa 2026-10-22): normal and selected controls consume text/thumb.
+        pairs += [("text", "thumb", 4.5), ("thumb", "track", 3)]
+        for fg, bg, minimum in pairs:
+            ratio = self._contrast(dark["--" + fg], dark["--" + bg])
+            assert ratio >= minimum, (fg, bg, ratio)
+
+    def test_t243_light_palette_preserved_and_system_dark_excludes_explicit_light(self) -> None:
+        block = re.search(r"^:root \{(.*?)^\}", self.css, re.MULTILINE | re.DOTALL)
+        assert block
+        light = self._decls(block.group(1))
+        expected = {
+            "bg": "#eceee9",
+            "surface": "#f8f9f6",
+            "surface-2": "#eceee9",
+            "border": "#727a70",
+            "border-strong": "#61695f",
+            "text": "#11151b",
+            "text-muted": "#5b6470",
+            "accent": "#b32b08",
+            "on-accent": "#f8f9f6",
+            "focus": "#b32b08",
+            "primary": "#11151b",
+            "on-primary": "#f8f9f6",
+            "primary-hover": "#454d42",
+            "topbar": "#ff4f1f",
+            "guide": "#727a70",
+            "track": "#eceee9",
+            "thumb": "#f8f9f6",
+            "ok-fg": "#176b45",
+            "ok-bg": "#e3f3ec",
+            "warn-fg": "#8a4600",
+            "warn-bg": "#fcefd9",
+            "bad-fg": "#b0271c",
+            "bad-bg": "#fbe8e5",
+            "info-fg": "#b32b08",
+            "info-bg": "#fbe6da",
+            "neutral-fg": "#5b6470",
+            "neutral-bg": "#eceee9",
+            "spark": "#5b6470",
+            "skeleton": "#e1e5db",
+            "ctl-fg": "#8a4600",
+            "ctl-bg": "#fcefd9",
+        }
+        assert {"--" + key: value for key, value in expected.items()} == {
+            "--" + key: light["--" + key] for key in expected
+        }
+        system = re.search(
+            r'@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme="light"\]\)',
+            self.css,
+        )
+        assert system
+
+    @pytest.mark.parametrize(
+        "selector",
+        [".btn", ".segmented .radio:has(input:checked)", '.tab[aria-selected="true"]'],
+        ids=["normal-button", "selected-membership-filter", "selected-auth-tab"],
+    )
+    def test_t243_actual_dark_control_text_background_pairs(self, selector: str) -> None:
+        """R3: test consumed normal-text pairs, not just page surface tokens."""
+        block = re.search(r':root\[data-theme="dark"\] \{(.*?)\}', self.css, re.DOTALL)
+        assert block
+        dark = self._decls(block.group(1))
+        rule = re.search(re.escape(selector) + r" \{([^}]+)\}", self.css)
+        assert rule
+        foreground = re.search(r"(?:^|;)\s*color: var\((--[\w-]+)\)", rule.group(1))
+        background = re.search(r"(?:^|;)\s*background: var\((--[\w-]+)\)", rule.group(1))
+        assert foreground and background
+        fg, bg = foreground.group(1), background.group(1)
+        assert (fg, bg) == ("--text", "--thumb")
+        ratio = self._contrast(dark[fg], dark[bg])
+        assert ratio >= 4.5, (selector, fg, bg, ratio)

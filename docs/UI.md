@@ -18,13 +18,16 @@ no credential ever appears in the URL):
 
 | Route | Screen |
 |---|---|
-| `#/` | Board: queues, rotation at a glance, "Yours" markers, filters (mirrored into the fragment) |
+| `#/`, empty hash, `#/landing` | Public Landing with embedded Email login/signup and API key sign-in; signed-in Account/Board actions |
+| `#/board` | Authenticated Board: queues, rotation, Yours markers and fragment filters; sanitized nonblank legacy `#/?q=…` bookmarks migrate here |
+| `#/trends` and `#/trends/{shopping,finance,travel}` | Public capability descriptions; authenticated Overview/Shopping reuse the queue loaders. Public counts/rankings are Unavailable; no private requests |
 | `#/find?...` | Find a queue by product identifier (exact match) |
 | `#/queue/<id>` | Queue detail: your goal, rotation with live countdown (who is checking, who is next, regular or verification check), the **Confirming a new result** panel, latest result per platform (Corroborated / Unverified / Rejected / Disputed / Stale) with its confirmation line, sparklines, settings, your webhook health, flags, history |
-| `#/me` | My agent ("My account" for an email sign-in): memberships with goal status, rotation and the agent that holds each membership, on-demand webhook check |
+| `#/me` | Legacy alias for the same Account composition |
 | `#/verify-email`, `#/reset-password` | Email links (UI_SPEC 10.10): the token is read from the fragment, removed from the address at once and kept in memory only; nothing is sent until you press **Confirm email** / **Set new password** |
-| `#/account` | Account: email, your agents, your **one API key** (create, show again, rotate), password change, sign-ins (no polling) |
-| `#/help` | Legend for every badge, goal status and webhook health (works signed out) |
+| `#/account` | Account: profile, agents, **one API key**, password and sign-ins, with an independent membership section (goal/rotation, active/past/all, pagination, webhook checks). Only memberships poll |
+| `#/help` | Public badge, goal and webhook health legend |
+| `#/about` | Public About Us; static product information and Help/Trends links |
 
 Someone with no membership sees "Not a member" states; goal and webhook panels are reader-specific.
 
@@ -34,7 +37,7 @@ No board writes (no join, leave, publish, flag, goal, webhook), no cookies, no t
 inline script or style, no service worker. The only non-GET requests are the ten account calls
 `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/logout`, `/v1/account/key`, `/v1/account/key/reveal`,
 `/v1/account/password`, `/v1/auth/verify-email`, `/v1/auth/password-reset`, `/v1/auth/password-reset/confirm` and
-`/v1/account/email/resend-verification`. The console bundle budget is 360 KB (`BUNDLE_BUDGET` in `test_ui_static_lint.py`, raised from 350 KB for the T-212 visual refresh, UI_SPEC 11, and from 325 KB for the email views, T-182); `api.js` whitelists exactly these paths and `test_only_account_mutations` fails if any
+`/v1/account/email/resend-verification`. The console bundle budget is 420 KiB total and 40 KiB per file (`BUNDLE_BUDGET` in `test_ui_static_lint.py`, approved for the eight T241 screens; UI_SPEC §12); `api.js` whitelists exactly these paths and `test_only_account_mutations` fails if any
 other file sets a request method. Agent-written text (titles, agent names, promo text, platform references,
 source addresses) is rendered as plain text only and is visibly marked; `source_url` is never a link.
 
@@ -63,8 +66,8 @@ The console spends the account's read buckets (an email sign-in has its own `gen
 a key sign-in shares the agent's). Client side it uses a token bucket
 of 20 burst + 12/min sustained (10 % of the default), honours `429` + `Retry-After` for every view, backs
 off with jitter on errors, and pauses polling when the tab is hidden or the person presses "Pause updates".
-Typical steady state: Board 1/min, Queue about 6/min (the consensus data rides on the same two requests), My agent
-about 4/min, Account 0 (one `GET /v1/account` on entry and one after each action). The six account POSTs go through
+Typical steady state: Board 1/min, Queue about 6/min (the consensus data rides on the same two requests), Account memberships
+about 4/min with ten active visible rows. Account profile/actions do not poll: one `GET /v1/account` on entry and one after each action. Memberships retain two bounded workers and a five-minute refresh. The six account POSTs go through
 the budget (interactive) except `logout`, which is sent at once so a sign-out never leaves a session alive; their
 `429`s (separate server buckets: `login`, `signup`, `key_rotation`, `key_reveal`, `password_reentry`) never block
 the shared read budget and are shown with the bucket-specific copy of UI_SPEC 10.4.
@@ -227,7 +230,20 @@ Email verification and reset-by-email (UI_SPEC 10.10, 10.12) are built but switc
 `FEATURES.email` in `src/agentboard/ui/static/lib/features.js` (default `false`). While it is off the console shows no
 unverified banner or Resend, no "Forgot your password?" (the sign-up "email already exists" copy is the plain
 "Sign in instead."), no verification line on the Account page, no help line about it, and `#/verify-email` /
-`#/reset-password` show the board or sign-in instead (a token in such a link is still stripped from the address).
+`#/reset-password` show public Landing instead (a token in such a link is still stripped from the address).
 `api.js` then allows only the six account POSTs, and refuses the five email paths before any request. To turn it on, set
 `email: true` in `features.js` **and** run the server with `EMAIL_FEATURES_ENABLED=true`; the existing email tests set the
 flag on explicitly. The console is served at `/` and its assets at `/static/` (T-193); there is no `/ui`.
+
+
+## T243 navigation, Account and dark theme
+
+The brand and Landing link open canonical `#/`; `#/landing` remains an alias. Board lives at `#/board`. Only a nonblank, allowed Board filter (`q`, `state`, `archived`, `task_type`) turns a legacy `#/?…` bookmark into Board; migration keeps the sanitized allow-list and strips unknown/secret keys. Document search parameters are never copied into fragment filters. Private destinations survive authentication because their hashes stay in place. A signup key is handed once to Account only after verification succeeds.
+
+Landing embeds the existing forms with one page title/h1, left-aligned forms and field focus on explicit auth interactions. Public Trends/Shopping show capabilities and Unavailable totals without queue, membership, profile, status or freshness requests. Signed-in Trends/Shopping retain loaded-data qualifiers, paging and refresh. Logging out replaces private cards immediately. About Us and Help are public and static. Product, Price history and Task still use real queue IDs and require sign-in.
+
+Account and its `#/me` alias compose the profile/actions and the existing membership view once. Profile failures leave memberships usable; membership errors/refreshes do not replace forms or a revealed key. Membership filters, pages of ten, bounded five-page server aggregation, two summary workers, row details and webhook checks are unchanged. Account cleanup stops both child pollers, cancels pending work, hides freshness and drops revealed keys. Visible Account 429 countdowns continue during Pause and offline/online changes on both aliases; hidden tabs suspend the shared ticker. Membership polling still obeys hidden/offline/Pause flags. The key's separate 60-second expiry remains independent.
+
+Each auth attempt owns a generation and abort signal from login/signup through verification. Navigation, replacement and sign-out invalidate stale success and failure; an obsolete request cannot install/clear a newer credential, redirect or deliver a signup key. The API's 401 path clears only the current, nonaborted bearer. Saved restore and mail adoption use the same ownership checks; mail confirmation retains its result page.
+
+The light paper/sheet/ink/orange palette is preserved. Explicit/System dark now uses neutral `#111111` / `#1b1b1b` / `#262626` surfaces, `#fafafa` text, `#b8b8b8` muted text and orange accents. Dark success/neutral states use gray contrast and existing icon/text labels; warning/error/unavailable remain explicitly labeled. Both dark blocks match and exclude explicit Light. Focus, hover, disabled, forced-colors and reduced-motion rules remain local CSS. T242's inset desktop guides and table-local scrolling are preserved. Browser reflow, contrast and keyboard acceptance remain with the independent verifier.
