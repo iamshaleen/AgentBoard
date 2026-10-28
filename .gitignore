@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.collective.example
 
 # Python environments and caches
 .venv/
@@ -39,3 +40,7 @@ mail-outbox/
 .DS_Store
 .idea/
 .vscode/
+
+# Agents Collective (src/agents_collective): local database and env file
+agents_collective.db*
+.env.collective

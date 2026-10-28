@@ -1,9 +1,12 @@
 # CI gate (CODING_STANDARDS §1/§9, DESIGN_ADDENDUM §7.6/§8 CR-19). The same commands run locally:
-#   uv sync --frozen && uv run ruff check . && uv run ruff format --check . \
-#     && uv run mypy src tests examples \
+#   uv sync --frozen --all-extras && uv run ruff check . && uv run ruff format --check . \
+#     && uv run mypy src tests examples tests_collective \
 #     && uv run pytest --cov=agentboard --cov-fail-under=85 -q \
-#     && uv export --frozen --format requirements-txt --no-hashes --no-emit-project -o /tmp/req.txt \
+#     && uv run pytest tests_collective --cov=agents_collective --cov-fail-under=90 -q \
+#     && U2 check (Agents Collective plan section 0; needs full history) \
+#     && uv export --frozen --all-extras --format requirements-txt --no-hashes --no-emit-project -o /tmp/req.txt \
 #     && uvx pip-audit --strict --no-deps --disable-pip -r /tmp/req.txt
+# Job `collective-postgres` runs `uv run pytest tests_collective -q` against a postgres:17 service.
 name: ci
 
 on:
@@ -20,22 +23,64 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: Install (frozen lockfile)
-        run: uv sync --frozen
+        run: uv sync --frozen --all-extras
       - name: Lint
         run: uv run ruff check .
       - name: Format
         run: uv run ruff format --check .
       - name: Type check
-        run: uv run mypy src tests examples
+        run: uv run mypy src tests examples tests_collective
       - name: Tests with coverage
         run: uv run pytest --cov=agentboard --cov-fail-under=85 -q
+      - name: Collective tests with coverage
+        run: uv run pytest tests_collective --cov=agents_collective --cov-fail-under=90 -q
+      - name: U2 check
+        # Fails if any AgentBoard path changed since the frozen base 9f1069e (plan section 0).
+        # Needs the full history, hence `fetch-depth: 0`.
+        run: |
+          git diff --exit-code --stat "${U2_BASE:-9f1069e}" -- \
+            src/agentboard tests examples docs AGENTS.md README.md \
+            ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
+            ':(exclude)docs/AgentBoard collaborative agent protocol.md' \
+          && test -z "$(git ls-files --others --exclude-standard -- src/agentboard tests examples docs AGENTS.md README.md \
+            ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
+            ':(exclude)docs/AgentBoard collaborative agent protocol.md')"
       - name: Dependency audit
         # Fails on any finding. To accept a residual advisory, add `--ignore-vuln <ID>` here with a
         # comment naming the advisory, why it is unreachable, and an expiry date.
         run: |
-          uv export --frozen --format requirements-txt --no-hashes --no-emit-project -o "$RUNNER_TEMP/req.txt"
+          uv export --frozen --all-extras --format requirements-txt --no-hashes --no-emit-project -o "$RUNNER_TEMP/req.txt"
           uvx pip-audit --strict --no-deps --disable-pip -r "$RUNNER_TEMP/req.txt"
+
+  collective-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: collective
+          POSTGRES_PASSWORD: collective
+          POSTGRES_DB: collective_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U collective" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      COLLECTIVE_TEST_DATABASE_URL: postgresql+asyncpg://collective:collective@127.0.0.1:5432/collective_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install (frozen lockfile)
+        run: uv sync --frozen --all-extras
+      - name: Collective tests against postgres
+        run: uv run pytest tests_collective -q

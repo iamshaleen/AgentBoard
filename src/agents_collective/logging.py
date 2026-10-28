@@ -1,0 +1,166 @@
+# Copied in part from src/agentboard/logging.py at 9f1069e (ledger rows L1-L3);
+# maintained independently.
+"""Structured (JSON) logging with a per-request id and Collective secret redaction (plan P1.10).
+
+Redaction follows plan section 4.13a. The patterns and field rules are Collective's own and are
+not AgentBoard's `REDACTION_RULES`. Callers should still avoid logging secrets in the first place.
+Request bodies are never logged.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from typing import Any, Final
+
+# Copied from src/agentboard/logging.py:37-39 at 9f1069e; maintained independently (ledger row L1).
+# Renamed: the ContextVar is named "agents_collective_request_id".
+_REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "agents_collective_request_id", default=None
+)
+
+REDACTED: Final = "[REDACTED]"
+
+# Collective token kinds `ac_`, `aco_`, `acr_`, `acs_`, `aci_`: prefix, 8-char id, 20+ char secret.
+_TOKEN = re.compile(r"\bac[osri]?_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{20,}")
+_AUTH_HEADER = re.compile(r"(?i)(authorization\s*:\s*)[^\r\n]+")
+_FERNET = re.compile(r"gAAAAA[A-Za-z0-9_=-]{40,}")
+_JOIN_PATH = re.compile(r"/join/[^/?\s]+")
+_REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (_TOKEN, REDACTED),
+    (_AUTH_HEADER, r"\1" + REDACTED),
+    (_FERNET, REDACTED),
+    (_JOIN_PATH, "/join/" + REDACTED),
+)
+
+# Invite codes are redacted only under these field names, so ordinary words elsewhere stay.
+_INVITE_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}\b")
+_INVITE_KEYS: Final = frozenset({"code", "invite_code"})
+_SECRET_KEY = re.compile(r"(?i)(token|secret|password|code_verifier|authorization|cookie|api_?key)")
+_MAX_DEPTH: Final = 6
+
+
+def _is_secret_field(key: str, value: object) -> bool:
+    """True when a structured field's value must be hidden whatever it contains."""
+    if _SECRET_KEY.search(key) is not None:
+        return True
+    return key in _INVITE_KEYS and isinstance(value, str) and _INVITE_CODE.search(value) is not None
+
+
+_RESERVED_PAYLOAD_KEYS: Final = frozenset(
+    {"timestamp", "level", "logger", "message", "request_id", "exc_info", "stack_info"}
+)
+#: Attributes every `LogRecord` has; anything else on a record came from `extra=`.
+_STANDARD_RECORD_ATTRS: Final = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__
+) | {"message", "asctime", "taskName", "request_id"}
+
+
+def set_request_id(request_id: str | None) -> None:
+    """Bind the current request id for this async context (used by app middleware)."""
+    _REQUEST_ID.set(request_id)
+
+
+def get_request_id() -> str | None:
+    """Return the request id bound to the current async context, if any."""
+    return _REQUEST_ID.get()
+
+
+def redact(text: str) -> str:
+    """Replace every Collective credential pattern in `text` with a fixed marker."""
+    for pattern, replacement in _REDACTION_RULES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _redact_value(value: object, *, depth: int = 0) -> object:
+    """Recursively redact strings inside a structured log field (JSON-safe output)."""
+    if isinstance(value, str):
+        return redact(value)
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if depth >= _MAX_DEPTH:
+        return REDACTED
+    if isinstance(value, dict):
+        return {
+            str(k): REDACTED if _is_secret_field(str(k), v) else _redact_value(v, depth=depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, list | tuple | set | frozenset):
+        return [_redact_value(item, depth=depth + 1) for item in value]
+    return redact(str(value))
+
+
+class RedactingFilter(logging.Filter):
+    """Scrubs Collective credential patterns from log messages before formatting."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact(str(record.getMessage()))
+        record.args = ()
+        return True
+
+
+# Copied from src/agentboard/logging.py:142-170 at 9f1069e; maintained independently
+# (ledger row L3).
+class RequestIdFilter(logging.Filter):
+    """Attaches the current request id (if any) to each log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = get_request_id()
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    """Renders log records as single-line JSON objects, extras and tracebacks included."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": redact(record.getMessage()),
+            "request_id": getattr(record, "request_id", None),
+        }
+        for key, value in record.__dict__.items():
+            if key in _STANDARD_RECORD_ATTRS:
+                continue
+            name = f"extra_{key}" if key in _RESERVED_PAYLOAD_KEYS else key
+            payload[name] = REDACTED if _is_secret_field(key, value) else _redact_value(value)
+        if record.exc_info:
+            payload["exc_info"] = redact(self.formatException(record.exc_info))
+        if record.stack_info:
+            payload["stack_info"] = redact(self.formatStack(record.stack_info))
+        return json.dumps(payload, default=str)
+
+
+_MANAGED_LOGGERS: Final = ("agents_collective", "uvicorn.access", "uvicorn.error")
+
+
+def configure_logging(level: str = "INFO") -> None:
+    """Attach the JSON handler (request id, redaction) to the root, Collective and uvicorn loggers.
+
+    The root logger gets the same handler so records from third-party loggers, and from any
+    logger not named below, are redacted too (uvicorn's "Exception in ASGI application" traceback
+    arrives on `uvicorn.error`). The managed loggers do not propagate, so nothing prints twice.
+
+    Idempotent: existing handlers on those loggers are replaced.
+    """
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(RequestIdFilter())
+    handler.addFilter(RedactingFilter())
+    root = logging.getLogger()
+    root.setLevel(level.upper())
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+    root.addHandler(handler)
+    for name in _MANAGED_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.setLevel(level.upper())
+        for existing in list(logger.handlers):
+            logger.removeHandler(existing)
+        logger.addHandler(handler)
+        logger.propagate = False
