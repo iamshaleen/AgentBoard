@@ -1,3 +1,6 @@
+## File to Strictly avoid reading, writing, modifying and deleting
+- Do not read/write/modify/delete `CLAUDE.md`
+
 ## Orchestration — NON-NEGOTIABLE (USER DIRECTIVE 2026-10-16, binding)
 - **The orchestrator only orchestrates and delegates.** It does not write or edit code, docs or config itself; every change is handed to a sub-agent. Its own work is limited to scoping the task, briefing agents, checking their results and reporting to the user.
 - **Every change starts with a point-by-point plan, made by the planning agent.** Before any code or docs change, a planning agent on **GPT-6.1 Sol (`gpt-6.1-sol`)** writes a numbered plan listing each change and exactly where it goes (file, and function or section). The orchestrator delegates this; it never writes the plan itself. Coders work from that plan and do not start before it exists.
