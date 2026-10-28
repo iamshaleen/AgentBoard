@@ -1,0 +1,9 @@
+# Graphify scan exclusions (gitignore syntax). Unlike .gitignore, these rules
+# also apply to Git-tracked files (graphify detect.py _is_scan_ignored).
+
+# Repo rule: no agent reads AGENTS.md, so graphify must not index it.
+/AGENTS.md
+
+# Machine-local tool config, not project source (untracked).
+/.codex/
+/.claude/settings.local.json

@@ -97,6 +97,14 @@
       "files": 124,
       "subagent_total_tokens_reported": 879947,
       "note": "graphify-runner (Haiku 5.5) --update 2026-10-26: 124 changed files (41 code AST, 43 docs + 40 images semantic). 6 haiku general-purpose chunk agents (2 doc chunks of 22/21, 4 image chunks of 10 each; images batched, not one per chunk). Subagent totals reported as total tokens only (no in/out split). 0 deleted sources. Merged 11923->12316 nodes, 32663->33382 edges. Auto labels (top-degree member), 938 communities. Compass files not reviewed."
+    },
+    {
+      "date": "2026-10-28T11:50:16.664848+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 66,
+      "subagent_total_tokens_reported": 528492,
+      "note": "Run 2 of agents-collective graph refresh (docs/PLAN_graphify_agents_collective.md Rev 2, graphify-runner Haiku 5.5). Root .graphifyignore excludes /AGENTS.md, /.codex/, /.claude/settings.local.json; Option A prune of excluded sources (5 AGENTS.md nodes removed). 2 chunk agents on model haiku: 287730 + 240762 subagent tokens (total only, no in/out split; Agent usage field). Input/output stay 0 as in earlier runs. Code: 39 files AST-only. Semantic: 27 doc files, 2 chunks; chunk 1 read 3 of 14 files partially. Price from tokens, not total_cost_usd."
     }
   ],
   "total_input_tokens": 0,
