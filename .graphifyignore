@@ -5,5 +5,4 @@
 /AGENTS.md
 
 # Machine-local tool config, not project source (untracked).
-/.codex/
 /.claude/settings.local.json
