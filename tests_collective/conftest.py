@@ -11,19 +11,27 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from agents_collective import models  # noqa: F401  (registers the ac_* tables on Base.metadata)
+from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings, get_settings
-from agents_collective.db import Base, _install_sqlite_listeners, build_engine_from_url
+from agents_collective.db import (
+    Base,
+    _install_sqlite_listeners,
+    build_engine_from_url,
+    reset_engine_state,
+)
 from agents_collective.logging import _MANAGED_LOGGERS
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -99,11 +107,53 @@ def collective_settings(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Collec
 
     def make(**overrides: Any) -> CollectiveSettings:
         for key in list(os.environ):
-            if key.startswith("COLLECTIVE_"):
+            if key.startswith("COLLECTIVE_") and key != "COLLECTIVE_TEST_DATABASE_URL":
                 monkeypatch.delenv(key)
         return CollectiveSettings(_env_file=None, **overrides)
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _isolate_collective_configuration(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Ordinary tests never consume local env files or developer COLLECTIVE_* values."""
+    test_database_url = os.environ.get("COLLECTIVE_TEST_DATABASE_URL")
+    for key in list(os.environ):
+        if key.startswith("COLLECTIVE_") and key != "COLLECTIVE_TEST_DATABASE_URL":
+            monkeypatch.delenv(key)
+    monkeypatch.setitem(CollectiveSettings.model_config, "env_file", None)
+    get_settings.cache_clear()
+    reset_engine_state()
+    yield
+    get_settings.cache_clear()
+    reset_engine_state()
+    if test_database_url is not None:
+        monkeypatch.setenv("COLLECTIVE_TEST_DATABASE_URL", test_database_url)
+
+
+@pytest.fixture(autouse=True)
+def _deny_unexpected_auth_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default app adapters use a deny-all transport in tests; network tests inject mocks."""
+    original = SupabaseAuthClient.__init__
+
+    def blocked(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("unexpected external Supabase Auth request in unit tests")
+
+    def isolated(
+        self: SupabaseAuthClient,
+        settings: CollectiveSettings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        original(
+            self,
+            settings,
+            transport=transport or httpx.MockTransport(blocked),
+            client=client,
+        )
+
+    monkeypatch.setattr(SupabaseAuthClient, "__init__", isolated)
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +183,7 @@ async def memory_engine() -> AsyncIterator[AsyncEngine]:
     _install_sqlite_listeners(engine)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.exec_driver_sql("INSERT INTO ac_auth_admission (id) VALUES (1)")
     try:
         yield engine
     finally:
@@ -160,3 +211,33 @@ async def pg_engine() -> AsyncIterator[AsyncEngine]:
         yield engine
     finally:
         await engine.dispose()
+
+
+@pytest_asyncio.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+async def isolated_auth_engine(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> AsyncIterator[AsyncEngine]:
+    """Empty per-test store, including a private PG schema for destructive migration tests."""
+    if request.param == "sqlite":
+        engine = build_engine_from_url(f"sqlite+aiosqlite:///{tmp_path / 'auth.db'}")
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
+        return
+    url = os.environ.get("COLLECTIVE_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("COLLECTIVE_TEST_DATABASE_URL is not set")
+    # Name is generated here, never supplied by a developer or derived from a URL.
+    schema = "p2a_test_" + uuid.uuid4().hex
+    owner = build_engine_from_url(url)
+    async with owner.begin() as conn:
+        await conn.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+        async with owner.begin() as conn:
+            await conn.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+        await owner.dispose()

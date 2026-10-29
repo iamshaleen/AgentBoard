@@ -6,3 +6,6 @@
 
 # Machine-local tool config, not project source (untracked).
 /.claude/settings.local.json
+
+# Forbidden instruction basename, at every depth.
+CLAUDE.md

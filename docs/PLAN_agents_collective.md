@@ -1,8 +1,8 @@
 # PLAN: Agents Collective (new product, new package `src/agents_collective/`)
 
-Status: **Revision 10, P1 CODED AND REVIEWED; P1 FIXES NEXT (Sonnet 5.5)** (user instruction 2026-10-28: Haiku 5.5 coders begin with P1-T01, §6). Planning agent Opus 5.5
-`claude-opus-5-5`. Revision 7 pins **MCP Python SDK 2.3.0 in stateless mode** and the **latest A2A spec, 1.0.1** (see "Revision 7
-changes"). Revisions 5 and 6 below are kept as history.
+Status: **Revision 12; P1 CLOSED; P2 IN PROGRESS.** P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
+Current/future roles: GPT-6.1 Sol plans, orchestrates, fixes findings and reviews finished work; GPT-6 Astra reviews plans/architecture; GPT-6 Luna implements/builds. A numbered Sol plan requires separate Astra approval before coding. These roles override historical model assignments below without rewriting their provenance.
+Historical planner: Opus 5.5 (`claude-opus-5-5`). Revision 7 pins MCP Python SDK 2.3.0 in stateless mode and A2A spec 1.0.1. Revisions below remain history.
 Revision 5 fixes the six required items of `agent-logs/plan-reviewer-agents-collective-r4.md` (table
 "Revision 5 changes" below); Revision 4's content and departures are otherwise unchanged.
 Revision 4 folds in new user input: the architecture note `Multi-Agent_Shared_Workspace_Architecture.md`,
@@ -23,6 +23,25 @@ How to read this plan: §1 to §5 say what is built and why. §6 is the numbered
 (items `P<phase>.<n>`), each naming the file, the function or section, the change and its tests. §7 to
 §13 cover tests, security, failure modes, risks, assumptions, open questions and the answers to the first
 review's twelve planner questions.
+
+## Revision 11 changes
+
+| Input | Correction | Evidence |
+|---|---|---|
+| Approved Sol plan, separate Astra review in parent conversation | CI and §0 retain frozen default base, pin only the two authorized historical changes; original untracked protection unchanged | Planner/coder/verifier closeout logs |
+| Finished-work re-review F01–F12 | Approved; F09 import precedes loaded-module computation; F11 explicit naming does not prove an earlier wrong name | `agent-logs/reviewer-collective-p1-closeout.md` |
+| Fresh PostgreSQL gate / O18 | Empty DB migration/check, 5 PG passes, full 210 passes, zero skips, 95.39%; both health routes 200; cleanup verified | `agent-logs/verifier-collective-p1-closeout.md` |
+| Current status | P1 remains closed. P2A implementation is at handoff; final full-suite rerun, independent review, and human live callback remain pending. No P2B or phase-wide completion claim. | Previous full run 269 passed, zero PostgreSQL skips, 93.43% coverage; final-tree rerun pending |
+
+## Revision 12 changes
+
+| Input | Change | Evidence/status |
+|---|---|---|
+| Latest user direction and separately Astra-approved P2 plan Revision 2 | Start P2A hosted Google login through Supabase Auth; retain the local Collective database and add local identity/session tables. P2A is distinct from P2B OAuth/MCP/API-key work. | `docs/collective/PLAN_P2_supabase.md`; `agent-logs/plan-reviewer-collective-p2-r2.md` |
+| Hosted identity contract | Supabase-verified Google user UUID is the only identity key; email is display-only; no app-side email linking. O1 is answered for hosted P2A. O6 self-host sign-in is deferred and does not block this batch. | P2A offline acceptance passed; real Google callback confirmed by user report and read-only server evidence; live session checks pending |
+| P2A progress | F1-F5 independently APPROVED, zero required findings. Private local setup, DB head 0002 and pre-auth server/browser smoke pass. Real Google callback confirmed by user report plus server-side audit/identity/session evidence; live authenticated me/logout/old-session checks unverified. | Coder: 366 passed/zero skips/94.71%; reviewer: 216 focused passes; local verifier: 39 hermetic passes and smoke; `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md` |
+
+Revision 12 supersedes Revision 11's active GitHub/OIDC/login-code assumptions for P2A. The earlier text remains historical planning context; P2B remains separately gated and no phase-wide P2 completion is claimed.
 
 ## Revision 10 changes
 
@@ -174,7 +193,7 @@ Evidence (checked 2026-10-28):
 | # | Decision | Applied as |
 |---|---|---|
 | U1 | A2A shape: platform-hosted A2A inbox per member. Chat-app assistants read and reply through MCP tools; always-on external agents call the inbox over A2A directly. | One inbox per workspace member, stored in an A2A-shaped data model (`InboxItem` = A2A Task) from P3a. MCP tools (P3b) and the A2A JSON-RPC endpoint (P8a) are two adapters over one `inbox_service` (§4.11). The local bridge (P11) is an A2A client of the same inboxes. |
-| U2 | AgentBoard price-watch is FROZEN, untouched, keeps working. Removal out of scope. | No file under `src/agentboard/`, `tests/`, `examples/`, AgentBoard docs, `README.md` or `AGENTS.md` changes. Checked by `U2_CHECK` below in every exit criterion and in CI. |
+| U2 | AgentBoard price-watch is FROZEN, untouched, keeps working. Removal out of scope. | No file under `src/agentboard/`, `tests/`, `examples/`, ordinary AgentBoard docs or `README.md` changes. The authorized instruction file and graph plan are separately pinned below. Checked by `U2_CHECK` below in every exit criterion and in CI. |
 | U3 | Hosted public HTTPS service, built-in OAuth 2.1 for chat-app connectors; self-hosters keep API keys. | Built-in authorization server on `mcp.server.auth` (DCR, PKCE S256, refresh, revocation) plus CIMD; API keys `ac_...` for REST, CLI, self-host and external A2A agents (§4.6). |
 | U4 | NO rename. New product in new package `src/agents_collective/`. AgentBoard identifiers unchanged. Reuse by import only where safe. | Separate package, process, database, env prefix `COLLECTIVE_`, headers `X-Collective-*`, key prefix `ac_`. The R1 review showed no AgentBoard module is safe to import (every candidate's package `__init__` or its own imports pull `agentboard.config`, `db`, `models` or `app`), so **reuse is by copy, with zero runtime imports** (§2, §3). |
 
@@ -185,6 +204,9 @@ git diff --exit-code --stat "${U2_BASE:-9f1069e}" -- \
   src/agentboard tests examples docs AGENTS.md README.md \
   ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
   ':(exclude)docs/AgentBoard collaborative agent protocol.md' \
+  ':(exclude)AGENTS.md' ':(exclude)docs/PLAN_graphify_agents_collective.md' \
+&& git diff --exit-code --stat d18b628 -- AGENTS.md \
+&& git diff --exit-code --stat 66aa0fe -- docs/PLAN_graphify_agents_collective.md \
 && test -z "$(git ls-files --others --exclude-standard -- src/agentboard tests examples docs AGENTS.md README.md \
   ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
   ':(exclude)docs/AgentBoard collaborative agent protocol.md')"
@@ -193,7 +215,7 @@ git diff --exit-code --stat "${U2_BASE:-9f1069e}" -- \
 Why it can pass: git pathspecs match whole path components (probe 2026-10-28: `git ls-files -- src/agent`
 returns 0 files, `-- src/agentboard` returns 156), so `tests` and `examples` do not match the new
 top-level `tests_collective/` and `examples_collective/`. `docs` excludes `docs/collective/`, this plan
-and the user's memo. The second half catches new untracked files inside AgentBoard paths. CI needs
+and the user's memo. Tracked-only exceptions pin `AGENTS.md` to `d18b628` and `docs/PLAN_graphify_agents_collective.md` to `66aa0fe`; edits or deletions fail. The unchanged untracked guard covers both paths and new files inside all protected paths. CI needs
 `fetch-depth: 0` for the base commit (P1.2).
 
 Resolution of the first review's divergences: D-a by U1 (§4.11). D-b by U4 (new product, no rename).
@@ -467,6 +489,22 @@ before leaving.
 
 ### 4.6 Identity and OAuth 2.1
 
+**Revision 12 P2A contract (active).** Hosted browser sign-in uses Google through the configured
+Supabase Auth project and a fixed PKCE callback at `<COLLECTIVE_PUBLIC_BASE_URL>/auth/callback`.
+The app exchanges the one-use authorization code through the fixed Supabase Auth origin, then
+verifies the user with the authenticated Auth user endpoint. A verified Supabase UUID and configured
+project issuer identify the local account; email and user metadata are display-only. There is no
+app-side email merge. P2A stores a short-lived encrypted PKCE verifier, hashed browser binding,
+peppered opaque `acs_` session hash and CSRF hash in the existing local database. CSRF is
+reconstructible from the verified session credential and pepper. Local session lifetime is fixed
+at eight hours by default; upstream account/session revocation is not immediate local revocation.
+P2A routes are `/`, `/login`, `/auth/google`, `/auth/callback`, `/auth/me` and `POST /logout`.
+These routes do not implement the P4 console or P2B OAuth server.
+
+The following Revision 11 sign-in/provider details are superseded for P2A; they remain historical
+design context only. The OAuth server and bearer/API-key design below are P2B, pending its own
+compatibility and architecture review.
+
 **Human sign-in** (for `/authorize`, console, join): upstream login, no stored passwords (O1). Hosted:
 GitHub OAuth2 and Google OIDC. Self-host: generic OIDC issuer, or **one-time login codes issued by the
 operator** (`admin.py issue-login-code --email`, 15 min, single use, hashed; O6). `dev` login only with
@@ -730,6 +768,13 @@ ordinary words); `Authorization:` header values; Fernet tokens (`gAAAAA[A-Za-z0-
 never logged.
 
 ### 4.14 Rate limits and quotas (defaults; `COLLECTIVE_RL_*`)
+
+Revision 12 P2A adds `COLLECTIVE_RL_LOGIN_PER_MINUTE=10` and
+`COLLECTIVE_RL_CALLBACK_PER_MINUTE=20`, with bounded per-IP buckets in the protected `login:`
+region. These checks run before persistent admission work. P2A also caps pending login rows at 1,000
+and active local sessions at 10 per user by default; persistent cleanup is bounded to 100 pending
+and 100 session rows per pass under the admission lock. Existing single-worker in-memory rate-limit
+scope remains explicit.
 
 | Bucket | Limit |
 |---|---|
@@ -1060,7 +1105,7 @@ references stay valid; they are not the order. Run strictly top to bottom:
 |---|---|---|---|
 | 1 | P0 Decisions | | |
 | 2 | P1 Foundations | 1 | P0 |
-| 3 | P2 Identity, OAuth, API keys | 1 | P1; O1, O6 answered |
+| 3 | P2A hosted login, then separately gated P2B identity/OAuth/API keys | 1 | P1; Astra-approved P2A plan; P2B own review |
 | 4 | P3a Core domain, REST, isolation | 1 | P2 |
 | 5 | P3b MCP tools (hosted edge), join, background | 1 | P3a |
 | 6 | **P8a A2A core** (P8.1-P8.4; moved up) | 1 | P3b |
@@ -1081,7 +1126,8 @@ defaults until answered, and P1 runs as the P1-T task list below.
 ### Phase 0: Decisions (no code)
 
 - **P0.1** User confirms assumptions §11 and answers O1-O14 (§12) or accepts defaults. Opus records them
-  as the next revision. Blocking: O1 before P2.4, O6 before P2.4, O14 before P8a is scheduled after P3b,
+  as the next revision. Revision 12 answers O1 for hosted P2A and defers O6 without blocking P2A. Remaining
+  blockers: O14 before P8a is scheduled after P3b,
   O13 before P11.3, O3 and O9 before P5, O7 before P5.3, O11 before any PyPI publish. O10 and O12 do not
   block (defaults: no Redis, no mediator) but need the user's explicit answer because they differ from
   the roadmap and the architecture note.
@@ -1254,11 +1300,23 @@ stop and report (the source moved).
   | `allow_insecure_outbound` | `bool` | `False` | must be `False` |
   | `a2a_enabled` | `bool` | `False` | |
 
-  Rate-limit fields (`rl_*`, §4.14) are added in P2.3, not here. `.env.collective.example` lists every key above with
+  **Revision 12 P2A configuration supersedes the legacy provider-login fields above for hosted
+  login.** It adds `supabase_url`, secret `supabase_publishable_key`,
+  `console_session_ttl_seconds=28800`, `login_pending_ttl_seconds=300`,
+  `rl_login_per_minute=10`, `rl_callback_per_minute=20`, `login_pending_max=1000`, and
+  `console_sessions_per_user_max=10`. `public_base_url` is a normalized origin; dev HTTP is loopback
+  only. Supabase URL is a fixed hosted project origin. The Supabase pair is optional in dev, required
+  together, and when set requires a 32-character pepper and valid Fernet key even in dev; prod
+  requires the pair. Legacy direct provider IDs, secrets, login codes and dev login do not enable
+  P2A sign-in. `.env.collective.example` lists every key above with
   its default or a placeholder (never a real secret). `tests_collective/conftest.py` adds fixture
   `collective_settings` (a factory: `def make(**overrides) -> CollectiveSettings` that first deletes every `COLLECTIVE_*`
   variable with `monkeypatch.delenv` and then returns `CollectiveSettings(_env_file=None, **overrides)`) and an autouse
   fixture `_clear_settings_cache` calling `get_settings.cache_clear()` before and after each test.
+  Revision 12 also forces the settings env-file default off for ordinary tests, preserves
+  `COLLECTIVE_TEST_DATABASE_URL` in both the fixture and settings factory, and seeds the
+  `AuthAdmission` singleton in `create_all`-based SQLite fixtures. Tests explicitly passing an
+  env file or environment still exercise those settings paths.
   Tests `tests_collective/test_config.py`: `test_defaults` (asserts every default in the table), `test_prod_requires_postgres_url`,
   `test_prod_requires_https_base_url`, `test_prod_requires_long_pepper`, `test_prod_rejects_bad_fernet_key`,
   `test_prod_rejects_wildcard_host`, `test_prod_requires_a_sign_in_method`, `test_prod_rejects_dev_login`,
@@ -1438,17 +1496,26 @@ stop and report (the source moved).
   Acceptance (local): `uv run pytest tests_collective --cov=agents_collective --cov-fail-under=90 -q`, the full
   `U2_CHECK` command from §0 exits 0, `uv run pytest -q` (AgentBoard) unchanged, and
   `uv export --frozen --all-extras --format requirements-txt --no-hashes --no-emit-project -o "$D/req.txt" && uvx pip-audit --strict --no-deps --disable-pip -r "$D/req.txt"` after `D=$(mktemp -d)`.
+  T11 historical coverage follow-up (coder log): `test_app_edge.py` streamed-body caps, host checks,
+  headers and error envelopes; `test_tokens.py` schemes/pepper/uniqueness; `test_db.py` UTC/session/defaults;
+  `test_config.py` CIDR/prod/Fernet rules; `test_logging.py` nested/depth/object redaction;
+  `test_migrations.py` sync/offline/percent escaping; `test_admin.py` and `test_main.py` in-process entry points.
+  Migration env tracing remains 0% despite actual upgrades; recorded as a coverage limitation, not skipped execution.
+  Revision 11 T11 controls: extract the exact CI body, substitute only three revision IDs in a temporary Git
+  fixture, and require approved/allowed Collective docs to pass; tracked source/test/example/ordinary docs/README,
+  pinned edits/deletions, staged/unstaged changes and protected untracked files (including instruction files) to fail.
+  See `agent-logs/verifier-collective-p1-closeout.md` for controls and exact production guard result.
 - **P1-T12 Docs** (P1.13). Files: `docs/collective/README.md`, `docs/collective/ARCHITECTURE.md` (copy §1-§5 and §4.22
   of this plan; no edit to `docs/INDEX.md`). Acceptance: `U2_CHECK` still exits 0.
 
 Then: Opus `/review` of P1 as a whole (exit criteria below), Sonnet fixes, graphify-runner refresh.
 
-#### P1 fixes for a Sonnet 5.5 coder (Revision 10)
+#### P1 fixes (Revision 10 historical instructions; completed and re-reviewed in Revision 11)
 
 Source: `agent-logs/reviewer-agents-collective-p1-code.md` (Opus `/review`, REQUIRED CHANGES, no CRITICAL) and the coder's
 deviation table in `agent-logs/coder-agents-collective-p1.md`. The planner re-verified every finding against the files on
 2026-10-28 (line numbers below are the current ones). Rules as for the P1 tasks (one item per run, in this order, only the
-named files, no `AGENTS.md`, no AgentBoard file, no `graphify-out/`); log `agent-logs/coder-collective-p1-fixes.md` naming
+named files, no `AGENTS.md`, no AgentBoard file, no `graphify-out/`); log `agent-logs/coder-agents-collective-p1-fixes.md` naming
 model Sonnet 5.5, the gstack skill and "graph stale". **Common acceptance after every item:** `uv run ruff check src/agents_collective tests_collective && uv run ruff format --check src/agents_collective tests_collective && uv run mypy src/agents_collective tests_collective && uv run pytest tests_collective --cov=agents_collective --cov-fail-under=90 -q`, then the
 `U2_CHECK` command from §0.
 
@@ -1511,8 +1578,8 @@ model Sonnet 5.5, the gstack skill and "graph stale". **Common acceptance after 
   and no JSON handler is attached).
 - **P1-F09 Boundary probe negative control (review: no negative control).** Add
   `tests_collective/test_boundary_subprocess.py::test_probe_reports_a_deliberate_leak`: copy `_boundary_probe.py` to
-  `tmp_path/leaky_probe.py`, insert the line `import agentboard.logging  # deliberate leak` immediately before the final
-  `print(`, run it exactly like the real probe (same `-I`, `cwd`, env), and assert the printed list contains
+  `tmp_path/leaky_probe.py`, insert the line `import agentboard.logging  # deliberate leak` immediately BEFORE the loaded-module computation
+  (`loaded = ...`), before the snapshot is computed, run it exactly like the real probe (same `-I`, `cwd`, env), and assert the printed list contains
   `"agentboard.logging"`. This makes the coder's manual positive control a permanent test. No change to the probe itself.
 - **P1-F10 Docs and headers (review: informational).** `docs/collective/ARCHITECTURE.md:261-262`: replace
   `` `ENV=prod` `` with `` `COLLECTIVE_ENV=prod` `` and `` `db.check_revision` `` with
@@ -1521,15 +1588,11 @@ model Sonnet 5.5, the gstack skill and "graph stale". **Common acceptance after 
   and drop the `User` reference. Add the file-top line `# Copied from src/agentboard/app.py at 9f1069e (ledger rows A1-A9); maintained independently.`
   to `app.py` and `# Copied in part from src/agentboard/logging.py at 9f1069e (ledger rows L1-L3); maintained independently.`
   to `logging.py` (the per-block comments stay). Acceptance: `U2_CHECK` exits 0; `grep -n "ab_<prefix>" src/agents_collective/security/tokens.py` prints nothing.
-- **P1-F11 Migration constraint names (review 4, Low).** Verified: `migrations/versions/0001_baseline.py:36`
-  `sa.PrimaryKeyConstraint("id")`. Change to `sa.PrimaryKeyConstraint("id", name=op.f("pk_ac_audit"))` (no database exists
-  yet, so editing `0001` is safe; after any shared database exists, a new revision would be required instead). Tests in
-  `tests_collective/test_migrations.py`: `test_constraint_names_match_model_sqlite` (after `upgrade_to_head_async`, read
-  `SELECT sql FROM sqlite_master WHERE name = 'ac_audit'` and assert it contains `CONSTRAINT pk_ac_audit PRIMARY KEY`; and
-  for every index in `Base.metadata`, `PRAGMA index_list` has the same name) and
-  `test_constraint_names_match_model_postgres` (marker `postgres`; `sqlalchemy.inspect` via `run_sync`:
-  `get_pk_constraint("ac_audit")["name"] == "pk_ac_audit"`, and every model constraint and index name exists). Both
-  walk `Base.metadata`, so P2/P3 tables are covered automatically.
+- **P1-F11 Migration constraint names (review 4, Low).** The migration explicitly uses
+  `sa.PrimaryKeyConstraint("id", name=op.f("pk_ac_audit"))`. The original unnamed declaration
+  could receive the metadata naming convention; no evidence establishes an earlier wrong PostgreSQL
+  primary-key name. The change makes naming explicit. SQLite and PostgreSQL reflection tests verify
+  `pk_ac_audit` and model index names; fresh PostgreSQL execution passed (verifier closeout log).
 - **P1-F12 More Postgres coverage (review: only 2 tests on Postgres).** Add marker-`postgres` tests:
   `tests_collective/test_app_edge.py::test_healthz_and_readyz_on_postgres` (upgrade `pg_engine`'s URL, create the app with
   that URL, enter `app.router.lifespan_context(app)`, `/healthz` 200 and `/readyz` 200) and
@@ -1546,20 +1609,24 @@ model Sonnet 5.5, the gstack skill and "graph stale". **Common acceptance after 
 - **D-F3 Living architecture doc:** `docs/collective/ARCHITECTURE.md` is corrected in P1-F10; this plan's §4.5 is corrected
   in Revision 10 so the next copy does not reintroduce the old wording.
 
-**Open exit criterion: Postgres verification (needs the user's permission).** P1 is not closed until the Postgres paths
-run once, by either route (O18):
-- (a) **Local:** with the user's permission to start Docker, `docker run --rm -d --name collective-pg -p 55432:5432 -e POSTGRES_PASSWORD=collective-test postgres:17`,
-  then `COLLECTIVE_TEST_DATABASE_URL=postgresql+asyncpg://postgres:collective-test@127.0.0.1:55432/postgres uv run pytest tests_collective -m postgres -q`
-  (all pass, none skipped), then `COLLECTIVE_DATABASE_URL=<same URL> uv run python -m agents_collective.admin db-upgrade`
-  and the T09 `/healthz` check against that URL; stop with `docker stop collective-pg` (never `pkill -f`).
-- (b) **CI:** the `collective-postgres` job runs green, which needs a push or PR the user has to authorise.
-Record the run in `agent-logs/coder-collective-p1-fixes.md`.
+**Postgres criterion fulfilled (O18).** Authorized local PostgreSQL 17.11 began with zero public tables.
+`db-upgrade` and `db-check` succeeded at `0001` before tests. Five PostgreSQL tests passed with zero skips;
+full Collective run: 210 passed, zero skipped, 95.39% coverage. Actual main `/healthz` and `/readyz`
+returned HTTP 200 on the same database URL. Owned app/container cleanup verified.
+Evidence: `agent-logs/verifier-collective-p1-closeout.md`; code re-review: `agent-logs/reviewer-collective-p1-closeout.md`.
 
-Exit P1: `uv run python -m agents_collective.main` serves `/healthz` on SQLite and on Postgres after
-`db-upgrade`; common exit criteria; **P1-F01 to P1-F12 done and re-reviewed (Opus, narrow re-check); the Postgres
-verification above has run (open until the user permits Docker or a push, O18).**
+Exit P1: F01–F12 are applied and re-review approved; PostgreSQL verification, corrected U2 and its fixture controls passed; graph integrity/source audit completed. **P1 foundations are CLOSED.** Final status metadata edits made after graph extraction are not claimed indexed.
 
 ### Phase 2: Identity, login, OAuth 2.1, API keys (Haiku; Opus `/review` + `/codex`)
+
+Revision 12 splits this former phase into P2A and P2B. P2A is exactly
+`docs/collective/PLAN_P2_supabase.md` Revision 2: hosted Supabase Google login, local identity/session
+models, PKCE, CSRF, rate limits, callback secrecy, migration, tests and docs. P2A implementation
+has final offline acceptance and independent APPROVE. Real Google callback is confirmed by user report plus read-only local server-side evidence; live authenticated /auth/me, logout and old-session denial remain unverified.
+P2B retains the later OAuth/MCP, API-key, principal, and compatible resource/scope work and requires
+its own plan/review gates. The numbered P2 items below describe the former combined design and are
+historical where they conflict with the P2A/P2B split. P2A does not complete outbound SSRF work or
+any P2B item.
 
 - **P2.1** `outbound/guard.py::validate_outbound_url(url, *, settings, resolver=None)` (https, port 443;
   dev-only insecure flag; every resolved address checked) and `outbound/http.py::pinned_request(...)`
@@ -1982,8 +2049,10 @@ deploys are bounded by people.
 | Boundary and copies | `test_import_boundary.py`, `test_boundary_subprocess.py` (+ `_boundary_probe.py`), `test_copied_helpers.py` | any AgentBoard import, direct or transitive; copied helper drift |
 | Config, DB, migrations | `test_config.py`, `test_db.py`, `test_migrations.py`, `test_partial_indexes.py` | prod misconfig; drift; missing dialect where-clause |
 | Edge, errors, logs | `test_app_edge.py`, `test_errors.py`, `test_main.py`, `test_logging.py` | headers, envelope, **token and code leaks in logs** |
+| P2A hosted login | `test_models_identity.py`, `test_login.py`, `test_sessions.py`, `test_csrf.py`, `test_rate_limit.py`, `test_supabase_auth.py`, plus migration/config/app/log tests | PKCE and verified Google identity, no email merge, one-use browser binding, bounded admission/cleanup, local session/CSRF, callback secrecy, SQLite/Postgres races |
 | Outbound | `test_outbound_guard.py` | SSRF categories, rebinding, redirects |
 | Auth | `test_tokens.py`, `test_login.py`, `test_redirect_uris.py`, `test_cimd.py`, `test_oauth_flow.py`, `test_refresh_race.py`, `test_agent_attribution.py`, `test_dcr_limits.py`, `test_principal.py`, `test_mcp_auth.py`, `test_oauth_sdk_client.py`, `test_rate_limit.py`, `test_csrf.py`, `test_account_api.py` | **401 matrix on /mcp**, loopback redirects, **refresh race and grace**, agent reuse per host, **no email auto-link**, session rotation, CIMD abuse |
+| P2A hosted login | `test_models_identity.py`, `test_login.py`, `test_sessions.py`, `test_csrf.py`, `test_rate_limit.py`, `test_supabase_auth.py`, plus migration/config/app/log tests | PKCE and verified Google identity, no email merge, one-use browser binding, bounded admission/cleanup, local session/CSRF, callback secrecy, SQLite/Postgres races |
 | Domain | `test_authz.py`, `test_workspace_service.py`, `test_invites.py`, `test_tasks.py`, `test_inbox.py`, `test_events.py`, `test_event_ordering_pg.py`, `test_event_writes_static.py`, `test_untrusted.py`, `test_privacy.py`, `test_background.py` | races, **version and message idempotency**, **Postgres cursor gap**, retention, tombstones |
 | Faces | `test_rest_api.py`, `test_mcp_tools.py`, `test_join_pages.py`, `test_console.py` | parity, annotations, budgets, **join token hygiene**, invite never auto-joins |
 | Cross-cutting | `test_isolation_matrix.py`, `test_e2e_two_users.py`, `test_prompt_injection.py` | cross-tenant leak, end-to-end loop, injection |
@@ -2016,6 +2085,8 @@ touched or retired (U2).
 | S11 | Secrets in peer content: edge scrubber (block by default) and hub gatekeeper on the same rule file; honest limits documented | §4.20, P3a.13, P11.3 |
 | S12 | Credentials only in `Authorization` headers; query-string credentials refused everywhere; bridge has no default token, 0600 credential and cursor files, https-only hub | §4.16, §4.19, P10.2, P11.1 |
 | S13 | Untrusted wrapper on both edges with closing-tag escaping; HITL guidance per harness; no LLM mediator reading everyone's content | §4.13, §4.18, §4.20 |
+| S14 | P2A fixed-origin Supabase Auth, verified Google UUID identity, eight-hour local sessions, hashed session/CSRF values, exact Origin, persistent admission caps, per-IP limits before DB writes, and callback/header redaction; upstream revocation is not instantaneous | Revision 12; `docs/collective/PLAN_P2_supabase.md` |
+| S14 | P2A fixed-origin Supabase Auth, verified Google UUID identity, eight-hour local sessions, hashed session/CSRF values, exact Origin, persistent admission caps, per-IP limits before DB writes, callback/header redaction; upstream revocation is not instantaneous | Revision 12; `docs/collective/PLAN_P2_supabase.md` |
 
 ---
 
@@ -2100,10 +2171,12 @@ No path is silent and untested, except encoded-secret evasion, which is a docume
 - **A13** Bridge credentials are per-machine `ac_` API keys pasted once; OS keychain storage and an OAuth
   device flow come later.
 - **A14** 5 to 10 agents per workspace is the Phase 1 design point (the 50-member cap stays as a hard limit).
+- **A15 (Revision 12)** P2A uses hosted Google sign-in through Supabase Auth and local eight-hour sessions; no app-side email merge. Upstream logout/account changes do not instantly revoke the local session.
 
 ## 12. Open questions (recommended default in brackets)
 
-- **O1 Hosted human sign-in.** [GitHub + Google upstream login; generic OIDC for self-host; no passwords.]
+- **O1 Hosted human sign-in.** **Answered for P2A:** Supabase Auth with Google as the enabled provider.
+  GitHub and generic OIDC are not in P2A; a later provider addition needs a reviewed policy and tests.
 - **O2 May an assistant join directly via MCP?** [No; the human accepts on the join page.]
 - **O3 Hosting provider and domain.** [One container + managed Postgres on a managed platform; the user
   chooses and pays.]
@@ -2111,8 +2184,8 @@ No path is silent and untested, except encoded-secret evasion, which is a docume
   `collective` extra until public beta; split into `agents-collective` then, after a PyPI name check.]
 - **O5 Who may accept a version?** [Owner, admin or task creator, never the author, unless the workspace
   enables self-review.]
-- **O6 Self-host sign-in without an IdP.** [Working default, assumption to confirm: generic OIDC, or a
-  one-time login code issued by the operator with `admin.py issue-login-code`.]
+- **O6 Self-host sign-in without an IdP.** **Deferred; not a P2A gate.** P2A adds no self-host login
+  code or development bypass. Decide this in a separately reviewed follow-up if self-host login is prioritized.
 - **O7 Privacy policy and terms.** [Working default, assumption to confirm: the user writes and owns
   them; the plan ships only placeholder `/privacy` and `/terms` pages, and the ChatGPT directory
   submission waits for real text.]
@@ -2142,9 +2215,10 @@ No path is silent and untested, except encoded-secret evasion, which is a docume
   defect appears, pin the newest earlier 1.x that implements spec 1.0. Decide before P8.1.]
 - **O17 Serve both MCP eras on the hub** (2025 handshake, used by today's hosts, and 2026-07-28). [Recommended: both, as
   AgentBoard does with the same SDK; no extra code.]
-- **O18 Postgres verification for P1.** May the coder start a local `postgres:17` container with Docker, or should the
-  `collective-postgres` CI job run on a push? [Recommended: local Docker run now (no push needed); the CI job then
-  confirms on the first authorised push. **User permission needed.**]
+- **O18 Postgres verification for P1: fulfilled locally.** Authorized PostgreSQL 17.11 empty-database
+  migration/check, five PG tests and full 210-test run passed with zero skips; health/readiness both 200,
+  owned resources cleaned up. See `agent-logs/verifier-collective-p1-closeout.md`. No push required.
+
 
 ---
 

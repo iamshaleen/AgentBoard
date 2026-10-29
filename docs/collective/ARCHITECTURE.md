@@ -268,6 +268,20 @@ before leaving.
 
 ### 4.6 Identity and OAuth 2.1
 
+**Revision 12 P2A auth/session boundary.** Hosted sign-in uses Google through the configured
+Supabase Auth project. The app fixes the callback at the configured public origin plus
+`/auth/callback`, uses PKCE and a one-use browser binding, and verifies the user through Supabase's
+Auth user endpoint. Only the verified UUID and configured project issuer resolve a local identity;
+email and user metadata are display values and never account-linking keys. Local `acs_` browser
+sessions are opaque, stored as hashes, and expire after eight hours by default. CSRF is HMAC-derived
+from the verified credential and pepper, stored as a hash, and checked with the exact configured
+Origin. The local session survives neither expiry nor app-side revocation, but Supabase logout or
+account changes do not immediately revoke it. The app logout route revokes only the local session.
+This small login entry point does not implement the P4 console, API-key auth, or MCP OAuth.
+
+The former hosted GitHub/OIDC/login-code design below is historical for P2A. Future OAuth/MCP and
+API-key work remains P2B and needs its own compatibility and architecture review.
+
 **Human sign-in** (for `/authorize`, console, join): upstream login, no stored passwords (O1). Hosted:
 GitHub OAuth2 and Google OIDC. Self-host: generic OIDC issuer, or **one-time login codes issued by the
 operator** (`admin.py issue-login-code --email`, 15 min, single use, hashed; O6). `dev` login only with

@@ -8,6 +8,8 @@ import io
 import json
 import logging
 
+import pytest
+
 from agents_collective.logging import (
     JsonFormatter,
     RedactingFilter,
@@ -77,6 +79,58 @@ def test_redacts_authorization_header() -> None:
     out = _emit("request Authorization: Bearer SECRETVALUE-123")
     assert "SECRETVALUE-123" not in out
     assert "Authorization: [REDACTED]" in out
+
+
+def test_callback_access_line_and_sensitive_http_headers_are_redacted() -> None:
+    # Exercise the actual uvicorn.access message layout through the configured shared handler.
+    stream = _configured_stream()
+    logging.getLogger("uvicorn.access").info(
+        '%s - "%s %s HTTP/%s" %d',
+        "127.0.0.1",
+        "GET",
+        "/auth/callback?code=synthetic-code&state=synthetic-state",
+        "1.1",
+        302,
+    )
+    out = stream.getvalue()
+    assert "synthetic-code" not in out and "synthetic-state" not in out
+    assert "/auth/callback" in out and "[REDACTED]" in out
+    extra = _emit(
+        "upstream request",
+        Cookie="session-secret",
+        Authorization="Bearer access-secret",
+        apikey="publishable-secret",
+        auth_code="oauth-code",
+        flow_id="flow-secret",
+    )
+    for value in (
+        "session-secret",
+        "access-secret",
+        "publishable-secret",
+        "oauth-code",
+        "flow-secret",
+    ):
+        assert value not in extra
+
+
+def test_redacts_callback_exception_and_redirect_location_details() -> None:
+    stream = _configured_stream()
+    logger = logging.getLogger("httpx")
+    logger.warning(
+        "response Location: https://supabase.example/callback?code=synthetic-code&"
+        "state=synthetic-state; "
+        "Cookie: session-secret Authorization: Bearer access-secret "
+        "apikey: publishable-secret"
+    )
+    out = stream.getvalue()
+    for value in (
+        "synthetic-code",
+        "synthetic-state",
+        "session-secret",
+        "access-secret",
+        "publishable-secret",
+    ):
+        assert value not in out
 
 
 def test_redacts_fernet_blob() -> None:
@@ -247,3 +301,50 @@ def test_configure_logging_state_is_restored_between_tests_b() -> None:
     assert package_logger.propagate is True
     for logger in (logging.getLogger(), package_logger, logging.getLogger("uvicorn.error")):
         assert not any(isinstance(h.formatter, JsonFormatter) for h in logger.handlers)
+
+
+@pytest.mark.parametrize("render", [str, repr])
+@pytest.mark.parametrize("format_string", ["upstream %s", "upstream %r"])
+def test_rendered_header_pairs_extras_and_exception_are_secret_free(
+    render: object, format_string: str
+) -> None:
+    headers = [
+        (b"Set-Cookie", b"opaque-cookie-fixture"),
+        (b"Location", b"https://example.test/private-location-fixture"),
+        (b"Authorization", b"Bearer opaque-bearer-fixture"),
+        (b"apikey", b"opaque-key-fixture"),
+        (b"sEt-cOoKiE", b"second-cookie-fixture"),
+    ]
+    # Test the formatter as well as its filter: exceptions bypass message filtering.
+    text = str(headers) if render is str else repr(dict(headers))
+    exc = _raise_with_key(text)
+    record = logging.LogRecord(
+        "agents_collective.auth",
+        logging.ERROR,
+        __file__,
+        1,
+        format_string,
+        (text,),
+        (type(exc), exc, exc.__traceback__),
+    )
+    record.stack_info = text
+    record.headers = headers
+    record.nested = {"headers": dict(headers)}
+    record.status_code = 400
+    serialized = JsonFormatter().format(record)
+    for secret in (
+        "opaque-cookie-fixture",
+        "private-location-fixture",
+        "opaque-bearer-fixture",
+        "opaque-key-fixture",
+        "second-cookie-fixture",
+    ):
+        assert secret not in serialized
+    assert json.loads(serialized)["status_code"] == 400  # noqa: PLR2004 (HTTP status contract)
+
+
+def test_status_code_exception_does_not_exempt_secret_strings() -> None:
+    output = _emit(
+        "upstream_failure", status_code="private-status-fixture", auth_code="private-code-fixture"
+    )
+    assert "private-status-fixture" not in output and "private-code-fixture" not in output

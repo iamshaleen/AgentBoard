@@ -1,0 +1,67 @@
+"""Login rate limits use peer IP and the protected login bucket namespace."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from cryptography.fernet import Fernet
+from starlette.requests import Request
+
+from agents_collective.config import CollectiveSettings
+from agents_collective.security.buckets import InMemoryBucketStore, RateLimitExceeded
+from agents_collective.security.rate_limit import Limiter
+
+
+def _settings(**values: Any) -> CollectiveSettings:
+    return CollectiveSettings(
+        _env_file=None,
+        token_pepper="p" * 32,
+        secret_enc_key=Fernet.generate_key().decode(),
+        **values,
+    )
+
+
+def _request(
+    peer: str = "198.51.100.4", headers: list[tuple[bytes, bytes]] | None = None
+) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/auth/google",
+            "headers": headers or [],
+            "client": (peer, 1234),
+            "server": ("test", 80),
+            "scheme": "http",
+            "query_string": b"",
+        }
+    )
+
+
+def test_login_limit_is_per_ip_and_bounded_protected_key() -> None:
+    store = InMemoryBucketStore(max_buckets=100)
+    limiter = Limiter(store)
+    settings = _settings(rl_login_per_minute=2)
+    limiter.check(_request(), "login", settings)
+    limiter.check(_request(), "login", settings)
+    with pytest.raises(RateLimitExceeded):
+        limiter.check(_request(), "login", settings)
+    assert any(key.startswith("login:") for key in store._protected)
+
+
+def test_spoofed_forwarded_for_does_not_change_untrusted_peer_limit() -> None:
+    limiter = Limiter(InMemoryBucketStore())
+    settings = _settings(rl_login_per_minute=1)
+    limiter.check(_request(headers=[(b"x-forwarded-for", b"203.0.113.99")]), "login", settings)
+    with pytest.raises(RateLimitExceeded):
+        limiter.check(_request(headers=[(b"x-forwarded-for", b"203.0.113.100")]), "login", settings)
+
+
+def test_trusted_proxy_uses_forwarded_client_ip() -> None:
+    limiter = Limiter(InMemoryBucketStore())
+    settings = _settings(rl_login_per_minute=1, trusted_proxy_cidrs="10.0.0.0/8")
+    request = _request("10.1.2.3", [(b"x-forwarded-for", b"203.0.113.44")])
+    limiter.check(request, "login", settings)
+    with pytest.raises(RateLimitExceeded):
+        limiter.check(request, "login", settings)

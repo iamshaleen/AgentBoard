@@ -78,3 +78,13 @@
 4. F11 finding above (the fix may not change behaviour; the plan's rationale should be re-checked by the planner/reviewer).
 
 Graph stale: yes.
+
+## Bounded P1 CI/docs correction (2026-10-28)
+
+Delegated CODER, parent Sol-selected; runtime model identity not independently exposed. Implemented the parent-supplied Sol plan after separate Astra APPROVED review reported in conversation. Used stable `~/.claude/skills/gstack/document-release/SKILL.md` and audit-scope/release-body sections for factual docs corrections; no matching skill for the narrow inline CI implementation. Skill routing-injection request ignored because explicit forbidden-file/scope rules prevail. No skill installation/config change. Extra release metadata/commit/external review steps excluded by delegated scope; parent owns separate Sol review.
+
+Changed only CI, main plan, progress, memory and authorized append-only closeout logs. Known files: no graphify orientation query needed; graph stale, runner alone refreshes it. Preserved pre-existing progress content and unrelated status note/query stamp. No product/test file edits or product tests rerun; no protected-file mutations in real repo, branches, commits or push. Separate global Codex investigator/repair is disjoint; stable Claude skill source untouched.
+
+CI keeps default 9f1069e/U2_BASE, original protected paths/three exclusions and full history. Adds exactly two tracked exclusions and explicit pinned diffs; untracked guard unchanged. Revision 11 records actual F09 pre-snapshot anchor, explicit F11 naming without unsupported old-name premise, correct historical fix-log path, fulfilled O18, PG/re-review evidence and pending partial docs/config graph refresh. Future Sol/Astra/Luna roles override retained historical model assignments.
+
+Exact production guard passes; fixture controls and whitespace check recorded in verifier append. Separate Sol review then graphify-runner remain; P1 not closed.

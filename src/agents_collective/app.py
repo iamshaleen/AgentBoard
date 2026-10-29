@@ -30,6 +30,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agents_collective.auth.login import router as login_router
+from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings, get_settings
 from agents_collective.db import build_engine
 from agents_collective.errors import (
@@ -41,6 +43,7 @@ from agents_collective.errors import (
 )
 from agents_collective.logging import set_request_id
 from agents_collective.migrations import check_revision
+from agents_collective.security.rate_limit import Limiter
 
 logger = logging.getLogger(__name__)
 
@@ -493,6 +496,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await check_revision(app.state.engine)
         yield
     finally:
+        await app.state.supabase_auth.close()
         await app.state.engine.dispose()
 
 
@@ -510,6 +514,9 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.state.settings = resolved
     app.state.engine = build_engine(resolved)
     app.state.sessionmaker = async_sessionmaker(app.state.engine)
+    app.state.supabase_auth = SupabaseAuthClient(resolved)
+    app.state.login_limiter = Limiter()
+    app.include_router(login_router)
     hsts = prod
 
     # Starlette wraps the last-added middleware outermost.

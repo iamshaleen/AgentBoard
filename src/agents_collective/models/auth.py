@@ -1,0 +1,53 @@
+"""Opaque browser sessions, one-use OAuth pending state, and admission serialization."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from agents_collective.db import Base, UTCDateTime, utcnow
+
+
+class ConsoleSession(Base):
+    __tablename__ = "ac_console_sessions"
+    __table_args__ = (
+        Index("ix_ac_console_sessions_expires_at", "expires_at"),
+        Index("ix_ac_console_sessions_revoked_at", "revoked_at"),
+        Index("ix_ac_console_sessions_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_users.id", ondelete="CASCADE"), nullable=False
+    )
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    csrf_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class LoginPending(Base):
+    __tablename__ = "ac_login_pending"
+    __table_args__ = (
+        Index("ix_ac_login_pending_expires_at", "expires_at"),
+        Index("ix_ac_login_pending_consumed_at", "consumed_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    browser_token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    verifier_enc: Mapped[str] = mapped_column(String(512), nullable=False)
+    return_path: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class AuthAdmission(Base):
+    __tablename__ = "ac_auth_admission"
+    __table_args__ = (CheckConstraint("id = 1", name="id_is_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)

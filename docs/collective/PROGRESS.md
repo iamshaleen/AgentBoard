@@ -1,12 +1,16 @@
 # Agents Collective: progress report
 
-As of 2026-10-28. Worktree `.claude/worktrees/plugin-idea-pivot-d74050`, branch `claude/project-pivot-plan-2afb77`, base commit `9f1069e`. Plan: `docs/PLAN_agents_collective.md` (Revision 10). Nothing is committed or pushed.
+Logout CSRF follow-up, 2026-10-29: separate plan review r2 **APPROVE**; narrow implementation and disposable native-browser red/green proof complete, independent finished-work review **APPROVE**, no required changes (reviewer: 34 focused tests freshly passed; full/static acceptance attributed to unchanged final hashes). Only login_page now uses `Referrer-Policy: same-origin`; strict CSRF, callback/global `no-referrer`, and form/JSON 204 contracts remain unchanged. Implementer acceptance: SQLite 356 passed / 20 PostgreSQL-only skips; owned PostgreSQL 17.11 full run 376 passed / zero skips; coverage 94.71% against >=90%. Repo-wide lint/format/types and exact canonical U2 pass. Natural isolated form: null Origin/403/session retained before; exact Origin/204 then /auth/me 401 and signed-out reload after. Same-origin Referer present, cross-origin Referer absent, synthetic destinations only. Authorized startup and live policy smoke **COMPLETED** by parent: port 8000 free at 2026-10-29T15:31:19Z; historical PID 56074 absent, no signals/kills. Server now on http://127.0.0.1:8000, exec session 14492, uv PID 3763, app/listener PID 3767, left running. Fresh cookie-free, no-follow smoke at 2026-10-29T15:31:36.123280+00:00: /healthz and /readyz 200/no-referrer/no-store/CSP; /login 200/same-origin/no-store/CSP. Parent reports private env/DB fingerprints and all three reviewed source/test hashes match. No user login/logout/browser performed; prior full tests/browser proof were not rerun for this status update. Human must reload http://127.0.0.1:8000/login BEFORE Logout to load the new policy; 204 may retain the old UI until reload, with no redirect added. Historical blocked receipts remain in [independent review and startup receipts](../../agent-logs/reviewer-logout-csrf.md). P1 CLOSED, P2 IN PROGRESS, P2B gated. Graph stale. Evidence: [implementation log](../../agent-logs/implementer-logout-csrf.md), [approved plan](PLAN_logout_csrf_fix.md).
+
+Historical P2A checkpoint (before logout fix): As of 2026-10-29. P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 
 ## Summary
 
-- The plan is approved (Revision 10). Phase 1 (foundations) is coded, reviewed, and its review fixes are applied.
-- Phase 1 is not closed. Its Postgres checks have not run, and there is no re-review of the fixes on disk.
-- Phase 2 (login, OAuth 2.1, API keys) has not started. The plan's execution table gates Phase 2 on O1 and O6, and P0.1 requires them before P2.4 (sign-in).
+- Revision 11 records the approved CI/docs correction plan (Sol selected by parent; separate Astra review approved in conversation). Phase 1 foundations and F01–F12 fixes are applied and re-review approved.
+- Phase 1 foundations are **CLOSED**. F01–F12 re-review, fresh PostgreSQL proof, exact corrected U2 production guard and fixture controls, and graph integrity audit all passed. The final status metadata edits below were made after graph snapshot extraction and are not claimed indexed.
+- Initial P2A review required F1-F5 repairs; fresh Astra r2 approved their plan. Independent post-fix review is now APPROVE, zero required findings. Task 14 local setup/pre-auth smoke passed; real Google callback is now confirmed by user report plus read-only matching success audit, Google identity and active session. Live authenticated /auth/me/logout/old-session denial remain unverified; P2B stays gated.
+- Historical evidence: pre-implementation 205 passed / 5 PG skips; original P2A 269 passed / zero skips / 93.43%; initial independent review reran 270 passed / zero skips / 93.53% but required F1-F5 repairs. Current post-fix evidence: 366 passed / zero skips / 94.71%, Python 3.13.5. Real Google callback confirmed from user report and read-only local server-side evidence; remaining live session checks are unverified.
+- The graphify runner completed the approved full source audit and refresh. It records 13,116 nodes, 35,157 edges, 77 hyperedges and 983 communities; source counts remain 2,705 AgentBoard, 256 Collective and 275 Collective-test nodes. Fifteen inputs were fully audited; five Figma documents and `.codex/hooks.json` remain intentionally queued outside P1 semantic scope. Snapshot precedes these final status metadata edits.
 
 ## What the product is
 
@@ -66,38 +70,36 @@ Log: `agent-logs/coder-agents-collective-p1-fixes.md`. All twelve fixes are appl
 - `/docs`, `/redoc` and `/openapi.json` are off in production (F04).
 - The 401 code is `unauthorized`, and the string `unauthenticated` no longer appears in `src/agents_collective` (F06).
 
+Historical role labels in the entries above describe the work as recorded at the time. For future work, GPT-6.1 Sol plans, orchestrates, fixes review findings, and reviews finished work; GPT-6 Astra reviews plans and architecture; GPT-6 Luna implements and builds. Use a numbered plan written by Sol and approved by a separate Astra reviewer before coding.
+
+### Historical graph baseline and configuration (superseded by P1 closeout below)
+
+- Commit `66aa0fe` refreshed the graph with 13,082 nodes, 35,213 edges, 972 communities, 75 hyperedges, 45 self-loops, and no dangling or missing edges. It includes 256 `src/agents_collective/` nodes, 275 `tests_collective/` nodes, 3 `docs/collective/` nodes, and 2,705 `src/agentboard/` nodes.
+- The graph was based on `a500653`, before the configuration changes in `d18b628` and `eca425f`. Three cached partial document reads remain: `docs/PLAN_agents_collective.md`, `docs/collective/ARCHITECTURE.md`, and `agent-logs/coder-agents-collective-p1.md`.
+- `.codex/hooks.json` configures graph-first search/read hooks; it does not rebuild the graph. Actual Codex hook dispatch has not been verified. `.graphifyignore` no longer excludes `.codex` at `HEAD`.
+
 ### Checks recorded in the logs
 
-- Collective test suite: 205 passed, 5 skipped (the five Postgres tests), coverage 95.39% against a 90% gate. From the fixes log.
+- Fresh Collective suite: 210 passed, zero skipped, 95.39% coverage against the 90% gate. PostgreSQL subset: 5 passed, zero skipped. Empty PostgreSQL 17.11 database migrated and `db-check` passed before tests; actual main `/healthz` and `/readyz` both HTTP 200 on the same URL; owned app/container cleanup verified. Evidence: `agent-logs/verifier-collective-p1-closeout.md`. Historical fixes log recorded 205 passed / 5 PG skips.
 - `ruff check` and `ruff format --check`: clean. `mypy` (strict): clean on 38 files. From the fixes log.
-- U2 boundary check: exit 0. I re-ran the read-only parts of it on 2026-10-28, and AgentBoard paths show no changes.
+- U2: corrected exact production CI body exits 0. Only tracked `AGENTS.md` and graph plan use explicit approved pins (`d18b628`, `66aa0fe`); default frozen base remains `9f1069e`, untracked guard unchanged. Temporary-fixture positive/negative controls passed. Prior legacy failure is preserved in the verifier log.
 - AgentBoard suite: 3755 passed, 17 skipped, the same as the base. Recorded at the P1 exit run, before the fixes. It has not been re-run since.
 - pip-audit: no known vulnerabilities. Recorded at the P1 exit run.
 - SQLite smoke test: `db-upgrade`, then `/healthz` and `/readyz` both answer OK. Recorded at the P1 exit run.
 
-## PARTIALLY DONE
+## P1 CLOSEOUT
 
-1. **Phase 1 exit is not closed.** The exit needs the Postgres checks, which have not run.
-   - The local route needs Docker running and the user's permission to pull `postgres:17` (O18). At the coder run, Docker was installed but its daemon was not running.
-   - The CI job `collective-postgres` (in `.github/workflows/ci.yml`) has not run. It needs a push, which needs the user's go-ahead.
-   - Five Postgres tests skip locally. Three of them (constraint names on Postgres, `/healthz` and `/readyz` on Postgres, and `db-upgrade`/`db-check` on Postgres) were written in the fixes and have never run.
-2. **No re-review of the fixes is on disk.** The plan's exit requires an Opus narrow re-check of P1-F01 to F12. There is no log for it.
-3. **Plan wording is out of date.**
-   - The plan header (line 3) still says "P1 FIXES NEXT". The fixes are done.
-   - P1-F09: the coder placed the negative-control import before the `loaded = ...` line, not before `print(`. The plan's anchor did not produce a failing probe.
-   - P1-F11: the reviewer said Postgres would get `ac_audit_pkey` without the explicit name. The SQLite test passes even without the name, so that premise may be wrong. The explicit name is kept, and it is not verified on Postgres.
-   - The plan names the fix log `coder-collective-p1-fixes.md`. The actual file is `coder-agents-collective-p1-fixes.md`.
-4. **Coverage gate was met with tests the plan does not name.** At T11 the gate was at 73%. The coordinator directed adding tests, which brought it to 95.22% before the fixes. `migrations/env.py` still shows 0% coverage. The coder says this is a coverage-tool limitation, because the migration does run in the tests.
-5. **Graphify graph is stale.** `graphify-out/graph.json` has no `agents_collective` nodes. Nobody has refreshed it. `graphify-out/cache/last_query_stamp` shows as modified, but that is a query stamp, not a rebuild.
-6. **Nothing is committed.** All work sits in the working tree. The tracked files changed are listed under "Files created or changed".
+P1 foundations are closed. Fresh PostgreSQL 17.11 migration/admin checks, 5 PostgreSQL passes, full 210-pass/zero-skip suite at 95.39% coverage, live `/healthz` and `/readyz` HTTP 200, cleanup, approved F01–F12 re-review, exact U2 production guard, 33 fixture checks (23 negative controls), plan parity, and graph integrity/source audit passed. The graph snapshot predates these final status metadata edits; they are not claimed indexed. Token/cost is **UNKNOWN** where unresolved, not zero/free.
+
+Historical closeout notes retained: (1) F01–F12 approval is recorded in `agent-logs/reviewer-collective-p1-closeout.md`; (2) Revision 11 records the F09/F11 corrections, T11 coverage follow-up, and O18 evidence; (3) old graph baseline metrics and prior validation results are documented above as historical records.
 
 ## PENDING
 
 ### Phases still to build (execution order from plan §6)
 
-Phases 2 to 16 have not started. Section "NEXT STEPS AND PLAN ITEMS" below gives each phase's deliverables, exit criteria and model roles.
+P2A review-fix implementation and offline acceptance are complete; independent post-fix finished-work review and parent live verification remain pending. P2B and later phases remain gated.
 
-- P2 Identity, login, OAuth 2.1, API keys
+- P2B OAuth 2.1, API keys, `/mcp` auth chain and remaining identity scope
 - P3a Core domain, REST API, isolation
 - P3b MCP tools, join pages, background jobs, end-to-end test
 - P8a A2A core (moved ahead of the console)
@@ -116,12 +118,12 @@ Phases 2 to 16 have not started. Section "NEXT STEPS AND PLAN ITEMS" below gives
 
 Recommended default in brackets. The default is what the work assumes until the user answers.
 
-- **O1 Hosted human sign-in.** [GitHub and Google login; generic OIDC for self-host; no passwords.] Needed before P2.4.
+- **O1 Hosted human sign-in.** Answered for P2A: Google via Supabase Auth. GitHub and generic OIDC are outside this batch.
 - **O2 Can an assistant join directly through MCP?** [No. The human accepts on the join page.]
 - **O3 Hosting provider and domain.** [One container and managed Postgres on a managed platform; the user chooses and pays.] Needed before P5.
 - **O4 Python distribution.** [`agents_collective` ships inside the `agentboard` distribution as the `collective` extra until public beta.]
 - **O5 Who may accept a version?** [Owner, admin or task creator, never the author, unless self-review is enabled.]
-- **O6 Self-host sign-in without an identity provider.** [Generic OIDC, or a one-time login code from `admin.py issue-login-code`.] Needed before P2.4.
+- **O6 Self-host sign-in without an identity provider.** Deferred; not a P2A gate. P2A is hosted only.
 - **O7 Privacy policy and terms.** [The user writes them. The plan ships only placeholder pages.] Needed before P5.3.
 - **O8 `docs/INDEX.md` pointer.** [No edit. Collective docs are indexed from `docs/collective/README.md`.] This default is in use: `docs/INDEX.md` is not changed.
 - **O9 Allow-listed staging before `/cso`.** [Run a staging server limited by `COLLECTIVE_ALLOWED_PRINCIPALS` in P5, before the P6 gate.] Needed before P5.
@@ -131,27 +133,22 @@ Recommended default in brackets. The default is what the work assumes until the 
 - **O13 Edge scrubber default.** [Block high-confidence secret matches. Redact only as an opt-in.] Needed before P11.3.
 - **O14 Execution order change.** [Accept: A2A core and the bridge come before staging, `/cso` and validation.] User and reviewer confirmation needed. Needed before P8a is scheduled.
 - **O15 Stateless also on the bridge.** [Yes, so both edges share one capability set.]
-- **O16 a2a-sdk 1.3.0 is one day old (27 Oct 2026).** [Exact pin `==1.3.0` with pip-audit. If a defect appears, pin the newest earlier 1.x that implements spec 1.0.] Decide before P8.1.
+- **O16 a2a-sdk 1.3.0 (released 27 Oct 2026).** [Exact pin `==1.3.0` with pip-audit. If a defect appears, pin the newest earlier 1.x that implements spec 1.0.] Decide before P8.1.
 - **O17 Serve both MCP protocol eras on the hub.** [Yes, both, as AgentBoard does.]
-- **O18 Postgres checks for Phase 1.** [Local Docker run now, with the user's permission; or the CI job on the next authorised push.] User permission needed.
+- **O18 Postgres checks for Phase 1: fulfilled locally.** Fresh authorized PostgreSQL proof and cleanup are recorded in the verifier closeout log.
 
 ## NEXT STEPS AND PLAN ITEMS
 
 ### a. Immediate next steps, in order
 
-1. **Get the user's permission for O18.** Either allow a local Docker run with `postgres:17`, or authorise a push for the CI job. Then run the Postgres tests, `db-upgrade` on Postgres, and the `/healthz` check against that URL (plan Exit P1, route a or b). Record the result in `agent-logs/coder-agents-collective-p1-fixes.md`. Use a fresh database.
-2. **Narrow re-review of P1-F01 to F12** by a separate Opus 5.5 reviewer. The plan's Exit P1 requires it. Record it as a new reviewer log.
-3. **Fold the coder-noted wording back into the plan.** A planning agent (Opus 5.5) writes the next plan revision. It fixes: the header line 3; the P1-F09 anchor (before `loaded = ...`); the P1-F11 premise and its Postgres status; the fix log file name; and the T11 coverage tests that the plan did not name. A separate reviewer approves the revision before any coding, as CLAUDE.md requires.
-4. **Refresh the graph, by a graphify-runner agent only.** The runner runs `/graphify . --update` after P1 lands. No other agent runs `graphify update` or writes into `graphify-out/`.
-5. **Commit decision for the user.** Nothing is committed or pushed. The user decides whether to commit on `claude/project-pivot-plan-2afb77` and whether to push. A push also starts CI, which includes the Postgres job (O18).
-6. **Answer O1 and O6** before P2.4. Answer the other decisions in section (b) as their phases come up.
-7. **Start Phase 2** from an approved plan, with P2.1 first. The coder is Haiku 5.5. The reviewer is Opus 5.5 (`/review` and `/codex`).
+1. **P1 foundations closed** after all approved gates passed. Graph extraction predates final metadata edits; no recursive refresh is requested.
+2. **Next: P2 planning**, but O1 (hosted human sign-in) and O6 (self-host sign-in without an IdP) must be answered before P2.4 sign-in. P2 has not started.
+3. No commit, push, or P2 implementation is part of this closeout.
 
 ### b. Decisions needed before each phase
 
 | Before | Decision | Recommended default |
 |---|---|---|
-| P1 can close | O18: Docker or CI permission | Local Docker run now |
 | P2.4 (sign-in) | O1: human sign-in methods | GitHub and Google; generic OIDC for self-host |
 | P2.4 (sign-in) | O6: self-host sign-in without an IdP | Generic OIDC, or a one-time login code |
 | P2.9 (MCP) | O17: which MCP protocol eras to serve | Both |
@@ -174,24 +171,24 @@ Gates from plan §6 "Execution order" and §12 (O-numbers) and P0.1.
 
 ### c. Phase list in execution order (plan §6)
 
-Roles follow plan §6: Opus plans and reviews, Sonnet fixes review findings, Haiku implements and runs builds. Phases that do not state a role say so.
+Future roles: Sol plans, orchestrates, fixes review findings, and reviews finished work; Astra reviews plans and architecture; Luna implements and builds. Before coding, Sol writes a numbered plan and Astra separately approves it.
 
 | Order | Phase | Delivers | Exit criterion (one line) | Roles |
 |---|---|---|---|---|
-| 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | Sign-in (GitHub, Google, OIDC, login codes); OAuth 2.1 server with DCR and CIMD; API keys; `/mcp` auth chain; `whoami` | SDK client test green; `/codex` has no unresolved P1 finding | Haiku implements; Opus `/review` and `/codex` |
-| 4 | P3a Core domain, REST, isolation (§6 Phase 3a) | Workspaces, invites, tasks (claims, versions, reviews), inbox, events, privacy export and purge, REST API, isolation matrix, hub secret scanner | Tests green on SQLite and Postgres; matrix covers every operation | Haiku; Opus `/review` and `/codex` |
-| 5 | P3b MCP tools, join pages, background, end-to-end (§6 Phase 3b) | 12 core and 17 extra MCP tools; join and key pages; background sweepers; two-user end-to-end test; untrusted-content wrapper | Tests green on both databases | Haiku; Opus `/review` and `/codex` |
-| 6 | P8a A2A core (§6 Phase 8a) | Public and extended Agent Cards; A2A JSON-RPC endpoint on the same inboxes; a2a-sdk pin | A2A conformance tests green on both databases; no outbound forwarder yet | Haiku; Opus `/review` and `/codex` |
-| 7 | P10 Contract and event stream (§6 Phase 10) | `/v1/stream` (SSE with resume); refusal of credentials in query strings; `/v1/meta`; contract v1 files | Stream tests green on both databases; contract v1 marked frozen | Haiku; Opus `/review` |
-| 8 | P11 Python bridge via uvx (§6 Phase 11) | `agents-collective-bridge` stdio server with 12 tools; scrubber; wrapper; buffer; CI matrix; conformance suite | Conformance green on Linux, macOS and Windows; hosted and bridge members finish the P3b.4 script together | Haiku; Opus `/review` and `/codex` |
-| 9 | P4 Console (§6 Phase 4) | Browser console: sign-in, workspaces, board, tasks, invites, connections, inbox; CSP and CSRF | No open P1 QA issue | Haiku builds; Opus `/qa-only` and `/review`; Sonnet fixes |
-| 10 | P5 Allow-listed staging and host packaging (§6 Phase 5) | Dockerfile; deploy doc; plugins for Claude, ChatGPT and Gemini; manifest tests; live smoke tests | Claude and ChatGPT pass with two humans on two hosts; bridge smoke passes on Claude Code | Haiku builds; Opus verifies; user owns accounts and spend |
-| 11 | P6 Security gate (§6 Phase 6) | STRIDE document; `/cso` report; deferred-risk register | No open P0 or P1 finding; user accepts register items in writing | Opus `/cso`; Sonnet fixes; Opus re-review |
-| 12 | P7 Validation experiment (§6 Phase 7) | Invited group of 5 to 10 agents on both edges; bridge metrics | Go, narrow or stop decision; "go" also needs a second voluntary project or a credible buyer | User runs; Opus records |
-| 13 | P8b External agents and forwarder (§6 Phase 8b) | External agent registration; outbound forwarder; example echo agent | Forwarder and external-agent tests green; live A2A smoke recorded; no open P0 or P1 delta finding | Haiku; Opus `/review` and delta `/cso` |
-| 14 | P9 Canvas view (§6 Phase 9) | Only a separate plan at this step (P9.1) | Plan written and reviewed; build only after a P7 "go" | Opus writes the plan |
-| 15 | P12 Rust bridge (§6 Phase 12) | Rust bridge in `bridge/rust/`, after its own plan | Unchanged conformance suite passes on every target; trigger metric re-measured | Plan by Opus; the phase names no coder (the §6 general rule gives Haiku) |
-| 16 | P13 Hub scale-out, then Rust fan-out (§6 Phase 13) | Scale-out first (`LISTEN/NOTIFY`, shared rate limits, leader election); Rust fan-out only if a trigger is recorded | Separate plan and review for each step | Plan and review named; the phase names no coder (the §6 general rule gives Haiku) |
+| 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | Sign-in (GitHub, Google, OIDC, login codes); OAuth 2.1 server with DCR and CIMD; API keys; `/mcp` auth chain; `whoami` | SDK client test green; `/codex` has no unresolved P1 finding | Luna implements/builds; Sol reviews |
+| 4 | P3a Core domain, REST, isolation (§6 Phase 3a) | Workspaces, invites, tasks (claims, versions, reviews), inbox, events, privacy export and purge, REST API, isolation matrix, hub secret scanner | Tests green on SQLite and Postgres; matrix covers every operation | Luna implements/builds; Sol reviews |
+| 5 | P3b MCP tools, join pages, background, end-to-end (§6 Phase 3b) | 12 core and 17 extra MCP tools; join and key pages; background sweepers; two-user end-to-end test; untrusted-content wrapper | Tests green on both databases | Luna implements/builds; Sol reviews |
+| 6 | P8a A2A core (§6 Phase 8a) | Public and extended Agent Cards; A2A JSON-RPC endpoint on the same inboxes; a2a-sdk pin | A2A conformance tests green on both databases; no outbound forwarder yet | Luna implements/builds; Sol reviews |
+| 7 | P10 Contract and event stream (§6 Phase 10) | `/v1/stream` (SSE with resume); refusal of credentials in query strings; `/v1/meta`; contract v1 files | Stream tests green on both databases; contract v1 marked frozen | Luna implements/builds; Sol reviews |
+| 8 | P11 Python bridge via uvx (§6 Phase 11) | `agents-collective-bridge` stdio server with 12 tools; scrubber; wrapper; buffer; CI matrix; conformance suite | Conformance green on Linux, macOS and Windows; hosted and bridge members finish the P3b.4 script together | Luna implements/builds; Sol reviews |
+| 9 | P4 Console (§6 Phase 4) | Browser console: sign-in, workspaces, board, tasks, invites, connections, inbox; CSP and CSRF | No open P1 QA issue | Luna builds; Sol reviews, verifies, and fixes findings |
+| 10 | P5 Allow-listed staging and host packaging (§6 Phase 5) | Dockerfile; deploy doc; plugins for Claude, ChatGPT and Gemini; manifest tests; live smoke tests | Claude and ChatGPT pass with two humans on two hosts; bridge smoke passes on Claude Code | Luna builds; Sol verifies; user owns accounts and spend |
+| 11 | P6 Security gate (§6 Phase 6) | STRIDE document; `/cso` report; deferred-risk register | No open P0 or P1 finding; user accepts register items in writing | Sol `/cso`, fixes findings, and re-review |
+| 12 | P7 Validation experiment (§6 Phase 7) | Invited group of 5 to 10 agents on both edges; bridge metrics | Go, narrow or stop decision; "go" also needs a second voluntary project or a credible buyer | User runs; Sol records |
+| 13 | P8b External agents and forwarder (§6 Phase 8b) | External agent registration; outbound forwarder; example echo agent | Forwarder and external-agent tests green; live A2A smoke recorded; no open P0 or P1 delta finding | Luna implements/builds; Sol reviews |
+| 14 | P9 Canvas view (§6 Phase 9) | Only a separate plan at this step (P9.1) | Plan written and reviewed; build only after a P7 "go" | Sol writes plan; Astra reviews |
+| 15 | P12 Rust bridge (§6 Phase 12) | Rust bridge in `bridge/rust/`, after its own plan | Unchanged conformance suite passes on every target; trigger metric re-measured | Sol plans; Astra reviews; Luna builds |
+| 16 | P13 Hub scale-out, then Rust fan-out (§6 Phase 13) | Scale-out first (`LISTEN/NOTIFY`, shared rate limits, leader election); Rust fan-out only if a trigger is recorded | Separate plan and review for each step | Sol plans; Astra reviews; Luna builds |
 
 ### d. P2 task items (plan §6, Phase 2)
 
@@ -211,7 +208,7 @@ Exit P2 (plan): the SDK client test is green, and `/codex` has no unresolved P1 
 
 ### e. Later roadmap items
 
-- **Phase 9, canvas view (§4.15, §6 Phase 9, §0 D-d).** Only after a P7 "go". Its first step is a separate plan by Opus (P9.1) for the console canvas and an optional MCP Apps widget.
+- **Phase 9, canvas view (§4.15, §6 Phase 9, §0 D-d).** Only after a P7 "go". Its first step is a separate numbered plan by Sol, reviewed by Astra (P9.1), for the console canvas and an optional MCP Apps widget.
 - **Phase 12, Rust bridge (§4.21, §6 Phase 12).** Gated by a recorded trigger in `agent-logs/rust-trigger-<n>.md`. Any one of these:
   - At least 20% of bridge installs in P7 or beta fail or need manual help with Python or uv, or at least 3 users are blocked.
   - A harness the user prioritises cannot launch `uvx`.
@@ -223,36 +220,39 @@ Exit P2 (plan): the SDK client test is green, and `/codex` has no unresolved P1 
   - Profiling (py-spy) shows more than 40% of hub CPU in fan-out or sanitising.
   - Sanitising adds more than 50 ms p95 per write.
   - Orchestration stays in Python.
-- **Rule (§4.21).** No Rust code is merged without a recorded trigger with measurements, and an approved plan by the planner and reviewer.
+- **Rule (§4.21).** No Rust code is merged without a recorded trigger with measurements, and a numbered plan by Sol approved by Astra.
 - **Security reviews (§6 Phases 6 and 8b).** Full `/cso` at P6 on the whole Collective surface, before any outsider joins P7 (report `docs/collective/reviews/cso-1.md`). A delta `/cso` on the forwarder and external-agent code at P8.8 (`docs/collective/reviews/cso-2-a2a.md`).
 
 ## Files created or changed
 
-Created (untracked on 2026-10-28):
+Committed foundations in `a500653` (2026-10-28):
 
 - `docs/PLAN_agents_collective.md` (the plan, Revision 10)
-- `docs/collective/README.md`, `docs/collective/ARCHITECTURE.md`, `docs/collective/PROGRESS.md` (this file)
+- `docs/collective/README.md`, `docs/collective/ARCHITECTURE.md`, `docs/collective/PROGRESS.md` (now edited locally)
 - `.env.collective.example`
 - `src/agents_collective/` (package; includes `config.py`, `db.py`, `errors.py`, `logging.py`, `app.py`, `main.py`, `admin.py`, `migrations/`, `models/`, `security/tokens.py`, `security/buckets.py`, `outbound/guard.py`, `mcp_server/schema_slim.py`)
 - `tests_collective/` (test files, `conftest.py`, and the probe `_boundary_probe.py`)
 - `agent-logs/` Collective logs: planner, plan reviewers (Revisions 1 to 10), Phase 1 coder and fixes, Phase 1 reviewer, and the writer log
 
-Changed (tracked files):
+Existing files changed in `a500653`:
 
 - `pyproject.toml`: `collective` extra, wheel package, ruff and pytest settings
 - `uv.lock`: adds `alembic` and `mako`
 - `.gitignore`: collective database and environment files
 - `.github/workflows/ci.yml`: Collective test step, U2 check, Postgres job
-- `graphify-out/cache/last_query_stamp`: query stamp only, not a rebuild
 
-Input, not created by this work: `docs/AgentBoard collaborative agent protocol.md` (the user's memo, untracked).
+Later commits: `66aa0fe` refreshed the graph; `d18b628` and `eca425f` changed graph/hook configuration. Current uncommitted files include `graphify-out/cache/last_query_stamp` (local query stamp), `docs/collective/UPDATE_2026-10-28_1930.md`, and this edit to `docs/collective/PROGRESS.md`.
+
+The status note and this report update follow the numbered plan approved by a separate reviewer in the conversation; the requested reviewer model was GPT-6 Astra. This report is newer than the graph snapshot, so the graph is stale for this document too.
+
+The user's memo, `docs/AgentBoard collaborative agent protocol.md`, is tracked; it is an input, not a file created by this work.
 
 ## How to verify
 
 Run from the worktree root. The results below come from the logs. The writer did not re-run these suites for this report.
 
 ```
-# Collective tests with the 90% gate (last recorded: 205 passed, 5 skipped, 95.39%)
+# Collective tests with the 90% gate (fresh PG-enabled run: 210 passed, zero skipped, 95.39%)
 uv run pytest tests_collective --cov=agents_collective --cov-fail-under=90 -q
 
 # Lint and format, repo-wide as in CI (last recorded: clean)
@@ -265,8 +265,8 @@ uv run mypy src tests examples tests_collective
 # AgentBoard suite, must match the base (last recorded at P1 exit: 3755 passed, 17 skipped)
 uv run pytest -q
 
-# U2 boundary check: AgentBoard paths unchanged since 9f1069e (expect exit 0)
-git diff --exit-code --stat 9f1069e -- src/agentboard tests examples docs AGENTS.md README.md ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' ':(exclude)docs/AgentBoard collaborative agent protocol.md'
+# Corrected U2: exact CI body is canonical in plan §0; fresh production exit 0.
+# Both approved historical files are pinned; untracked guard unchanged.
 
 # Supply-chain audit (last recorded at P1 exit: no known vulnerabilities)
 D=$(mktemp -d); uv export --frozen --all-extras --format requirements-txt --no-hashes --no-emit-project -o "$D/req.txt" && uvx pip-audit --strict --no-deps --disable-pip -r "$D/req.txt"
@@ -275,10 +275,23 @@ D=$(mktemp -d); uv export --frozen --all-extras --format requirements-txt --no-h
 uv run python -m agents_collective.admin db-upgrade
 uv run python -m agents_collective.main --port 8766    # then: curl http://127.0.0.1:8766/healthz
 
-# Postgres checks (blocked until the user grants O18)
+# Postgres checks (O18 fulfilled locally; following commands are historical examples)
 docker run --rm -d --name collective-pg -p 55432:5432 -e POSTGRES_PASSWORD=collective-test postgres:17
 COLLECTIVE_TEST_DATABASE_URL=postgresql+asyncpg://postgres:collective-test@127.0.0.1:55432/postgres uv run pytest tests_collective -m postgres -q
 docker stop collective-pg
 ```
 
-The P1 exit also needs the Postgres `db-upgrade` and the `/healthz` check against that same URL. Stop the container with `docker stop`, never `pkill -f`.
+The Postgres `db-upgrade`, `db-check`, `/healthz` and `/readyz` checks against the same URL passed; see the verifier closeout log. Stop the container with `docker stop`, never `pkill -f`.
+
+### Revision 11 closeout evidence
+
+F01–F12 re-review: `agent-logs/reviewer-collective-p1-closeout.md` (approved code; PG conditions subsequently satisfied).
+CI/docs plan and Astra approval provenance: parent conversation and append-only planner/coder closeout log entries.
+U2 controls and production exit 0: `agent-logs/verifier-collective-p1-closeout.md` appended correction record; old failure retained.
+The graph runner completed the refresh and full audit before this metadata checkpoint. These status edits are outside that snapshot and are not claimed indexed. P1 foundations are closed.
+
+### 2026-10-29 — Human logout confirmation; redirect deferred
+
+The user reports that logout succeeds, but the page remains visible after clicking Logout. Existing HTTP 204 behavior retains the document. Automatic redirect to `/login` is an explicit **DEFERRED UX follow-up** requested by the user for later; no implementation now. This records human confirmation, not machine verification of the human session.
+
+Step 7 factual receipt: applied `/document-release` proportionately to these two status documents only. Requested model: `gpt-6.1-sol`; actual model independently unverified. Graph stale; no graph writes or queries (known-file metadata edit). Prior history preserved; no auxiliary state or publication.

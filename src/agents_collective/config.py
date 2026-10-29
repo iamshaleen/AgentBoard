@@ -10,8 +10,10 @@ Plan P1.5 (Revision 8 table). Rate-limit fields (`rl_*`) are added in P2.3.
 from __future__ import annotations
 
 import ipaddress
+import re
 from functools import lru_cache
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -23,6 +25,43 @@ type CsvList = Annotated[list[str], NoDecode]
 
 _MIN_PEPPER_LENGTH = 32
 _CSV_FIELDS = ("allowed_hosts", "trusted_proxy_cidrs", "secret_enc_key", "allowed_principals")
+_PROJECT_REF = re.compile(r"^[a-z0-9]{20}$")
+_MIN_ASCII_HOST_CHAR = 33
+_DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _origin(value: str) -> str:
+    """Validate and normalize a configured browser origin, never a request Host value."""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("COLLECTIVE_PUBLIC_BASE_URL must be a valid origin") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        raise ValueError("COLLECTIVE_PUBLIC_BASE_URL must be an origin without credentials or path")
+    host = host.lower()
+    if any(ord(char) < _MIN_ASCII_HOST_CHAR for char in host):
+        raise ValueError("COLLECTIVE_PUBLIC_BASE_URL has an invalid host")
+    if parsed.netloc.endswith(":") or port == 0:
+        raise ValueError("COLLECTIVE_PUBLIC_BASE_URL has an invalid port")
+    if ":" not in host and any(not _DNS_LABEL.fullmatch(label) for label in host.split(".")):
+        raise ValueError("COLLECTIVE_PUBLIC_BASE_URL has an invalid host")
+    if parsed.scheme == "http" and host not in {"127.0.0.1", "::1", "localhost"}:
+        raise ValueError("HTTP public origin is permitted only for loopback development")
+    if port == (443 if parsed.scheme == "https" else 80):
+        port = None
+    rendered_host = f"[{host}]" if ":" in host else host
+    netloc = rendered_host if port is None else f"{rendered_host}:{port}"
+    return urlunsplit((parsed.scheme.lower(), netloc, "", "", ""))
 
 
 def _is_fernet_key(key: str) -> bool:
@@ -43,6 +82,14 @@ class CollectiveSettings(BaseSettings):
     env: Literal["dev", "prod"] = "dev"
     database_url: str = Field(default="sqlite+aiosqlite:///./agents_collective.db", repr=False)
     public_base_url: str = "http://127.0.0.1:8000"
+    supabase_url: str = ""
+    supabase_publishable_key: SecretStr = SecretStr("")
+    console_session_ttl_seconds: int = Field(default=28800, ge=60, le=604800)
+    login_pending_ttl_seconds: int = Field(default=300, ge=60, le=300)
+    rl_login_per_minute: int = Field(default=10, ge=1, le=1000)
+    rl_callback_per_minute: int = Field(default=20, ge=1, le=1000)
+    login_pending_max: int = Field(default=1000, ge=1, le=100000)
+    console_sessions_per_user_max: int = Field(default=10, ge=1, le=100)
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     allowed_hosts: CsvList = ["*"]
@@ -85,6 +132,37 @@ class CollectiveSettings(BaseSettings):
     allow_insecure_outbound: bool = False
     a2a_enabled: bool = False
 
+    @field_validator("public_base_url")
+    @classmethod
+    def _normalize_public_origin(cls, value: str) -> str:
+        return _origin(value)
+
+    @field_validator("supabase_url")
+    @classmethod
+    def _validate_supabase_origin(cls, value: str) -> str:
+        if not value:
+            return value
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("COLLECTIVE_SUPABASE_URL must be a hosted Supabase origin") from exc
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.netloc.endswith(":")
+            or parsed.username
+            or parsed.password
+            or port is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+            or not parsed.hostname.endswith(".supabase.co")
+            or not _PROJECT_REF.fullmatch(parsed.hostname.removesuffix(".supabase.co"))
+        ):
+            raise ValueError("COLLECTIVE_SUPABASE_URL must be a hosted Supabase project origin")
+        return f"https://{parsed.hostname.lower()}"
+
     @field_validator(*_CSV_FIELDS, mode="before")
     @classmethod
     def _split_csv(cls, value: object) -> object:
@@ -117,6 +195,21 @@ class CollectiveSettings(BaseSettings):
                 "COLLECTIVE_MCP_WAIT_MAX_SECONDS"
             )
             raise ValueError(msg)
+        if bool(self.supabase_url) != bool(self.supabase_publishable_key.get_secret_value()):
+            raise ValueError(
+                "COLLECTIVE_SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY must be set together"
+            )
+        if self.supabase_url:
+            if len(self.token_pepper.get_secret_value()) < _MIN_PEPPER_LENGTH:
+                raise ValueError(
+                    "COLLECTIVE_TOKEN_PEPPER must be at least 32 characters for hosted login"
+                )
+            if not self.secret_enc_key or not all(
+                _is_fernet_key(key) for key in self.secret_enc_key
+            ):
+                raise ValueError(
+                    "COLLECTIVE_SECRET_ENC_KEY must list valid Fernet keys for hosted login"
+                )
         return self
 
     @model_validator(mode="after")
@@ -138,15 +231,9 @@ class CollectiveSettings(BaseSettings):
             problems.append("COLLECTIVE_ALLOWED_HOSTS must not be empty")
         if "*" in self.allowed_hosts:
             problems.append("COLLECTIVE_ALLOWED_HOSTS must not contain *")
-        if not (
-            self.github_client_id
-            or self.google_client_id
-            or self.oidc_issuer
-            or self.login_codes_enabled
-        ):
+        if not self.supabase_url or not self.supabase_publishable_key.get_secret_value():
             problems.append(
-                "a sign-in method is required: set a provider client id or issuer, "
-                "or COLLECTIVE_LOGIN_CODES_ENABLED=true"
+                "COLLECTIVE_SUPABASE_URL and COLLECTIVE_SUPABASE_PUBLISHABLE_KEY are required"
             )
         if self.dev_login:
             problems.append("COLLECTIVE_DEV_LOGIN must be false in prod")

@@ -362,7 +362,8 @@ async def test_hsts_is_set_in_prod(collective_settings: Factory) -> None:
             allowed_hosts="collective.example.com",
             token_pepper="p" * 32,
             secret_enc_key=Fernet.generate_key().decode(),
-            github_client_id="gh-client",
+            supabase_url="https://hrergvrsimjmcehxdmon.supabase.co",
+            supabase_publishable_key="sb_publishable_test_value",
         )
     )
     async with _client(app) as client:
@@ -380,7 +381,8 @@ async def test_openapi_and_docs_404_in_prod(collective_settings: Factory) -> Non
             allowed_hosts="testserver",
             token_pepper="p" * 32,
             secret_enc_key=Fernet.generate_key().decode(),
-            login_codes_enabled=True,
+            supabase_url="https://hrergvrsimjmcehxdmon.supabase.co",
+            supabase_publishable_key="sb_publishable_test_value",
         )
     )
     async with _client(app) as client:
@@ -546,3 +548,42 @@ async def test_healthz_and_readyz_on_postgres(
     assert health.status_code == _OK
     assert ready.status_code == _OK
     assert ready.json() == {"status": "ready"}
+
+
+async def test_real_startup_refuses_0001_and_closes_resources(
+    collective_settings: Factory,
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    from alembic import command
+    from sqlalchemy.engine import Connection
+
+    from agents_collective.migrations import alembic_config, current_revision
+
+    engine = isolated_auth_engine
+    async with engine.begin() as conn:
+
+        def initial(connection: Connection) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = connection
+            command.upgrade(cfg, "0001")
+
+        await conn.run_sync(initial)
+    assert await current_revision(engine) == "0001"
+    app = create_app(collective_settings())
+    await app.state.engine.dispose()
+    app.state.engine = engine
+    pool_before = engine.pool
+    owned_http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(500))
+    )
+    app.state.supabase_auth._client = owned_http_client
+    with pytest.raises(SchemaNotAtHead):
+        async with app.router.lifespan_context(app):
+            pytest.fail("must not yield a ready application at 0001")
+    assert app.state.supabase_auth._client is None
+    assert owned_http_client.is_closed
+    assert engine.pool is not pool_before
+    from sqlalchemy.pool import AsyncAdaptedQueuePool
+
+    assert isinstance(engine.pool, AsyncAdaptedQueuePool)
+    assert engine.pool.checkedout() == 0

@@ -26,11 +26,24 @@ REDACTED: Final = "[REDACTED]"
 
 # Collective token kinds `ac_`, `aco_`, `acr_`, `acs_`, `aci_`: prefix, 8-char id, 20+ char secret.
 _TOKEN = re.compile(r"\bac[osri]?_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{20,}")
-_AUTH_HEADER = re.compile(r"(?i)(authorization\s*:\s*)[^\r\n]+")
+_AUTH_HEADER = re.compile(
+    r"(?i)((?:authorization|cookie|set-cookie|apikey|location)\s*:\s*)[^\r\n]+"
+)
+# Rendered Python/bytes header mappings and pairs have no reliable value boundary once
+# embedded in arbitrary messages/tracebacks. Omit that entire text rather than parse it.
+_RENDERED_HEADER = re.compile(
+    r"(?i)(?:b)?['\"](?:authorization|cookie|set-cookie|apikey|location)['\"]\s*[:,]"
+)
+_CALLBACK_QUERY = re.compile(r"(?i)(/auth/callback)\?[^\s\"']+")
+_SENSITIVE_QUERY = re.compile(
+    r"(?i)([?&](?:code|state|flow_id|flow|auth_code|code_verifier|access_token|refresh_token|apikey)=)[^&#\s\"']*"
+)
 _FERNET = re.compile(r"gAAAAA[A-Za-z0-9_=-]{40,}")
 _JOIN_PATH = re.compile(r"/join/[^/?\s]+")
 _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (_TOKEN, REDACTED),
+    (_CALLBACK_QUERY, r"\1?" + REDACTED),
+    (_SENSITIVE_QUERY, r"\1" + REDACTED),
     (_AUTH_HEADER, r"\1" + REDACTED),
     (_FERNET, REDACTED),
     (_JOIN_PATH, "/join/" + REDACTED),
@@ -39,12 +52,23 @@ _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 # Invite codes are redacted only under these field names, so ordinary words elsewhere stay.
 _INVITE_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}\b")
 _INVITE_KEYS: Final = frozenset({"code", "invite_code"})
-_SECRET_KEY = re.compile(r"(?i)(token|secret|password|code_verifier|authorization|cookie|api_?key)")
+_SECRET_KEY = re.compile(
+    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|location)"
+)
 _MAX_DEPTH: Final = 6
+_HTTP_STATUS_MIN: Final = 100
+_HTTP_STATUS_MAX: Final = 599
+_HEADER_PAIR_LENGTH: Final = 2
 
 
 def _is_secret_field(key: str, value: object) -> bool:
     """True when a structured field's value must be hidden whatever it contains."""
+    if (
+        key == "status_code"
+        and type(value) is int
+        and _HTTP_STATUS_MIN <= value <= _HTTP_STATUS_MAX
+    ):
+        return False
     if _SECRET_KEY.search(key) is not None:
         return True
     return key in _INVITE_KEYS and isinstance(value, str) and _INVITE_CODE.search(value) is not None
@@ -71,6 +95,8 @@ def get_request_id() -> str | None:
 
 def redact(text: str) -> str:
     """Replace every Collective credential pattern in `text` with a fixed marker."""
+    if _RENDERED_HEADER.search(text):
+        return REDACTED
     for pattern, replacement in _REDACTION_RULES:
         text = pattern.sub(replacement, text)
     return text
@@ -86,18 +112,40 @@ def _redact_value(value: object, *, depth: int = 0) -> object:
         return REDACTED
     if isinstance(value, dict):
         return {
-            str(k): REDACTED if _is_secret_field(str(k), v) else _redact_value(v, depth=depth + 1)
+            _field_name(k): REDACTED
+            if _is_secret_field(_field_name(k), v)
+            else _redact_value(v, depth=depth + 1)
             for k, v in value.items()
         }
     if isinstance(value, list | tuple | set | frozenset):
-        return [_redact_value(item, depth=depth + 1) for item in value]
+        return _redact_sequence(value, depth=depth)
     return redact(str(value))
+
+
+def _redact_sequence(
+    value: list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any], *, depth: int
+) -> object:
+    if (
+        isinstance(value, list | tuple)
+        and len(value) == _HEADER_PAIR_LENGTH
+        and isinstance(value[0], str | bytes)
+    ):
+        name = _field_name(value[0])
+        if _is_secret_field(name, value[1]):
+            return [name, REDACTED]
+    return [_redact_value(item, depth=depth + 1) for item in value]
+
+
+def _field_name(key: object) -> str:
+    return key.decode("ascii", errors="replace") if isinstance(key, bytes) else str(key)
 
 
 class RedactingFilter(logging.Filter):
     """Scrubs Collective credential patterns from log messages before formatting."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.name.startswith("httpcore.") and record.levelno < logging.WARNING:
+            return False
         record.msg = redact(str(record.getMessage()))
         record.args = ()
         return True

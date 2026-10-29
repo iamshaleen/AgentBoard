@@ -8,12 +8,13 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
+from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, delete, func, insert, inspect, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from agents_collective.db import Base
+from agents_collective.db import Base, utcnow
 from agents_collective.errors import SchemaNotAtHead
 from agents_collective.migrations import (
     _upgrade_on_connection,
@@ -23,6 +24,7 @@ from agents_collective.migrations import (
     head_revision,
     upgrade_to_head_async,
 )
+from agents_collective.models import Audit, ConsoleSession, Identity, User
 
 
 async def _drift(engine: AsyncEngine) -> list[Any]:
@@ -114,6 +116,125 @@ async def test_upgrade_is_idempotent(file_engine: AsyncEngine) -> None:
     await upgrade_to_head_async(file_engine)
     assert await current_revision(file_engine) == head_revision()
     await check_revision(file_engine)
+
+
+async def test_audit_survives_0002_downgrade_and_reupgrade(
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    file_engine = isolated_auth_engine
+    audit_id = "p2a-migration-preservation"
+    async with file_engine.begin() as conn:
+
+        def initial(connection: Connection) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = connection
+            command.upgrade(cfg, "0001")
+
+        await conn.run_sync(initial)
+    assert await current_revision(file_engine) == "0001"
+    async with file_engine.begin() as conn:
+        await conn.run_sync(
+            lambda connection: connection.execute(
+                insert(Audit).values(
+                    id=audit_id,
+                    at=utcnow(),
+                    actor_user=None,
+                    actor_agent=None,
+                    action="migration.test",
+                    target=None,
+                    ip_net=None,
+                    detail=None,
+                )
+            )
+        )
+
+    async def migrate(revision: str) -> None:
+        async with file_engine.begin() as conn:
+
+            def run(connection: Connection) -> None:
+                cfg: Config = alembic_config()
+                cfg.attributes["connection"] = connection
+                command.downgrade(cfg, revision) if revision == "0001" else command.upgrade(
+                    cfg, revision
+                )
+
+            await conn.run_sync(run)
+        async with file_engine.connect() as conn:
+            assert (
+                await conn.execute(
+                    text("SELECT action FROM ac_audit WHERE id=:id"), {"id": audit_id}
+                )
+            ).scalar_one() == "migration.test"
+
+    await migrate("head")
+    await migrate("0001")
+    with pytest.raises(SchemaNotAtHead):
+        await check_revision(file_engine)
+    await migrate("head")
+    async with file_engine.connect() as conn:
+        row = (
+            await conn.execute(text("SELECT action FROM ac_audit WHERE id=:id"), {"id": audit_id})
+        ).scalar_one()
+    assert row == "migration.test"
+    assert await _drift(file_engine) == []
+    async with file_engine.connect() as conn:
+        assert (await conn.execute(text("SELECT id FROM ac_auth_admission"))).scalar_one() == 1
+    # Re-upgraded child tables still enforce cascades, on each real dialect.
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    factory = async_sessionmaker(file_engine)
+    async with factory.begin() as db:
+        db.add(User(id="cascade-user"))
+        await db.flush()
+        db.add(
+            Identity(
+                id="cascade-identity",
+                user_id="cascade-user",
+                issuer="fixture-issuer",
+                subject="fixture-subject",
+                provider="google",
+            )
+        )
+        db.add(
+            ConsoleSession(
+                id="cascade-session",
+                user_id="cascade-user",
+                token_prefix="fixture",  # noqa: S106 (synthetic cascade-only row)
+                token_hash="fixture-hash",  # noqa: S106 (synthetic cascade-only row)
+                csrf_hash="fixture-csrf",
+                expires_at=utcnow(),
+            )
+        )
+    async with factory.begin() as db:
+        await db.execute(delete(User).where(User.id == "cascade-user"))
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(Identity)) == 0
+        assert await db.scalar(select(func.count()).select_from(ConsoleSession)) == 0
+
+
+@pytest.mark.postgres
+async def test_postgres_schema_and_foreign_key_enforcement(pg_engine: AsyncEngine) -> None:
+    from uuid import uuid4
+
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from agents_collective.models import Identity
+
+    await upgrade_to_head_async(pg_engine)
+    factory = async_sessionmaker(pg_engine)
+    async with factory.begin() as db:
+        db.add(
+            Identity(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                issuer="https://project/auth/v1",
+                subject=str(uuid4()),
+                provider="google",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            await db.flush()
 
 
 def test_env_runs_the_migrations_on_a_synchronous_connection(tmp_path: Path) -> None:
