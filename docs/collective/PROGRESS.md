@@ -7,29 +7,32 @@ Implement and test locally now. Public staging and external/native validation ar
 - [ ] **DEFERRED per user:** Configure a public HTTPS staging origin with its issuer/resource, exact callback URLs and allowlists after local gates and a later authorized staging setup.
 - [ ] **DEFERRED per user:** After local gates, run the associated HTTPS/native ChatGPT OAuth/MCP smoke covering consent, discovery, tools, refresh, revocation, security and tenant isolation. This is future validation, not completed or implied by local tests.
 
-## Current checkpoint — 2026-10-31: H APPROVED LOCAL CODE; rollout pending
+## Current checkpoint — 2026-10-31: local rollout and human/SDK validation verified
 
-**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. F is committed at
-`7d36d4affb98c36b0631a8bd5bf01b8ea26ddadc`. G's actual0003→0008 migration,
-pre-start preservation/backup/clone/restore proof, reviewed recovery and adoption were
-VERIFIED. The raw constraint-order and macOS framework ownership guard failures remain
-recorded history. Original F task child54497 was verified then; this update performs no
-runtime inspection and claims no fresh H readiness.
+**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. G's actual0003→0008 migration,
+pre-start preservation/backup/clone/restore, recovery and adoption remain VERIFIED history.
+H's strict self-only CSP consent completion repair is committed at
+`2aa5db09fc46559dcb256b319519008c41756f2e`; the earlier CSP block is resolved.
+Independent rollout review approved source-bound schema0008 readiness for runtime76457,
+parent76412. These are retained rollout receipts, not a fresh runtime inspection here.
 
-Both human OAuth probes72172/67822 are closed FAILED before any observed token request.
-The reported unchanged consent page led to a confirmed cross-port callback block from
-`form-action 'self'`. No completed human SDK exchange/whoami/refresh/revocation or grant
-cleanup is claimed. Earlier expiry, failed rollout and probe receipts remain historical.
+After the user-authorized relaunch, actual local Google Approve and real SDK probe89142
+exited0: initialize/list/whoami passed, refresh rotated both credentials, and refreshed
+whoami returned the same private UUID. Own-family revocation was accepted and verified:
+old/current access each returned401; old/current refresh each returned400 `invalid_grant`.
+Cleanup completed, callback and tasks closed, no token cache files, and no unresolved grant
+or issuance uncertainty for this new family. Independent result review:
+**APPROVE_ACTUAL_NEW_FAMILY_RESULT**. This proves the local human/SDK flow; ChatGPT,
+native-host and public HTTPS compatibility and MVP acceptance remain unverified.
 
-H R3 has independent **APPROVE LOCAL CODE**, no required changes, and remains
-**source approved; rollout pending; human retry PENDING**. Successful consent POST now returns a
-protected HTTP200 completion with no-script meta navigation and a matching manual link,
-no Location/Refresh header, no-store/no-referrer and the original strict self-only CSP.
-The draft dynamic CSP passed IPv4 only and failed IPv6; that partial result is superseded
-by the universal completion's actual-app **8/8 browser PASS** (IPv4/IPv6, Approve/Deny,
-core/adversarial paths/query/state). Literal raw path quotes remain rejected by canonical
-DCR; admitted `%22` callbacks are covered. Synthetic upstream PKCE/login/session/consent,
-code exchange/whoami and denial/no-grants tests do not prove real Google or native-host acceptance.
+Earlier probes72172/67822 remain closed pre-token failures. Probe12595's different family
+retains revocation accepted but **UNVERIFIED/unresolved**; this new success does not resolve
+it. Expired probe96996 remains a pre-token pending attempt with closed callback/tasks,
+issuance uncertainty and an unresolved possible grant. No retrospective cleanup is claimed.
+I repaired only the private probe's missing refresh `resource`; product source was unchanged.
+The partial IPv4-only dynamic CSP result remains superseded by H's universal completion
+and **8/8 actual-app browser PASS** across IPv4/IPv6 Approve/Deny and adversarial cases.
+Literal raw path quotes remain rejected by canonical DCR; admitted `%22` callbacks are covered.
 
 Final corrected-source acceptance: SQLite **1298 passed / 654 expected PG-only skips**,
 **93.89186196715261% combined statement+branch coverage**. Owned PostgreSQL17.11:
@@ -43,16 +46,17 @@ not new suites run for this status update; legacy AgentBoard3755/17 remains prot
 See [approved cumulative H plan](PLAN_P2B2h_consent_callback.md),
 [finished source/browser/security review](../../agent-logs/reviewer-collective-p2b2h.md)
 and [coder/evidence receipt](../../agent-logs/coder-collective-p2b2h.md).
-Separate status review precedes local commits. Reviewed H epoch/restart helpers, an owned
-no-schema runtime update and fresh H readiness must precede one new human SDK attempt.
+Safe retained evidence: `/private/tmp/collective-p2b2g-grpb1glr/h-rollout-review.json`,
+`probe-i-receipt.json` (latest OAUTH_PROBE), `probe-i-review.json` and
+`probe-i-result-review.{md,json}` in the same directory. Separate independent status review
+precedes any docs-only commit. The probe is closed; no further probe under the old H epoch
+is planned, and this closeout does not rebind or claim a current postcommit readiness guard.
 Public HTTPS/native ChatGPT and logout redirect remain DEFERRED. Graph stale.
 
 ## Next pending work — existing dependency order
 
-1. Close auth: finish status review and local checkpoint commits, then the separately
-   reviewed H helper/no-schema runtime update, fresh H readiness and one new human
-   Google/SDK validation with result review. Earlier G readiness cannot qualify H; no new
-   migration or human success is implied.
+1. Finish independent status review and the local auth documentation closeout. Local
+   rollout and human/SDK validation are verified; the existing domain slice below is next.
 2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
    agent registration and workspace scoping. Prove cross-user/workspace denial.
 3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
@@ -204,11 +208,12 @@ Historical P2A checkpoint (before logout fix): As of 2026-10-29. P2A F1-F5 repai
 
 ## Current summary — 2026-10-31
 
-P1 CLOSED; P2 IN PROGRESS; MVP NOT READY. F7d36d4a is committed; G migration/recovery/
-adoption are verified history. H source is APPROVED LOCAL CODE; rollout remains pending.
-The two pre-token human attempts failed; a fresh human/SDK retry awaits reviewed H runtime
-readiness. Current evidence and next steps are at the top and in [MVP_STATUS](MVP_STATUS.md).
-Older counts and runtime observations below are historical only.
+P1 CLOSED; P2 IN PROGRESS; MVP NOT READY. G migration/recovery/adoption remain verified
+history. H local rollout and human/SDK validation are verified, including refresh rotation
+and verified revocation of the new probe family. Earlier12595/96996 uncertainty is retained;
+public HTTPS/native-host acceptance remains deferred. Independent status review precedes
+the docs-only closeout. Current evidence and domain priorities are above and in
+[MVP_STATUS](MVP_STATUS.md). Older counts and runtime observations below are historical only.
 
 ### Historical P2B1 summary
 
@@ -306,9 +311,9 @@ Historical closeout notes retained: (1) F01–F12 approval is recorded in `agent
 
 ### Phases still to build (execution order from plan §6)
 
-P2A login/logout is human-confirmed. P2B1 independent review APPROVE and owned local handoff VERIFIED. P2 remains in progress; later native OAuth/MCP and subsequent phases remain unimplemented.
+P2A login/logout is human-confirmed. P2B1 independent review APPROVE and owned local handoff VERIFIED. Local SDK AS/OAuth/MCP rollout and human/SDK validation are VERIFIED; native-host/public HTTPS proof remains DEFERRED. P2 and subsequent collaboration phases remain in progress or pending.
 
-- Later P2B native OAuth 2.1, `/mcp` auth chain and remaining identity scope (P2B1 identity-only API keys/owner UI verified)
+- P2B native-host/public HTTPS OAuth/MCP proof DEFERRED; local SDK AS/OAuth/MCP VERIFIED. Workspace membership and agent permissions remain pending; API keys remain identity-only.
 - P3a Core domain, REST API, isolation
 - P3b MCP tools, join pages, background jobs, end-to-end test
 - P8a A2A core (moved ahead of the console)
@@ -388,7 +393,7 @@ Future roles: Sol plans, orchestrates, fixes review findings, and reviews finish
 
 | Order | Phase | Delivers | Exit criterion (one line) | Roles |
 |---|---|---|---|---|
-| 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | P2A Google identity reviewed; P2B1 identity-only keys/CLI/owner console implemented and offline verified; later SDK AS/MCP pending | Independent P2B1 APPROVE and local handoff VERIFIED; native OAuth/MCP not implemented | Coder, independent reviewer and local verifier receipts recorded |
+| 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | P2A Google identity reviewed; P2B1 identity-only keys/CLI/owner console verified; local SDK AS/OAuth/MCP VERIFIED; workspace/agent permissions pending | Local rollout and human/SDK validation VERIFIED; native-host/public HTTPS proof DEFERRED; P2 IN PROGRESS | Coder, independent reviewer and local verifier receipts recorded |
 | 4 | P3a Core domain, REST, isolation (§6 Phase 3a) | Workspaces, invites, tasks (claims, versions, reviews), inbox, events, privacy export and purge, REST API, isolation matrix, hub secret scanner | Tests green on SQLite and Postgres; matrix covers every operation | Luna implements/builds; Sol reviews |
 | 5 | P3b MCP tools, join pages, background, end-to-end (§6 Phase 3b) | 12 core and 17 extra MCP tools; join and key pages; background sweepers; two-user end-to-end test; untrusted-content wrapper | Tests green on both databases | Luna implements/builds; Sol reviews |
 | 6 | P8a A2A core (§6 Phase 8a) | Public and extended Agent Cards; A2A JSON-RPC endpoint on the same inboxes; a2a-sdk pin | A2A conformance tests green on both databases; no outbound forwarder yet | Luna implements/builds; Sol reviews |

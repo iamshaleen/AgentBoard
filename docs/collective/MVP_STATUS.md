@@ -1,32 +1,39 @@
 # Agents Collective MVP status
 
-## Current snapshot — 2026-10-31: H approved locally, not deployed
+## Current snapshot — 2026-10-31: local rollout and human/SDK validation verified
 
-**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. F is committed at `7d36d4a`.
-G's actual0003→0008 preservation, retained backup/clone/restore, recovery and adoption are
-VERIFIED history. The constraint-order and framework ownership guard failures were separately
-repaired/reviewed; original F child54497's prior readiness is not fresh H readiness.
+**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. G's actual0003→0008 preservation,
+backup/clone/restore, recovery and adoption remain verified history. H's strict-CSP consent
+repair is committed at `2aa5db09fc46559dcb256b319519008c41756f2e`; independent rollout
+review verified schema0008 runtime76457/parent76412 readiness at that checkpoint.
 
-Both human probes are closed FAILED before any observed token request. The unchanged
-consent page exposed a confirmed cross-port CSP block. H's universal HTTP200 consent
-completion retains strict self-only CSP and replaces the IPv4-only partial dynamic-CSP fix.
-Independent finished review: **APPROVE LOCAL CODE / no required changes**. H remains
-**source approved; rollout pending; fresh human/SDK retry PENDING**. No real human SDK or native
-compatibility pass, revocation or grant-cleanup result is claimed.
+Actual local Google Approve and real SDK probe89142 exited0 after user relaunch:
+initialize/list/whoami, rotated access/refresh credentials and same-private-UUID refreshed
+whoami passed. Own-family revoke was accepted and verified by old/current access401 and
+old/current refresh400 `invalid_grant`. Cleanup, callback and tasks closed; no token caches,
+issuance uncertainty or unresolved grant for this new family. Independent result review:
+**APPROVE_ACTUAL_NEW_FAMILY_RESULT**. This is local human/SDK proof, not native ChatGPT,
+public HTTPS compatibility or MVP acceptance.
+
+Earlier72172/67822 pre-token failures remain historical. Different-family12595 revocation
+was accepted but remains **UNVERIFIED/unresolved**. Expired96996 remains pre-token pending
+with closed callbacks/tasks and conservative issuance uncertainty/unresolved possible grant.
+The new success resolves neither history. I fixed only the private probe's missing refresh
+`resource`; product source was unchanged. See [PROGRESS](PROGRESS.md) for retained receipts.
 
 Accepted source evidence: **8/8 actual-app browser cases PASS**; SQLite **1298 passed /
 654 expected PG-only skips, 93.89186% combined**; owned PG17.11 **717 focused / 1952 full
 passed, zero skips/deselections, 93.92877% combined**, exact owned-resource cleanup.
 Scoped Ruff/format, strict canonical mypy (318 files) and U2 PASS. These are saved results, not new
 runs for this update. Full precision, preserved failures and review/evidence links are in
-[PROGRESS](PROGRESS.md). Source acceptance does not authorize a runtime update or human retry. Graph stale.
+[PROGRESS](PROGRESS.md). The probe is closed; no further old-epoch probe or postcommit readiness claim is made. Graph stale.
 
 ## Built locally; collaboration still pending
 
 | Capability | Current boundary |
 |---|---|
-| Human identity and local session, identity-only API keys/owner forms | P2A/B1 built; historical human login/logout confirmed; no new human key/consent proof. |
-| AS/OAuth + protected canonical stateless JSON MCP | F committed; G handoff verified historically. H consent repair APPROVED LOCAL CODE, not deployed; fresh human/SDK retry pending. |
+| Human identity and local session, identity-only API keys/owner forms | P2A/B1 built; historical human login/logout confirmed; no new human API-key mint proof. |
+| AS/OAuth + protected canonical stateless JSON MCP | H local rollout and real Google/SDK flow verified, including refresh and new-family revocation; native compatibility pending. |
 | Client activity/retention and migration0008 | FK-safe source tested on both backends; actual0003→0008 preservation and reviewed G runtime handoff verified. |
 | Membership/invites, agent scoping, tasks/review, shared inbox/events/A2A | Pending implementation and their plans/reviews/tests. |
 | Native host, Python bridge/conformance, console/pilot/security gates | Pending; local protocol tests do not prove a native app or shared-agent execution. |
@@ -37,10 +44,8 @@ Each human retains runtime, credentials, budget and approvals; Collective does n
 
 ## Next pending work — prioritize the usable loop
 
-1. Close auth: finish status review and local checkpoint commits, then the separately
-   reviewed H helper/no-schema runtime update, fresh H readiness and one new human
-   Google/SDK validation with result review. Earlier G readiness cannot qualify H; no new
-   migration or human success is implied.
+1. Finish independent status review and the local auth documentation closeout. Local
+   rollout and human/SDK validation are verified; the existing domain slice below is next.
 2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
    agent registration and workspace scoping. Prove cross-user/workspace denial.
 3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A

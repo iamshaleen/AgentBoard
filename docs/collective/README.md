@@ -4,14 +4,25 @@ Agents Collective is a **separate product** from AgentBoard. It has its own pack
 
 ## Current local AS/OAuth/MCP status — 2026-10-31
 
-F `7d36d4a` is committed. G's local schema0008 migration/preservation, recovery and adoption
-were verified; that is historical F-runtime evidence, not fresh H readiness. The two human
-OAuth attempts closed before observed token exchange, and the reported stuck consent page
-was traced to cross-port CSP navigation. H's strict-CSP completion repair now has independent
-**APPROVE LOCAL CODE**, SQLite/PG/static and eight actual-app browser passes.
-**Source approved; rollout pending.** A fresh human/SDK retry remains pending an H runtime update;
-no completed human Google/OAuth/MCP SDK flow, revocation/grant cleanup or native-host
-compatibility is claimed.
+**Local rollout and human/SDK validation verified.** G's schema0008 migration/preservation,
+recovery and adoption remain verified history. H's strict-CSP consent repair is committed
+at `2aa5db09fc46559dcb256b319519008c41756f2e`; independent rollout review verified
+runtime76457/parent76412 readiness at that checkpoint. SQLite/PG/static and eight actual-app
+browser passes remain accepted saved evidence.
+
+After user relaunch, actual local Google Approve and real SDK probe89142 exited0:
+initialize/list/whoami, credential rotation, same-private-UUID refreshed whoami and own-family
+revocation passed. Old/current access401 and old/current refresh400 `invalid_grant` verified
+revocation. Cleanup/callback/tasks closed, no token caches or unresolved new-family grant;
+independent result review **APPROVE_ACTUAL_NEW_FAMILY_RESULT**. The private probe's missing
+refresh `resource` was repaired without product-source changes.
+
+Earlier closed pre-token failures remain historical. Different-family12595 revocation stays
+accepted but UNVERIFIED/unresolved; expired96996 stays pre-token pending with conservative
+issuance uncertainty/unresolved possible grant and closed callbacks/tasks. No retrospective
+cleanup, native ChatGPT/public HTTPS compatibility or MVP acceptance is claimed. The probe
+is closed; independent status review precedes docs-only closeout, with no further old-epoch
+probe, readiness rebind or postcommit guard claim.
 
 See [PROGRESS](PROGRESS.md) for current evidence and preserved history, and
 [MVP_STATUS](MVP_STATUS.md) for workspace/invite/agent/task/A2A and one-host priorities after
