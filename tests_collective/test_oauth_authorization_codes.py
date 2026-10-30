@@ -35,6 +35,7 @@ from agents_collective.models import ConsoleSession, OAuthAuthorizationCode, OAu
 from tests_collective.test_oauth_consent import (
     _VERIFIER,
     Harness,
+    completion_target,
     http_flow,  # noqa: F401 (shared pytest fixture)
 )
 
@@ -43,9 +44,8 @@ async def issued(h: Harness) -> dict[str, Any]:
     async with h.browser() as browser:
         _, fields = await h.shown(browser)
         result = await h.decide(browser, fields)
-        assert result.status_code == 303
         return dict(
-            code=parse_qs(urlsplit(result.headers["location"]).query)["code"][0],
+            code=parse_qs(urlsplit(completion_target(result)).query)["code"][0],
             client=h.client,
             resource=h.settings.public_base_url + "/mcp",
             redirect_uri=None,
@@ -475,7 +475,7 @@ async def test_pkce_verifier_success_at_both_rfc7636_bounds(
     async with h.browser() as browser:
         _, fields = await h.shown(browser, code_challenge=challenge)
         response = await h.decide(browser, fields)
-        code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
+        code = parse_qs(urlsplit(completion_target(response)).query)["code"][0]
     async with h.factory.begin() as db:
         binding = await consume_authorization_code_in_transaction(
             db,
@@ -497,7 +497,7 @@ async def test_explicit_redirect_must_be_repeated_exactly_at_exchange(http_flow:
     async with h.browser() as browser:
         _, fields = await h.shown(browser, redirect_uri=redirect)
         response = await h.decide(browser, fields)
-        code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
+        code = parse_qs(urlsplit(completion_target(response)).query)["code"][0]
     values: dict[str, Any] = dict(
         code=code,
         client=h.client,

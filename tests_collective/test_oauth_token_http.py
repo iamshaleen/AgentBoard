@@ -32,7 +32,12 @@ from agents_collective.models import (
     OAuthTokenPair,
 )
 from tests_collective.test_oauth_authorization_codes import issued
-from tests_collective.test_oauth_consent import _VERIFIER, Harness, http_flow  # noqa: F401
+from tests_collective.test_oauth_consent import (  # noqa: F401
+    _VERIFIER,
+    Harness,
+    completion_target,
+    http_flow,
+)
 
 
 def client(h: Harness) -> httpx.AsyncClient:
@@ -109,7 +114,7 @@ async def test_real_sdk_redirect_contract(
     async with h.browser() as b:
         _, fields = await h.shown(b, **({"redirect_uri": redirect} if explicit else {}))
         response = await h.decide(b, fields)
-    code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
+    code = parse_qs(urlsplit(completion_target(response)).query)["code"][0]
     async with client(h) as b:
         response = await b.post(
             "/token",

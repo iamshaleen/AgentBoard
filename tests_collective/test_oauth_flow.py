@@ -22,7 +22,7 @@ from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings
 from agents_collective.migrations import upgrade_to_head_async
 from tests_collective.test_login import _upstream_user
-from tests_collective.test_oauth_consent import _VERIFIER, Harness, Inputs
+from tests_collective.test_oauth_consent import _VERIFIER, Harness, Inputs, completion_target
 
 
 @pytest_asyncio.fixture
@@ -132,16 +132,14 @@ async def consent_redirect(h: Harness, b: httpx.AsyncClient, url: str) -> tuple[
     page = await b.get(locator)
     assert page.status_code == 200, page.text
     decision = await h.decide(b, Inputs(page.text).fields)
-    assert decision.status_code == 303, decision.text
-    params = parse_qs(urlsplit(decision.headers["location"]).query)
+    params = parse_qs(urlsplit(completion_target(decision)).query)
     return params["code"][0], params.get("state", [""])[0]
 
 
 async def token_pair(h: Harness, b: httpx.AsyncClient) -> dict[str, Any]:
     _, fields = await h.shown(b)
     result = await h.decide(b, fields)
-    assert result.status_code == 303, result.text
-    code = parse_qs(urlsplit(result.headers["location"]).query)["code"][0]
+    code = parse_qs(urlsplit(completion_target(result)).query)["code"][0]
     response = await b.post(
         "/token",
         data={

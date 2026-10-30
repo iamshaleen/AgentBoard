@@ -78,6 +78,22 @@ _HEADERS = {
 }
 
 
+def _completion_target(uri: str, state: str | None, code: str | None) -> str:
+    # Quote only the refresh grammar delimiter; keep stored redirect binding unchanged.
+    parts = urlsplit(uri)
+    return _redirect(urlunsplit(parts._replace(path=parts.path.replace('"', "%22"))), state, code)
+
+
+def _completion_html(target: str) -> str:
+    refresh = html.escape('0;url="' + target + '"', quote=True)
+    link = html.escape(target, quote=True)
+    return (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta http-equiv="refresh" content="' + refresh + '"></head><body>'
+        '<p>Return to your client.</p><a href="' + link + '">Continue</a></body></html>'
+    )
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class BrowserSecurityInputs:
     cookies: dict[str, str]
@@ -290,6 +306,7 @@ class OAuthConsentFlow:
         if self.requests._restore(client, row) is None:
             raise Unauthorized()
         _safe_redirect(row.redirect_uri)
+        _completion_html(_completion_target(row.redirect_uri, row.state, None))
         return row
 
     async def _pin(
@@ -317,7 +334,8 @@ class OAuthConsentFlow:
         if form["decision"] not in ("approve", "deny"):
             raise Unauthorized()
         failed = False
-        result: tuple[str, str | None, str | None] | None = None
+        result: str | None = None
+        completion: str | None = None
         try:
             async with self.factory() as db, db.begin():
                 await _lock_admission(db)
@@ -335,9 +353,11 @@ class OAuthConsentFlow:
                 self.nonce(inputs)
                 if row.expires_at <= now:
                     raise Unauthorized()
-                code = None
+                code = secrets.token_urlsafe(32) if form["decision"] == "approve" else None
+                result = _completion_target(row.redirect_uri, row.state, code)
+                completion = _completion_html(result)
                 target = row.id
-                if form["decision"] == "approve":
+                if code is not None:
                     await self.cleanup_terminal_in_transaction(
                         db, now, row.owner_user_id or "", row.client_id
                     )
@@ -364,7 +384,6 @@ class OAuthConsentFlow:
                         if total >= _GLOBAL_CAP or owned >= _OWNER_CLIENT_CAP:
                             raise Unauthorized()
                     target = str(uuid4())
-                    code = secrets.token_urlsafe(32)
                     expiry = now + timedelta(seconds=60)
                     db.add(
                         OAuthConsent(
@@ -408,16 +427,16 @@ class OAuthConsentFlow:
                         detail={"scope": "collective", "resource_category": "mcp"},
                     )
                 )
-                result = (row.redirect_uri, row.state, code)
                 await db.delete(row)
                 await db.flush()
         except (Unauthorized, CollectiveError):
             raise
         except Exception:
             failed = True
-        if failed or result is None:
+        if failed or result is None or completion is None:
             raise OAuthAuthorizationStoreUnavailable()
-        return _redirect(*result)
+        request.state._collective_consent_completion = completion
+        return result
 
     @staticmethod
     async def cleanup_terminal_in_transaction(
@@ -550,6 +569,7 @@ async def bootstrap_consent(
             )
         ):
             raise Unauthorized()
+        _completion_html(_completion_target(row.redirect_uri, row.state, None))
     if not fresh:
         flow.nonce(inputs)
     bootstrap = flow._mac("collective:bootstrap:v1", handle + ":" + nonce)
@@ -603,6 +623,7 @@ async def continue_consent(request: Request) -> Response:
             flow.nonce(inputs)
             if row is None or row.expires_at <= utcnow():
                 raise Unauthorized()
+            _completion_html(_completion_target(row.redirect_uri, row.state, None))
             if row.browser_nonce_hash is None:
                 result = await db.execute(
                     update(OAuthPendingAuthorization)
@@ -700,9 +721,11 @@ async def decide_consent(request: Request) -> Response:
         flow = _flow(request)
         inputs = read_browser_security_inputs(request)
         form = await _form(request, {"flow", "csrf_token", "decision"})
-        location = await flow.approve(request, inputs, form)
-        return RedirectResponse(
-            location, status_code=303, headers={**_HEADERS, "Referrer-Policy": "no-referrer"}
+        await flow.approve(request, inputs, form)
+        return HTMLResponse(
+            request.state._collective_consent_completion,
+            status_code=200,
+            headers={**_HEADERS, "Referrer-Policy": "no-referrer"},
         )
     except CollectiveError:
         return _local_failure()

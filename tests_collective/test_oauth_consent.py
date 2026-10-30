@@ -53,6 +53,287 @@ _CHALLENGE = (
 )
 
 
+class CompletionDocument(HTMLParser):
+    def __init__(self, markup: str) -> None:
+        super().__init__()
+        self.refresh: list[str] = []
+        self.links: list[str] = []
+        self.feed(markup)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        assert tag in {"html", "head", "meta", "body", "p", "a"}
+        values = dict(attrs)
+        assert len(values) == len(attrs) and not any(k.lower().startswith("on") for k in values)
+        if tag == "meta" and values.get("http-equiv") == "refresh":
+            assert set(values) == {"http-equiv", "content"}
+            content = values["content"]
+            assert content is not None and content.startswith('0;url="') and content.endswith('"')
+            target = content[len('0;url="') : -1]
+            assert '"' not in target
+            self.refresh.append(target)
+        if tag == "a":
+            assert set(values) == {"href"} and values["href"] is not None
+            self.links.append(values["href"])
+
+
+def completion_target(response: httpx.Response) -> str:
+    from agents_collective.auth.consent import _HEADERS
+
+    assert response.status_code == 200
+    assert "location" not in response.headers and "refresh" not in response.headers
+    assert response.headers.get_list("content-security-policy") == [
+        _HEADERS["Content-Security-Policy"]
+    ]
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["cache-control"] == "no-store"
+    doc = CompletionDocument(response.text)
+    assert len(doc.refresh) == len(doc.links) == 1 and doc.refresh == doc.links
+    return doc.links[0]
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+async def test_completion_document_and_decision_keep_static_policy(
+    http_flow: Harness, decision: str
+) -> None:
+    from agents_collective.auth.consent import _HEADERS
+
+    h = http_flow
+    original = dict(_HEADERS)
+    async with h.browser() as browser:
+        locator, fields = await h.shown(browser, state="private-state")
+        page = await browser.get(locator)
+        assert page.headers.get_list("content-security-policy") == [
+            original["Content-Security-Policy"]
+        ]
+        assert page.headers["referrer-policy"] == "same-origin"
+        response = await h.decide(browser, fields, decision)
+        target = completion_target(response)
+        query = parse_qs(urlsplit(target).query)
+        assert query["state"] == ["private-state"] and query["x"] == ["1"]
+        assert ("code" in query) == (decision == "approve")
+        assert all(
+            "private-state" not in v and "client.example" not in v
+            for v in response.headers.values()
+        )
+        failed = await h.decide(browser, fields, decision)
+        assert failed.status_code == 400
+        assert failed.headers["content-security-policy"] == original["Content-Security-Policy"]
+        for path in ("/login", "/healthz", "/console/keys"):
+            assert "client.example" not in (await browser.get(path)).headers.get(
+                "content-security-policy", ""
+            )
+    assert original == _HEADERS
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://client.example:443/cb?x=private",
+        "https://client.example:8443/cb",
+        "https://bücher.example/cb",
+        "https://faß.example/cb",
+        "http://127.0.0.1:8123/cb",
+        "http://127.0.0.1:8000/cb",
+        "http://[::1]:8123/cb",
+        "https://client.example/a'b\"c&d/%22/%27/%2F?x=&x=two&quoted=%22%27%26",
+    ],
+)
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_completion_target_encoding_and_meta_grammar(uri: str, decision: str) -> None:
+    from agents_collective.auth.consent import _HEADERS, _completion_html, _completion_target
+
+    state = "<&>\"'state"
+    code = "synthetic-code" if decision == "approve" else None
+    target = _completion_target(uri, state, code)
+    response = httpx.Response(
+        200, text=_completion_html(target), headers={**_HEADERS, "Referrer-Policy": "no-referrer"}
+    )
+    assert completion_target(response) == target
+    before, after = urlsplit(uri), urlsplit(target)
+    assert (after.scheme, after.netloc) == (before.scheme, before.netloc)
+    assert after.path == before.path.replace('"', "%22")
+    from urllib.parse import parse_qsl
+
+    expected = parse_qsl(before.query, keep_blank_values=True)
+    assert parse_qsl(after.query, keep_blank_values=True) == expected + (
+        [("code", code)]
+        if code is not None
+        else [("error", "access_denied"), ("error_description", "Authorization denied.")]
+    ) + [("state", state)]
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://client.example:443/cb?x=private",
+        "https://client.example:8443/cb",
+        "https://bücher.example/cb",
+        "http://127.0.0.1:8123/cb",
+        "http://[::1]:8123/cb",
+        "https://client.example/a'b\"c&d/%22/%27/%2F?x=&x=two&quoted=%22%27%26",
+    ],
+)
+async def test_completion_on_real_intent_preserves_original_binding(
+    http_flow: Harness, uri: str, decision: str
+) -> None:
+    from pydantic import AnyUrl
+
+    h = http_flow
+    client = h.client.model_copy(
+        update={"client_id": "origin-client", "redirect_uris": [AnyUrl(uri)]}
+    )
+    await OAuthClientRegistry(h.factory).register_client(client)
+    h.client = client
+    stored = str(client.redirect_uris[0])  # type: ignore[index]
+    async with h.browser() as browser:
+        _, fields = await h.shown(browser, state="<&>\"'state")
+        response = await h.decide(browser, fields, decision)
+        target = urlsplit(completion_target(response))
+        assert target.path == urlsplit(stored).path.replace('"', "%22")
+        assert parse_qs(target.query, keep_blank_values=True)["state"] == ["<&>\"'state"]
+        if decision == "approve":
+            async with h.factory() as db:
+                row = (await db.scalars(select(OAuthAuthorizationCode))).one()
+                assert row.redirect_uri == stored
+
+
+async def test_completion_policy_does_not_cross_client_or_browser(http_flow: Harness) -> None:
+    from pydantic import AnyUrl
+
+    from agents_collective.auth.consent import _HEADERS
+
+    h = http_flow
+    async with h.browser() as first, h.browser() as second:
+        first_locator, first_fields = await h.shown(first)
+        other = h.client.model_copy(
+            update={
+                "client_id": "other-client",
+                "redirect_uris": [AnyUrl("https://other.example/cb")],
+            }
+        )
+        await OAuthClientRegistry(h.factory).register_client(other)
+        h.client = other
+        second_locator, second_fields = await h.shown(second)
+        foreign = await second.get(first_locator)
+        assert foreign.status_code == 400
+        for browser, locator in ((first, first_locator), (second, second_locator)):
+            page = await browser.get(locator)
+            assert page.headers["content-security-policy"] == _HEADERS["Content-Security-Policy"]
+        assert (
+            urlsplit(completion_target(await h.decide(first, first_fields))).hostname
+            == "client.example"
+        )
+        assert (
+            urlsplit(completion_target(await h.decide(second, second_fields))).hostname
+            == "other.example"
+        )
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+@pytest.mark.parametrize("preparation", ["target", "markup"])
+async def test_completion_preparation_failure_on_pinned_post_is_atomic(
+    http_flow: Harness, monkeypatch: pytest.MonkeyPatch, decision: str, preparation: str
+) -> None:
+    from agents_collective.auth import consent
+    from agents_collective.errors import Unauthorized
+
+    h = http_flow
+    async with h.browser() as browser:
+        _, fields = await h.shown(browser)
+        async with h.factory() as db:
+            row = (await db.scalars(select(OAuthPendingAuthorization))).one()
+            before = (row.id, row.browser_nonce_hash, row.console_session_id, row.owner_user_id)
+            audits = await db.scalar(select(func.count()).select_from(Audit))
+        cleanup_called = False
+        calls = 0
+        name = "_completion_target" if preparation == "target" else "_completion_html"
+        prepare = getattr(consent, name)
+
+        def reject(*args: Any) -> str:
+            nonlocal calls
+            calls += 1
+            # Let _pending validation succeed; fail the actual decision preparation.
+            if calls == 2:
+                raise Unauthorized()
+            return cast(str, prepare(*args))
+
+        async def unexpected_cleanup(*args: Any, **kwargs: Any) -> tuple[int, int]:
+            nonlocal cleanup_called
+            cleanup_called = True
+            return (0, 0)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consent, name, reject)
+            patch.setattr(h.flow, "cleanup_terminal_in_transaction", unexpected_cleanup)
+            response = await h.decide(browser, fields, decision)
+        assert response.status_code == 400 and "location" not in response.headers
+        assert "Content-Security-Policy" in response.headers and not cleanup_called
+        assert calls == 2
+        assert await h.counts() == (1, 0, 0)
+        async with h.factory() as db:
+            row = (await db.scalars(select(OAuthPendingAuthorization))).one()
+            assert (
+                row.id,
+                row.browser_nonce_hash,
+                row.console_session_id,
+                row.owner_user_id,
+            ) == before
+            assert await db.scalar(select(func.count()).select_from(Audit)) == audits
+
+
+@pytest.mark.parametrize("boundary", ["bootstrap", "continue", "anonymous", "login-return"])
+async def test_completion_preparation_failure_before_binding(
+    http_flow: Harness, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    from agents_collective.auth import consent
+    from agents_collective.errors import Unauthorized
+
+    h = http_flow
+    async with h.browser() as browser:
+        locator = (
+            await h.intent(browser)
+            if boundary in ("bootstrap", "continue")
+            else await h.bound(browser)
+        )
+        fields = Inputs((await browser.get(locator)).text).fields if boundary == "continue" else {}
+        async with h.factory() as db:
+            row = (await db.scalars(select(OAuthPendingAuthorization))).one()
+            before = (row.browser_nonce_hash, row.console_session_id, row.owner_user_id)
+
+        def reject(_uri: str) -> str:
+            raise Unauthorized()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consent, "_completion_html", reject)
+            if boundary == "continue":
+                response = await browser.post(
+                    "/oauth/consent/continue",
+                    data=fields,
+                    headers={"Origin": h.settings.public_base_url},
+                )
+            elif boundary == "login-return":
+                await h.start(browser, locator, "csp-failure")
+                response = await browser.get("/auth/callback", params={"code": "csp-failure"})
+            else:
+                response = await browser.get(locator)
+        if boundary == "login-return":
+            assert response.status_code == 303
+            assert response.headers["location"] == "/login?error=sign_in_failed"
+            assert not browser.cookies.get("ac_session")
+            async with h.factory() as db:
+                assert not await db.scalar(select(func.count()).select_from(ConsoleSession))
+                assert not await db.scalar(select(func.count()).select_from(User))
+        else:
+            assert response.status_code == 400
+        if boundary == "bootstrap":
+            assert "set-cookie" not in response.headers
+        async with h.factory() as db:
+            row = (await db.scalars(select(OAuthPendingAuthorization))).one()
+            assert (row.browser_nonce_hash, row.console_session_id, row.owner_user_id) == before
+        assert await h.counts() == (1, 0, 0)
+
+
 class Inputs(HTMLParser):
     def __init__(self, markup: str) -> None:
         super().__init__()
@@ -259,8 +540,8 @@ async def test_actual_cookie_login_native_consent_and_immutable_code(http_flow: 
         assert page.headers["referrer-policy"] == "same-origin"
         assert (await browser.head(locator)).status_code in (200, 405)
         response = await h.decide(browser, fields)
-        assert response.status_code == 303 and response.headers["referrer-policy"] == "no-referrer"
-        query = parse_qs(urlsplit(response.headers["location"]).query)
+        assert response.status_code == 200 and response.headers["referrer-policy"] == "no-referrer"
+        query = parse_qs(urlsplit(completion_target(response)).query)
         assert query["state"] == ["雪"] and query["x"] == ["1"] and len(query["code"][0]) == 43
         assert await h.counts() == (0, 1, 1)
         async with h.factory() as db:
@@ -291,8 +572,8 @@ async def test_deny_is_explicit_atomic_and_preserves_empty_state(
     async with h.browser() as browser:
         _, fields = await h.shown(browser, **({} if state is None else {"state": state}))
         response = await h.decide(browser, fields, "deny")
-        assert response.status_code == 303
-        query = parse_qs(urlsplit(response.headers["location"]).query, keep_blank_values=True)
+        assert response.status_code == 200
+        query = parse_qs(urlsplit(completion_target(response)).query, keep_blank_values=True)
         assert query["error"] == ["access_denied"] and query["x"] == ["1"]
         assert query.get("state") == (None if state is None else [state])
         assert await h.counts() == (0, 0, 0)
@@ -407,7 +688,7 @@ async def test_competing_decisions_have_one_committed_result(
         responses = await asyncio.gather(
             h.decide(browser, fields), h.decide(browser, fields, other)
         )
-        assert sorted(r.status_code for r in responses) == [303, 400]
+        assert sorted(r.status_code for r in responses) == [200, 400]
         pending, consents, codes = await h.counts()
         assert pending == 0 and consents == codes and consents in (0, 1)
 
@@ -791,7 +1072,7 @@ async def test_code_hash_collision_rolls_back_pending_and_consent(
     async with h.browser() as browser:
         _, first = await h.shown(browser)
         success = await h.decide(browser, first)
-        code = parse_qs(urlsplit(success.headers["location"]).query)["code"][0]
+        code = parse_qs(urlsplit(completion_target(success)).query)["code"][0]
         _, second = await h.shown(browser)
         with monkeypatch.context() as patch:
             patch.setattr(
@@ -811,7 +1092,7 @@ async def test_retained_target_cap_never_evicts_grace_or_active_grants(
     h = http_flow
     async with h.browser() as browser:
         _, fields = await h.shown(browser)
-        assert (await h.decide(browser, fields)).status_code == 303
+        assert completion_target(await h.decide(browser, fields))
         async with h.factory.begin() as db:
             grant = (await db.scalars(select(OAuthConsent))).one()
             original = (await db.scalars(select(OAuthAuthorizationCode))).one()
@@ -951,7 +1232,7 @@ async def test_retained_global_cap_refuses_without_target_saturation(
     h = http_flow
     async with h.browser() as browser:
         _, fields = await h.shown(browser)
-        assert (await h.decide(browser, fields)).status_code == 303
+        assert completion_target(await h.decide(browser, fields))
         async with h.factory.begin() as db:
             grant = (await db.scalars(select(OAuthConsent))).one()
             code = (await db.scalars(select(OAuthAuthorizationCode))).one()
