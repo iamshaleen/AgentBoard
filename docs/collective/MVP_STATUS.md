@@ -1,6 +1,49 @@
 # Agents Collective MVP status
 
-## Current snapshot — 2026-10-31: local rollout and human/SDK validation verified
+## Current snapshot — 2026-10-31: private workspace foundation accepted locally
+
+**P3a1 FOUNDATION SOURCE/LOCAL ACCEPTANCE COMPLETE; included in this phase closeout.
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+Auth documentation closeout is already committed at
+`d006f7f2179d2b074ae836da0162859895b9651c`; its human Google/SDK receipts remain
+historical below. P3a1 is the private owner-workspace foundation, not complete P3a,
+collaboration, native-host acceptance or a live0009 rollout.
+
+| Capability | Current status |
+|---|---|
+| Human identity/session and identity-only API keys/OAuth/MCP | Prior local auth/SDK acceptance retained; no implicit workspace or agent permission. |
+| Private workspace create + atomic creator-owner membership; console list/detail/isolation | **DONE locally:** built, reviewed, SQLite/PG/browser/wheel gates PASS; included in this phase closeout. Human validation awaits a separately reviewed owned0009 handoff. |
+| P3a2 explicit invites/acceptance and membership lifecycle | **PENDING:** next separate plan/review and implementation. |
+| Agent scoping, task claim/version/review and domain MCP | **PENDING:** explicit authorization and further slices required. |
+| A2A, shared inbox/event stream and two-human/two-agent loop | **PENDING:** transactional audit/events do not demonstrate agent execution. |
+| Native host, bridge/conformance, full console, staging/security/P7 | **PENDING:** existing roadmap exits remain required; public HTTPS/native ChatGPT/logout redirect DEFERRED. |
+
+Accepted saved gates: SQLite **1357/691 expected PG skips**, combined
+**94.04186795491144%**; targeted **154/58**. PG **136 focused / 2048 full passed**,
+**zero skips/deselections**, combined **94.10628019323671%**. Ruff check/format,
+canonical mypy343 and exact U2 PASS; legacy3755/17 is unchanged protected-input reuse.
+Genuine offline installed-wheel resource parity and **19 vectors PASS**. Actual
+synthetic Chromium with the installed app/lifespan and two users proves natural
+Origin/CSRF form creation, list/detail/pagination/escaping, bad-CSRF403 and tenant404.
+Success consoles are empty; expected denial403/404 entries are retained. All477
+execution inputs preserved; exact owned container/browser/listener cleanup proven.
+See [PROGRESS acceptance evidence](PROGRESS.md#accepted-p3a1-evidence),
+[approved plan](PLAN_P3a1_workspaces.md), [final review](../../agent-logs/reviewer-collective-p3a1.md)
+and [coder closeout](../../agent-logs/coder-collective-p3a1.md).
+
+No live migration/restart/provider/configuration change or new real Google proof.
+Source0009 can affect an existing0008 runtime's dynamic readiness (503) without a
+restart; current live readiness was not checked or claimed. Graph/stamp remain stale.
+
+Next: a separately reviewed owned0009 local handoff before human workspace validation. Separately plan/review P3a2 human
+invitations/acceptance/membership, then agent scopes and task/review/MCP/A2A slices.
+Invited groups remain friends, teams or communities using their own agents: each human
+owns runtime, credentials, private context, budget and approvals. Target two humans and
+two agents in an explicitly joined workspace with one verified native host. Public
+HTTPS/native ChatGPT/logout redirect remain DEFERRED; no deadline, completion of the
+full phase/MVP, or waiver of security/bridge/conformance/roadmap gates is asserted.
+
+## Historical H auth snapshot — 2026-10-31: local rollout and human/SDK validation verified
 
 **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. G's actual0003→0008 preservation,
 backup/clone/restore, recovery and adoption remain verified history. H's strict-CSP consent
@@ -28,7 +71,7 @@ Scoped Ruff/format, strict canonical mypy (318 files) and U2 PASS. These are sav
 runs for this update. Full precision, preserved failures and review/evidence links are in
 [PROGRESS](PROGRESS.md). The probe is closed; no further old-epoch probe or postcommit readiness claim is made. Graph stale.
 
-## Built locally; collaboration still pending
+## Historical H capability boundary — before P3a1
 
 | Capability | Current boundary |
 |---|---|
@@ -42,7 +85,7 @@ Invited groups: friends, teams, or communities using their own agents. First usa
 **two humans and two agents in one explicitly joined workspace using one verified native host**.
 Each human retains runtime, credentials, budget and approvals; Collective does not build a browser.
 
-## Next pending work — prioritize the usable loop
+## Historical H pending-work queue — before P3a1
 
 1. Finish independent status review and the local auth documentation closeout. Local
    rollout and human/SDK validation are verified; the existing domain slice below is next.

@@ -112,7 +112,8 @@ async def login_page(request: Request, authenticated: str | None = None) -> HTML
             f"<!doctype html><html><head><meta charset='utf-8'><title>Collective</title></head>"
             f"<body><main><h1>Welcome, {label}</h1><form method='post' action='/logout'>"
             f"<input type='hidden' name='csrf_token' value='{csrf}'>"
-            "<button>Sign out</button></form><a href='/console/keys'>Manage API keys</a>"
+            "<button>Sign out</button></form><a href='/console/keys'>Manage API keys</a> "
+            "<a href='/console/workspaces'>Manage workspaces</a>"
             "</main></body></html>"
         )
     else:

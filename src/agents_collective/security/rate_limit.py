@@ -11,6 +11,7 @@ from agents_collective.config import CollectiveSettings
 from agents_collective.security.buckets import (
     InMemoryBucketStore,
     RateLimitExceeded,
+    aggregate_net,
     check_rate_limit,
     resolve_client_ip,
 )
@@ -81,3 +82,32 @@ class Limiter:
     def check_console_keys(self, request: Request, settings: CollectiveSettings) -> None:
         ip = resolve_client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
         self._consume(f"console-keys:{ip}", settings.rl_console_keys_per_minute)
+
+    def check_workspace_auth(self, request: Request, settings: CollectiveSettings) -> None:
+        ip = resolve_client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
+        network = aggregate_net(ip) or ip
+        check_rate_limit(
+            self.store,
+            f"workspace-auth:{network}",
+            capacity=60,
+            period_seconds=60,
+            now=time.monotonic(),
+        )
+
+    def check_workspace_read(self, user_id: str) -> None:
+        check_rate_limit(
+            self.store,
+            f"workspace-read:{user_id}",
+            capacity=120,
+            period_seconds=60,
+            now=time.monotonic(),
+        )
+
+    def check_workspace_create(self, user_id: str) -> None:
+        check_rate_limit(
+            self.store,
+            f"workspace-create:{user_id}",
+            capacity=10,
+            period_seconds=3600,
+            now=time.monotonic(),
+        )

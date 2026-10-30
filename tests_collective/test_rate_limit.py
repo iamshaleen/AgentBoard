@@ -65,3 +65,19 @@ def test_trusted_proxy_uses_forwarded_client_ip() -> None:
     limiter.check(request, "login", settings)
     with pytest.raises(RateLimitExceeded):
         limiter.check(request, "login", settings)
+
+
+def test_workspace_buckets_have_declared_limits_and_protected_create_prefix() -> None:
+    from agents_collective.security.buckets import PROTECTED_KEY_PREFIXES
+
+    store = InMemoryBucketStore(max_buckets=2)
+    limiter = Limiter(store)
+    settings = _settings()
+    limiter.check_workspace_auth(_request(), settings)
+    limiter.check_workspace_read("synthetic-user")
+    for _ in range(10):
+        limiter.check_workspace_create("synthetic-user")
+    with pytest.raises(RateLimitExceeded):
+        limiter.check_workspace_create("synthetic-user")
+    assert "workspace-create:" in PROTECTED_KEY_PREFIXES
+    assert any(key.startswith("workspace-create:") for key in store._protected)

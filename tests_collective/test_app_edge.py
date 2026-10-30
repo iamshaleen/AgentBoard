@@ -645,13 +645,18 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
                 result.update(inventory(route.original_router.routes))
         return result
 
-    # Captured from the pre-slice cd72d3b app; includes non-OpenAPI routes.
+    # Captured from cd72d3b plus five approved P3a1 routes, including non-OpenAPI routes.
     expected = {
         ("/openapi.json", ("GET", "HEAD")),
         ("/docs", ("GET", "HEAD")),
         ("/docs/oauth2-redirect", ("GET", "HEAD")),
         ("/redoc", ("GET", "HEAD")),
         ("/v1/me", ("GET",)),
+        ("/console/workspaces", ("GET",)),
+        ("/console/workspaces/{workspace_id}", ("GET",)),
+        ("/console/api/workspaces", ("GET",)),
+        ("/console/api/workspaces", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}", ("GET",)),
         ("/console/keys", ("GET",)),
         ("/console/api/api-keys", ("GET",)),
         ("/console/api/api-keys", ("POST",)),

@@ -312,3 +312,35 @@ async def key_app(tmp_path: Path, key_settings: CollectiveSettings) -> AsyncIter
             )
             owners.append(await issue_session(app.state.sessionmaker, settings, user.id))
         yield app, owners
+
+
+@pytest_asyncio.fixture
+async def workspace_app(
+    isolated_auth_engine: AsyncEngine,
+    key_settings: CollectiveSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[Any]:
+    """Workspace-only real ASGI composition on each migrated backend; old key_app is untouched."""
+    import agents_collective.app as app_module
+    from agents_collective.auth.sessions import issue_session, resolve_user
+    from agents_collective.migrations import upgrade_to_head_async
+
+    settings = key_settings.model_copy(update={"public_base_url": "http://testserver"})
+    monkeypatch.setattr(app_module, "build_engine", lambda _settings: isolated_auth_engine)
+    app = app_module.create_app(settings)
+    await upgrade_to_head_async(isolated_auth_engine)
+    owners = []
+    async with app.router.lifespan_context(app):
+        for _ in range(2):
+            user = await resolve_user(
+                app.state.sessionmaker,
+                settings,
+                {
+                    "issuer": settings.supabase_url + "/auth/v1",
+                    "id": str(uuid.uuid4()),
+                    "email": None,
+                    "display_name": "Synthetic owner",
+                },
+            )
+            owners.append(await issue_session(app.state.sessionmaker, settings, user.id))
+        yield app, owners

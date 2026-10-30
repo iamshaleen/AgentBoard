@@ -173,6 +173,8 @@ async def test_root_login_callback_me_logout_and_two_browser_sessions(
                 and callback.headers["location"] == "/login?authenticated=1"
             )
             assert first.cookies.get("ac_session")
+            signed_in = await first.get("/login")
+            assert "Manage workspaces" in signed_in.text
             me = await first.get("/auth/me")
             assert me.status_code == 200
             content = me.json()

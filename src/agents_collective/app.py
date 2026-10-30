@@ -34,6 +34,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agents_collective.api.account import router as account_router
 from agents_collective.api.console_keys import router as console_keys_router
+from agents_collective.api.console_workspaces import router as console_workspaces_router
 from agents_collective.auth.login import router as login_router
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.routes import mount_auth, oauth_lifespan
@@ -575,8 +576,10 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.state.login_limiter = Limiter()
     app.state.api_limiter = Limiter()
     app.state.console_key_limiter = Limiter()
+    app.state.workspace_limiter = Limiter()
     app.include_router(account_router)
     app.include_router(console_keys_router)
+    app.include_router(console_workspaces_router)
     app.include_router(login_router)
     store = OAuthTokenStore(app.state.sessionmaker, resolved)
     mount_auth(app, store)

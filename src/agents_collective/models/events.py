@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, String
+from sqlalchemy import JSON, BigInteger, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agents_collective.db import Base, UTCDateTime
@@ -23,3 +23,19 @@ class Audit(Base):
     target: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ip_net: Mapped[str | None] = mapped_column(String(64), nullable=True)
     detail: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+
+
+class Event(Base):
+    """Append-only workspace event tail; references are intentionally not foreign keys."""
+
+    __tablename__ = "ac_events"
+    __table_args__ = (Index("ix_ac_events_workspace_id", "workspace_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_member: Mapped[str | None] = mapped_column(String(36))
+    actor_agent: Mapped[str | None] = mapped_column(String(36))
+    refs: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    audience: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)

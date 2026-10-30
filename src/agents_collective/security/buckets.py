@@ -114,6 +114,7 @@ PROTECTED_KEY_PREFIXES: tuple[str, ...] = (
     "invite_preview",
     "login",
     "login_code",
+    "workspace-create:",
 )
 
 #: Pinned global counters. None in Collective yet (AgentBoard's mail and global-login buckets

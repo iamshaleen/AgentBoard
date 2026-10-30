@@ -1,5 +1,78 @@
 # Agents Collective: progress report
 
+## Current checkpoint — 2026-10-31: P3a1 private workspace foundation accepted locally
+
+**P3a1 FOUNDATION SOURCE/LOCAL ACCEPTANCE COMPLETE; INCLUDED IN THIS PHASE CLOSEOUT.
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+The earlier local auth documentation closeout is committed at
+`d006f7f2179d2b074ae836da0162859895b9651c`; its Google/SDK and rollout receipts are
+retained below as historical evidence. No future P3a1 commit SHA is preclaimed.
+
+The bounded human console now provides private workspace creation with atomic owner
+membership, membership-filtered list/detail, strict cookie/session/admission/CSRF and
+input checks, retained-owner quota, transactional audit/events, peer-text markers and
+secret scanning. API keys and OAuth remain identity-only: no workspace REST/MCP or
+agent authority is granted. No invite, join, agent, task or A2A workflow was added.
+
+| Capability | Status and boundary |
+|---|---|
+| Private workspace + creator owner membership; human console create/list/detail | **DONE locally:** source built, both-store gates and independent source acceptance PASS; included in this phase closeout. Human validation awaits a separately reviewed owned0009 handoff. |
+| Explicit invitations, human acceptance and membership lifecycle | **PENDING P3a2:** separate plan/review and implementation. Owner creation is not invitation acceptance. |
+| Agent registration/scoping; task claims/versions/review; domain MCP | **PENDING:** explicit permissions and later reviewed slices. |
+| Shared inbox/event stream, A2A and two-human/two-agent execution loop | **PENDING:** stored audit/events and polling alone do not prove collaboration or agent execution. |
+| Native host, bridge/conformance, staging/security/P7 and full console | **PENDING:** existing roadmap gates remain required; public HTTPS/native ChatGPT/logout redirect stay DEFERRED. |
+
+### Accepted P3a1 evidence
+
+These are retained executions accepted by the independent reviewer, not reruns for
+this documentation change. Combined coverage means statements plus branches over the
+whole Collective package, with the unchanged >=90% gate.
+
+| Gate | Accepted result |
+|---|---|
+| Full SQLite; targeted SQLite | **1357 passed / 691 expected PG-only skips**, **94.04186795491144%** combined; targeted **154 passed / 58 expected PG skips**. |
+| Owned PG17.11 | Focused **136 passed**; unfiltered full **2048 passed**; **zero skips/deselections**, **94.10628019323671%** combined. |
+| Static and protection | Changed-file Ruff check + format PASS (37 Python files); canonical mypy **343 files PASS**; exact CI U2 PASS with U2_BASE unset. AgentBoard **3755/17 is protected-input historical reuse only**, not a new run. |
+| Genuine installed wheel | Configured Hatchling build, offline pip installation and import outside checkout PASS; packaged/canonical resources byte-identical; **19 scanner vectors PASS**. |
+| Actual synthetic Chromium | Installed app + real create_app/lifespan/session/CSRF/storage, synthetic upstream login, two users: native form create/list/detail, cursor-follow pagination, escaping, bad-CSRF403 and tenant404 PASS. Positive consoles empty; expected403/404 denial errors retained. |
+| Preservation and cleanup | All477 frozen inputs preserved during execution; protected341 and old5 hashes retained. Exact owned container/anonymous-volume absence and browser/Chromium/loopback-listener cleanup proven. |
+
+[Approved cumulative R2 plan](PLAN_P3a1_workspaces.md),
+[Astra plan approval](../../agent-logs/plan-reviewer-collective-p3a1.md),
+[final independent source/acceptance APPROVE](../../agent-logs/reviewer-collective-p3a1.md)
+and [coder closeout/failure history](../../agent-logs/coder-collective-p3a1.md) bind the
+41-file source/test/contract candidate SHA256
+`337c2ef7ab28666967cbaeba6bd09104b0768f9d0841c6a38e06df010e460792`.
+Retained local evidence: [SQLite output](/private/tmp/p3a1-sol-full-sqlite-final.txt),
+[SQLite coverage JSON](/private/tmp/p3a1-sol-sqlite-final-coverage.json),
+[PG receipt](/private/tmp/p3a1-pg-handoff-refresh-a_wx_ci3/evidence.json),
+[browser/wheel receipt](/private/tmp/p3a1-browser-wheel-zbhvjw0l/evidence.json),
+[wheel proof](/private/tmp/p3a1-browser-wheel-zbhvjw0l/wheel-evidence.json),
+[browser proof](/private/tmp/p3a1-browser-wheel-zbhvjw0l/browser-evidence.json) and
+[cleanup proof](/private/tmp/p3a1-browser-wheel-zbhvjw0l/browser-cleanup.json).
+Temporary paths are retained local artifacts, not portable/public deployment links.
+
+This synthetic upstream/installed-app browser proof is not real Google or native
+ChatGPT/other chat-host acceptance. No live database migration, restart, provider or
+configuration change occurred. Source head0009 can make the existing0008 runtime's
+dynamic readiness return503 even without a restart; no current healthy/live0009
+readiness claim is made. No readiness masking/caching was introduced. Graph stale;
+the existing query stamp is untouched by this docs closeout.
+
+### Next concrete work
+
+1. Before human workspace validation, separately plan/review an owned0009 local
+   handoff with preservation, ownership and recovery checks.
+2. Separately plan/review P3a2 explicit invitations, human acceptance and membership
+   lifecycle; then agent registration/workspace scoping with explicit permissions.
+3. Build task claim/submit/version/review, domain MCP and A2A/inbox/event-stream slices
+   in approved dependency order toward the two-human/two-agent loop. Each human retains
+   runtime, credentials, private context, budget and approvals.
+4. Verify one native host with its authorized setup/consent/discovery/refresh/revoke/
+   isolation flow when separately authorized. Public HTTPS/native ChatGPT and logout
+   redirect remain DEFERRED. Bridge/conformance, security/remediation, broader host and
+   full-roadmap/P7 requirements remain mandatory. No deadline or waiver is asserted.
+
 ### Active local-only instruction and deferred staging TODOs (2026-10-30)
 
 Implement and test locally now. Public staging and external/native validation are deferred per user; neither blocks local implementation or local gates. No deployment or public URL is authorized now.
@@ -7,7 +80,7 @@ Implement and test locally now. Public staging and external/native validation ar
 - [ ] **DEFERRED per user:** Configure a public HTTPS staging origin with its issuer/resource, exact callback URLs and allowlists after local gates and a later authorized staging setup.
 - [ ] **DEFERRED per user:** After local gates, run the associated HTTPS/native ChatGPT OAuth/MCP smoke covering consent, discovery, tools, refresh, revocation, security and tenant isolation. This is future validation, not completed or implied by local tests.
 
-## Current checkpoint — 2026-10-31: local rollout and human/SDK validation verified
+## Historical H auth checkpoint — 2026-10-31: local rollout and human/SDK validation verified
 
 **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. G's actual0003→0008 migration,
 pre-start preservation/backup/clone/restore, recovery and adoption remain VERIFIED history.
@@ -53,7 +126,7 @@ precedes any docs-only commit. The probe is closed; no further probe under the o
 is planned, and this closeout does not rebind or claim a current postcommit readiness guard.
 Public HTTPS/native ChatGPT and logout redirect remain DEFERRED. Graph stale.
 
-## Next pending work — existing dependency order
+## Historical H pending-work queue — before P3a1
 
 1. Finish independent status review and the local auth documentation closeout. Local
    rollout and human/SDK validation are verified; the existing domain slice below is next.
@@ -206,7 +279,7 @@ Logout CSRF follow-up, 2026-10-29: separate plan review r2 **APPROVE**; narrow i
 
 Historical P2A checkpoint (before logout fix): As of 2026-10-29. P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 
-## Current summary — 2026-10-31
+## Historical H auth summary — 2026-10-31
 
 P1 CLOSED; P2 IN PROGRESS; MVP NOT READY. G migration/recovery/adoption remain verified
 history. H local rollout and human/SDK validation are verified, including refresh rotation
@@ -353,7 +426,7 @@ Recommended default in brackets. The default is what the work assumes until the 
 
 ## NEXT STEPS AND PLAN ITEMS
 
-### a. Immediate next steps, in order
+### a. Historical immediate steps — superseded by current checkpoint above
 
 1. **P1 foundations closed** after all approved gates passed. Graph extraction predates final metadata edits; no recursive refresh is requested.
 2. P2B1 independent finished-work review APPROVE and owned local handoff VERIFIED; retained evidence in reviewer/verifier logs.
@@ -394,7 +467,7 @@ Future roles: Sol plans, orchestrates, fixes review findings, and reviews finish
 | Order | Phase | Delivers | Exit criterion (one line) | Roles |
 |---|---|---|---|---|
 | 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | P2A Google identity reviewed; P2B1 identity-only keys/CLI/owner console verified; local SDK AS/OAuth/MCP VERIFIED; workspace/agent permissions pending | Local rollout and human/SDK validation VERIFIED; native-host/public HTTPS proof DEFERRED; P2 IN PROGRESS | Coder, independent reviewer and local verifier receipts recorded |
-| 4 | P3a Core domain, REST, isolation (§6 Phase 3a) | Workspaces, invites, tasks (claims, versions, reviews), inbox, events, privacy export and purge, REST API, isolation matrix, hub secret scanner | Tests green on SQLite and Postgres; matrix covers every operation | Luna implements/builds; Sol reviews |
+| 4 | P3a Core domain, REST, isolation (§6 Phase 3a) | P3a1 private owner-workspace foundation DONE locally; invitations, remaining membership lifecycle, agents, tasks, inbox/stream, privacy/purge and domain REST still pending | P3a1 source/local acceptance complete and included in this phase closeout; full P3a exit remains pending | Approved Sol/Astra planning and sequential implementation/review roles |
 | 5 | P3b MCP tools, join pages, background, end-to-end (§6 Phase 3b) | 12 core and 17 extra MCP tools; join and key pages; background sweepers; two-user end-to-end test; untrusted-content wrapper | Tests green on both databases | Luna implements/builds; Sol reviews |
 | 6 | P8a A2A core (§6 Phase 8a) | Public and extended Agent Cards; A2A JSON-RPC endpoint on the same inboxes; a2a-sdk pin | A2A conformance tests green on both databases; no outbound forwarder yet | Luna implements/builds; Sol reviews |
 | 7 | P10 Contract and event stream (§6 Phase 10) | `/v1/stream` (SSE with resume); refusal of credentials in query strings; `/v1/meta`; contract v1 files | Stream tests green on both databases; contract v1 marked frozen | Luna implements/builds; Sol reviews |

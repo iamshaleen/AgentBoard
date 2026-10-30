@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from agents_collective.models.api_keys import ApiKey
 from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPending
-from agents_collective.models.events import Audit
+from agents_collective.models.events import Audit, Event
 from agents_collective.models.identity import Identity, User
 from agents_collective.models.oauth import (
     OAuthAuthorizationCode,
@@ -15,6 +15,7 @@ from agents_collective.models.oauth import (
     OAuthTokenFamily,
     OAuthTokenPair,
 )
+from agents_collective.models.workspace import Member, Workspace
 
 __all__ = [
     "ApiKey",
@@ -22,6 +23,8 @@ __all__ = [
     "AuthAdmission",
     "ConsoleSession",
     "Identity",
+    "Event",
+    "Member",
     "LoginPending",
     "OAuthAuthorizationCode",
     "OAuthClient",
@@ -31,4 +34,5 @@ __all__ = [
     "OAuthTokenFamily",
     "OAuthTokenPair",
     "User",
+    "Workspace",
 ]

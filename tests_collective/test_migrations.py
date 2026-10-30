@@ -178,7 +178,7 @@ async def test_audit_survives_0002_downgrade_and_reupgrade(
                 )
             ).scalar_one() == "migration.test"
 
-    await migrate("head")
+    await migrate("0008")
     await migrate("0001")
     with pytest.raises(SchemaNotAtHead):
         await check_revision(file_engine)
@@ -446,9 +446,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0008"
+    assert head_revision() == "0009"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0008"]
+    assert script.get_heads() == ["0009"]
+    assert script.get_revision("0009").down_revision == "0008"
     assert script.get_revision("0008").down_revision == "0007"
     assert script.get_revision("0007").down_revision == "0006"
     assert script.get_revision("0006").down_revision == "0005"
@@ -706,13 +707,16 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
         missing.add("ac_oauth_clients")
     if revision == "0007":
         missing = {"ac_oauth_client_activity"}
+    if revision == "0008":
+        missing = {"ac_workspaces", "ac_members", "ac_events"}
+    missing.update({"ac_workspaces", "ac_members", "ac_events"})
     expected: list[Any] = []
     for name in sorted(missing):
         table = Base.metadata.tables[name]
         expected.append(("add_table", table))
         expected.extend(("add_index", index) for index in table.indexes)
     for name, columns in _D_COLUMNS.items():
-        if revision == "0007" or name in missing:
+        if revision in {"0007", "0008"} or name in missing:
             continue
         table = Base.metadata.tables[name]
         expected.extend(("add_column", None, name, table.c[column]) for column in sorted(columns))
@@ -739,7 +743,7 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
                     for c in table.constraints
                     if c.__class__.__name__ == "CheckConstraint"
                     and (
-                        revision == "0007"
+                        revision in {"0007", "0008"}
                         or not str(c.name).endswith(("session_owner_pair", "oauth_context_pair"))
                     )
                 }
@@ -828,10 +832,12 @@ async def test_0006_preserves_oauth_pending_and_login_state(
             }
 
     before = await snapshot()
-    await upgrade_to_head_async(engine)
+    await _revision(engine, "0008")
     assert await current_revision(engine) == "0008"
-    assert await snapshot() == before and await _drift(engine) == []
-    await check_revision(engine)
+    assert await snapshot() == before
+    await _assert_historical_drift(engine, "0008")
+    with pytest.raises(SchemaNotAtHead):
+        await check_revision(engine)
     from agents_collective.models import LoginPending, OAuthConsent, OAuthPendingAuthorization
 
     factory = async_sessionmaker(engine)
@@ -1363,7 +1369,7 @@ async def _graph_snapshot(engine: AsyncEngine, metadata: Any) -> Any:
         return data, shape
 
 
-async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine) -> None:
+async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine) -> None:  # noqa: PLR0915 (sequential schema preservation proof)
     from datetime import timedelta
 
     from agents_collective.db import to_aware_utc
@@ -1388,9 +1394,9 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
     } <= inbound
     first = None
     for turn in range(2):
-        await upgrade_to_head_async(engine)
+        await _revision(engine, "0008")
         assert await current_revision(engine) == "0008"
-        assert await _drift(engine) == []
+        await _assert_historical_drift(engine, "0008")
         assert await _graph_snapshot(engine, metadata) == before
         async with engine.connect() as conn:
             activity = (
@@ -1416,6 +1422,10 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
                 assert not await conn.run_sync(
                     lambda c: inspect(c).has_table("ac_oauth_client_activity")
                 )
+    await upgrade_to_head_async(engine)
+    assert await current_revision(engine) == "0009"
+    assert await _drift(engine) == []
+    assert await _graph_snapshot(engine, metadata) == before
     # New physical connection enforces FK/check/uniqueness after both directions.
     from sqlalchemy.exc import IntegrityError
 
@@ -1468,7 +1478,7 @@ async def test_0008_transactional_fault_rollback_retry(
     engine = isolated_auth_engine
     metadata = await _seed_activity_graph(engine)
     if stage == "downgrade":
-        await upgrade_to_head_async(engine)
+        await _revision(engine, "0008")
     expected_revision = "0008" if stage == "downgrade" else "0007"
     before = await _graph_snapshot(engine, metadata)
     fired = False
@@ -1500,9 +1510,9 @@ async def test_0008_transactional_fault_rollback_retry(
     event.listen(engine.sync_engine, "after_cursor_execute", fault)
     try:
         with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
-            await _revision(
-                engine, "0007", down=True
-            ) if stage == "downgrade" else await upgrade_to_head_async(engine)
+            await _revision(engine, "0007", down=True) if stage == "downgrade" else await _revision(
+                engine, "0008"
+            )
     finally:
         event.remove(engine.sync_engine, "after_cursor_execute", fault)
     assert fired
@@ -1527,9 +1537,9 @@ async def test_0008_transactional_fault_rollback_retry(
             async with independent.begin():
                 await independent.execute(insert(pending).values(**invalid))
     if stage == "downgrade":
-        assert await _drift(engine) == []
+        await _assert_historical_drift(engine, "0008")
         await _revision(engine, "0007", down=True)
-    await upgrade_to_head_async(engine)
+    await _revision(engine, "0008")
     assert await current_revision(engine) == "0008"
     assert await _graph_snapshot(engine, metadata) == before
 

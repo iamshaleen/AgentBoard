@@ -2,7 +2,44 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current local AS/OAuth/MCP status — 2026-10-31
+## Current source status — 2026-10-31: P3a1 private workspace foundation
+
+**P3a1 source/local acceptance complete; included in this phase closeout.**
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. Local auth documentation closeout is
+committed at `d006f7f2179d2b074ae836da0162859895b9651c`; earlier auth/runtime receipts
+below are historical. No future commit SHA or live0009 success is preclaimed.
+
+| Local capability | Boundary |
+|---|---|
+| Private workspace creation with creator-owner membership; cookie-only human console list/detail | **DONE locally** with atomic audit/events, membership isolation and text/secret protections. Human use awaits a separately reviewed owned0009 local handoff. |
+| Explicit invites/acceptance/membership lifecycle | **PENDING P3a2**, separately planned/reviewed. |
+| Agent scopes, tasks/review/domain MCP, inbox/stream/A2A | **PENDING**; API keys/OAuth remain identity-only. No shared-agent execution is demonstrated. |
+
+Accepted saved evidence: PG **136 focused / 2048 full**, zero skips/deselections,
+**94.10628019323671%** combined; SQLite **1357/691 expected PG skips**,
+**94.04186795491144%** combined, targeted154/58. Ruff check/format, mypy343 and exact
+U2 PASS; legacy3755/17 is protected-input historical reuse. Genuine offline wheel
+installed outside checkout: resource parity and19 vectors PASS. Two-user synthetic
+Chromium/installed-app native forms, create/list/detail/pagination/escaping, bad-CSRF403
+and tenant404 PASS; positive consoles empty, expected negative errors retained. All477
+execution inputs preserved and exact owned container/browser/listener cleanup proven.
+
+[Approved R2 plan](PLAN_P3a1_workspaces.md), [Astra approval](../../agent-logs/plan-reviewer-collective-p3a1.md),
+[final independent review](../../agent-logs/reviewer-collective-p3a1.md),
+[coder/evidence closeout](../../agent-logs/coder-collective-p3a1.md) and
+[full results and retained evidence links](PROGRESS.md#accepted-p3a1-evidence).
+Browser proof uses a synthetic upstream with real installed app/lifespan/session/CSRF;
+it is not real Google or native chat-host acceptance. No live migration/restart/provider/
+configuration change occurred. Source0009 may cause existing0008 dynamic readiness503;
+no current healthy readiness claim. Graph/stamp stale and untouched by this closeout.
+
+Next: separately reviewed owned0009 handoff, P3a2 explicit
+human invitations/acceptance/membership, then agent scoping/task/review/MCP/A2A toward
+the two-human/two-agent loop and one verified native host. Public HTTPS/native ChatGPT
+and logout redirect remain DEFERRED. Full-roadmap/security/bridge/conformance gates
+remain mandatory; no deadline or complete P3a/MVP claim. See [MVP_STATUS](MVP_STATUS.md).
+
+## Historical H local AS/OAuth/MCP status — 2026-10-31
 
 **Local rollout and human/SDK validation verified.** G's schema0008 migration/preservation,
 recovery and adoption remain verified history. H's strict-CSP consent repair is committed
