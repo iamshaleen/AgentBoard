@@ -370,3 +370,129 @@ VERDICT: PLANNER DRAFT READY FOR SEPARATE ASTRA REVIEW.
 OUTSIDE COVERAGE: none; no extra CLI/model/paid calls authorized.
 **UNRESOLVED DECISIONS:**
 - Separate Astra review of this exact plan; later feature scope, deployment and compatibility gates remain future work.
+
+
+## Amendment 1 — pending Astra review: protected basename exclusion
+
+Status: PENDING SEPARATE ASTRA APPROVAL; planning only, 2026-10-30 Asia/Singapore.
+This appended amendment changes only the step6 ignore safety remedy and the related
+step11 exact-path allowlist. Original plan/history above remain intact; its R2 approval
+bound SHA256 ee61f76463fb66c35e79788aaca62725eefb6ab940f2c8f101fa2af8e58ec02f,
+not this newly amended plan. Requested planning role gpt-6.1-sol; actual runtime
+independently UNVERIFIED. No independent review/self-approval is claimed.
+
+ISSUE-001 checkpoint: product commit833af3359ebaf79721e9750501b1b68dfcfb0b25
+remains valid. Runner stopped before detect: effective exclusion accepts the protected
+PROJECTCLAUDE.md basename at root/nested/deep paths, while CLAUDE.md is excluded.
+No forbidden contents were opened. All1337 graph files matched the external backup;
+66accepted source/test/lock hashes and59product-commit files matched. Graph generation,
+metadata updates and final freshness gates have NOT run. Retained evidence:
+/private/tmp/graphify-p2b1-checkpoint-vfufakn9/{ignore-probes.json,preservation.json,qa/evidence.json}.
+The blocked inventory there is NOT a stage2-ready manifest.
+
+1. **Separate bounded review before execution.** Parent dispatches the requested
+   gpt-6-astra reviewer with gstack /plan-eng-review, scoped to this amendment and
+   its effects on original steps6–11. Reviewer writes ONLY
+   agent-logs/plan-reviewer-p2b1-checkpoint-mvp-amendment1.md with the full current
+   amended-plan SHA256, actual model attestation limits, APPROVE or required changes,
+   and explicit findings on preservation, scanner safety and final commit coverage.
+   Planner revises only this appended section and own runner-log planning entry until
+   approved. No extra CLI model selection, provider call, subagent or self-approval.
+   The parent handles the separate reviewer delegation; this planning invocation stops
+   after returning the amendment. No ignore edit or graph generation before fresh APPROVE.
+
+2. **Extend runner write authority by exactly one persistent policy line, after approval.**
+   In root .graphifyignore, existing section `# Forbidden instruction basename, at every depth.`,
+   append exactly the literal basename pattern `PROJECTCLAUDE.md` immediately after
+   the existing `CLAUDE.md` line. Preserve every existing byte/rule, including /AGENTS.md
+   and /.claude/settings.local.json; add only `PROJECTCLAUDE.md` plus its newline.
+   No leading slash, glob broadening, negation, removal, weakening or unrelated formatting.
+   This approved step explicitly authorizes the designated graphify-runner to write that
+   one line as part of step6 preflight. Use the persistent policy, without a hidden
+   per-run extra_excludes override. No other config, product source/test, private state,
+   runtime, dependency or toolkit repair is authorized.
+
+3. **Preservation and backup before the policy edit or scanning.** Verify actual HEAD833af33,
+   empty index, approved amended-plan/reviewer hashes, accepted66 and five Figma hashes.
+   Retain complete /private/tmp/graphify-p2b1-checkpoint-vfufakn9/graphify-out backup and
+   initial status/deletion inventory. It may be reused only after exact current-to-backup
+   graph file-set and SHA256 equivalence; otherwise preserve it and create a fresh external
+   full graph/cache/manifest/cost backup, documenting drift and stopping on unexplained changes.
+   Record pre/post .graphifyignore bytes and SHA256, prove the sole line addition, and keep
+   original plan prefix unchanged. Rebaseline authorized deltas explicitly: this appended
+   plan amendment, the separate review receipt, the one policy line and own runner log;
+   preserve original status-metadata allowances and all other public/private/Figma boundaries.
+   Do not excuse unrelated drift through a blanket new baseline. Record provenance in own
+   runner log and final generated checkpoint-p2b1-source-audit.json.
+
+4. **Re-run pathname-only preflight BEFORE detect or word counts.** Use installed
+   graphify.detect._load_graphifyignore and _is_scan_ignored, with actual root, effective
+   nested rules and explicit-ignore handling for both tracked and untracked paths.
+   Test CLAUDE.md and PROJECTCLAUDE.md individually at root, nested/ and a/b/;
+   require each to be excluded before any classification/content/word-count read.
+   Inventory actual filenames through Git path listings and safe directory entries,
+   without opening forbidden contents, following symlinks, or entering private/credential/
+   DB/runtime trees. Check every encountered protected basename against effective rules;
+   report actual pathnames or zero matches honestly, plus excluded/unreachable subtree
+   limits. An incomplete safety gate is not PASS. Retain private env/config/key/DB/WAL/SHM/
+   backup/temp exclusions and public.env.collective.example exception; supported public
+   source positive controls must remain admissible. Any failure stops again for review.
+
+5. **Resume the full previously approved steps7–10 unchanged after gates pass.**
+   No AST-only shortcut, force/shrink bypass, global extractor fix or new paid call.
+   Select the latest amended PLAN_p2b1_checkpoint_mvp.md, finalized amendment-review
+   receipt and finalized checkpoint logs/status versions for full semantic indexing.
+   Include .graphifyignore in policy provenance and classify it through the actual
+   scanner: if supported, process with its real type; if unclassified/unsupported,
+   record its exact policy hash and classification outside the indexed-input set.
+   Never invent a semantic/AST cache result or manifest stamp for unsupported config.
+   Preserve PLANNED future features, source-tier ownership, unaffected directional triples
+   and full hyperedge-record multisets, existing valid graph dirt/cache invalidations,
+   privacy exclusions, pending queue, cost honesty and all original functional QA gates.
+
+6. **Keep the original step9 source-finalization order.** First successful integrity
+   pass permits checkpoint/graph metadata updates to the original three status docs;
+   preserve MVP capabilities/table and conditional60–120hours/20h-week/Nov20–Dec11 forecast.
+   Finalize own runner source log and all selected receipts before the final affected
+   semantic pass. Checkpointer receipt remains immutable. Amended plan and review receipt
+   must be their latest finalized versions in the same EOF/hash/cache/manifest freshness
+   audit. No source/log/status/policy/plan/review edits after final generation; a necessary
+   later edit requires repeating its affected pass and freshness gates. Final results go
+   only in generated audit/external evidence, avoiding self-reference and preclaimed success.
+
+7. **Extend step11 commit2 exact-path allowlist; no staging in this invocation.**
+   In addition to all original exact audited graph outputs/deletions, the three status
+   documents and both checkpointer/runner execution receipts, explicitly include:
+   `.graphifyignore`, `docs/collective/PLAN_p2b1_checkpoint_mvp.md`, and
+   `agent-logs/plan-reviewer-p2b1-checkpoint-mvp-amendment1.md`.
+   The runner's eventual external FINAL path-level manifest must enumerate these actual
+   deltas with SHA256 or deletion markers alongside all valid pre-existing graph deltas.
+   No blanket stage; no source/tests/Figma/private inputs in commit2. Commit2 consumes
+   product833af33 plus approved later working policy/plan/receipt/status metadata; do not
+   claim these later changes were inside833af33. These additions close the dirty-plan/
+   policy/review-receipt gap after commit2. Parent's separate authorized committer handles
+   step11, normal hooks and exact cached-diff checks; runner never stages or commits.
+
+8. **Acceptance and stopping point.** Amendment approval authorizes only this necessary
+   safety correction and original pipeline, not product features or toolkit changes.
+   Require exact one-line policy diff, root/nested/deep predicate and actual-name inventory
+   evidence, preservation exceptions limited as above, unchanged full extraction/freeze/
+   final QA contracts, and stage2 manifest coverage of all three newly allowed paths.
+   Missing/stale Astra approval, wider policy diff, unexpected source/index drift or failed
+   safety/integrity gate stops execution, preserving valid product commit and backups.
+   Current planning deliverable is ready for review only; graph remains stale/blocked.
+
+### Amendment 1 planning checks
+
+Architecture: reuse existing scanner policy, no new classes/services or infrastructure.
+Quality: one persistent basename line, append-only plan/history, independent fresh review.
+Tests: existing predicate probes and pathname inventory; no product tests or new dependencies.
+Performance: full incremental pipeline/cache reuse unchanged; no new scan before safety PASS.
+Only this plan and agent-logs/graphify-runner-p2b1-checkpoint-mvp.md change in this planning step.
+Applied gstack /plan-eng-review framework for bounded planning, not independent review.
+Stateful startup/telemetry/logging and extra voices omitted under explicit caller limits.
+No graphify orientation query needed for these known files; no query cache stamp written.
+
+VERDICT: AMENDMENT 1 READY FOR SEPARATE ASTRA REVIEW; NOT APPROVED OR EXECUTED.
+**UNRESOLVED DECISIONS:**
+- Separate gpt-6-astra approval of this exact amended-plan digest before the one-line policy edit.

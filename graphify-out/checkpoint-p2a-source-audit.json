@@ -1,0 +1,1165 @@
+{
+  "input_commit": "127d2f794c8630d421e428bd3584292e8a91f441",
+  "snapshot_utc": "2026-10-29T16:07:14.225613+00:00",
+  "ast_coverage": [
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/app.py",
+      "sha256": "69f2005a1b7af1ccdfacdac221a2a783b49d024209df41ea31717a7da9ec782b",
+      "bytes": 21721,
+      "lines": 554,
+      "ranges": [
+        [
+          1,
+          554
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/auth/__init__.py",
+      "sha256": "5f9b797730d685f825813ef4860ea19aa548560a55c1f9cbbd75162c7e9f050a",
+      "bytes": 80,
+      "lines": 1,
+      "ranges": [
+        [
+          1,
+          1
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/auth/login.py",
+      "sha256": "0addc255640ac49f04ff9c352d72d6004f2f1f7b2c2d7eb157af986392ef56ef",
+      "bytes": 9540,
+      "lines": 259,
+      "ranges": [
+        [
+          1,
+          259
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/auth/sessions.py",
+      "sha256": "c73b752c5985c4ff9cff130848bf7e28a7623f74d5a4d8e31793c0c3671f938e",
+      "bytes": 13970,
+      "lines": 400,
+      "ranges": [
+        [
+          1,
+          400
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/auth/supabase.py",
+      "sha256": "c6e62335894ff032992dc9df54ea3e3b3ef9a325ef273869c35c20b9d3c1545b",
+      "bytes": 8069,
+      "lines": 221,
+      "ranges": [
+        [
+          1,
+          221
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/config.py",
+      "sha256": "7d06826edc7cbf53220bcef217ec46e7cc329eb55f3868dfed85765ae5a6b283",
+      "bytes": 10405,
+      "lines": 249,
+      "ranges": [
+        [
+          1,
+          249
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/logging.py",
+      "sha256": "5c2c81d6570f87d7093bbd165d5161040c19abd6c9acbc3a3fe469e24407b58c",
+      "bytes": 8301,
+      "lines": 214,
+      "ranges": [
+        [
+          1,
+          214
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/migrations/versions/0002_hosted_login.py",
+      "sha256": "d40c277c5e2544abe725660a761cc886c75c16c0dcb209e714e72b0c01f8e3e2",
+      "bytes": 5056,
+      "lines": 114,
+      "ranges": [
+        [
+          1,
+          114
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/models/__init__.py",
+      "sha256": "8991981ed255431672d0b32d330b3802f23fa5b16e6130b536e9394a8402302e",
+      "bytes": 416,
+      "lines": 9,
+      "ranges": [
+        [
+          1,
+          9
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/models/auth.py",
+      "sha256": "fc0bcb8e28e7d8d4059b4334e7306d7f604db85029919f989b485042dae2add8",
+      "bytes": 2314,
+      "lines": 53,
+      "ranges": [
+        [
+          1,
+          53
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/models/identity.py",
+      "sha256": "f9848cd520efb8581c4d6067ef7c3659d4ae5031e54b1dd8d9212442b7ec718a",
+      "bytes": 1781,
+      "lines": 44,
+      "ranges": [
+        [
+          1,
+          44
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/security/csrf.py",
+      "sha256": "fede14881e148550ef0b48d4273ee719ad2ec3c1973d63e10e523e8944782a97",
+      "bytes": 1165,
+      "lines": 32,
+      "ranges": [
+        [
+          1,
+          32
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/src/agents_collective/security/rate_limit.py",
+      "sha256": "5f265a4455de7f071fa2217e471ac5ef87ec568e9ddc5dc573e4aac1dea38669",
+      "bytes": 1322,
+      "lines": 39,
+      "ranges": [
+        [
+          1,
+          39
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/conftest.py",
+      "sha256": "c48606e5c832234fe7831c56c313bd1e3bd0ae0eb8cdc01e11976420295caab0",
+      "bytes": 10001,
+      "lines": 243,
+      "ranges": [
+        [
+          1,
+          243
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_app_edge.py",
+      "sha256": "215e6212c0504859d78223e494d0188ade170e7c62e73abcabab8124ebf518f0",
+      "bytes": 23091,
+      "lines": 589,
+      "ranges": [
+        [
+          1,
+          589
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_config.py",
+      "sha256": "0e025250982cd6bf44a3543837855e641ce4eaa3ed6e8a5d3be7f7507affe4f7",
+      "bytes": 15458,
+      "lines": 428,
+      "ranges": [
+        [
+          1,
+          428
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_csrf.py",
+      "sha256": "99b394005aeba041e114bfca5b5199c958d73abedd451da7f5b9690622b044d3",
+      "bytes": 3122,
+      "lines": 76,
+      "ranges": [
+        [
+          1,
+          76
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_logging.py",
+      "sha256": "72daad376fbacfbb8d47c0b6663b057f39653ed2991432f81d263fd542055102",
+      "bytes": 11268,
+      "lines": 350,
+      "ranges": [
+        [
+          1,
+          350
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_login.py",
+      "sha256": "19d5b5d6a02a1d2c12ec8e49c68ffa0315fcca6085a46fde3baa8185f5fd8ee4",
+      "bytes": 29574,
+      "lines": 688,
+      "ranges": [
+        [
+          1,
+          688
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_migrations.py",
+      "sha256": "117616e3b36a96d2803f3ff218ee1b6b561876614316639811ff1103d5c54166",
+      "bytes": 9904,
+      "lines": 258,
+      "ranges": [
+        [
+          1,
+          258
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_models_identity.py",
+      "sha256": "05fb9e2c4fa19b9833d40a94c9d37bf4c5a9d6d41b75eb2b78a399fef6abcca0",
+      "bytes": 2594,
+      "lines": 78,
+      "ranges": [
+        [
+          1,
+          78
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_rate_limit.py",
+      "sha256": "812c1692d1daed2986421c857c79a5aaa8d54569b84453668ecfbbfa91eb9765",
+      "bytes": 2350,
+      "lines": 67,
+      "ranges": [
+        [
+          1,
+          67
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_sessions.py",
+      "sha256": "f2791e7ce8b7e53b3a46b3b54a611ce44fd9bb8611d41de01496621ba7f3ddad",
+      "bytes": 26236,
+      "lines": 629,
+      "ranges": [
+        [
+          1,
+          629
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/tests_collective/test_supabase_auth.py",
+      "sha256": "004d2fc243537267a478fd7e35e23c2a07122e714a113a708b45c5eb610d2212",
+      "bytes": 13093,
+      "lines": 375,
+      "ranges": [
+        [
+          1,
+          375
+        ]
+      ],
+      "complete": true,
+      "reader": "graphify deterministic full-file AST extraction"
+    }
+  ],
+  "semantic_coverage": [
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/coder-collective-p2a-review-fixes.md",
+      "sha256": "4eb3266f35723a22f52517fa062f09fb3a2040600f931c51dfeca406fdf48d81",
+      "bytes": 14762,
+      "lines": 203,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          203
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          203
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/coder-collective-p2a.md",
+      "sha256": "80f6eb08025bb861b138f48888a64818765acafd9dcce230aea9182c28ff75f9",
+      "bytes": 7175,
+      "lines": 48,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          48
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          48
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/graphify-runner-collective-p1-closeout.md",
+      "sha256": "bb060e763b4d52153296b8fe9d77bdeeb7d803a33424e3d2fe8a124a936c5ea8",
+      "bytes": 14537,
+      "lines": 107,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          107
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          107
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/implementer-logout-csrf.md",
+      "sha256": "0ec38d3b3f8182f471fb4f5096fd86eaa37188f0b246c48598be28e3c3e7e73a",
+      "bytes": 11730,
+      "lines": 139,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          139
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          139
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/plan-reviewer-checkpoint-graph-p2b.md",
+      "sha256": "88197950771d7fa7767a0576870aeae02922894907ae2cd409d2acd16acb185f",
+      "bytes": 8011,
+      "lines": 58,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          58
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          58
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/plan-reviewer-collective-p2-r1.md",
+      "sha256": "fd41d54c91eb743ae9b8cc7dbed41d3c3f26e284c776c11009aa2fa34bdbd1df",
+      "bytes": 10166,
+      "lines": 47,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          47
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          47
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/plan-reviewer-collective-p2-r2.md",
+      "sha256": "1d7c8c8ce7cede3c2dd3b51e1bdb341eb3e4668c1b6ae26b51794d333b80f15b",
+      "bytes": 6304,
+      "lines": 46,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          46
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          46
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/plan-reviewer-collective-p2a-fixes-r1.md",
+      "sha256": "df92350673c17fe4db74aec9f65d46c6bd5a2cec9eb2afefcf8b5edb6dcf985c",
+      "bytes": 14946,
+      "lines": 119,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          119
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          119
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/plan-reviewer-collective-p2a-fixes-r2.md",
+      "sha256": "a5c920d31c845df164a9bf71f21d4c8c520af3a5fa135216b750086c1bc2eab4",
+      "bytes": 12492,
+      "lines": 193,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          193
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          193
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/plan-reviewer-logout-csrf.md",
+      "sha256": "bb5941c110d33a9a4ebe15a59c424289365e69b9e21586f08abe6e1559fdf145",
+      "bytes": 9170,
+      "lines": 74,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          74
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          74
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/planner-checkpoint-graph-p2b.md",
+      "sha256": "3bdad17c431784829f72b5606ce893c41df88aeaa6b8a85c3aefbe8ff63f6b20",
+      "bytes": 10096,
+      "lines": 86,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          86
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          86
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/planner-collective-p1-closeout.md",
+      "sha256": "fc93697e8d69ee09eacef8d235f33f0c14a5ffb56c4b8592c6b23c99644c4141",
+      "bytes": 6323,
+      "lines": 77,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          77
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          77
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/planner-collective-p2.md",
+      "sha256": "daba4866044348bb6818820f9019000c804748b3849927adc2c9231af609fa08",
+      "bytes": 6891,
+      "lines": 89,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          89
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          89
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/planner-logout-csrf.md",
+      "sha256": "122297aff5421f5afc2f755603df286feb62ef30a74b2c9543df14379a5144d2",
+      "bytes": 6833,
+      "lines": 55,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          55
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          55
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/reviewer-collective-p2a-fixes.md",
+      "sha256": "7a37d3d643a892fbbf420a1836acf6956ec87191b440ed9860577a24c581325d",
+      "bytes": 15309,
+      "lines": 171,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          171
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          171
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/reviewer-collective-p2a.md",
+      "sha256": "78b7a849eea8ac36d667784ff88266be74adeaadfffe829720aa6e5dbc89de29",
+      "bytes": 16744,
+      "lines": 210,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          210
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          210
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/reviewer-logout-csrf.md",
+      "sha256": "c1302457866ce99665cbc850873fac740c86774d418a871e6a96fd4ad5704854",
+      "bytes": 9647,
+      "lines": 133,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          133
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          133
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/agent-logs/verifier-collective-p2a-local.md",
+      "sha256": "ceeda5a3fc52eef861c9f585eed8cc4adb7521f7f222ba7a23d366027d38c2f9",
+      "bytes": 18901,
+      "lines": 258,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          258
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          258
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/PLAN_agents_collective.md",
+      "sha256": "3fbd418483ca3e97e7f638db21c3e1c85c806bc57a3f679ca800cb995369ff4d",
+      "bytes": 221203,
+      "lines": 2283,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          2283
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          350
+        ],
+        [
+          150,
+          240
+        ],
+        [
+          351,
+          650
+        ],
+        [
+          651,
+          1000
+        ],
+        [
+          1001,
+          1320
+        ],
+        [
+          1321,
+          1660
+        ],
+        [
+          1661,
+          2010
+        ],
+        [
+          2011,
+          2283
+        ],
+        [
+          115,
+          149
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/ARCHITECTURE.md",
+      "sha256": "3010ad0be364fd0aafc9190dae0f8fb6adc388bc5c1d43d545b9e5d585eb9d3e",
+      "bytes": 77420,
+      "lines": 855,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          855
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          320
+        ],
+        [
+          321,
+          600
+        ],
+        [
+          601,
+          855
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/PLAN_P2A_review_fixes.md",
+      "sha256": "ba9f08e3aaf00e7b93ec8b474343812cf0d71e8241bd90dae9e90e0583c2dadf",
+      "bytes": 30491,
+      "lines": 346,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          346
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          346
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/PLAN_P2_supabase.md",
+      "sha256": "3388f7c30251762ffb4edb5363707d897ef1e4b02856ac2ace555785255ccbd5",
+      "bytes": 24642,
+      "lines": 277,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          277
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          277
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/PLAN_checkpoint_graph_p2b.md",
+      "sha256": "131658c8d9633c8aa9abadb8f2237201fffd8f18a97b367eda9ba9abd16e1173",
+      "bytes": 10737,
+      "lines": 108,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          108
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          108
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/PLAN_logout_csrf_fix.md",
+      "sha256": "cd12a7a83c025bc1615027cec223f938e3fbd4499235290853ce0f1945e8027d",
+      "bytes": 11064,
+      "lines": 53,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          53
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          53
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/PROGRESS.md",
+      "sha256": "638811046f94c4e43e64215b438725cdd7e594ba4bd44f7440439cf46bc943b3",
+      "bytes": 30893,
+      "lines": 297,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          297
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          297
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/README.md",
+      "sha256": "53bafb1ef391d1786a550c651c17327cabe688a681d0da67377e2c9819d9c4ca",
+      "bytes": 3422,
+      "lines": 55,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          55
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          55
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    },
+    {
+      "source_file": "/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/docs/collective/WORKING_MEMORY.md",
+      "sha256": "5a84b7bca788415e3635baec089a55ff9b1365bd15e92ccf04ff0f6694d1c0c5",
+      "bytes": 10278,
+      "lines": 60,
+      "complete": true,
+      "contiguous_ranges": [
+        [
+          1,
+          60
+        ]
+      ],
+      "observed_read_ranges": [
+        [
+          1,
+          60
+        ]
+      ],
+      "reader": "native current-session semantic extraction",
+      "usage": "UNMEASURED"
+    }
+  ],
+  "candidate_audit": {
+    "nodes": 13518,
+    "edges": 36087,
+    "hyperedges": 74,
+    "new_node_ids": 421,
+    "removed_node_ids": 19,
+    "unaffected_node_ids_retained": 12817,
+    "unaffected_node_ids_missing": 0,
+    "unaffected_directional_triples_retained": 34342,
+    "unaffected_hyperedges_retained": 71,
+    "selfloops": 45,
+    "baseline_selfloops": 45,
+    "selfloops_added": [],
+    "selfloops_removed": [],
+    "cross_product_import_calls": 0,
+    "counts": {
+      "src/agentboard/": 2705,
+      "src/agents_collective/": 348,
+      "tests/": 4833,
+      "tests_collective/": 411,
+      "docs/collective/": 87,
+      "agent-logs/": 1268
+    },
+    "unverified_semantic_shrink": {}
+  },
+  "cache": {
+    "hits_before": 0,
+    "misses_before": 27,
+    "saved": 27,
+    "readback_hits": 27,
+    "readback_misses": 0,
+    "prompt_file": "/Users/shaleen/.agents/skills/graphify/references/extraction-spec.md",
+    "prompt_sha256": "f72a6d2dfa67446f06f27a8f0053af1adc8d53b02e393c8472045f6740c6183e"
+  },
+  "pending": [
+    ".codex/hooks.json",
+    "agent-logs/coder-figma-agents-collective.md",
+    "agent-logs/graphify-runner-collective-p2a-checkpoint.md",
+    "agent-logs/plan-reviewer-figma-agents-collective-r2.md",
+    "agent-logs/plan-reviewer-figma-agents-collective.md",
+    "agent-logs/planner-figma-agents-collective.md",
+    "docs/collective/PLAN_figma_wireframes.md"
+  ],
+  "token_measurement": "UNMEASURED",
+  "actual_input_tokens": null,
+  "actual_output_tokens": null,
+  "cost_usd": null,
+  "selfloop_correction": {
+    "removed_edge": [
+      {
+        "source": "tests_collective_test_login_logoutform_init",
+        "target": "tests_collective_test_login_logoutform_init",
+        "relation": "calls",
+        "context": "call",
+        "confidence": "EXTRACTED",
+        "source_file": "tests_collective/test_login.py",
+        "source_location": "L337",
+        "weight": 1.0,
+        "_origin": "ast"
+      }
+    ],
+    "source_proof": "tests_collective/test_login.py:L335-L338 class _LogoutForm(HTMLParser), super().__init__(); not recursion",
+    "native_ast_assertion": true,
+    "source_edit": false,
+    "library_edit": false,
+    "invalidated_ast_cache_paths": []
+  },
+  "backup": "/private/tmp/graphify-p2a-checkpoint-uun599us/graphify-out",
+  "final_validation": {
+    "status": "PASS_WITH_BASELINE_WARNINGS",
+    "commit": "127d2f794c8630d421e428bd3584292e8a91f441",
+    "nodes": 13518,
+    "edges": 36087,
+    "hyperedges": 74,
+    "communities": 981,
+    "counts": {
+      "src/agentboard/": 2705,
+      "src/agents_collective/": 348,
+      "tests/": 4833,
+      "tests_collective/": 411,
+      "docs/collective/": 87,
+      "agent-logs/": 1268
+    },
+    "semantic_complete_sources": 27,
+    "ast_complete_sources": 24,
+    "semantic_bytes": 620187,
+    "semantic_lines": 6447,
+    "source_snapshot_sha256": "54df4da6a41fef77912ebf0da9d1c0a8d154e7de7fd0eecbb0a0457892eb3948",
+    "graph_sha256": "b5986d082e94a4d696c1542fcf9ae7f6e98f97670133ffb397e5d1a1b193e9c2",
+    "unaffected_node_ids_retained": 12817,
+    "unaffected_directional_triples_retained": 34342,
+    "unaffected_hyperedges_retained": 71,
+    "forbidden_source_metadata": 0,
+    "dangling_edges_hyperedges": 0,
+    "cross_product_import_calls": 0,
+    "selfloops": 45,
+    "selfloop_delta": 0,
+    "semantic_cache_hits": 27,
+    "semantic_cache_misses": 0,
+    "cache_json_files_audited": 1319,
+    "legacy_partial_cache_count": 0,
+    "unchanged_safe_public_paths": 998,
+    "preserved_p1_deleted_cache_paths": 10,
+    "untouched_manifest_rows_retained": 874,
+    "pending": [
+      ".codex/hooks.json",
+      "agent-logs/coder-figma-agents-collective.md",
+      "agent-logs/graphify-runner-collective-p2a-checkpoint.md",
+      "agent-logs/plan-reviewer-figma-agents-collective-r2.md",
+      "agent-logs/plan-reviewer-figma-agents-collective.md",
+      "agent-logs/planner-figma-agents-collective.md",
+      "docs/collective/PLAN_figma_wireframes.md"
+    ],
+    "cost_runs": 17,
+    "tokens_cost": "UNKNOWN / UNMEASURED",
+    "query_smoke": [
+      {
+        "query": "docs_plan_agents_collective_hosted_google_login",
+        "exit": 0,
+        "expected_hit": true,
+        "stderr_warning": false
+      },
+      {
+        "query": "docs_collective_progress_human_logout",
+        "exit": 0,
+        "expected_hit": true,
+        "stderr_warning": false
+      },
+      {
+        "query": "docs_collective_plan_p2_supabase_p2b_compatibility",
+        "exit": 0,
+        "expected_hit": true,
+        "stderr_warning": false
+      },
+      {
+        "query": "src_agents_collective_auth_login_login_page",
+        "exit": 0,
+        "expected_hit": true,
+        "stderr_warning": false
+      },
+      {
+        "query": "status_service publish webhook delivery",
+        "exit": 0,
+        "expected_hit": true,
+        "stderr_warning": false
+      }
+    ],
+    "status_delta_paths": [
+      "agent-logs/graphify-runner-collective-p2a-checkpoint.md",
+      "graphify-out/cache/ast/v0.9.71-s4/16f6aed7dbe6ff1d40f3ecbee98942e6ce6b58811088002d7901c562904876e4.json",
+      "graphify-out/cache/ast/v0.9.71-s4/219f4ab683c3a79eebbd8b588182c6982f72ca369aaa695d43a3e4b7510f7d45.json",
+      "graphify-out/cache/ast/v0.9.71-s4/232c43f230dc6953253619d33193b0c94baee39933ecea690eb1b753c2a8d6ec.json",
+      "graphify-out/cache/ast/v0.9.71-s4/27cb43dce114dcb0eda8b0d1669905b93dc00edc05a7e6f7e533b4930de8af52.json",
+      "graphify-out/cache/ast/v0.9.71-s4/290e9e5851f95038e29b7ac4574e00c1207fd5e8746843ef68a4b207a0266b9b.json",
+      "graphify-out/cache/ast/v0.9.71-s4/2eeeb12ea8953319105e4b49343ff7c3381eff06097a4f7676d208430f8a3536.json",
+      "graphify-out/cache/ast/v0.9.71-s4/3dd1e1baafd146cca3c145f7e415adaeba6b7678de6e792487d5e00db73f6629.json",
+      "graphify-out/cache/ast/v0.9.71-s4/56f27e8a5e003cf580d35f24b7a96f854afb8920f3619c7bdee5249812814203.json",
+      "graphify-out/cache/ast/v0.9.71-s4/5bb4cb504c3f7f82da5dcff7b80fafc14fc7ab9ad7e5a093b6e5482678794538.json",
+      "graphify-out/cache/ast/v0.9.71-s4/60ff8808eac6a34bfa7f729a731528e59bd12377b62b08be165255082d7a4de3.json",
+      "graphify-out/cache/ast/v0.9.71-s4/6bff53e4ae97952008c3e093aa64e846112b05bfe827cb06d39c52cb504f4dc4.json",
+      "graphify-out/cache/ast/v0.9.71-s4/72f9be5aa584cf144881f59f50514ecb1ba112866c51d908ea3e703bd2cba459.json",
+      "graphify-out/cache/ast/v0.9.71-s4/73787d234cde38cb0984ddce5882824fc5be3944a56e90252aeabc414af1729b.json",
+      "graphify-out/cache/ast/v0.9.71-s4/836d82e6ee83867f5584f45031ef396b47cc9c90e0dadf8a4d852533dea33aae.json",
+      "graphify-out/cache/ast/v0.9.71-s4/96cacd1667b81b0c6c8deac0746b98be4624763c39327459c66228ccac3caa39.json",
+      "graphify-out/cache/ast/v0.9.71-s4/9b91e3c91ac5453e41568d6947b533181893585168642c24581a81db4b64f426.json",
+      "graphify-out/cache/ast/v0.9.71-s4/a619a8eb2822fda4ce704fb2cd12cd714f4cec8eca8840d2eb50fdef233109cc.json",
+      "graphify-out/cache/ast/v0.9.71-s4/a624535b9c480e47a018ac74e0eaf13195488153a20477c57dcce12f3b578b63.json",
+      "graphify-out/cache/ast/v0.9.71-s4/b70c92797a4a1b42a9530a135a76bd6182fbab7ab10b58a776207f90f22117d5.json",
+      "graphify-out/cache/ast/v0.9.71-s4/c10a2676b47ef1eb3a715781d3cf93c2dbea28d3eebb3142219e4993577c66c6.json",
+      "graphify-out/cache/ast/v0.9.71-s4/cc64310f254f56d91702e91c47cafc2d5841ab217527533c2f5bc707563398ca.json",
+      "graphify-out/cache/ast/v0.9.71-s4/dd015d418e0f2595cbd96c9823629556137d39ba661bdfc718f818137b3d01aa.json",
+      "graphify-out/cache/ast/v0.9.71-s4/ea347f82f16d826796efe6195e344e29ce9a81c8ba7338ceb2b29297e501c1c4.json",
+      "graphify-out/cache/ast/v0.9.71-s4/f0799bfee3d48fcf2c7d0533e38fe622c814a2d78ccd55d03d7b9134268d4061.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/05f7d597549400d2cb6a1fb970153f678b13a302fb10bc85e310f9aafd059f9d.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/0a6d5027adc581d02333fa6b6ee71bc985fa90c9687c413d7c1c7629d440341d.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/10a02ca90b82a209da3fc1db78e35a3316546ad2e627e38012836ff4ada84969.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/189e64d7b3b4bb2c74ea3ddd36d63b6167523975db1780729a4304e6d5b45420.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/18fa2c6d0c9c114bedc235464d3657e9e707b3c3d568dd97d96770a24207ef8c.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/206a5022be53b05cda41e87bef68fd4143676a7a0b9e3b0e974a9997a81b0733.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/362328339b11f5048fc0e36ae2d5c005753d492d4d5453dfe26e6cc95e4f1ec2.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/65277ec329bc2cb2533268d121d10f1f5e38adfb63ac03e84e919f4407ef6642.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/652cb1f5989455f4c09bf29e452d68f8f8a45d81cc0593b17cea3a08fb508af3.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/7b92c3599210657318f8e6a53a74785df5818a41e0fa1b954b6ea01bf04e7f38.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/7fbf502d908a0b9e56435bf87e06d834d1567e7576188ada50afe16e20dcd2b7.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/814aed550e4900186df8f741a5a70686935e61ce529d39c474d66364b33e9901.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/917db0ae9bbbfbe5d41f6447c1dcafba75779857b476003563b73e500e15c5ed.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/95c7a625958e4ac8f5e4a0b8c30c189aec46366ea8497c44455262feea71bc7e.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/971c3a5c624e994f9628d480e874decd20e76204bd43e235b62d376efef5cc15.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/989ab6134d24c28064a02be884c658b3714e7ad77d84aeaba6c903e689a7cf87.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/9cbf47bdc8f745b986845127b294666e16c0f6fea62065291984aaf5c4258670.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/a47072d489f66c58f3156b1f3a664884ccd01d038f81d10c7850baa0f9db4380.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/aa81094edcbf6209429bf5fc604030e307a1fe2fdd73b4d31a2d8e9fd99ecdc7.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/bee4a0e701654587e0b77289726458daa08f7f990c73489bb62f5201e080c6a9.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/c93025fa74fe2b4a3e78d4040bb76dc07541534d311c330befe1da28a272cdd9.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/cbb780b73bd7a9c9a1eb9248f79fd34987ac10ffd1fb1e2ef5b62e8bc198b66c.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/e0ad446b18e9a77851316beea8ec6dcf386fc5fe1ecb25adcedfcc9ca774ff99.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/e128b13465203ad41dc75dadf29bc5f8102f77238cf16d3d9d620ae7d7d0161d.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/e6067bd2015e2317fe3e879d5cc21b96dd59e672bfc46f5d5624e35f3839d5f5.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/e69e8a9f96b9cbbbb8de60af4c97013b01a2087715c4e51a3bb1e2edea504237.json",
+      "graphify-out/cache/semantic/pd5fd89c46bb5/e880dafa2c1ca6c14a5c14efc1d48d97715a6803c518dee606f248a78270a937.json",
+      "graphify-out/checkpoint-p2a-source-audit.json"
+    ],
+    "backup": "/private/tmp/graphify-p2a-checkpoint-uun599us/graphify-out"
+  },
+  "qa_evidence": "/private/tmp/graphify-p2a-checkpoint-uun599us/qa/evidence.json",
+  "qa_materialized_verdict": "pass",
+  "snapshot_boundary": "51 selected hashed inputs only; final runner log and later metadata are outside snapshot and queued.",
+  "warnings": [
+    "45 pre-existing self-loops retained, delta0",
+    "Baseline has duplicate hyperedge IDs; all71 unaffected full records preserved via multiset check",
+    "Native semantic usage/cost and exact model runtime unavailable",
+    "One source-proven phantom super constructor calls edge removed from derived AST; installed extractor unchanged",
+    "Semantic locations conservatively reference full audited source ranges"
+  ]
+}
