@@ -5,7 +5,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Index, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agents_collective.db import Base, UTCDateTime, utcnow
@@ -170,3 +180,81 @@ class OAuthAuthorizationCode(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class OAuthTokenFamily(Base):
+    """Durable grant owner, independent of its originating browser session."""
+
+    __tablename__ = "ac_oauth_token_families"
+    __table_args__ = (
+        CheckConstraint("scope = 'collective'", name="collective_scope"),
+        CheckConstraint("refresh_expires_at > created_at", name="expiry_after_creation"),
+        CheckConstraint("retention_expires_at > refresh_expires_at", name="retention_after_expiry"),
+        CheckConstraint("current_generation >= 0", name="generation_nonnegative"),
+        Index("ix_ac_oauth_family_retention", "retention_expires_at", "id"),
+        Index("ix_ac_oauth_family_owner", "owner_user_id", "client_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    consent_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_oauth_consents.id", ondelete="RESTRICT"), unique=True, nullable=False
+    )
+    owner_user_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_users.id", ondelete="RESTRICT"), nullable=False
+    )
+    client_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_oauth_clients.client_id", ondelete="RESTRICT"), nullable=False
+    )
+    resource: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    refresh_expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    retention_expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    current_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class OAuthTokenPair(Base):
+    """Only hashes persist normally; predecessor ciphertext permits exact short retry."""
+
+    __tablename__ = "ac_oauth_token_pairs"
+    __table_args__ = (
+        UniqueConstraint("family_id", "generation"),
+        CheckConstraint("generation >= 0", name="generation_nonnegative"),
+        CheckConstraint(
+            "length(access_hash) = 64 AND length(refresh_hash) = 64", name="hash_lengths"
+        ),
+        CheckConstraint(
+            "access_expires_at > created_at AND refresh_expires_at > created_at",
+            name="expiry_after_creation",
+        ),
+        CheckConstraint(
+            "(successor_enc IS NULL AND grace_expires_at IS NULL) OR "
+            "(successor_enc IS NOT NULL AND grace_expires_at IS NOT NULL "
+            "AND rotated_at IS NOT NULL AND successor_id IS NOT NULL)",
+            name="grace_state",
+        ),
+        CheckConstraint(
+            "(rotated_at IS NULL AND successor_id IS NULL) OR "
+            "(rotated_at IS NOT NULL AND successor_id IS NOT NULL)",
+            name="rotation_state",
+        ),
+        Index("ix_ac_oauth_pair_generation", "family_id", "generation"),
+        Index("ix_ac_oauth_pair_grace", "grace_expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    family_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_oauth_token_families.id", ondelete="CASCADE"), nullable=False
+    )
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    access_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    access_expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    refresh_expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    rotated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    successor_id: Mapped[str | None] = mapped_column(String(36))
+    successor_enc: Mapped[str | None] = mapped_column(Text)
+    grace_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

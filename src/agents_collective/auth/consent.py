@@ -47,6 +47,7 @@ from agents_collective.models import (
     OAuthClient,
     OAuthConsent,
     OAuthPendingAuthorization,
+    OAuthTokenFamily,
 )
 from agents_collective.security.csrf import require_csrf
 from agents_collective.security.tokens import extract_prefix, hash_token, verify_token
@@ -473,7 +474,11 @@ class OAuthConsentFlow:
         )
         processed: list[str] = []
         for target, limit in ((True, 20), (False, 50)):
-            consent_query = select(c).where(~live, or_(issued, terminal))
+            consent_query = select(c).where(
+                ~live,
+                ~exists(select(OAuthTokenFamily.id).where(OAuthTokenFamily.consent_id == c.id)),
+                or_(issued, terminal),
+            )
             if target:
                 consent_query = consent_query.where(c.owner_user_id == owner, c.client_id == client)
             if processed:

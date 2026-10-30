@@ -11,6 +11,8 @@ from agents_collective.models.oauth import (
     OAuthClient,
     OAuthConsent,
     OAuthPendingAuthorization,
+    OAuthTokenFamily,
+    OAuthTokenPair,
 )
 
 __all__ = [
@@ -24,5 +26,7 @@ __all__ = [
     "OAuthClient",
     "OAuthConsent",
     "OAuthPendingAuthorization",
+    "OAuthTokenFamily",
+    "OAuthTokenPair",
     "User",
 ]

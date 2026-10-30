@@ -2,25 +2,31 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current local OAuth source status (P2B2d)
+## Current local OAuth source status (P2B2e)
 
-P2B2c is committed at `65c420e`; P2B2d is independently **APPROVE / VERIFIED for local
-scope**, with no blocking source/security findings, and is pending local commit and final
-status-only confirmation. D provides an unmounted browser-consent/code flow with actual
-cookie/session/CSRF checks and atomic code-consume/consent-activation helpers. Source
-migration head0006 has no live rollout. Working token exchange/refresh, complete AS/MCP
-composition and native-host compatibility remain next-phase work; no production routes
-were enabled. The next bounded plan is local token exchange and refresh.
+P2B2d is committed at `aafbf2d`. P2B2e is independently **APPROVE LOCAL CODE**, with no
+blocking findings; its reviewed snapshot is **pending local commit** and this final status
+delta still needs separate review. Source migration0007 adds unmounted real SDK2.3 token
+exchange/refresh/revocation, exact successor grace, fresh bearer validation and bounded
+credential ownership/cleanup on D's consent/code foundation. Production AS metadata/discovery
+and MCP composition remain unimplemented; no live migration, environment or server change.
 
-Accepted PostgreSQL1418 passed/zero skips,94.94326591021213% exact coverage; SQLite1015
-passed/403 expected PG-only skips,94.89%; unchanged frozen AgentBoard3755 passed/17 skipped.
-Local synthetic HTTP/upstream-transport evidence does not establish human Google or native
-ChatGPT approval. P2 remains in progress; graph stale. Work remains local per user; public
-HTTPS staging origin/setup and associated HTTPS/native OAuth/MCP tests are explicit unchecked
-DEFERRED TODOs in [PROGRESS](PROGRESS.md), not completed or blocking local work.
-[Local review](../../agent-logs/reviewer-collective-p2b2d.md),
-[verifier and security limits](../../agent-logs/verifier-collective-p2b2d.md),
-[implementation receipt](../../agent-logs/coder-collective-p2b2d.md).
+Accepted parent PG17.11: smoke3/focused1224/full1656, zero skips/deselections,
+94.29113124078366% combined statement/branch coverage and exact owned-resource cleanup.
+SQLite1136/520 expected PG-only skips,94.25% combined branch-enabled coverage; scoped
+Ruff/format86, canonical mypy309 and U2 pass. Frozen AgentBoard3755/17 is unchanged historical
+reuse. Reviewer fresh proof: six bounded in-memory SQLite/local-ASGI contract groups,
+including five raw rejection cases; saved full suites were accepted by hash, not rerun.
+Code, security and QA receipts come from one independent Sol reviewer, not separate votes.
+Qualified `/cso` profile/scanner/external-witness execution was NOT RUN; security coverage is
+direct source/local-ASGI only. No public/native acceptance is inferred.
+
+P2 remains IN PROGRESS. Next: separately planned/reviewed complete local AS/MCP composition
+and admission guards. Public HTTPS staging origin/setup and associated native OAuth/MCP tests
+remain unchecked DEFERRED per user in [PROGRESS](PROGRESS.md); logout redirect remains DEFERRED.
+Graph stale. [Local code review](../../agent-logs/reviewer-collective-p2b2e.md),
+[QA/security limits](../../agent-logs/verifier-collective-p2b2e.md),
+[coder receipt](../../agent-logs/coder-collective-p2b2e.md).
 
 ## Documents
 

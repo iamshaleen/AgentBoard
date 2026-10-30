@@ -514,3 +514,33 @@ async def test_explicit_redirect_must_be_repeated_exactly_at_exchange(http_flow:
         await consume_authorization_code_in_transaction(
             db, h.settings, redirect_uri=redirect, **values
         )
+
+
+async def test_real_token_ownership_survives_browser_cleanup(http_flow: Harness) -> None:
+    from agents_collective.auth.oauth_tokens import OAuthTokenStore
+    from agents_collective.models import OAuthTokenFamily
+
+    h = http_flow
+    store = OAuthTokenStore(h.factory, h.settings)
+    token = await store.exchange_code(**await issued(h))
+    async with h.factory.begin() as db:
+        await _lock_admission(db)
+        await db.execute(delete(ConsoleSession))
+    assert await store.load_access(token.access_token) is not None
+    with pytest.raises(IntegrityError):
+        async with h.factory.begin() as db:
+            await db.execute(delete(OAuthConsent))
+    async with h.factory.begin() as db:
+        await _lock_admission(db)
+        now = utcnow()
+        await db.execute(
+            update(OAuthConsent).values(
+                lifecycle="revoked",
+                revoked_at=now - timedelta(seconds=1000),
+                terminal_at=now - timedelta(seconds=1000),
+                ownership_released_at=now - timedelta(seconds=1000),
+            )
+        )
+        await h.flow.cleanup_terminal_in_transaction(db, now, "unused", h.client.client_id)
+        assert await db.scalar(select(func.count()).select_from(OAuthTokenFamily)) == 1
+        assert await db.scalar(select(func.count()).select_from(OAuthConsent)) == 1

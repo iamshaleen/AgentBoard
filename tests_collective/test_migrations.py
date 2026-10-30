@@ -446,9 +446,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0006"
+    assert head_revision() == "0007"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0006"]
+    assert script.get_heads() == ["0007"]
+    assert script.get_revision("0007").down_revision == "0006"
     assert script.get_revision("0006").down_revision == "0005"
     assert script.get_revision("0005").down_revision == "0004"
     assert script.get_revision("0004").down_revision == "0003"
@@ -691,7 +692,12 @@ def _normalized_drift(value: Any) -> Any:
 
 
 async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
-    missing = {"ac_oauth_consents", "ac_oauth_authorization_codes"}
+    missing = {
+        "ac_oauth_consents",
+        "ac_oauth_authorization_codes",
+        "ac_oauth_token_families",
+        "ac_oauth_token_pairs",
+    }
     if revision in {"0003", "0004"}:
         missing.add("ac_oauth_pending_authorizations")
     if revision == "0003":
@@ -816,7 +822,7 @@ async def test_0006_preserves_oauth_pending_and_login_state(
 
     before = await snapshot()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0006"
+    assert await current_revision(engine) == "0007"
     assert await snapshot() == before and await _drift(engine) == []
     await check_revision(engine)
     from agents_collective.models import LoginPending, OAuthConsent, OAuthPendingAuthorization
@@ -938,3 +944,141 @@ def test_0006_postgres_ddl_orders_columns_before_dependent_checks() -> None:
         constraint = sql.index(f"ALTER TABLE {table} DROP CONSTRAINT ck_{table}_{check}")
         for column in columns:
             assert constraint < sql.index(f"ALTER TABLE {table} DROP COLUMN {column}")
+
+
+async def test_0007_preserves_oauth_consent_codes(isolated_auth_engine: AsyncEngine) -> None:
+    """Reflect real0006, preserve historical rows and round-trip only disposable stores."""
+    from datetime import timedelta
+
+    from sqlalchemy import MetaData
+
+    engine = isolated_auth_engine
+
+    async def migrate(revision: str, *, down: bool = False) -> None:
+        async with engine.begin() as conn:
+
+            def run(connection: Connection) -> None:
+                cfg = alembic_config()
+                cfg.attributes["connection"] = connection
+                (command.downgrade if down else command.upgrade)(cfg, revision)
+
+            await conn.run_sync(run)
+
+    await migrate("0006")
+    metadata = MetaData()
+    async with engine.begin() as conn:
+        await conn.run_sync(metadata.reflect)
+        now = utcnow()
+        await conn.execute(insert(metadata.tables["ac_users"]).values(id="e-owner", created_at=now))
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_clients"]).values(
+                client_id="e-client", client_metadata={}, created_at=now
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_identities"]).values(
+                id="e-identity",
+                user_id="e-owner",
+                issuer="fixture",
+                subject="subject",
+                provider="google",
+                created_at=now,
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_console_sessions"]).values(
+                id="e-session",
+                user_id="e-owner",
+                token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation row)
+                token_hash="h" * 64,
+                csrf_hash="c" * 64,
+                created_at=now,
+                expires_at=now + timedelta(days=1),
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_pending_authorizations"]).values(
+                id="e-pending",
+                handle_hash="f" * 64,
+                client_id="e-client",
+                redirect_uri="https://client.example/cb",
+                redirect_uri_provided_explicitly=False,
+                resource="https://fixture.example/mcp",
+                scope="collective",
+                code_challenge="A" * 43,
+                state="preserve 雪",
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+                console_session_id="e-session",
+                owner_user_id="e-owner",
+                browser_nonce_hash="b" * 64,
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_login_pending"]).values(
+                id="e-login",
+                browser_token_hash="p" * 64,
+                verifier_enc="preserved-ciphertext",
+                return_path="/oauth/consent",
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+                oauth_pending_id="e-pending",
+                oauth_browser_nonce_hash="b" * 64,
+            )
+        )
+        for lifecycle in ("issued", "active", "abandoned", "revoked"):
+            terminal = now if lifecycle in ("abandoned", "revoked") else None
+            approved = now - timedelta(seconds=60)
+            await conn.execute(
+                insert(metadata.tables["ac_oauth_consents"]).values(
+                    id=lifecycle,
+                    owner_user_id="e-owner",
+                    client_id="e-client",
+                    console_session_id=None,
+                    originating_session_id="historical",
+                    resource="https://fixture.example/mcp",
+                    scope="collective",
+                    approved_at=approved,
+                    issuance_expires_at=now,
+                    lifecycle=lifecycle,
+                    activated_at=approved if lifecycle in ("active", "revoked") else None,
+                    terminal_at=terminal,
+                    revoked_at=now if lifecycle == "revoked" else None,
+                )
+            )
+
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_authorization_codes"]).values(
+                id="e-code",
+                code_hash="d" * 64,
+                consent_id="issued",
+                client_id="e-client",
+                owner_user_id="e-owner",
+                console_session_id="e-session",
+                redirect_uri="https://client.example/cb",
+                redirect_uri_provided_explicitly=False,
+                resource="https://fixture.example/mcp",
+                scope="collective",
+                code_challenge="A" * 43,
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+            )
+        )
+
+    async def snapshot() -> dict[str, list[Any]]:
+        async with engine.connect() as conn:
+            return {
+                name: list((await conn.execute(select(table))).all())
+                for name, table in metadata.tables.items()
+                if name != "alembic_version"
+            }
+
+    before = await snapshot()
+    await migrate("0007")
+    assert await _drift(engine) == []
+    assert before == await snapshot()
+    await migrate("0006", down=True)
+    assert before == await snapshot()
+    await migrate("0007")
+    assert await _drift(engine) == []
+    assert before == await snapshot()

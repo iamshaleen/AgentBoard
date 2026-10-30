@@ -550,3 +550,18 @@ def test_managed_http_and_rendered_flow_values_never_leak(logger: str, rendered:
     stream = _configured_stream()
     logging.getLogger(logger).warning(rendered)
     assert "PENDINGCANARY" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("route", ["/token", "/revoke", "/%74oken", "/%72evoke"])
+def test_local_token_route_queries_redacted_at_actual_access_emitter(route: str) -> None:
+    stream = _configured_stream()
+    logging.getLogger("uvicorn.access").info(
+        "%s - %s %s HTTP/%s %s",
+        "127.0.0.1",
+        "POST",
+        route + "?unrecognized=opaque-canary",
+        "1.1",
+        400,
+    )
+    assert "opaque-canary" not in stream.getvalue()
+    assert "[REDACTED]" in stream.getvalue()

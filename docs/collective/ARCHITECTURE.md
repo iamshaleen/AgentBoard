@@ -2,7 +2,7 @@
 
 Living design for Agents Collective, a separate product that lives in `src/agents_collective/` and shares no runtime code with AgentBoard. This file was copied, verbatim, from sections 1 to 5 of `docs/PLAN_agents_collective.md` (Revision 9; section 4.22 is part of section 4). Once P1 lands, change this file rather than the plan.
 
-## Current implemented credential boundary (P2B1 and P2B2d, 2026-10-30)
+## Current implemented credential boundary (through P2B2e, 2026-10-30)
 
 P2A uses Supabase for verified Google identity only and local opaque cookie sessions. P2B1
 adds expiring `ac_` keys in `ac_api_keys` through migration 0003 and one shared admitted-owner
@@ -21,28 +21,41 @@ class-only DB failures (including transaction/resource errors), query rejection/
 separate bounded preauth/read/console rate regions protect the new boundary. Native forms
 use no-store, same-origin Referrer-Policy and CSP form-action self. Logout remains204.
 
-P2B2c is committed at `65c420e`. P2B2d adds locally accepted, unmounted browser
-consent and authorization-code services at source migration head0006: a signed non-sliding
-browser nonce, real cookie/session login continuation, Origin/CSRF decisions, atomic
-pending deletion plus consent/code/audit insertion, and caller-owned code consumption
-with consent activation. Activated consent survives browser-session cleanup via a nullable
-session reference and immutable provenance; initial unredeemed codes still require a live
-session. No token endpoint/provider or production consent/authorize/discovery/MCP mount is
-installed. The next bounded phase is local token exchange and refresh, under its own plan/review.
+P2B2d is committed at `aafbf2d`. Its unmounted browser-consent/code services bind
+browser nonce, cookie/session login continuation and Origin/CSRF decisions, then atomically
+issue hashed codes and activate consent through caller-owned redemption. Activated consent
+survives browser cleanup; unredeemed codes still require the originating live session.
 
-Independent finished-work/security review **APPROVE D LOCAL SCOPE**, verifier **VERIFIED**,
-no blocking findings; D remains pending local commit and final status-only confirmation.
-Both receipts are by the same independent reviewer. Accepted local evidence: PostgreSQL1418
-passed/zero skips,94.94326591021213% exact coverage; SQLite1015 passed/403 PG-only skips,
-94.89%; unchanged frozen AgentBoard3755 passed/17 skipped. These are local synthetic
-HTTP/SDK/upstream-transport and database tests, not production, human Google or native-host
-approval. Source0006 is not a live migration; prior P2B1 live0003 handoff remains historical.
-P2 stays in progress; graph stale. User directs local work now; public HTTPS staging setup
-and its associated native OAuth/MCP tests remain unchecked DEFERRED TODOs in
-[PROGRESS](PROGRESS.md). The older phase-wide design below is roadmap context.
-See [D contracts](PLAN_P2B2d_oauth.md), [local review](../../agent-logs/reviewer-collective-p2b2d.md),
-[verification/security limitations](../../agent-logs/verifier-collective-p2b2d.md) and
-[implementation evidence](../../agent-logs/coder-collective-p2b2d.md).
+P2B2e adds accepted local source migration0007: token families/pairs, real SDK2.3 token and
+revocation handlers, request-private raw-input adapters and a fresh DB-backed bearer verifier.
+Code consumption, consent activation and token insertion share one transaction; plaintext is
+returned after commit and close. Refresh uses exact encrypted30-second successor grace,
+committed family sanctions for replay, and invalid_grant without family revocation for crypto
+failure. Retained caps are128 pairs/family,8192 pairs globally,20 families/owner-client and1000
+globally. The owned60-second sweeper clears due ciphertext and purges <=8 eligible families /
+1024 pairs per pass after absolute family expiry+300s; FK ownership release precedes D's
+separate300s release retention. Physical ciphertext retention of about90s assumes an active
+successful sweeper; downtime/failure does not extend logical grace. Throughput is unmeasured.
+
+Independent **APPROVE LOCAL CODE**, no blockers; E is reviewed and **pending local commit**.
+The code/security/QA receipts are one Sol reviewer's work, not independent votes. Fresh reviewer
+proof is six bounded in-memory SQLite/local-ASGI contract groups including five raw rejection
+cases; full acceptance is saved PG smoke3/focused1224/full1656, zero skips/deselections,
+94.29113124078366% combined statement/branch coverage, and SQLite1136/520 expected PG-only
+skips,94.25% combined branch-enabled coverage. Scoped Ruff/format86, canonical mypy309 and U2
+pass; frozen AgentBoard3755/17 is unchanged historical reuse. Qualified `/cso` profile/scanner/
+external-witness execution was NOT RUN; direct source/local-ASGI security assessment only.
+
+Source0007 has no live rollout. Production AS metadata/discovery, consent/token composition
+and MCP mount remain unimplemented; no live DB, environment or server changes occurred.
+Next is a separate plan/review for complete local AS/MCP composition and admission guards.
+P2 stays IN PROGRESS; graph stale. Public HTTPS origin/setup and associated native OAuth/MCP
+validation remain unchecked DEFERRED per user in [PROGRESS](PROGRESS.md); logout redirect
+remains DEFERRED. This final status delta awaits separate review before commit. The older
+phase-wide design below is roadmap context. See [E contracts](PLAN_P2B2e_tokens.md),
+[local code review](../../agent-logs/reviewer-collective-p2b2e.md),
+[QA/security limits](../../agent-logs/verifier-collective-p2b2e.md) and
+[coder evidence](../../agent-logs/coder-collective-p2b2e.md).
 
 ## 1. Goals and non-goals
 

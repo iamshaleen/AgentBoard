@@ -2,15 +2,36 @@
 
 ## Active P2 split (2026-10-30)
 
-P1 CLOSED; P2 IN PROGRESS. P2A Google login/logout is human-confirmed with earlier independent
-review evidence. P2B1 expiring identity-only API credentials, shared owner service, operator CLI,
-minimal cookie/CSRF owner console and bearer-only `/v1/me` are implemented from
-`docs/collective/PLAN_P2B_auth.md` R2 steps 1-8 plus separately Astra-approved Amendment 1.
-Final offline acceptance passed: SQLite 497/57 PostgreSQL-only skips/95.29%; full owned
-PostgreSQL 17 554/zero skips/95.36%; frozen lint/format/types and exact U2 pass. Independent finished-work review APPROVE (zero required changes/blocked offline checks); local step8 handoff VERIFIED. Consistent exclusive backup retained; SQLite upgraded0002->0003 and cookie-free/no-follow HTTP smoke passed. Owned app127.0.0.1:8000 PID48117/uv48116/session15767 ready for human operator. Private env/key-material fingerprint unchanged; no human credential creation/session access. Backup: `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db`. See `agent-logs/reviewer-collective-p2b1.md` and `agent-logs/verifier-collective-p2b1.md`. Source/test/lock66-file manifest unchanged; no broad suite rerun. Native OAuth/MCP and SDK authorization-server steps 9-13 are NOT IMPLEMENTED or
-approved for coding here. No new providers, agent/domain authority or logout redirect. Locked
-and installed official mcp 2.3.0 is unchanged. Graph stale. Exact acceptance and fingerprints:
-`agent-logs/coder-collective-p2b1.md`.
+P1 CLOSED; **P2 IN PROGRESS**. P2A Google login/logout is human-confirmed; logout redirect
+remains DEFERRED. P2B1 provides identity-only API keys, owner console/CLI and `/v1/me`.
+P2B2d consent/code services are committed at `aafbf2d2662f68c4e7e444db9fa54e6132c6ee64`.
+P2B2e is independently **APPROVE LOCAL CODE**, with no blockers; its reviewed snapshot is
+**pending local commit**. This final status-only delta needs separate review before commit.
+
+E's accepted source migration0007 adds real SDK2.3 local token exchange/refresh/revocation,
+exact encrypted successor grace, fresh bearer validation and bounded retention/ownership
+release. Code consume, consent activation and credential insertion commit together; plaintext
+follows commit and close. These routes/composition remain **local and unmounted**. Production
+AS metadata/discovery, complete AS/MCP composition and admission guards require a separate
+next plan/review. No live DB migration, environment, session or server change occurred.
+Locked/installed MCP2.3.0 is unchanged; no native OAuth/MCP acceptance is implied.
+
+Accepted parent PG17.11: migration smoke3/focused1224/full1656 passed, zero skips/deselections,
+94.29113124078366% combined statement/branch coverage; exact-CID/owned-volume absence recorded.
+SQLite1136/520 expected PG-only skips,94.25% combined branch-enabled coverage; scoped
+Ruff/format86, canonical mypy309 and U2 pass. Frozen AgentBoard3755/17 is historical reuse after
+unchanged-input checks, not a fresh run. Reviewer freshly passed six bounded in-memory
+SQLite/local-ASGI contract groups including five distinct raw rejection cases; saved suites
+were accepted by hash. Code/security/QA are one independent Sol reviewer's work, not multiple
+votes. Qualified `/cso` launcher/profile/scanner/external-witness execution was NOT RUN;
+security assessment is direct source/local-ASGI only.
+
+Public HTTPS staging origin/setup and the associated native OAuth/MCP tests remain unchecked
+DEFERRED per user in `docs/collective/PROGRESS.md`; neither blocks local gates. Graph stale.
+See `docs/collective/PLAN_P2B2e_tokens.md` (approved R2 overrides historical R1),
+`agent-logs/reviewer-collective-p2b2e.md`, `agent-logs/verifier-collective-p2b2e.md` and
+`agent-logs/coder-collective-p2b2e.md`. No source/acceptance reruns, graph writes or commit in
+this status update.
 
 ### Historical checkpoint before P2B1
 

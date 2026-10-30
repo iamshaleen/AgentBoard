@@ -58,6 +58,8 @@ _CALLBACK_QUERY = re.compile(
             "/oauth/consent/continue",
             "/oauth/consent",
             "/authorize",
+            "/token",
+            "/revoke",
         )
     )
     + r")(?:\?|%3f)[^\s\"']*"
