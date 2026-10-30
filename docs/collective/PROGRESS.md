@@ -7,7 +7,99 @@ Implement and test locally now. Public staging and external/native validation ar
 - [ ] **DEFERRED per user:** Configure a public HTTPS staging origin with its issuer/resource, exact callback URLs and allowlists after local gates and a later authorized staging setup.
 - [ ] **DEFERRED per user:** After local gates, run the associated HTTPS/native ChatGPT OAuth/MCP smoke covering consent, discovery, tools, refresh, revocation, security and tenant isolation. This is future validation, not completed or implied by local tests.
 
-## Current F checkpoint — local code approved, commit pending
+## Current checkpoint — 2026-10-31: H APPROVED LOCAL CODE; rollout pending
+
+**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. F is committed at
+`7d36d4affb98c36b0631a8bd5bf01b8ea26ddadc`. G's actual0003→0008 migration,
+pre-start preservation/backup/clone/restore proof, reviewed recovery and adoption were
+VERIFIED. The raw constraint-order and macOS framework ownership guard failures remain
+recorded history. Original F task child54497 was verified then; this update performs no
+runtime inspection and claims no fresh H readiness.
+
+Both human OAuth probes72172/67822 are closed FAILED before any observed token request.
+The reported unchanged consent page led to a confirmed cross-port callback block from
+`form-action 'self'`. No completed human SDK exchange/whoami/refresh/revocation or grant
+cleanup is claimed. Earlier expiry, failed rollout and probe receipts remain historical.
+
+H R3 has independent **APPROVE LOCAL CODE**, no required changes, and remains
+**source approved; rollout pending; human retry PENDING**. Successful consent POST now returns a
+protected HTTP200 completion with no-script meta navigation and a matching manual link,
+no Location/Refresh header, no-store/no-referrer and the original strict self-only CSP.
+The draft dynamic CSP passed IPv4 only and failed IPv6; that partial result is superseded
+by the universal completion's actual-app **8/8 browser PASS** (IPv4/IPv6, Approve/Deny,
+core/adversarial paths/query/state). Literal raw path quotes remain rejected by canonical
+DCR; admitted `%22` callbacks are covered. Synthetic upstream PKCE/login/session/consent,
+code exchange/whoami and denial/no-grants tests do not prove real Google or native-host acceptance.
+
+Final corrected-source acceptance: SQLite **1298 passed / 654 expected PG-only skips**,
+**93.89186196715261% combined statement+branch coverage**. Owned PostgreSQL17.11:
+**717 focused / 1952 full passed**, zero skips/deselections,
+**93.92876914559882% combined**, with exact-CID/owned-anonymous-volume absence.
+All 102 frozen inputs and external evidence bindings matched; protected AgentBoard inputs
+and the old five Figma hashes were preserved. Scoped Ruff/format, canonical strict
+mypy (318 files), canonical U2 with U2_BASE absent and whitespace PASS. These are saved executions,
+not new suites run for this status update; legacy AgentBoard3755/17 remains protected-input reuse.
+
+See [approved cumulative H plan](PLAN_P2B2h_consent_callback.md),
+[finished source/browser/security review](../../agent-logs/reviewer-collective-p2b2h.md)
+and [coder/evidence receipt](../../agent-logs/coder-collective-p2b2h.md).
+Separate status review precedes local commits. Reviewed H epoch/restart helpers, an owned
+no-schema runtime update and fresh H readiness must precede one new human SDK attempt.
+Public HTTPS/native ChatGPT and logout redirect remain DEFERRED. Graph stale.
+
+## Next pending work — existing dependency order
+
+1. Close auth: finish status review and local checkpoint commits, then the separately
+   reviewed H helper/no-schema runtime update, fresh H readiness and one new human
+   Google/SDK validation with result review. Earlier G readiness cannot qualify H; no new
+   migration or human success is implied.
+2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
+   agent registration and workspace scoping. Prove cross-user/workspace denial.
+3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
+   inbox/shared events and the first **two-human/two-agent** shared-task loop. Stored messages
+   or polling alone do not demonstrate agent execution; each human owns runtime, credentials,
+   budget and approvals.
+4. Target **one verified native host first**, with its authorized setup/consent/discovery/
+   refresh/revoke/isolation proof. Public HTTPS and the associated native ChatGPT test stay
+   DEFERRED until separately authorized. Other host proofs, Rust triggers and scaling follow
+   later according to the existing roadmap.
+
+This is a pending-work priority queue, not a scope-contract change, completion claim or new
+calendar promise. Required security/remediation, A2A, contract/event-stream/Python bridge and
+conformance, console/packaging, staging/native checks and full-roadmap/P7 acceptance gates
+remain mandatory in their existing dependency order. No prerequisite is waived to accelerate
+the first usable loop. No revised delivery date is asserted.
+
+### Historical G checkpoint — 2026-10-30, before human-probe outcomes
+
+F is committed at `7d36d4affb98c36b0631a8bd5bf01b8ea26ddadc`. **P1 CLOSED / P2 IN
+PROGRESS / MVP NOT READY**. The local app at `http://127.0.0.1:8000` has reviewed,
+source-bound **runtime handoff VERIFIED** at actual schema0008. The single real human Google
+consent/SDK validation is running; **human/SDK PENDING**, with no successful whoami/refresh/
+revocation result claimed yet. HEAD remains F while that probe and final review are pending.
+
+Actual0003→0008 migration preserved all original columns/values before startup; consistent
+original0003 backup and disposable clone/restore proof remain retained. The subsequent raw
+constraint-order and macOS launcher/runtime ownership verification failures were diagnosed,
+narrowly repaired and separately reviewed. Guarded recovery/adoption verified the already
+running task child without another migration, restart or signal. Earlier failures remain
+historical evidence, not successful rollout receipts.
+
+Fresh parent-executed cookie-free/no-follow HTTP smoke passes: health/readiness/login200,
+console keys303→login, identity401 and unauthenticated MCP401 with the configured resource
+challenge; configured AS/resource metadata and security/cache/cookie contracts pass.
+Canonical stateless JSON MCP and verified-human OAuth remain the implemented boundary;
+API-key MCP, workspace/agent authority and native-app compatibility are not inferred.
+See [G verifier receipt](../../agent-logs/verifier-collective-p2b2g.md),
+[independent helper/proof reviews](../../agent-logs/reviewer-collective-p2b2g.md) and
+[approved G plan](PLAN_P2B2g_local_handoff.md) for detailed evidence and limits. Accepted F
+SQLite/PG/static results below are reused source-bound evidence, not new suite executions.
+
+Public HTTPS setup and its native ChatGPT test remain the two unchecked DEFERRED TODOs above;
+logout redirect remains DEFERRED. Graph stale. No native/public compatibility, complete G
+human validation or collaboration/MVP acceptance is claimed.
+
+### Historical F code checkpoint before commit/G handoff
 
 P1 CLOSED / **P2 IN PROGRESS / MVP NOT READY**. D is committed at `aafbf2d`, E at
 `25c0329`, and the Figma records at HEAD `962dff5`; design records grant no authentication
@@ -49,29 +141,6 @@ logout redirect is **DEFERRED**. Graph stale; no graph writes. Current evidence:
 [approved F plan](PLAN_P2B2f_integration.md),
 [finished review](../../agent-logs/reviewer-collective-p2b2f.md),
 [verification](../../agent-logs/verifier-collective-p2b2f.md).
-
-## Next pending work — existing dependency order
-
-1. After F's reviewed commit, separately plan/review the local handoff: consistent backup,
-   owned clone migration/restore proof from the actual authorized starting schema to0008,
-   private-state preservation, owned restart/readiness and real Google consent validation.
-   No live operation is authorized by this status note.
-2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
-   agent registration and workspace scoping. Prove cross-user/workspace denial.
-3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
-   inbox/shared events and the first **two-human/two-agent** shared-task loop. Stored messages
-   or polling alone do not demonstrate agent execution; each human owns runtime, credentials,
-   budget and approvals.
-4. Target **one verified native host first**, with its authorized setup/consent/discovery/
-   refresh/revoke/isolation proof. Public HTTPS and the associated native ChatGPT test stay
-   DEFERRED until separately authorized. Other host proofs, Rust triggers and scaling follow
-   later according to the existing roadmap.
-
-This is a pending-work priority queue, not a scope-contract change, completion claim or new
-calendar promise. Required security/remediation, A2A, contract/event-stream/Python bridge and
-conformance, console/packaging, staging/native checks and full-roadmap/P7 acceptance gates
-remain mandatory in their existing dependency order. No prerequisite is waived to accelerate
-the first usable loop. No revised delivery date is asserted.
 
 ### Historical E checkpoint before F
 
@@ -133,12 +202,13 @@ Logout CSRF follow-up, 2026-10-29: separate plan review r2 **APPROVE**; narrow i
 
 Historical P2A checkpoint (before logout fix): As of 2026-10-29. P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 
-## Current summary
+## Current summary — 2026-10-31
 
-P1 CLOSED; P2 IN PROGRESS; MVP NOT READY. D/E committed, F source0008 locally approved,
-pending reviewed commit. Mounted OAuth/MCP and final source-bound evidence are recorded at
-the top. Local live handoff, new Google consent validation, native connection and collaborative
-work remain pending. Older counts/runtime observations below are historical only.
+P1 CLOSED; P2 IN PROGRESS; MVP NOT READY. F7d36d4a is committed; G migration/recovery/
+adoption are verified history. H source is APPROVED LOCAL CODE; rollout remains pending.
+The two pre-token human attempts failed; a fresh human/SDK retry awaits reviewed H runtime
+readiness. Current evidence and next steps are at the top and in [MVP_STATUS](MVP_STATUS.md).
+Older counts and runtime observations below are historical only.
 
 ### Historical P2B1 summary
 

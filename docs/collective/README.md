@@ -2,20 +2,22 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current local AS/OAuth/MCP source status (P2B2f)
+## Current local AS/OAuth/MCP status — 2026-10-31
 
-D `aafbf2d`, E `25c0329` and Figma HEAD `962dff5` are committed. F source0008 is
-independently **APPROVE LOCAL CODE**, F-R1 CLOSED, **pending reviewed local commit**.
-The app now mounts configured-origin OAuth discovery/DCR/authorize/consent/token/revoke
-and canonical stateless JSON POST `/mcp` with minimal verified-human whoami. API keys remain
-identity-only `/v1/me` credentials; cookies and Google/Supabase JWTs do not authenticate MCP.
-Workspace/agent collaboration and CIMD remain pending.
+F `7d36d4a` is committed. G's local schema0008 migration/preservation, recovery and adoption
+were verified; that is historical F-runtime evidence, not fresh H readiness. The two human
+OAuth attempts closed before observed token exchange, and the reported stuck consent page
+was traced to cross-port CSP navigation. H's strict-CSP completion repair now has independent
+**APPROVE LOCAL CODE**, SQLite/PG/static and eight actual-app browser passes.
+**Source approved; rollout pending.** A fresh human/SDK retry remains pending an H runtime update;
+no completed human Google/OAuth/MCP SDK flow, revocation/grant cleanup or native-host
+compatibility is claimed.
 
-P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. See [PROGRESS](PROGRESS.md) for source-bound
-SQLite/PG/static evidence, review and historical distinctions, and [MVP_STATUS](MVP_STATUS.md)
-for the pending dependency queue. Existing-app migration/restart and new human Google consent
-need a separate reviewed local handoff; none occurred in F. Native compatibility is unproven;
-public HTTPS and its native ChatGPT test, plus logout redirect, remain DEFERRED. Graph stale.
+See [PROGRESS](PROGRESS.md) for current evidence and preserved history, and
+[MVP_STATUS](MVP_STATUS.md) for workspace/invite/agent/task/A2A and one-host priorities after
+auth close. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. Public HTTPS/native ChatGPT and
+logout redirect remain DEFERRED. Graph stale. API keys remain identity-only and do not
+authenticate MCP.
 
 ### Historical E checkpoint before F
 
@@ -50,9 +52,9 @@ Graph stale. [Local code review](../../agent-logs/reviewer-collective-p2b2e.md),
 
 ## Historical fresh-install examples — not authorization for the existing app
 
-These examples are retained setup documentation, not current runtime observations. F source
-requires0008 readiness; existing user storage/processes need the separate reviewed local
-handoff after commit. Do not apply an old0002/0003 handoff recipe to the current app.
+These examples are retained setup documentation, not new runtime operations. G handoff is
+verified at0008 as recorded above; any further storage/process change needs separate review.
+Do not apply an old0002/0003 handoff recipe to the current app.
 
 ### P1 foundation example
 

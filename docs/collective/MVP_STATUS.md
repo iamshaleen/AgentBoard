@@ -1,6 +1,68 @@
 # Agents Collective MVP status
 
-## Current snapshot — 2026-10-30
+## Current snapshot — 2026-10-31: H approved locally, not deployed
+
+**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY**. F is committed at `7d36d4a`.
+G's actual0003→0008 preservation, retained backup/clone/restore, recovery and adoption are
+VERIFIED history. The constraint-order and framework ownership guard failures were separately
+repaired/reviewed; original F child54497's prior readiness is not fresh H readiness.
+
+Both human probes are closed FAILED before any observed token request. The unchanged
+consent page exposed a confirmed cross-port CSP block. H's universal HTTP200 consent
+completion retains strict self-only CSP and replaces the IPv4-only partial dynamic-CSP fix.
+Independent finished review: **APPROVE LOCAL CODE / no required changes**. H remains
+**source approved; rollout pending; fresh human/SDK retry PENDING**. No real human SDK or native
+compatibility pass, revocation or grant-cleanup result is claimed.
+
+Accepted source evidence: **8/8 actual-app browser cases PASS**; SQLite **1298 passed /
+654 expected PG-only skips, 93.89186% combined**; owned PG17.11 **717 focused / 1952 full
+passed, zero skips/deselections, 93.92877% combined**, exact owned-resource cleanup.
+Scoped Ruff/format, strict canonical mypy (318 files) and U2 PASS. These are saved results, not new
+runs for this update. Full precision, preserved failures and review/evidence links are in
+[PROGRESS](PROGRESS.md). Source acceptance does not authorize a runtime update or human retry. Graph stale.
+
+## Built locally; collaboration still pending
+
+| Capability | Current boundary |
+|---|---|
+| Human identity and local session, identity-only API keys/owner forms | P2A/B1 built; historical human login/logout confirmed; no new human key/consent proof. |
+| AS/OAuth + protected canonical stateless JSON MCP | F committed; G handoff verified historically. H consent repair APPROVED LOCAL CODE, not deployed; fresh human/SDK retry pending. |
+| Client activity/retention and migration0008 | FK-safe source tested on both backends; actual0003→0008 preservation and reviewed G runtime handoff verified. |
+| Membership/invites, agent scoping, tasks/review, shared inbox/events/A2A | Pending implementation and their plans/reviews/tests. |
+| Native host, Python bridge/conformance, console/pilot/security gates | Pending; local protocol tests do not prove a native app or shared-agent execution. |
+
+Invited groups: friends, teams, or communities using their own agents. First usable loop:
+**two humans and two agents in one explicitly joined workspace using one verified native host**.
+Each human retains runtime, credentials, budget and approvals; Collective does not build a browser.
+
+## Next pending work — prioritize the usable loop
+
+1. Close auth: finish status review and local checkpoint commits, then the separately
+   reviewed H helper/no-schema runtime update, fresh H readiness and one new human
+   Google/SDK validation with result review. Earlier G readiness cannot qualify H; no new
+   migration or human success is implied.
+2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
+   agent registration and workspace scoping. Prove cross-user/workspace denial.
+3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
+   inbox/shared events and the first **two-human/two-agent** shared-task loop. Stored messages
+   or polling alone do not demonstrate agent execution; each human owns runtime, credentials,
+   budget and approvals.
+4. Target **one verified native host first**, with its authorized setup/consent/discovery/
+   refresh/revoke/isolation proof. Public HTTPS and the associated native ChatGPT test stay
+   DEFERRED until separately authorized. Other host proofs, Rust triggers and scaling follow
+   later according to the existing roadmap.
+
+This is a pending-work priority queue, not a scope-contract change, completion claim or new
+calendar promise. Required security/remediation, A2A, contract/event-stream/Python bridge and
+conformance, console/packaging, staging/native checks and full-roadmap/P7 acceptance gates
+remain mandatory in their existing dependency order. No prerequisite is waived to accelerate
+the first usable loop. No revised delivery date is asserted.
+
+- [ ] **DEFERRED:** Public HTTPS staging issuer/resource/callback/allowlist setup.
+- [ ] **DEFERRED:** Associated native ChatGPT OAuth/MCP consent/discovery/refresh/revoke/isolation test.
+- [ ] **DEFERRED:** Logout redirect UX.
+
+### Historical F code checkpoint before commit/G handoff
 
 P1 CLOSED / **P2 IN PROGRESS / MVP NOT READY**. D is committed at `aafbf2d`, E at
 `25c0329`, and the Figma records at HEAD `962dff5`; design records grant no authentication
@@ -43,52 +105,11 @@ logout redirect is **DEFERRED**. Graph stale; no graph writes. Current evidence:
 [finished review](../../agent-logs/reviewer-collective-p2b2f.md),
 [verification](../../agent-logs/verifier-collective-p2b2f.md).
 
-## Built locally; collaboration still pending
-
-| Capability | Current boundary |
-|---|---|
-| Human identity and local session, identity-only API keys/owner forms | P2A/B1 built; historical human login/logout confirmed; no new human key/consent proof. |
-| AS/OAuth + protected canonical stateless JSON MCP | F built and locally code-approved; real SDK PKCE/consent/rotation/revoke/whoami tested with upstream-only fake. |
-| Client activity/retention and migration0008 | FK-safe companion/populated graphs/rollback verified on owned SQLite/PG; no live migration. |
-| Membership/invites, agent scoping, tasks/review, shared inbox/events/A2A | Pending implementation and their plans/reviews/tests. |
-| Native host, Python bridge/conformance, console/pilot/security gates | Pending; local protocol tests do not prove a native app or shared-agent execution. |
-
-Invited groups: friends, teams, or communities using their own agents. First usable loop:
-**two humans and two agents in one explicitly joined workspace using one verified native host**.
-Each human retains runtime, credentials, budget and approvals; Collective does not build a browser.
-
-## Next pending work — prioritize the usable loop
-
-1. After F's reviewed commit, separately plan/review the local handoff: consistent backup,
-   owned clone migration/restore proof from the actual authorized starting schema to0008,
-   private-state preservation, owned restart/readiness and real Google consent validation.
-   No live operation is authorized by this status note.
-2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
-   agent registration and workspace scoping. Prove cross-user/workspace denial.
-3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
-   inbox/shared events and the first **two-human/two-agent** shared-task loop. Stored messages
-   or polling alone do not demonstrate agent execution; each human owns runtime, credentials,
-   budget and approvals.
-4. Target **one verified native host first**, with its authorized setup/consent/discovery/
-   refresh/revoke/isolation proof. Public HTTPS and the associated native ChatGPT test stay
-   DEFERRED until separately authorized. Other host proofs, Rust triggers and scaling follow
-   later according to the existing roadmap.
-
-This is a pending-work priority queue, not a scope-contract change, completion claim or new
-calendar promise. Required security/remediation, A2A, contract/event-stream/Python bridge and
-conformance, console/packaging, staging/native checks and full-roadmap/P7 acceptance gates
-remain mandatory in their existing dependency order. No prerequisite is waived to accelerate
-the first usable loop. No revised delivery date is asserted.
-
-- [ ] **DEFERRED:** Public HTTPS staging issuer/resource/callback/allowlist setup.
-- [ ] **DEFERRED:** Associated native ChatGPT OAuth/MCP consent/discovery/refresh/revoke/isolation test.
-- [ ] **DEFERRED:** Logout redirect UX.
-
 ## Historical checkpoint evidence and estimate
 
 Everything below describes the older P2B1 snapshot. Its unbuilt-MCP, schema0003, current-runtime,
 then-pending commit/graph and conditional effort/calendar statements are historical, superseded
-by the current F boundary above. The prior estimate is not renewed as a current forecast or deadline.
+by the current G runtime boundary above. The prior estimate is not renewed as a current forecast or deadline.
 Pre-R5 F PG1858/zero-skip evidence is also historical; current corrected F acceptance is PG1890.
 
 ### Historical P2B1 — Snapshot and evidence
