@@ -7,7 +7,8 @@ import warnings
 from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import RegistrationError
-from mcp.shared.auth import OAuthClientInformationFull
+from mcp.shared.auth import InvalidRedirectUriError, InvalidScopeError, OAuthClientInformationFull
+from pydantic import AnyUrl
 
 from agents_collective.auth.oauth_clients import client_to_row
 
@@ -104,3 +105,50 @@ def validate_registration_client(client: OAuthClientInformationFull) -> None:
         raise RegistrationError("invalid_client_metadata", _METADATA_ERROR)
     for uri in redirects:
         _validate_redirect_uri(uri, client.application_type or "")
+
+
+class CollectiveClientInformation(OAuthClientInformationFull):
+    """Policy for SDK-normalized URLs; raw spelling/multiplicity need a future HTTP boundary."""
+
+    def validate_redirect_uri(self, redirect_uri: AnyUrl | None) -> AnyUrl:
+        valid = False
+        selected = redirect_uri
+        try:
+            validate_registration_client(self)
+            if selected is None and self.redirect_uris and len(self.redirect_uris) == 1:
+                selected = self.redirect_uris[0]
+            if isinstance(selected, AnyUrl):
+                text = str(selected)
+                _validate_redirect_uri(text, self.application_type or "")
+                requested = urlsplit(text)
+                for registered in self.redirect_uris or []:
+                    stored = urlsplit(str(registered))
+                    if text == str(registered) or (
+                        self.application_type == "native"
+                        and requested.scheme == stored.scheme == "http"
+                        and requested.hostname == stored.hostname
+                        and requested.hostname in ("127.0.0.1", "::1")
+                        and requested.path == stored.path
+                        and requested.query == stored.query
+                    ):
+                        valid = True
+                        break
+        except (ValueError, RegistrationError):
+            pass
+        if valid and selected is not None:
+            return selected
+        raise InvalidRedirectUriError(_REDIRECT_ERROR)
+
+    def validate_scope(self, requested_scope: str | None) -> list[str]:
+        # Default is requested authority for future consent, never a grant or Google identity.
+        if self.scope in (None, "collective") and (
+            requested_scope is None or requested_scope == "collective"
+        ):
+            return ["collective"]
+        raise InvalidScopeError("Invalid OAuth scope.")
+
+
+def collective_client(client: OAuthClientInformationFull) -> CollectiveClientInformation:
+    """Validate before lossless subclass projection, including bypassed SDK models."""
+    validate_registration_client(client)
+    return CollectiveClientInformation.model_validate(client.model_dump(mode="json"))

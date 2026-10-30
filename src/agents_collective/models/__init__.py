@@ -6,7 +6,7 @@ from agents_collective.models.api_keys import ApiKey
 from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPending
 from agents_collective.models.events import Audit
 from agents_collective.models.identity import Identity, User
-from agents_collective.models.oauth import OAuthClient
+from agents_collective.models.oauth import OAuthClient, OAuthPendingAuthorization
 
 __all__ = [
     "ApiKey",
@@ -16,5 +16,6 @@ __all__ = [
     "Identity",
     "LoginPending",
     "OAuthClient",
+    "OAuthPendingAuthorization",
     "User",
 ]

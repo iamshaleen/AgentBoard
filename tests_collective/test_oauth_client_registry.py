@@ -25,6 +25,7 @@ from starlette.status import HTTP_201_CREATED
 
 from agents_collective.auth.client_info import (
     MAX_METADATA_BYTES,
+    CollectiveClientInformation,
     _validate_redirect_uri,
     validate_registration_client,
 )
@@ -100,6 +101,7 @@ async def test_register_and_get_client_round_trip(
     await registry.register_client(client)
     assert client.model_dump(mode="json") == before
     saved = await registry.get_client(client.client_id)
+    assert isinstance(saved, CollectiveClientInformation)
     assert saved is not None and saved.model_dump(mode="json") == before
     assert saved.contacts is not client.contacts
     assert saved.redirect_uris is not client.redirect_uris
@@ -603,6 +605,7 @@ async def test_sdk_registration_handler_public_client(
     assert await _count(factory) == (1 if status == HTTP_201_CREATED else 0)
     if status == HTTP_201_CREATED:
         saved = await Adapter().get_client(body["client_id"])
+        assert isinstance(saved, CollectiveClientInformation)
         assert saved is not None and saved.model_dump(mode="json", exclude_none=True) == body
         assert saved.client_secret is None and saved.client_secret_expires_at is None
     else:

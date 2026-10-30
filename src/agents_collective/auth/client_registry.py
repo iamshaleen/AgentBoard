@@ -9,7 +9,11 @@ from mcp.shared.auth import OAuthClientInformationFull
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agents_collective.auth.client_info import _valid_client_id, validate_registration_client
+from agents_collective.auth.client_info import (
+    _valid_client_id,
+    collective_client,
+    validate_registration_client,
+)
 from agents_collective.auth.oauth_clients import client_from_row, client_to_row
 from agents_collective.models.oauth import OAuthClient
 
@@ -70,8 +74,7 @@ class OAuthClientRegistry:
                 row = await session.get(OAuthClient, client_id)
                 if row is not None:
                     try:
-                        client = client_from_row(row)
-                        validate_registration_client(client)
+                        client = collective_client(client_from_row(row))
                     except (ValueError, RegistrationError):
                         client = None
         except (SQLAlchemyError, OSError):
