@@ -426,3 +426,32 @@ def test_explicit_env_file_remains_supported(
 def test_pending_ttl_rejects_more_than_five_minutes(ttl: int) -> None:
     with pytest.raises(ValidationError):
         CollectiveSettings(_env_file=None, login_pending_ttl_seconds=ttl)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("api_keys_per_user_max", 0),
+        ("api_keys_per_user_max", 101),
+        ("api_key_default_ttl_days", 0),
+        ("api_key_default_ttl_days", 91),
+        ("api_key_max_ttl_days", 0),
+        ("api_key_max_ttl_days", 91),
+        ("api_key_retention_days", 0),
+        ("api_key_retention_days", 91),
+        ("rl_api_auth_per_minute", 0),
+        ("rl_api_auth_per_minute", 10001),
+        ("rl_api_read_per_minute", 0),
+        ("rl_api_read_per_minute", 10001),
+        ("rl_console_keys_per_minute", 0),
+        ("rl_console_keys_per_minute", 10001),
+    ],
+)
+def test_api_limits_are_bounded(collective_settings: Any, field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        collective_settings(**{field: value})
+
+
+def test_api_ttl_default_cannot_exceed_max(collective_settings: Any) -> None:
+    with pytest.raises(ValidationError, match="default TTL"):
+        collective_settings(api_key_default_ttl_days=31, api_key_max_ttl_days=30)

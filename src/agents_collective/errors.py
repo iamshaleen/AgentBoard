@@ -166,6 +166,14 @@ class QuotaExceeded(CollectiveError):
         super().__init__(self.CODE, self.STATUS, message, details)
 
 
+class CredentialStoreUnavailable(CollectiveError):
+    CODE: ClassVar[str] = "credential_store_unavailable"
+    STATUS: ClassVar[int] = 503
+
+    def __init__(self) -> None:
+        super().__init__(self.CODE, self.STATUS, "Credential store is temporarily unavailable.")
+
+
 class RegistrationUnavailable(CollectiveError):
     CODE: ClassVar[str] = "registration_unavailable"
     STATUS: ClassVar[int] = 503

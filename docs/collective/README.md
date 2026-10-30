@@ -46,10 +46,62 @@ all retained keys may decrypt unexpired, unconsumed flows. Add a new first key w
 keys through the pending-flow window; changing the token pepper invalidates existing bindings and
 sessions. Key rotation never revives an expired, replaced or consumed flow.
 
-Current repair evidence: 366 tests passed with PostgreSQL enabled, zero skips, 94.71% coverage.
+Historical P2A repair evidence: 366 tests passed with PostgreSQL enabled, zero skips, 94.71% coverage.
 Independent post-fix review is APPROVE, with no required findings. Private ignored local env setup,
 local DB head 0002 and pre-auth server/browser smoke passed; the owned app is ready at
 http://127.0.0.1:8000/login. Real Google callback is confirmed from the human’s successful-login report
 and read-only server-side success audit, linked Google identity and active session. Live authenticated
 /auth/me, logout and old-session denial remain unverified; the user session is preserved. See `agent-logs/reviewer-collective-p2a-fixes.md` and
 `agent-logs/verifier-collective-p2a-local.md`; P2B remains gated, graph stale.
+
+## P2B1 API credentials (2026-10-30)
+
+P2B1 implements expiring API keys for **self-introspection only**; API credentials and minimal owner UI are verified. Independent finished-work review **APPROVE** (zero required changes, zero blocked offline checks); local step 8 handoff **VERIFIED**. SQLite is at head0003; cookie-free/no-follow health/readiness/login/auth/header smoke passed. Owned app http://127.0.0.1:8000: listener PID48117, uv PID48116, exec session15767. Backup retained at `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db` (0700 directory/0600 file, WAL included). Private env/key-material fingerprint unchanged; no real user credential creation or cookie/session access performed. Preservation rests on backup, additive DDL and accepted synthetic tests, not full live table-value proof. Native OAuth/MCP NOT IMPLEMENTED; P2 IN PROGRESS; graph stale. See [independent review](../../agent-logs/reviewer-collective-p2b1.md) and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
+The P2A evidence above is historical. Human Google login/logout was confirmed separately;
+logout still returns 204 and its page redirect remains deferred.
+
+The local app is ready for the human operator; credential creation has not been performed. Sign in at the configured `/login` origin
+and follow **Manage API keys** to `/console/keys`. Create a named key, copy its one-time
+output, list its metadata or revoke it. Forms require the verified owner cookie, exact
+configured Origin and session-bound CSRF. A bearer key cannot manage keys; another owner's
+cookie never changes a bearer principal. Names are trimmed to 1–40 characters. A lost
+creation response cannot be recovered: revoke the listed ID and create another key.
+
+Operator equivalents use the same admission/lifecycle service and an existing local user UUID
+linked to a canonical Google identity in the configured Supabase project:
+
+```bash
+uv run --frozen python -m agents_collective.admin create-api-key --user-id "$USER_UUID" --name laptop
+uv run --frozen python -m agents_collective.admin create-api-key --user-id "$USER_UUID" --name laptop --expires-in-days 1
+uv run --frozen python -m agents_collective.admin revoke-api-key --user-id "$USER_UUID" --key-id "$KEY_UUID"
+```
+
+Creation prints ID, expiry and secret once after commit. Keep the secret out of URLs and
+logs. `GET /v1/me` requires exactly one `Authorization: Bearer <ac_credential>` header and
+returns `user_id`, `credential_id`, `credential_name` and `permissions: ["identity:read"]`.
+Google tokens, ordinary Supabase JWTs and browser cookies cannot authenticate this route.
+It grants no workspace, agent, task, OAuth or MCP authority.
+
+Default TTL is 30 days; maximum is 90 days. Optional `expires_in_days` is a strict positive
+integer within the configured maximum; omission uses the default. Expiry is effective at
+`now >= expires_at`. The active cap defaults to 10 per owner; all retained rows also count
+toward a hard 100-row cap. Revoked/expired rows are retained for 30 days by default. Successful
+creation or a real revocation deletes at most 50 sufficiently old terminal rows belonging to
+that owner. Lists and unknown/repeated revokes do not perform key cleanup. Rapid churn can
+exhaust retained capacity until retention passes. Audit history survives key-row cleanup.
+Nonsecret policy limits are documented in `.env.collective.example`.
+
+Migration `0003` adds `ac_api_keys`; it does not rewrite `0001`/`0002`. An app with these sources
+refuses startup/readiness against schema `0002`. **The reviewed local handoff is now VERIFIED at head0003.** For any subsequent owned migration, follow [P2B1 step 8](PLAN_P2B_auth.md) to verify process
+ownership, stop only that owned server and create an exclusive SQLite backup through the
+SQLite backup API (0700 directory, 0600 file, WAL included). Preserve that backup. The handoff
+then explicitly handles the expected nonzero `db-check` at 0002, runs `db-upgrade`, requires
+`db-check` at head 0003, and restarts/smokes only the owned app. Failure or unknown ownership
+stops the handoff; never guess a database or restore/drop data silently.
+
+Final offline acceptance: SQLite 497 passed/57 PostgreSQL-only skips/95.29%; owned PostgreSQL 17: 554 passed/zero skips/95.36%; frozen lint/format/types and exact U2 pass. Natural synthetic native forms and actual CLI migration/issue/revoke proofs pass. Independent review APPROVE; local handoff VERIFIED. Prior full-suite results are attributed to the accepted coder snapshot; no broad suite rerun for handoff.
+
+Evidence and final offline results: [coder log](../../agent-logs/coder-collective-p2b1.md).
+Approval inputs: [R2 receipt](../../agent-logs/plan-reviewer-collective-p2b-r2.md) and
+[Amendment 1 Astra receipt](../../agent-logs/plan-reviewer-collective-p2b-amendment1-astra.md).
+Graph stale; no refresh performed by the coder.

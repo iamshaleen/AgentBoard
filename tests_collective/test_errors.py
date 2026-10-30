@@ -28,6 +28,7 @@ _EXPECTED: tuple[tuple[str, str, int], ...] = (
     ("TaskStateInvalid", "task_state_invalid", 409),
     ("QuotaExceeded", "quota_exceeded", 409),
     ("RegistrationUnavailable", "registration_unavailable", 503),
+    ("CredentialStoreUnavailable", "credential_store_unavailable", 503),
     ("RateLimited", "rate_limited", 429),
     ("InvalidCursor", "invalid_cursor", 400),
     ("CursorExpired", "cursor_expired", 410),

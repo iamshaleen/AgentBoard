@@ -12,11 +12,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections.abc import Sequence
+from typing import Never
+from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agents_collective.config import get_settings
+from agents_collective.auth.api_keys import issue_api_key, revoke_api_key, safe_credential_call
+from agents_collective.config import CollectiveSettings, get_settings
 from agents_collective.db import build_engine_from_url
+from agents_collective.errors import CollectiveError
 from agents_collective.migrations import current_revision, head_revision, upgrade_to_head
 
 EXIT_OK = 0
@@ -49,12 +54,68 @@ def _db_check(database_url: str) -> int:
     return EXIT_NOT_AT_HEAD
 
 
+async def _create_api_key(settings: CollectiveSettings, args: argparse.Namespace) -> str:
+    engine = build_engine_from_url(settings.database_url)
+    try:
+        issued = await issue_api_key(
+            async_sessionmaker(engine),
+            settings,
+            str(args.user_id),
+            args.name,
+            expires_in_days=args.expires_in_days,
+        )
+        output = (
+            f"key_id={issued.metadata.id} "
+            f"expires_at={issued.metadata.expires_at.isoformat()}\n{issued.full_key}"
+        )
+    finally:
+        await engine.dispose()
+    return output
+
+
+async def _revoke_api_key(settings: CollectiveSettings, args: argparse.Namespace) -> str:
+    engine = build_engine_from_url(settings.database_url)
+    try:
+        await revoke_api_key(
+            async_sessionmaker(engine), settings, str(args.user_id), str(args.key_id)
+        )
+    finally:
+        await engine.dispose()
+    return "ok: revocation processed"
+
+
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        # argparse's default includes rejected values, possibly pasted credentials.
+        self.exit(2, "invalid command arguments\n")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m agents_collective.admin")
+    parser = _SafeArgumentParser(prog="python -m agents_collective.admin")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("db-upgrade", help="upgrade the database to head")
     commands.add_parser("db-check", help="report whether the database is at head")
+    create = commands.add_parser("create-api-key", help="issue an expiring identity-only key")
+    create.add_argument("--user-id", type=UUID, required=True)
+    create.add_argument("--name", required=True)
+    create.add_argument("--expires-in-days", type=int, default=...)
+    revoke = commands.add_parser("revoke-api-key", help="revoke an owner key")
+    revoke.add_argument("--user-id", type=UUID, required=True)
+    revoke.add_argument("--key-id", type=UUID, required=True)
     args = parser.parse_args(argv)
+    if args.command in {"create-api-key", "revoke-api-key"}:
+        try:
+            settings = get_settings()
+            operation = _create_api_key if args.command == "create-api-key" else _revoke_api_key
+            output = asyncio.run(safe_credential_call(lambda: operation(settings, args)))
+        except CollectiveError as exc:
+            print(f"credential operation failed ({exc.code})")
+            return EXIT_UNREACHABLE
+        except (ValueError, OSError, SQLAlchemyError) as exc:
+            print(f"credential operation failed ({type(exc).__name__})")
+            return EXIT_UNREACHABLE
+        print(output)
+        return EXIT_OK
     database_url = get_settings().database_url
     if args.command == "db-upgrade":
         upgrade_to_head(database_url)

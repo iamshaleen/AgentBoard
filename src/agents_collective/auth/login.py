@@ -33,7 +33,7 @@ router = APIRouter()
 _MAX_CALLBACK_CODE_LENGTH = 4096
 
 
-def _cookie_names(request: Request) -> tuple[str, str]:
+def console_cookie_names(request: Request) -> tuple[str, str]:
     if request.app.state.settings.env == "prod":
         return "__Host-ac_session", "__Host-ac_login_pending"
     return "ac_session", "ac_login_pending"
@@ -99,7 +99,7 @@ async def root() -> RedirectResponse:
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, authenticated: str | None = None) -> HTMLResponse:
     settings = request.app.state.settings
-    session_cookie, _ = _cookie_names(request)
+    session_cookie, _ = console_cookie_names(request)
     principal: ConsolePrincipal | None = None
     with suppress(Unauthorized):
         principal = await require_console_user(
@@ -112,7 +112,8 @@ async def login_page(request: Request, authenticated: str | None = None) -> HTML
             f"<!doctype html><html><head><meta charset='utf-8'><title>Collective</title></head>"
             f"<body><main><h1>Welcome, {label}</h1><form method='post' action='/logout'>"
             f"<input type='hidden' name='csrf_token' value='{csrf}'>"
-            "<button>Sign out</button></form></main></body></html>"
+            "<button>Sign out</button></form><a href='/console/keys'>Manage API keys</a>"
+            "</main></body></html>"
         )
     else:
         if settings.supabase_url:
@@ -146,7 +147,7 @@ async def start_google(request: Request) -> Response:
             503, detail={"code": "auth_unavailable", "message": "Google sign-in is not configured."}
         )
     _rate_limit(request, "login")
-    _, pending_cookie = _cookie_names(request)
+    _, pending_cookie = console_cookie_names(request)
     pending = await create_pending(
         request.app.state.sessionmaker,
         settings,
@@ -167,7 +168,7 @@ async def google_callback(
 ) -> Response:
     _rate_limit(request, "callback")
     settings = request.app.state.settings
-    session_cookie, pending_cookie = _cookie_names(request)
+    session_cookie, pending_cookie = console_cookie_names(request)
     browser_token = request.cookies.get(pending_cookie)
     try:
         if error or not code or len(code) > _MAX_CALLBACK_CODE_LENGTH:
@@ -209,7 +210,7 @@ async def google_callback(
 
 @router.get("/auth/me")
 async def auth_me(request: Request) -> JSONResponse:
-    session_cookie, _ = _cookie_names(request)
+    session_cookie, _ = console_cookie_names(request)
     principal = await require_console_user(
         request.app.state.sessionmaker,
         request.app.state.settings,
@@ -229,7 +230,7 @@ async def auth_me(request: Request) -> JSONResponse:
 
 @router.post("/logout")
 async def logout(request: Request) -> Response:
-    session_cookie, _ = _cookie_names(request)
+    session_cookie, _ = console_cookie_names(request)
     principal = await require_console_user(
         request.app.state.sessionmaker,
         request.app.state.settings,

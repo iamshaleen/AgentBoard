@@ -18,6 +18,10 @@ from typing import Final
 
 #: Token schemes of Agents Collective (plan section 4.13a): API key `ac`, OAuth access `aco`,
 #: OAuth refresh `acr`, console session `acs`, invite `aci`.
+CREDENTIAL_QUERY_NAMES: Final = frozenset(
+    {"api_key", "apikey", "key", "token", "access_token", "refresh_token", "full_key", "key_hash"}
+)
+
 SCHEMES: Final = frozenset({"ac", "aco", "acr", "acs", "aci"})
 
 _PREFIX_BYTES = 6
@@ -28,7 +32,7 @@ _PREFIX_LENGTH = 8
 _SECRET_BYTES = 32
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class GeneratedToken:
     """The plaintext key (shown to the caller exactly once) plus the two values that
     are actually persisted (`key_prefix`, `key_hash`)."""

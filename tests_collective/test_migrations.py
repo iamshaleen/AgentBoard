@@ -256,3 +256,75 @@ def test_offline_mode_is_refused_by_env() -> None:
 def test_alembic_config_keeps_a_percent_sign_in_the_url() -> None:
     cfg = alembic_config("sqlite+aiosqlite:///x%.db")
     assert cfg.get_main_option("sqlalchemy.url") == "sqlite+aiosqlite:///x%.db"
+
+
+async def test_0003_preserves_all_p2a_state_and_admission_singleton(
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from agents_collective.models import AuthAdmission, LoginPending
+
+    engine = isolated_auth_engine
+
+    async def migrate(revision: str, *, down: bool = False) -> None:
+        async with engine.begin() as conn:
+
+            def run(connection: Connection) -> None:
+                cfg = alembic_config()
+                cfg.attributes["connection"] = connection
+                (command.downgrade if down else command.upgrade)(cfg, revision)
+
+            await conn.run_sync(run)
+
+    await migrate("0002")
+    owner = str(uuid4())
+    now = utcnow()
+    factory = async_sessionmaker(engine)
+    async with factory.begin() as db:
+        db.add(User(id=owner, display_name="migration"))
+        await db.flush()
+        db.add(
+            Identity(
+                id=str(uuid4()), user_id=owner, issuer="synthetic", subject=owner, provider="google"
+            )
+        )
+        db.add(
+            ConsoleSession(
+                id=str(uuid4()),
+                user_id=owner,
+                token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation row)
+                token_hash="h" * 64,
+                csrf_hash="c" * 64,
+                expires_at=now + timedelta(days=1),
+            )
+        )
+        db.add(
+            LoginPending(
+                id=str(uuid4()),
+                browser_token_hash="b" * 64,
+                verifier_enc="synthetic",
+                return_path="/login",
+                expires_at=now + timedelta(minutes=5),
+            )
+        )
+        db.add(Audit(id=str(uuid4()), at=now, actor_user=owner, action="migration.p2b1"))
+
+    async def snapshot() -> dict[str, list[Any]]:
+        async with factory() as db:
+            return {
+                model.__tablename__: list((await db.execute(select(model.__table__))).all())
+                for model in [User, Identity, ConsoleSession, LoginPending, Audit, AuthAdmission]
+            }
+
+    before = await snapshot()
+    await migrate("0003")
+    assert await snapshot() == before
+    await migrate("0002", down=True)
+    assert await snapshot() == before
+    await migrate("0003")
+    assert await snapshot() == before
+    assert await _drift(engine) == []

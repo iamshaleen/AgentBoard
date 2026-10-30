@@ -23,7 +23,7 @@ from fastapi import FastAPI, Response
 from sqlalchemy import func, select, update
 
 from agents_collective.app import create_app
-from agents_collective.auth.login import _clear_cookie, _cookie_names, _set_cookie
+from agents_collective.auth.login import _clear_cookie, _set_cookie, console_cookie_names
 from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
 from agents_collective.logging import configure_logging
@@ -34,13 +34,13 @@ from agents_collective.security.tokens import hash_token
 _USER_ID = str(uuid.uuid4())
 
 
-def test_production_cookie_names_and_security_flags() -> None:
+def test_productionconsole_cookie_names_and_security_flags() -> None:
     from types import SimpleNamespace
 
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(env="prod")))
     )
-    session_name, pending_name = _cookie_names(request)  # type: ignore[arg-type]
+    session_name, pending_name = console_cookie_names(request)  # type: ignore[arg-type]
     assert (session_name, pending_name) == ("__Host-ac_session", "__Host-ac_login_pending")
 
     response = Response()

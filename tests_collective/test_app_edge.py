@@ -587,3 +587,44 @@ async def test_real_startup_refuses_0001_and_closes_resources(
 
     assert isinstance(engine.pool, AsyncAdaptedQueuePool)
     assert engine.pool.checkedout() == 0
+
+
+async def test_real_startup_refuses_0002_and_closes_resources(
+    collective_settings: Factory, isolated_auth_engine: AsyncEngine
+) -> None:
+    from alembic import command
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from agents_collective.migrations import alembic_config
+
+    engine = isolated_auth_engine
+    async with engine.begin() as conn:
+
+        def initial(connection: Connection) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = connection
+            command.upgrade(cfg, "0002")
+
+        await conn.run_sync(initial)
+    app = create_app(collective_settings())
+    await app.state.engine.dispose()
+    app.state.engine = engine
+    app.state.sessionmaker = async_sessionmaker(engine)
+    owned_http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(500))
+    )
+    app.state.supabase_auth._client = owned_http_client
+    pool_before = engine.pool
+    async with _client(app) as client:
+        assert (await client.get("/readyz")).status_code == _NOT_READY
+    with pytest.raises(SchemaNotAtHead):
+        async with app.router.lifespan_context(app):
+            pytest.fail("must not start with schema 0002 behind 0003")
+    assert owned_http_client.is_closed and app.state.supabase_auth._client is None
+    assert engine.pool is not pool_before
+    await upgrade_to_head_async(engine)
+    next_pool = engine.pool
+    async with app.router.lifespan_context(app), _client(app) as client:
+        assert (await client.get("/readyz")).status_code == _OK
+    assert engine.pool is not next_pool

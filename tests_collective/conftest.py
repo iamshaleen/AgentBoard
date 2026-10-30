@@ -241,3 +241,74 @@ async def isolated_auth_engine(
         async with owner.begin() as conn:
             await conn.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
         await owner.dispose()
+
+
+@pytest.fixture
+def key_settings(collective_settings: Callable[..., CollectiveSettings]) -> CollectiveSettings:
+    from cryptography.fernet import Fernet
+
+    return collective_settings(
+        supabase_url="https://aaaaaaaaaaaaaaaaaaaa.supabase.co",
+        supabase_publishable_key="sb_publishable_synthetic",
+        token_pepper="synthetic-pepper-not-private-" * 2,
+        secret_enc_key=[Fernet.generate_key().decode()],
+    )
+
+
+@pytest_asyncio.fixture
+async def key_store(
+    isolated_auth_engine: AsyncEngine, key_settings: CollectiveSettings
+) -> AsyncIterator[tuple[Any, CollectiveSettings, str, str]]:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from agents_collective.auth.sessions import resolve_user
+    from agents_collective.migrations import upgrade_to_head_async
+
+    await upgrade_to_head_async(isolated_auth_engine)
+    factory = async_sessionmaker(isolated_auth_engine)
+    owners = []
+    for _ in range(2):
+        owner = str(uuid.uuid4())
+        await resolve_user(
+            factory,
+            key_settings,
+            {
+                "issuer": key_settings.supabase_url + "/auth/v1",
+                "id": owner,
+                "email": None,
+                "display_name": "Synthetic owner",
+            },
+        )
+        owners.append(owner)
+    yield factory, key_settings, owners[0], owners[1]
+
+
+@pytest_asyncio.fixture
+async def key_app(tmp_path: Path, key_settings: CollectiveSettings) -> AsyncIterator[Any]:
+    from agents_collective.app import create_app
+    from agents_collective.auth.sessions import issue_session, resolve_user
+    from agents_collective.migrations import upgrade_to_head_async
+
+    settings = key_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{tmp_path / 'keys.db'}",
+            "public_base_url": "http://testserver",
+        }
+    )
+    app = create_app(settings)
+    await upgrade_to_head_async(app.state.engine)
+    owners = []
+    async with app.router.lifespan_context(app):
+        for _ in range(2):
+            user = await resolve_user(
+                app.state.sessionmaker,
+                settings,
+                {
+                    "issuer": settings.supabase_url + "/auth/v1",
+                    "id": str(uuid.uuid4()),
+                    "email": None,
+                    "display_name": "Synthetic owner",
+                },
+            )
+            owners.append(await issue_session(app.state.sessionmaker, settings, user.id))
+        yield app, owners

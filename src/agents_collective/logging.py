@@ -16,6 +16,10 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from sqlalchemy.exc import SQLAlchemyError
+
+from agents_collective.security.tokens import CREDENTIAL_QUERY_NAMES
+
 # Copied from src/agentboard/logging.py:37-39 at 9f1069e; maintained independently (ledger row L1).
 # Renamed: the ContextVar is named "agents_collective_request_id".
 _REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -36,12 +40,23 @@ _RENDERED_HEADER = re.compile(
 )
 _CALLBACK_QUERY = re.compile(r"(?i)(/auth/callback)\?[^\s\"']+")
 _SENSITIVE_QUERY = re.compile(
-    r"(?i)([?&](?:code|state|flow_id|flow|auth_code|code_verifier|access_token|refresh_token|apikey)=)[^&#\s\"']*"
+    r"(?i)([?&](?:"
+    + "|".join(
+        sorted(
+            CREDENTIAL_QUERY_NAMES
+            | {"code", "state", "flow_id", "flow", "auth_code", "code_verifier"}
+        )
+    )
+    + r")=)[^&#\s\"']*"
+)
+_CREDENTIAL_ROUTE_QUERY = re.compile(
+    r"(?i)((?:/v1/me|/console/keys|/console/api/api-keys(?:/[^?\s\"']*)?))\?[^\s\"']*"
 )
 _FERNET = re.compile(r"gAAAAA[A-Za-z0-9_=-]{40,}")
 _JOIN_PATH = re.compile(r"/join/[^/?\s]+")
 _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (_TOKEN, REDACTED),
+    (_CREDENTIAL_ROUTE_QUERY, r"\1?" + REDACTED),
     (_CALLBACK_QUERY, r"\1?" + REDACTED),
     (_SENSITIVE_QUERY, r"\1" + REDACTED),
     (_AUTH_HEADER, r"\1" + REDACTED),
@@ -53,7 +68,7 @@ _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 _INVITE_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}\b")
 _INVITE_KEYS: Final = frozenset({"code", "invite_code"})
 _SECRET_KEY = re.compile(
-    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|location)"
+    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|full_key|key_hash|pepper|location)"
 )
 _MAX_DEPTH: Final = 6
 _HTTP_STATUS_MIN: Final = 100
@@ -102,8 +117,10 @@ def redact(text: str) -> str:
     return text
 
 
-def _redact_value(value: object, *, depth: int = 0) -> object:
+def _redact_value(value: object, *, depth: int = 0) -> object:  # noqa: PLR0911
     """Recursively redact strings inside a structured log field (JSON-safe output)."""
+    if isinstance(value, SQLAlchemyError):
+        return type(value).__name__
     if isinstance(value, str):
         return redact(value)
     if value is None or isinstance(value, bool | int | float):
@@ -161,15 +178,36 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
+def _sql_exception_classes(exc: BaseException | None) -> list[str]:
+    seen: set[int] = set()
+    classes: list[str] = []
+    sql = False
+    pending = [exc] if exc is not None else []
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        classes.append(type(current).__name__)
+        sql = sql or isinstance(current, SQLAlchemyError)
+        pending.extend(
+            item for item in (current.__cause__, current.__context__) if item is not None
+        )
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+    return classes if sql else []
+
+
 class JsonFormatter(logging.Formatter):
     """Renders log records as single-line JSON objects, extras and tracebacks included."""
 
     def format(self, record: logging.LogRecord) -> str:
+        classes = _sql_exception_classes(record.exc_info[1]) if record.exc_info else []
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": redact(record.getMessage()),
+            "message": "database operation failed" if classes else redact(record.getMessage()),
             "request_id": getattr(record, "request_id", None),
         }
         for key, value in record.__dict__.items():
@@ -178,7 +216,9 @@ class JsonFormatter(logging.Formatter):
             name = f"extra_{key}" if key in _RESERVED_PAYLOAD_KEYS else key
             payload[name] = REDACTED if _is_secret_field(key, value) else _redact_value(value)
         if record.exc_info:
-            payload["exc_info"] = redact(self.formatException(record.exc_info))
+            payload["exc_info"] = (
+                " -> ".join(classes) if classes else redact(self.formatException(record.exc_info))
+            )
         if record.stack_info:
             payload["stack_info"] = redact(self.formatStack(record.stack_info))
         return json.dumps(payload, default=str)

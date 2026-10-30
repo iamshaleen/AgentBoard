@@ -1,5 +1,19 @@
 # PLAN: Agents Collective (new product, new package `src/agents_collective/`)
 
+## Active P2 split (2026-10-30)
+
+P1 CLOSED; P2 IN PROGRESS. P2A Google login/logout is human-confirmed with earlier independent
+review evidence. P2B1 expiring identity-only API credentials, shared owner service, operator CLI,
+minimal cookie/CSRF owner console and bearer-only `/v1/me` are implemented from
+`docs/collective/PLAN_P2B_auth.md` R2 steps 1-8 plus separately Astra-approved Amendment 1.
+Final offline acceptance passed: SQLite 497/57 PostgreSQL-only skips/95.29%; full owned
+PostgreSQL 17 554/zero skips/95.36%; frozen lint/format/types and exact U2 pass. Independent finished-work review APPROVE (zero required changes/blocked offline checks); local step8 handoff VERIFIED. Consistent exclusive backup retained; SQLite upgraded0002->0003 and cookie-free/no-follow HTTP smoke passed. Owned app127.0.0.1:8000 PID48117/uv48116/session15767 ready for human operator. Private env/key-material fingerprint unchanged; no human credential creation/session access. Backup: `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db`. See `agent-logs/reviewer-collective-p2b1.md` and `agent-logs/verifier-collective-p2b1.md`. Source/test/lock66-file manifest unchanged; no broad suite rerun. Native OAuth/MCP and SDK authorization-server steps 9-13 are NOT IMPLEMENTED or
+approved for coding here. No new providers, agent/domain authority or logout redirect. Locked
+and installed official mcp 2.3.0 is unchanged. Graph stale. Exact acceptance and fingerprints:
+`agent-logs/coder-collective-p2b1.md`.
+
+### Historical checkpoint before P2B1
+
 Status: **Revision 12; P1 CLOSED; P2 IN PROGRESS.** P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 Current/future roles: GPT-6.1 Sol plans, orchestrates, fixes findings and reviews finished work; GPT-6 Astra reviews plans/architecture; GPT-6 Luna implements/builds. A numbered Sol plan requires separate Astra approval before coding. These roles override historical model assignments below without rewriting their provenance.
 Historical planner: Opus 5.5 (`claude-opus-5-5`). Revision 7 pins MCP Python SDK 2.3.0 in stateless mode and A2A spec 1.0.1. Revisions below remain history.
@@ -1618,6 +1632,12 @@ Evidence: `agent-logs/verifier-collective-p1-closeout.md`; code re-review: `agen
 Exit P1: F01–F12 are applied and re-review approved; PostgreSQL verification, corrected U2 and its fixture controls passed; graph integrity/source audit completed. **P1 foundations are CLOSED.** Final status metadata edits made after graph extraction are not claimed indexed.
 
 ### Phase 2: Identity, login, OAuth 2.1, API keys (Haiku; Opus `/review` + `/codex`)
+
+Current P2 execution is split into reviewed P2A Google identity, implemented P2B1 API credentials
+(offline verified, independent review/live handoff PENDING), and a later
+SDK authorization-server/MCP batch. P2B1 keys grant only identity:read; no native chat client,
+agent/workspace authority or phase-wide P2 completion is claimed. The approved R2 and Amendment 1
+receipts govern only the first batch; runtime handoff remains separately deferred.
 
 Revision 12 splits this former phase into P2A and P2B. P2A is exactly
 `docs/collective/PLAN_P2_supabase.md` Revision 2: hosted Supabase Google login, local identity/session

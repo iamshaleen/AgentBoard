@@ -1,16 +1,45 @@
 # Agents Collective: progress report
 
+**2026-10-30 checkpoint: P2B1 reviewed and uncommitted; P1 CLOSED, P2 IN PROGRESS.** Agents Collective currently provides the identity and access foundation. Shared work between members and agents is still pending. R2 steps 1–8 plus the separate Astra Amendment 1 have finished-work **APPROVE** and local handoff **VERIFIED** receipts. See the [MVP status and conditional forecast](MVP_STATUS.md), [source review](../../agent-logs/reviewer-collective-p2b1.md), and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
+
+The verifier recorded local SQLite head `0003`, a retained WAL-consistent backup at `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db`, and cookie-free/no-follow smoke on the owned loopback app (listener PID48117, uv48116, session15767). These are attributed handoff facts, not a fresh runtime or database inspection by this writer. Preservation rests on backup, additive DDL and accepted synthetic tests; full live table values were not compared. Private environment, user sessions and the running app are preserved without new probes.
+
+| P2 capability | Current evidence/status |
+|---|---|
+| Google human login and local cookie sessions | Human login/logout confirmed. HTTP 204 remains; redirect to login is DEFERRED. |
+| API credentials, operator CLI and minimal owner forms | Reviewed implementation; synthetic/local issuance, listing, revocation and isolation proof. No real human new-key mint yet. |
+| Bearer `GET /v1/me` | Fixed `identity:read` only; API keys are not ChatGPT native authentication. |
+| Independent P2B1 review and local handoff | APPROVE; reviewer freshly ran 339 tests with 46 PG-only skips and actual synthetic bad-DB probes. Handoff VERIFIED at schema0003. |
+| Native OAuth/MCP and collaboration | Not implemented: no workspaces, invites, agent registration, shared tasks or A2A. Generic errors/settings do not implement these flows. |
+
+### 2026-10-30 — Documentation checkpoint before commit1
+
+Approved [checkpoint plan](PLAN_p2b1_checkpoint_mvp.md), [R2 approval](../../agent-logs/plan-reviewer-p2b1-checkpoint-mvp.md): only steps 2–3 executed here. All 66 accepted source/test/lock hashes and all 53 pre-writer candidate hashes match. HEAD is `127d2f7`, branch `claude/project-pivot-plan-2afb77`, index empty. No new checkpoint commit or graph refresh is claimed. The retained P2A graph has **13,518 nodes / 36,087 edges / 74 hyperedges / 981 communities**, with 45 baseline self-loops; it is stale for P2B1 and these docs. Independent documentation review is next. A later authorized graphify-runner may update only checkpoint/graph metadata in the three status docs after commit1, then freeze inputs before final generation.
+
+Tooling diagnosis: the Codex runtime folder exists and shares bin/lib/VERSION with `~/.agents/skills/gstack`; both observed versions were `1.91.293.0`. The retained protocol1 startup was healthy. Denied cache writes reproduced `CHECK_FAILED`/UNKNOWN, lease permission failures can be mislabeled live-locks, and runtime/source-HEAD cache identity mismatch repeats checks. No `UPGRADE_AVAILABLE` was observed. Repeated upgrade advice was unwarranted; UNKNOWN alone does not justify it. Original permission failure is probable but the historical errno is unknown because stderr was suppressed. No fresh remote version check, upgrade or fix occurred. See [tooling details](WORKING_MEMORY.md#tooling-diagnosis--2026-10-30).
+
+## P2B1 final offline evidence
+
+SQLite **497 passed / 57 PostgreSQL-only skips / 95.29% coverage**; full owned PostgreSQL 17 **554 passed / zero skips / 95.36% coverage**; focused **334 passed / 46 PostgreSQL-only skips**. Repo-wide frozen Ruff lint/format and strict mypy (287 files), exact canonical CI/main-plan U2 including its untracked guard, import-boundary and actual synthetic DBCLI migration/credential proof pass. Unchanged AgentBoard baseline: **3755 passed / 17 skipped** (existing escalated run collected, not restarted).
+
+Natural synthetic browser create/list/revoke passed with actual native forms, service and SQLite; bearer200 before revoke and401 afterward, one creation/revocation audit, no browser console errors. Temporary browser/app stopped. No native provider/client compatibility claim.
+
+## Historical evidence before P2B1
+
 Logout CSRF follow-up, 2026-10-29: separate plan review r2 **APPROVE**; narrow implementation and disposable native-browser red/green proof complete, independent finished-work review **APPROVE**, no required changes (reviewer: 34 focused tests freshly passed; full/static acceptance attributed to unchanged final hashes). Only login_page now uses `Referrer-Policy: same-origin`; strict CSRF, callback/global `no-referrer`, and form/JSON 204 contracts remain unchanged. Implementer acceptance: SQLite 356 passed / 20 PostgreSQL-only skips; owned PostgreSQL 17.11 full run 376 passed / zero skips; coverage 94.71% against >=90%. Repo-wide lint/format/types and exact canonical U2 pass. Natural isolated form: null Origin/403/session retained before; exact Origin/204 then /auth/me 401 and signed-out reload after. Same-origin Referer present, cross-origin Referer absent, synthetic destinations only. Authorized startup and live policy smoke **COMPLETED** by parent: port 8000 free at 2026-10-29T15:31:19Z; historical PID 56074 absent, no signals/kills. Server now on http://127.0.0.1:8000, exec session 14492, uv PID 3763, app/listener PID 3767, left running. Fresh cookie-free, no-follow smoke at 2026-10-29T15:31:36.123280+00:00: /healthz and /readyz 200/no-referrer/no-store/CSP; /login 200/same-origin/no-store/CSP. Parent reports private env/DB fingerprints and all three reviewed source/test hashes match. No user login/logout/browser performed; prior full tests/browser proof were not rerun for this status update. Human must reload http://127.0.0.1:8000/login BEFORE Logout to load the new policy; 204 may retain the old UI until reload, with no redirect added. Historical blocked receipts remain in [independent review and startup receipts](../../agent-logs/reviewer-logout-csrf.md). P1 CLOSED, P2 IN PROGRESS, P2B gated. Graph stale. Evidence: [implementation log](../../agent-logs/implementer-logout-csrf.md), [approved plan](PLAN_logout_csrf_fix.md).
 
 Historical P2A checkpoint (before logout fix): As of 2026-10-29. P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 
 ## Summary
 
-- Revision 11 records the approved CI/docs correction plan (Sol selected by parent; separate Astra review approved in conversation). Phase 1 foundations and F01–F12 fixes are applied and re-review approved.
-- Phase 1 foundations are **CLOSED**. F01–F12 re-review, fresh PostgreSQL proof, exact corrected U2 production guard and fixture controls, and graph integrity audit all passed. The final status metadata edits below were made after graph snapshot extraction and are not claimed indexed.
-- Initial P2A review required F1-F5 repairs; fresh Astra r2 approved their plan. Independent post-fix review is now APPROVE, zero required findings. Task 14 local setup/pre-auth smoke passed; real Google callback is now confirmed by user report plus read-only matching success audit, Google identity and active session. Live authenticated /auth/me/logout/old-session denial remain unverified; P2B stays gated.
-- Historical evidence: pre-implementation 205 passed / 5 PG skips; original P2A 269 passed / zero skips / 93.43%; initial independent review reran 270 passed / zero skips / 93.53% but required F1-F5 repairs. Current post-fix evidence: 366 passed / zero skips / 94.71%, Python 3.13.5. Real Google callback confirmed from user report and read-only local server-side evidence; remaining live session checks are unverified.
-- The graphify runner completed the approved full source audit and refresh. It records 13,116 nodes, 35,157 edges, 77 hyperedges and 983 communities; source counts remain 2,705 AgentBoard, 256 Collective and 275 Collective-test nodes. Fifteen inputs were fully audited; five Figma documents and `.codex/hooks.json` remain intentionally queued outside P1 semantic scope. Snapshot precedes these final status metadata edits.
+- P1 foundations are closed; historical CI, PostgreSQL and graph receipts remain below. P2A Google login/logout is human-confirmed, with logout redirect deferred.
+- P2B1 identity-only credentials, CLI and owner forms are independently reviewed and locally handed off, but uncommitted. Current acceptance is 554 passes / zero skips / 95.36% on owned PostgreSQL, 497 passes / 57 PG-only skips / 95.29% on SQLite, and AgentBoard 3755 passes / 17 skips. These are retained accepted runs, not new executions by this writer.
+- Native OAuth/MCP and member/agent collaboration remain pending. The foundations protect cross-user identity before shared coordination is added. The lean target, dependencies, unchanged roadmap gates and conditional estimate are in [MVP_STATUS](MVP_STATUS.md).
+- Current graph metadata is the stale P2A snapshot stated above. The former P1 closeout summary of 13,116 nodes / 35,157 edges / 77 hyperedges / 983 communities describes an older 15-input audit, with source counts 2,705 AgentBoard / 256 Collective / 275 Collective-test nodes. Those historical counts and then-queued Figma/hooks inputs are not a fresh P2B1 graph claim.
+
+### Historical summary context
+
+Earlier summaries described P2B as gated and reported P2A post-fix 366 passes / zero skips / 94.71% with live session checks still outstanding. Those statements apply to the earlier P2A checkpoint. Later human logout confirmation, P2B1 review and local handoff supersede that current-state reading; the original detailed receipts, model roles and limitations remain below.
 
 ## What the product is
 
@@ -78,7 +107,7 @@ Historical role labels in the entries above describe the work as recorded at the
 - The graph was based on `a500653`, before the configuration changes in `d18b628` and `eca425f`. Three cached partial document reads remain: `docs/PLAN_agents_collective.md`, `docs/collective/ARCHITECTURE.md`, and `agent-logs/coder-agents-collective-p1.md`.
 - `.codex/hooks.json` configures graph-first search/read hooks; it does not rebuild the graph. Actual Codex hook dispatch has not been verified. `.graphifyignore` no longer excludes `.codex` at `HEAD`.
 
-### Checks recorded in the logs
+### Historical P1 checks recorded in the logs
 
 - Fresh Collective suite: 210 passed, zero skipped, 95.39% coverage against the 90% gate. PostgreSQL subset: 5 passed, zero skipped. Empty PostgreSQL 17.11 database migrated and `db-check` passed before tests; actual main `/healthz` and `/readyz` both HTTP 200 on the same URL; owned app/container cleanup verified. Evidence: `agent-logs/verifier-collective-p1-closeout.md`. Historical fixes log recorded 205 passed / 5 PG skips.
 - `ruff check` and `ruff format --check`: clean. `mypy` (strict): clean on 38 files. From the fixes log.
@@ -97,9 +126,9 @@ Historical closeout notes retained: (1) F01–F12 approval is recorded in `agent
 
 ### Phases still to build (execution order from plan §6)
 
-P2A review-fix implementation and offline acceptance are complete; independent post-fix finished-work review and parent live verification remain pending. P2B and later phases remain gated.
+P2A login/logout is human-confirmed. P2B1 independent review APPROVE and owned local handoff VERIFIED. P2 remains in progress; later native OAuth/MCP and subsequent phases remain unimplemented.
 
-- P2B OAuth 2.1, API keys, `/mcp` auth chain and remaining identity scope
+- Later P2B native OAuth 2.1, `/mcp` auth chain and remaining identity scope (P2B1 identity-only API keys/owner UI verified)
 - P3a Core domain, REST API, isolation
 - P3b MCP tools, join pages, background jobs, end-to-end test
 - P8a A2A core (moved ahead of the console)
@@ -142,10 +171,13 @@ Recommended default in brackets. The default is what the work assumes until the 
 ### a. Immediate next steps, in order
 
 1. **P1 foundations closed** after all approved gates passed. Graph extraction predates final metadata edits; no recursive refresh is requested.
-2. **Next: P2 planning**, but O1 (hosted human sign-in) and O6 (self-host sign-in without an IdP) must be answered before P2.4 sign-in. P2 has not started.
-3. No commit, push, or P2 implementation is part of this closeout.
+2. P2B1 independent finished-work review APPROVE and owned local handoff VERIFIED; retained evidence in reviewer/verifier logs.
+3. The verifier left the local app ready at /login; this writer did not re-probe its runtime. Real human new-key creation was not performed. Preserve the exclusive backup and existing private env.
+4. Plan/review the later SDK authorization-server and MCP batch separately. O1 is answered for hosted Google identity; O6 stays deferred. No native client completion or phase-wide P2 completion is claimed.
 
-### b. Decisions needed before each phase
+### b. Historical decision matrix from the original roadmap
+
+This table preserves former sign-in options and phase numbering. Current O1 is Google via Supabase for hosted P2A; O6 is deferred. It is not a current implementation or authorization list.
 
 | Before | Decision | Recommended default |
 |---|---|---|
@@ -175,7 +207,7 @@ Future roles: Sol plans, orchestrates, fixes review findings, and reviews finish
 
 | Order | Phase | Delivers | Exit criterion (one line) | Roles |
 |---|---|---|---|---|
-| 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | Sign-in (GitHub, Google, OIDC, login codes); OAuth 2.1 server with DCR and CIMD; API keys; `/mcp` auth chain; `whoami` | SDK client test green; `/codex` has no unresolved P1 finding | Luna implements/builds; Sol reviews |
+| 3 | P2 Identity, login, OAuth 2.1, API keys (§6 Phase 2) | P2A Google identity reviewed; P2B1 identity-only keys/CLI/owner console implemented and offline verified; later SDK AS/MCP pending | Independent P2B1 APPROVE and local handoff VERIFIED; native OAuth/MCP not implemented | Coder, independent reviewer and local verifier receipts recorded |
 | 4 | P3a Core domain, REST, isolation (§6 Phase 3a) | Workspaces, invites, tasks (claims, versions, reviews), inbox, events, privacy export and purge, REST API, isolation matrix, hub secret scanner | Tests green on SQLite and Postgres; matrix covers every operation | Luna implements/builds; Sol reviews |
 | 5 | P3b MCP tools, join pages, background, end-to-end (§6 Phase 3b) | 12 core and 17 extra MCP tools; join and key pages; background sweepers; two-user end-to-end test; untrusted-content wrapper | Tests green on both databases | Luna implements/builds; Sol reviews |
 | 6 | P8a A2A core (§6 Phase 8a) | Public and extended Agent Cards; A2A JSON-RPC endpoint on the same inboxes; a2a-sdk pin | A2A conformance tests green on both databases; no outbound forwarder yet | Luna implements/builds; Sol reviews |
@@ -191,6 +223,8 @@ Future roles: Sol plans, orchestrates, fixes review findings, and reviews finish
 | 16 | P13 Hub scale-out, then Rust fan-out (§6 Phase 13) | Scale-out first (`LISTEN/NOTIFY`, shared rate limits, leader election); Rust fan-out only if a trigger is recorded | Separate plan and review for each step | Sol plans; Astra reviews; Luna builds |
 
 ### d. P2 task items (plan §6, Phase 2)
+
+Active execution follows the P2A/P2B1/later-AS split above and PLAN_P2B_auth.md. The list below preserves the former combined design; it does not authorize future steps 9-13 or mark them built.
 
 The plan gives each item a bold label and a file or function name. It does not give separate titles, so the labels below are the plan's own.
 
@@ -223,7 +257,9 @@ Exit P2 (plan): the SDK client test is green, and `/codex` has no unresolved P1 
 - **Rule (§4.21).** No Rust code is merged without a recorded trigger with measurements, and a numbered plan by Sol approved by Astra.
 - **Security reviews (§6 Phases 6 and 8b).** Full `/cso` at P6 on the whole Collective surface, before any outsider joins P7 (report `docs/collective/reviews/cso-1.md`). A delta `/cso` on the forwarder and external-agent code at P8.8 (`docs/collective/reviews/cso-2-a2a.md`).
 
-## Files created or changed
+## Historical files created or changed
+
+This section preserves the earlier P1 inventory. Current P2B1 checkpoint state is recorded at the top of this report.
 
 Committed foundations in `a500653` (2026-10-28):
 
@@ -247,7 +283,9 @@ The status note and this report update follow the numbered plan approved by a se
 
 The user's memo, `docs/AgentBoard collaborative agent protocol.md`, is tracked; it is an input, not a file created by this work.
 
-## How to verify
+## Historical verification commands
+
+These retained commands describe earlier P1 verification and are not instructions executed for this documentation checkpoint. Current P2B1 results are attributed above.
 
 Run from the worktree root. The results below come from the logs. The writer did not re-run these suites for this report.
 

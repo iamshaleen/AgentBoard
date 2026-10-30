@@ -30,6 +30,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agents_collective.api.account import router as account_router
+from agents_collective.api.console_keys import router as console_keys_router
 from agents_collective.auth.login import router as login_router
 from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings, get_settings
@@ -516,6 +518,10 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.state.sessionmaker = async_sessionmaker(app.state.engine)
     app.state.supabase_auth = SupabaseAuthClient(resolved)
     app.state.login_limiter = Limiter()
+    app.state.api_limiter = Limiter()
+    app.state.console_key_limiter = Limiter()
+    app.include_router(account_router)
+    app.include_router(console_keys_router)
     app.include_router(login_router)
     hsts = prod
 

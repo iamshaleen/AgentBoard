@@ -11,26 +11,55 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from uuid import uuid4
 
 import httpx
 
 from agents_collective.app import create_app
+from agents_collective.auth.api_keys import issue_api_key
+from agents_collective.auth.sessions import resolve_user
+from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import get_settings
 from agents_collective.migrations import upgrade_to_head
 
 HTTP_OK = 200
+HTTP_UNAUTHORIZED = 401
 
 
 async def _check_healthz() -> None:
     app = create_app()
-    try:
+
+    def deny_request(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("unexpected external auth request")
+
+    app.state.supabase_auth = SupabaseAuthClient(
+        app.state.settings, transport=httpx.MockTransport(deny_request)
+    )
+    async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.get("/healthz")
-        if response.status_code != HTTP_OK:
-            raise SystemExit(f"healthz returned {response.status_code}")
-    finally:
-        await app.state.engine.dispose()
+            if response.status_code != HTTP_OK:
+                raise SystemExit(f"healthz returned {response.status_code}")
+            if (await client.get("/v1/me")).status_code != HTTP_UNAUTHORIZED:
+                raise SystemExit("missing bearer was not denied")
+            user = await resolve_user(
+                app.state.sessionmaker,
+                app.state.settings,
+                {
+                    "issuer": app.state.settings.supabase_url + "/auth/v1",
+                    "id": str(uuid4()),
+                    "email": None,
+                    "display_name": None,
+                },
+            )
+            key = await issue_api_key(
+                app.state.sessionmaker, app.state.settings, user.id, "boundary"
+            )
+            if (
+                await client.get("/v1/me", headers={"Authorization": "Bearer " + key.full_key})
+            ).status_code != HTTP_OK:
+                raise SystemExit("synthetic bearer identity failed")
 
 
 def main() -> None:

@@ -138,7 +138,7 @@ def _install_sqlite_listeners(engine: AsyncEngine) -> None:
 
 def build_engine_from_url(url: str) -> AsyncEngine:
     """Create an async engine for `url`. SQLite URLs also get the connect and begin listeners."""
-    engine = create_async_engine(url)
+    engine = create_async_engine(url, hide_parameters=True)
     if engine.sync_engine.dialect.name == "sqlite":
         _install_sqlite_listeners(engine)
     return engine

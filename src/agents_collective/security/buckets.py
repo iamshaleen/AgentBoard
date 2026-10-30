@@ -108,6 +108,8 @@ class BucketStore(Protocol):
 #: preview, login attempts and login codes). They live in a separate, separately capped region
 #: of the store, so buckets an attacker can create in bulk cannot evict them.
 PROTECTED_KEY_PREFIXES: tuple[str, ...] = (
+    "api-auth:",
+    "console-keys:",
     "invite_redeem_fail",
     "invite_preview",
     "login",

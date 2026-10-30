@@ -135,3 +135,23 @@ async def test_get_session_yields_a_session_on_the_process_engine(
         await generator.aclose()
     finally:
         reset_engine_state()
+
+
+async def test_engine_hides_bound_parameters_even_on_real_driver_failure(tmp_path: Path) -> None:
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from agents_collective.db import build_engine_from_url
+
+    engine = build_engine_from_url(f"sqlite+aiosqlite:///{tmp_path / 'hidden.db'}")
+    marker = "synthetic-parameter-hash-" + "a" * 64
+    try:
+        assert engine.sync_engine.hide_parameters is True
+        with pytest.raises(SQLAlchemyError) as raised:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("SELECT * FROM missing WHERE key_hash=:hash"), {"hash": marker}
+                )
+        assert marker not in str(raised.value)
+    finally:
+        await engine.dispose()

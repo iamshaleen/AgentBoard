@@ -309,3 +309,13 @@ def test_aggregate_net32_is_slash_32_for_ipv6_only() -> None:
     assert aggregate_net32("203.0.113.5") is None
     assert aggregate_net32("::ffff:203.0.113.5") is None
     assert aggregate_net32("unknown") is None
+
+
+def test_unauthenticated_credential_churn_cannot_evict_authenticated_reads() -> None:
+    store = InMemoryBucketStore(max_buckets=2)
+    store.consume("api-read:verified-uuid", capacity=1, refill_per_second=0, now=0)
+    for i in range(10):
+        store.consume(f"api-auth:192.0.2.{i}", capacity=1, refill_per_second=0, now=0)
+        store.consume(f"console-keys:192.0.2.{i}", capacity=1, refill_per_second=0, now=0)
+    assert store.peek("api-read:verified-uuid", capacity=1, refill_per_second=0, now=0) is not None
+    assert len(store._protected) == store.max_buckets and len(store._buckets) == 1

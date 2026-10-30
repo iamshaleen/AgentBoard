@@ -37,3 +37,19 @@ class Limiter:
             )
         except RateLimitExceeded as exc:
             raise RateLimitExceeded(exc.retry_after_seconds) from None
+
+    def _consume(self, key: str, capacity: int) -> None:
+        check_rate_limit(
+            self.store, key, capacity=capacity, period_seconds=60, now=time.monotonic()
+        )
+
+    def check_api_auth(self, request: Request, settings: CollectiveSettings) -> None:
+        ip = resolve_client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
+        self._consume(f"api-auth:{ip}", settings.rl_api_auth_per_minute)
+
+    def check_api_read(self, key_id: str, settings: CollectiveSettings) -> None:
+        self._consume(f"api-read:{key_id}", settings.rl_api_read_per_minute)
+
+    def check_console_keys(self, request: Request, settings: CollectiveSettings) -> None:
+        ip = resolve_client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
+        self._consume(f"console-keys:{ip}", settings.rl_console_keys_per_minute)

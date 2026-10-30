@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from agents_collective.models.api_keys import ApiKey
 from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPending
 from agents_collective.models.events import Audit
 from agents_collective.models.identity import Identity, User
 
-__all__ = ["Audit", "AuthAdmission", "ConsoleSession", "Identity", "LoginPending", "User"]
+__all__ = ["ApiKey", "Audit", "AuthAdmission", "ConsoleSession", "Identity", "LoginPending", "User"]

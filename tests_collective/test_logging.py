@@ -15,6 +15,7 @@ from agents_collective.logging import (
     RedactingFilter,
     RequestIdFilter,
     configure_logging,
+    redact,
 )
 
 _LOGGER_NAME = "agents_collective.test_logging"
@@ -348,3 +349,42 @@ def test_status_code_exception_does_not_exempt_secret_strings() -> None:
         "upstream_failure", status_code="private-status-fixture", auth_code="private-code-fixture"
     )
     assert "private-status-fixture" not in output and "private-code-fixture" not in output
+
+
+def test_credential_aliases_and_entire_encoded_route_queries_are_hidden() -> None:
+    from agents_collective.security.tokens import CREDENTIAL_QUERY_NAMES
+
+    for name in CREDENTIAL_QUERY_NAMES:
+        value = "synthetic-value-for-redaction"
+        assert value not in redact(f"https://example.test/path?{name}={value}")
+        for path in [
+            "/v1/me",
+            "/console/keys",
+            "/console/api/api-keys",
+            "/console/api/api-keys/fixture/revoke",
+        ]:
+            assert value not in redact(f"{path}?%61pi_key=%ZZ{value}&other={value}")
+
+
+def test_actual_formatted_sql_exception_chain_never_renders_driver_or_params() -> None:
+    import sys
+
+    from sqlalchemy.exc import OperationalError
+
+    marker = "synthetic-driver-hash-" + "f" * 64
+    try:
+        try:
+            raise OperationalError("SELECT :hash", {"hash": marker}, OSError(marker))
+        except OperationalError as exc:
+            raise RuntimeError("wrapper " + marker) from exc
+    except RuntimeError:
+        record = logging.LogRecord(
+            "test", logging.ERROR, __file__, 1, "failed %s", (marker,), sys.exc_info()
+        )
+    formatted = JsonFormatter().format(record)
+    assert marker not in formatted and "SELECT" not in formatted
+    assert "OperationalError" in formatted
+    for field in ["full_key", "key_hash", "pepper"]:
+        record = logging.LogRecord("test", logging.INFO, __file__, 1, "safe", (), None)
+        setattr(record, field, marker)
+        assert marker not in JsonFormatter().format(record)

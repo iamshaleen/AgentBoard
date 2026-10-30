@@ -90,6 +90,13 @@ class CollectiveSettings(BaseSettings):
     rl_callback_per_minute: int = Field(default=20, ge=1, le=1000)
     login_pending_max: int = Field(default=1000, ge=1, le=100000)
     console_sessions_per_user_max: int = Field(default=10, ge=1, le=100)
+    api_keys_per_user_max: int = Field(default=10, ge=1, le=100)
+    api_key_default_ttl_days: int = Field(default=30, ge=1, le=90)
+    api_key_max_ttl_days: int = Field(default=90, ge=1, le=90)
+    api_key_retention_days: int = Field(default=30, ge=1, le=90)
+    rl_api_auth_per_minute: int = Field(default=60, ge=1, le=10000)
+    rl_api_read_per_minute: int = Field(default=120, ge=1, le=10000)
+    rl_console_keys_per_minute: int = Field(default=30, ge=1, le=10000)
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     allowed_hosts: CsvList = ["*"]
@@ -210,6 +217,12 @@ class CollectiveSettings(BaseSettings):
                 raise ValueError(
                     "COLLECTIVE_SECRET_ENC_KEY must list valid Fernet keys for hosted login"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _check_api_key_limits(self) -> Self:
+        if self.api_key_default_ttl_days > self.api_key_max_ttl_days:
+            raise ValueError("API key default TTL must not exceed maximum TTL")
         return self
 
     @model_validator(mode="after")

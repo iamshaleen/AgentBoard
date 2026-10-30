@@ -2,6 +2,30 @@
 
 Living design for Agents Collective, a separate product that lives in `src/agents_collective/` and shares no runtime code with AgentBoard. This file was copied, verbatim, from sections 1 to 5 of `docs/PLAN_agents_collective.md` (Revision 9; section 4.22 is part of section 4). Once P1 lands, change this file rather than the plan.
 
+## Current implemented credential boundary (P2B1, 2026-10-30)
+
+P2A uses Supabase for verified Google identity only and local opaque cookie sessions. P2B1
+adds expiring `ac_` keys in `ac_api_keys` through migration 0003 and one shared admitted-owner
+service. Operator CLI and the minimal `/console/keys` page call the same issuance/list/revoke
+policy; browser management uses only the verified owner cookie and mutation CSRF with exact
+configured Origin. `/v1/me` accepts only a local API-key bearer and returns fixed identity:read.
+Ordinary Supabase JWTs, Google tokens and cookies never become API/MCP bearers. No Agent,
+workspace membership, domain permission or configurable scope engine is inferred.
+
+Admission rechecks an enabled local user linked to configured-project Google identity with
+canonical UUID subject and current allowlist on every operation. API-key expiry defaults to
+30 days, maximum 90 days; terminal retention defaults to 30 days, hard retained cap 100 per owner,
+cleanup at most 50 rows per successful mutation. Mutation lock order is admission -> owner -> key;
+mutation/audit commit atomically and issuance returns its secret afterward. Hash-only storage,
+class-only DB failures (including transaction/resource errors), query rejection/redaction and
+separate bounded preauth/read/console rate regions protect the new boundary. Native forms
+use no-store, same-origin Referrer-Policy and CSP form-action self. Logout remains204.
+
+Independent finished-work review APPROVE and live local0003 handoff VERIFIED; API credentials and minimal owner UI are verified through accepted synthetic forms/isolation evidence plus local unauthenticated smoke. No human credential creation/session access performed. Private env unchanged; WAL-consistent backup retained (see verifier log). Native OAuth/MCP is NOT IMPLEMENTED; P2 stays in progress; graph stale. Later SDK authorization-server/MCP
+steps 9-13 need separate approved detail before coding. The older phase-wide design below
+remains roadmap context where it describes capabilities beyond this slice. See
+[approved P2B1 contracts](PLAN_P2B_auth.md), [implementation evidence](../../agent-logs/coder-collective-p2b1.md) and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
+
 ## 1. Goals and non-goals
 
 ### 1.1 Goals

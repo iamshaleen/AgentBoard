@@ -21,6 +21,14 @@ def _probe_env(tmp_path: Path) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("COLLECTIVE_")}
     env["COLLECTIVE_ENV"] = "dev"
     env["COLLECTIVE_DATABASE_URL"] = f"sqlite+aiosqlite:///{tmp_path / 'probe.db'}"
+    env.update(
+        {
+            "COLLECTIVE_SUPABASE_URL": "https://aaaaaaaaaaaaaaaaaaaa.supabase.co",
+            "COLLECTIVE_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_synthetic",
+            "COLLECTIVE_TOKEN_PEPPER": "synthetic-boundary-pepper-" * 2,
+            "COLLECTIVE_SECRET_ENC_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+        }
+    )
     return env
 
 
