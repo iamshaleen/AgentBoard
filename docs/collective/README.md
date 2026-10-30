@@ -2,6 +2,26 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
+## Current local OAuth source status (P2B2d)
+
+P2B2c is committed at `65c420e`; P2B2d is independently **APPROVE / VERIFIED for local
+scope**, with no blocking source/security findings, and is pending local commit and final
+status-only confirmation. D provides an unmounted browser-consent/code flow with actual
+cookie/session/CSRF checks and atomic code-consume/consent-activation helpers. Source
+migration head0006 has no live rollout. Working token exchange/refresh, complete AS/MCP
+composition and native-host compatibility remain next-phase work; no production routes
+were enabled. The next bounded plan is local token exchange and refresh.
+
+Accepted PostgreSQL1418 passed/zero skips,94.94326591021213% exact coverage; SQLite1015
+passed/403 expected PG-only skips,94.89%; unchanged frozen AgentBoard3755 passed/17 skipped.
+Local synthetic HTTP/upstream-transport evidence does not establish human Google or native
+ChatGPT approval. P2 remains in progress; graph stale. Work remains local per user; public
+HTTPS staging origin/setup and associated HTTPS/native OAuth/MCP tests are explicit unchecked
+DEFERRED TODOs in [PROGRESS](PROGRESS.md), not completed or blocking local work.
+[Local review](../../agent-logs/reviewer-collective-p2b2d.md),
+[verifier and security limits](../../agent-logs/verifier-collective-p2b2d.md),
+[implementation receipt](../../agent-logs/coder-collective-p2b2d.md).
+
 ## Documents
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): the living design (plan sections 1-5, copied verbatim at Revision 9).

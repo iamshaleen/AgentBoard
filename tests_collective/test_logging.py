@@ -388,3 +388,165 @@ def test_actual_formatted_sql_exception_chain_never_renders_driver_or_params() -
         record = logging.LogRecord("test", logging.INFO, __file__, 1, "safe", (), None)
         setattr(record, field, marker)
         assert marker not in JsonFormatter().format(record)
+
+
+async def test_p2b2d_unexpected_sdk_exception_does_not_log_opaque_inputs() -> None:
+    """Actual installed SDK logs inside its catch before a caller can sanitize output."""
+    from typing import Any, cast
+    from urllib.parse import urlencode
+
+    from mcp.server.auth.handlers.authorize import AuthorizationHandler
+    from mcp.server.auth.provider import AuthorizationParams
+    from mcp.shared.auth import OAuthClientInformationFull
+    from starlette.requests import Request
+
+    from agents_collective.auth.authorization_http import validate_raw_authorization_request
+    from agents_collective.auth.client_info import collective_client
+
+    canary = "P2B2D-OPAQUE-SDK-EXCEPTION-CANARY"
+    client = collective_client(
+        OAuthClientInformationFull.model_validate(
+            {
+                "client_id": "synthetic-client",
+                "token_endpoint_auth_method": "none",
+                "application_type": "native",
+                "redirect_uris": ["https://client.example/cb"],
+            }
+        )
+    )
+
+    class FaultingAdapter:
+        async def get_client(self, _client_id: str) -> OAuthClientInformationFull:
+            return client
+
+        async def authorize(
+            self, _client: OAuthClientInformationFull, _params: AuthorizationParams
+        ) -> str:
+            raise RuntimeError(canary)
+
+    query = urlencode(
+        {
+            "client_id": client.client_id,
+            "response_type": "code",
+            "code_challenge": "A" * 43,
+            "scope": "collective",
+        }
+    ).encode()
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/authorize",
+            "headers": [],
+            "query_string": query,
+        }
+    )
+    stream = _configured_stream()
+    await validate_raw_authorization_request(request)
+    response = await AuthorizationHandler(cast(Any, FaultingAdapter())).handle(request)
+    assert response.status_code == 302  # noqa: PLR2004 (SDK's fixed protocol response)
+    assert canary not in stream.getvalue()
+
+
+@pytest.mark.parametrize("context", [None, "trusted-request-123"])
+def test_sdk_safe_branches_do_not_render_payload_or_forged_correlation(context: str | None) -> None:
+    from agents_collective.logging import set_request_id
+
+    class Hostile:
+        def __str__(self) -> str:
+            raise AssertionError("SDK payload rendered")
+
+        def __repr__(self) -> str:
+            raise AssertionError("SDK payload repr rendered")
+
+    forged = "Q" * 43  # Valid safe-string SHAPE, never trusted provenance.
+    record = logging.LogRecord(
+        "mcp.server.auth.handlers.authorize",
+        logging.ERROR,
+        __file__,
+        1,
+        Hostile(),
+        (Hostile(),),
+        None,
+    )
+    cause = RuntimeError("opaque-cause")
+    outer = ExceptionGroup("opaque-group", [ValueError("opaque-child"), cause])
+    outer.__cause__ = RuntimeError("opaque-context")
+    record.exc_info = (ExceptionGroup, outer, None)
+    record.exc_text = "opaque-preformatted"
+    record.stack_info = "opaque-stack"
+    record.message = "opaque-cached-message"
+    record.request_id = forged
+    record.nested = {"ordinary": Hostile()}
+    set_request_id(context)
+    try:
+        direct = JsonFormatter().format(record)
+        assert json.loads(direct)["request_id"] == context
+        assert forged not in direct and "opaque-" not in direct
+        record.request_id = Hostile()
+        assert json.loads(JsonFormatter().format(record))["request_id"] == context
+        outputs = [io.StringIO(), io.StringIO()]
+        first = logging.StreamHandler(outputs[0])
+        first.setFormatter(JsonFormatter())
+        first.addFilter(RedactingFilter())
+        second = logging.StreamHandler(outputs[1])
+        second.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s %(request_id)s"))
+        second.addFilter(RedactingFilter())
+        for handler in (first, second, first, second):
+            handler.handle(record)
+        assert record.__dict__["request_id"] == context
+        for output in outputs:
+            value = output.getvalue()
+            assert "OAuth authorization SDK event" in value
+            assert "ERROR" in value and "mcp.server.auth.handlers.authorize" in value
+            assert forged not in value and "opaque-" not in value
+    finally:
+        set_request_id(None)
+
+
+@pytest.mark.parametrize("name", ["ordinary.auth", "mcp.server.auth.handlers.token"])
+def test_sdk_normalization_preserves_neighbor_and_ordinary_diagnostics(name: str) -> None:
+    error = RuntimeError("ordinary-diagnostic-remains")
+    record = logging.LogRecord(
+        name, logging.WARNING, __file__, 1, "ordinary-message", (), (RuntimeError, error, None)
+    )
+    assert RedactingFilter().filter(record)
+    formatted = JsonFormatter().format(record)
+    assert "ordinary-message" in formatted and "ordinary-diagnostic-remains" in formatted
+    assert "RuntimeError" in formatted
+
+
+@pytest.mark.parametrize("context", ["bad space", "short", "x" * 65, "unicode-é"])
+def test_sdk_invalid_trusted_context_is_omitted(context: str) -> None:
+    from agents_collective.logging import set_request_id
+
+    record = logging.LogRecord(
+        "mcp.server.auth.handlers.authorize", logging.INFO, "", 0, "opaque", (), None
+    )
+    set_request_id(context)
+    try:
+        assert json.loads(JsonFormatter().format(record))["request_id"] is None
+        assert RedactingFilter().filter(record)
+        assert record.__dict__["request_id"] is None
+    finally:
+        set_request_id(None)
+
+
+@pytest.mark.parametrize("logger", ["httpx", "uvicorn.access", "uvicorn.error"])
+@pytest.mark.parametrize(
+    "rendered",
+    [
+        "/oauth/consent?unknown=PENDINGCANARY",
+        "/OAUTH/%63ONSENT%3funknown=PENDINGCANARY",
+        "/oauth/consent/continue?unknown=PENDINGCANARY",
+        "/authorize?unknown=PENDINGCANARY",
+        "/auth/google?unknown=PENDINGCANARY",
+        "{'pending': 'PENDINGCANARY'}",
+        "PendingLogin(browser_token='PENDINGCANARY')",
+        "[(b'Cookie', b'ac_oauth_browser=PENDINGCANARY')]",
+    ],
+)
+def test_managed_http_and_rendered_flow_values_never_leak(logger: str, rendered: str) -> None:
+    stream = _configured_stream()
+    logging.getLogger(logger).warning(rendered)
+    assert "PENDINGCANARY" not in stream.getvalue()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import logging
 from contextlib import suppress
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -148,10 +148,31 @@ async def start_google(request: Request) -> Response:
         )
     _rate_limit(request, "login")
     _, pending_cookie = console_cookie_names(request)
+    integration = getattr(request.app.state, "oauth_consent_flow", None)
+    oauth_pending_id = None
+    oauth_nonce = None
+    oauth_expiry = None
+    cookies = {}
+    if request.query_params:
+        pairs = list(request.query_params.multi_items())
+        if integration is None or len(pairs) != 1 or pairs[0][0] != "flow":
+            raise Unauthorized("Login flow is invalid.")
+        inputs = integration.security_inputs(request)
+        oauth_nonce = integration.nonce(inputs)
+        oauth_expiry = integration.nonce_expires_at(inputs)
+        oauth_pending_id = pairs[0][1]
+        cookies = inputs.cookies
+    elif integration is not None:
+        cookies = integration.security_inputs(request).cookies
+    else:
+        cookies = request.cookies
     pending = await create_pending(
         request.app.state.sessionmaker,
         settings,
-        old_browser_token=request.cookies.get(pending_cookie),
+        old_browser_token=cookies.get(pending_cookie),
+        oauth_pending_id=oauth_pending_id,
+        oauth_browser_nonce=oauth_nonce,
+        oauth_browser_expires_at=oauth_expiry,
     )
     response = RedirectResponse(
         request.app.state.supabase_auth.authorize_url(pending.verifier), status_code=302
@@ -169,17 +190,41 @@ async def google_callback(
     _rate_limit(request, "callback")
     settings = request.app.state.settings
     session_cookie, pending_cookie = console_cookie_names(request)
-    browser_token = request.cookies.get(pending_cookie)
     try:
+        integration = getattr(request.app.state, "oauth_consent_flow", None)
+        cookies = {}
+        oauth_nonce = None
+        oauth_expiry = None
+        if integration is not None:
+            inputs = integration.security_inputs(request)
+            cookies = inputs.cookies
+            if any("ac_oauth_browser" in name for name in cookies):
+                oauth_nonce = integration.nonce(inputs)
+                oauth_expiry = integration.nonce_expires_at(inputs)
+        else:
+            cookies = request.cookies
+        callback_pairs = list(request.query_params.multi_items())
+        if len({key for key, _ in callback_pairs}) != len(callback_pairs) or any(
+            key not in {"code", "error", "error_description"} for key, _ in callback_pairs
+        ):
+            raise Unauthorized("Login flow is invalid.")
+        browser_token = cookies.get(pending_cookie)
         if error or not code or len(code) > _MAX_CALLBACK_CODE_LENGTH:
             raise AuthFailure("provider denied or malformed callback")
         verifier, return_path = await consume_pending(
-            request.app.state.sessionmaker, settings, browser_token
+            request.app.state.sessionmaker,
+            settings,
+            browser_token,
+            oauth_browser_nonce=oauth_nonce,
+            consent_enabled=integration is not None,
+            oauth_browser_expires_at=oauth_expiry,
         )
         access_token = await request.app.state.supabase_auth.exchange_code(code, verifier)
         identity = await request.app.state.supabase_auth.get_user(access_token)
+        if integration is not None:
+            await integration.validate_login_return(return_path, inputs)
         user = await resolve_user(request.app.state.sessionmaker, settings, identity)
-        previous_session = request.cookies.get(session_cookie)
+        previous_session = cookies.get(session_cookie)
         principal = await issue_session(
             request.app.state.sessionmaker, settings, user.id, replaced_credential=previous_session
         )
@@ -196,7 +241,9 @@ async def google_callback(
         response = RedirectResponse("/login?error=sign_in_failed", status_code=303)
         _clear_cookie(response, request, pending_cookie)
         return response
-    response = RedirectResponse(return_path + "?authenticated=1", status_code=303)
+    parts = urlsplit(return_path)
+    query = [*parse_qsl(parts.query, keep_blank_values=True), ("authenticated", "1")]
+    response = RedirectResponse(urlunsplit(parts._replace(query=urlencode(query))), status_code=303)
     _set_cookie(
         response,
         request,

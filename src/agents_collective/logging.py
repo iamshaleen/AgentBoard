@@ -36,9 +36,32 @@ _AUTH_HEADER = re.compile(
 # Rendered Python/bytes header mappings and pairs have no reliable value boundary once
 # embedded in arbitrary messages/tracebacks. Omit that entire text rather than parse it.
 _RENDERED_HEADER = re.compile(
-    r"(?i)(?:b)?['\"](?:authorization|cookie|set-cookie|apikey|location)['\"]\s*[:,]"
+    r"(?i)(?:b)?['\"](?:authorization|cookie|set-cookie|apikey|location|pending|flow|"
+    r"browser_nonce|bootstrap|code_verifier|handle|stamp|state|code)['\"]\s*[:,]"
+    r"|\b(?:browser_token|verifier|bootstrap|browser_nonce|stamp)\s*="
 )
-_CALLBACK_QUERY = re.compile(r"(?i)(/auth/callback)\?[^\s\"']+")
+
+
+def _encoded_route(route: str) -> str:
+    return "".join(
+        "(?:" + re.escape(char) + "|%" + format(ord(char), "02x") + ")" for char in route
+    )
+
+
+_CALLBACK_QUERY = re.compile(
+    r"(?i)("
+    + "|".join(
+        _encoded_route(route)
+        for route in (
+            "/auth/callback",
+            "/auth/google",
+            "/oauth/consent/continue",
+            "/oauth/consent",
+            "/authorize",
+        )
+    )
+    + r")(?:\?|%3f)[^\s\"']*"
+)
 _SENSITIVE_QUERY = re.compile(
     r"(?i)([?&](?:"
     + "|".join(
@@ -68,7 +91,7 @@ _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 _INVITE_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}\b")
 _INVITE_KEYS: Final = frozenset({"code", "invite_code"})
 _SECRET_KEY = re.compile(
-    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|full_key|key_hash|pepper|location)"
+    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|full_key|key_hash|pepper|location|pending|flow|nonce|stamp|bootstrap|verifier|challenge|handle)"
 )
 _MAX_DEPTH: Final = 6
 _HTTP_STATUS_MIN: Final = 100
@@ -161,6 +184,30 @@ class RedactingFilter(logging.Filter):
     """Scrubs Collective credential patterns from log messages before formatting."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "mcp.server.auth.handlers.authorize":
+            # Normalize before touching msg/args, exception graphs, cached text or extras.
+            # A fresh standard record also protects ordinary handlers sharing this record.
+            request_id = get_request_id()
+            trusted = (
+                request_id
+                if type(request_id) is str
+                and re.fullmatch(r"[A-Za-z0-9._-]{8,64}", request_id, flags=re.ASCII)
+                else None
+            )
+            clean = logging.LogRecord(
+                record.name,
+                record.levelno,
+                "",
+                0,
+                "OAuth authorization SDK event",
+                (),
+                None,
+            )
+            clean.created = record.created
+            clean.request_id = trusted
+            record.__dict__.clear()
+            record.__dict__.update(clean.__dict__)
+            return True
         if record.name.startswith("httpcore.") and record.levelno < logging.WARNING:
             return False
         record.msg = redact(str(record.getMessage()))
@@ -202,6 +249,25 @@ class JsonFormatter(logging.Formatter):
     """Renders log records as single-line JSON objects, extras and tracebacks included."""
 
     def format(self, record: logging.LogRecord) -> str:
+        if record.name == "mcp.server.auth.handlers.authorize":
+            # Independent defense for direct calls and previously formatted records.
+            # Shape is not provenance: never trust request_id supplied in record extras.
+            request_id = get_request_id()
+            trusted = (
+                request_id
+                if type(request_id) is str
+                and re.fullmatch(r"[A-Za-z0-9._-]{8,64}", request_id, flags=re.ASCII)
+                else None
+            )
+            return json.dumps(
+                {
+                    "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
+                    "level": logging.getLevelName(record.levelno),
+                    "logger": "mcp.server.auth.handlers.authorize",
+                    "message": "OAuth authorization SDK event",
+                    "request_id": trusted,
+                }
+            )
         classes = _sql_exception_classes(record.exc_info[1]) if record.exc_info else []
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),

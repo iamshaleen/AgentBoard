@@ -2,7 +2,7 @@
 
 Living design for Agents Collective, a separate product that lives in `src/agents_collective/` and shares no runtime code with AgentBoard. This file was copied, verbatim, from sections 1 to 5 of `docs/PLAN_agents_collective.md` (Revision 9; section 4.22 is part of section 4). Once P1 lands, change this file rather than the plan.
 
-## Current implemented credential boundary (P2B1, 2026-10-30)
+## Current implemented credential boundary (P2B1 and P2B2d, 2026-10-30)
 
 P2A uses Supabase for verified Google identity only and local opaque cookie sessions. P2B1
 adds expiring `ac_` keys in `ac_api_keys` through migration 0003 and one shared admitted-owner
@@ -21,10 +21,28 @@ class-only DB failures (including transaction/resource errors), query rejection/
 separate bounded preauth/read/console rate regions protect the new boundary. Native forms
 use no-store, same-origin Referrer-Policy and CSP form-action self. Logout remains204.
 
-Independent finished-work review APPROVE and live local0003 handoff VERIFIED; API credentials and minimal owner UI are verified through accepted synthetic forms/isolation evidence plus local unauthenticated smoke. No human credential creation/session access performed. Private env unchanged; WAL-consistent backup retained (see verifier log). Native OAuth/MCP is NOT IMPLEMENTED; P2 stays in progress; graph stale. Later SDK authorization-server/MCP
-steps 9-13 need separate approved detail before coding. The older phase-wide design below
-remains roadmap context where it describes capabilities beyond this slice. See
-[approved P2B1 contracts](PLAN_P2B_auth.md), [implementation evidence](../../agent-logs/coder-collective-p2b1.md) and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
+P2B2c is committed at `65c420e`. P2B2d adds locally accepted, unmounted browser
+consent and authorization-code services at source migration head0006: a signed non-sliding
+browser nonce, real cookie/session login continuation, Origin/CSRF decisions, atomic
+pending deletion plus consent/code/audit insertion, and caller-owned code consumption
+with consent activation. Activated consent survives browser-session cleanup via a nullable
+session reference and immutable provenance; initial unredeemed codes still require a live
+session. No token endpoint/provider or production consent/authorize/discovery/MCP mount is
+installed. The next bounded phase is local token exchange and refresh, under its own plan/review.
+
+Independent finished-work/security review **APPROVE D LOCAL SCOPE**, verifier **VERIFIED**,
+no blocking findings; D remains pending local commit and final status-only confirmation.
+Both receipts are by the same independent reviewer. Accepted local evidence: PostgreSQL1418
+passed/zero skips,94.94326591021213% exact coverage; SQLite1015 passed/403 PG-only skips,
+94.89%; unchanged frozen AgentBoard3755 passed/17 skipped. These are local synthetic
+HTTP/SDK/upstream-transport and database tests, not production, human Google or native-host
+approval. Source0006 is not a live migration; prior P2B1 live0003 handoff remains historical.
+P2 stays in progress; graph stale. User directs local work now; public HTTPS staging setup
+and its associated native OAuth/MCP tests remain unchecked DEFERRED TODOs in
+[PROGRESS](PROGRESS.md). The older phase-wide design below is roadmap context.
+See [D contracts](PLAN_P2B2d_oauth.md), [local review](../../agent-logs/reviewer-collective-p2b2d.md),
+[verification/security limitations](../../agent-logs/verifier-collective-p2b2d.md) and
+[implementation evidence](../../agent-logs/coder-collective-p2b2d.md).
 
 ## 1. Goals and non-goals
 

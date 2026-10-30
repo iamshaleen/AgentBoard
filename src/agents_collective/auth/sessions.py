@@ -23,6 +23,7 @@ from agents_collective.models import (
     ConsoleSession,
     Identity,
     LoginPending,
+    OAuthPendingAuthorization,
     User,
 )
 from agents_collective.security.csrf import issue_csrf
@@ -107,6 +108,9 @@ async def create_pending(
     settings: CollectiveSettings,
     *,
     old_browser_token: str | None = None,
+    oauth_pending_id: str | None = None,
+    oauth_browser_nonce: str | None = None,
+    oauth_browser_expires_at: datetime | None = None,
 ) -> PendingLogin:
     from secrets import token_urlsafe
 
@@ -115,7 +119,16 @@ async def create_pending(
     now = utcnow()
     async with sessionmaker() as db, db.begin():
         await _lock_admission(db)
+        now = utcnow()
         await cleanup_auth_state(db, now=now)
+        if oauth_pending_id is not None:
+            if oauth_browser_expires_at is None or oauth_browser_expires_at <= utcnow():
+                raise Unauthorized("Login flow is invalid.")
+            await validate_consent_continuation(db, settings, oauth_pending_id, oauth_browser_nonce)
+            if oauth_browser_expires_at <= utcnow():
+                raise Unauthorized("Login flow is invalid.")
+        elif oauth_browser_nonce is not None:
+            raise Unauthorized("Login flow is invalid.")
         if old_browser_token:
             old_hash = hash_token(old_browser_token, pepper=_pepper(settings))
             await db.execute(
@@ -137,7 +150,13 @@ async def create_pending(
                 id=str(uuid.uuid4()),
                 browser_token_hash=hash_token(browser_token, pepper=_pepper(settings)),
                 verifier_enc=_fernet(settings).encrypt(verifier.encode()).decode(),
-                return_path="/login",
+                return_path="/oauth/consent" if oauth_pending_id else "/login",
+                oauth_pending_id=oauth_pending_id,
+                oauth_browser_nonce_hash=(
+                    hash_token(oauth_browser_nonce, pepper=_pepper(settings))
+                    if oauth_browser_nonce
+                    else None
+                ),
                 created_at=now,
                 expires_at=now + timedelta(seconds=settings.login_pending_ttl_seconds),
             )
@@ -149,6 +168,10 @@ async def consume_pending(
     sessionmaker: async_sessionmaker[AsyncSession],
     settings: CollectiveSettings,
     browser_token: str | None,
+    *,
+    oauth_browser_nonce: str | None = None,
+    oauth_browser_expires_at: datetime | None = None,
+    consent_enabled: bool = False,
 ) -> tuple[str, str]:
     if not browser_token or len(browser_token) > _MAX_BROWSER_TOKEN_LENGTH:
         raise Unauthorized("Login flow is missing or expired.")
@@ -156,23 +179,46 @@ async def consume_pending(
     now = utcnow()
     async with sessionmaker() as db, db.begin():
         await _lock_admission(db)
+        now = utcnow()
         await cleanup_auth_state(db, now=now)
         row = await db.scalar(
             select(LoginPending)
             .where(LoginPending.browser_token_hash == token_hash)
             .with_for_update()
         )
+        now = utcnow()
         if row is None or row.consumed_at is not None or row.expires_at <= now:
             raise Unauthorized("Login flow is missing or expired.")
+        return_path = row.return_path
+        if row.oauth_pending_id is not None:
+            if (
+                not consent_enabled
+                or return_path != "/oauth/consent"
+                or not oauth_browser_nonce
+                or oauth_browser_expires_at is None
+                or oauth_browser_expires_at <= utcnow()
+            ):
+                raise Unauthorized("Login flow is invalid.")
+            if not verify_token(
+                oauth_browser_nonce,
+                stored_hash=row.oauth_browser_nonce_hash or "",
+                pepper=_pepper(settings),
+            ):
+                raise Unauthorized("Login flow is invalid.")
+            await validate_consent_continuation(
+                db, settings, row.oauth_pending_id, oauth_browser_nonce
+            )
+            if oauth_browser_expires_at <= utcnow():
+                raise Unauthorized("Login flow is invalid.")
+            return_path = "/oauth/consent?flow=" + row.oauth_pending_id
+        elif return_path != "/login" or row.oauth_browser_nonce_hash is not None:
+            raise Unauthorized("Login flow is invalid.")
         row.consumed_at = now
         encrypted = row.verifier_enc
-        return_path = row.return_path
     try:
         verifier = _fernet(settings).decrypt(encrypted.encode()).decode()
     except (InvalidToken, UnicodeDecodeError) as exc:
         raise Unauthorized("Login flow is invalid.") from exc
-    if return_path != "/login":
-        raise Unauthorized("Login flow is invalid.")
     return verifier, return_path
 
 
@@ -326,36 +372,71 @@ async def require_console_user(
     settings: CollectiveSettings,
     credential: str | None,
 ) -> ConsolePrincipal:
-    if not credential:
-        raise Unauthorized()
-    prefix = extract_prefix(credential, scheme="acs")
-    if not prefix:
-        raise Unauthorized()
-    now = utcnow()
     async with sessionmaker() as db, db.begin():
         if time.monotonic() - _cleanup_clock["last"] >= _CLEANUP_INTERVAL_SECONDS:
             await _lock_admission(db)
             await _maybe_cleanup(db)
-        rows = (
-            await db.scalars(select(ConsoleSession).where(ConsoleSession.token_prefix == prefix))
-        ).all()
-        session = next(
-            (
-                row
-                for row in rows
-                if verify_token(credential, stored_hash=row.token_hash, pepper=_pepper(settings))
-            ),
-            None,
+        principal, _ = await verify_console_session_in_transaction(db, settings, credential)
+        return principal
+
+
+async def verify_console_session_in_transaction(
+    db: AsyncSession,
+    settings: CollectiveSettings,
+    credential: str | None,
+) -> tuple[ConsolePrincipal, ConsoleSession]:
+    """Verify real cookie credentials in the caller's transaction; no nested sessions."""
+    if not credential or len(credential) > _MAX_BROWSER_TOKEN_LENGTH:
+        raise Unauthorized()
+    prefix = extract_prefix(credential, scheme="acs")
+    if not prefix:
+        raise Unauthorized()
+    rows = (
+        await db.scalars(
+            select(ConsoleSession).where(ConsoleSession.token_prefix == prefix).with_for_update()
         )
-        if session is None or session.revoked_at is not None or session.expires_at <= now:
-            raise Unauthorized()
-        user = await db.get(User, session.user_id)
-        if user is None or user.disabled_at is not None:
-            raise Unauthorized()
-        csrf = issue_csrf(credential, settings)
-        return ConsolePrincipal(
-            user.id, user.email, user.display_name, csrf, credential, session.csrf_hash
-        )
+    ).all()
+    session = next(
+        (
+            row
+            for row in rows
+            if verify_token(credential, stored_hash=row.token_hash, pepper=_pepper(settings))
+        ),
+        None,
+    )
+    now = utcnow()
+    if session is None or session.revoked_at is not None or session.expires_at <= now:
+        raise Unauthorized()
+    user = await db.scalar(select(User).where(User.id == session.user_id).with_for_update())
+    if user is None or user.disabled_at is not None or session.expires_at <= utcnow():
+        raise Unauthorized()
+    csrf = issue_csrf(credential, settings)
+    return ConsolePrincipal(
+        user.id, user.email, user.display_name, csrf, credential, session.csrf_hash
+    ), session
+
+
+async def validate_consent_continuation(
+    db: AsyncSession,
+    settings: CollectiveSettings,
+    pending_id: str,
+    nonce: str | None,
+) -> OAuthPendingAuthorization:
+    """Caller holds admission; never authorizes consent or changes an existing binding."""
+    row = await db.scalar(
+        select(OAuthPendingAuthorization)
+        .where(OAuthPendingAuthorization.id == pending_id)
+        .with_for_update()
+    )
+    if (
+        row is None
+        or row.expires_at <= utcnow()
+        or not nonce
+        or not row.browser_nonce_hash
+        or not verify_token(nonce, stored_hash=row.browser_nonce_hash, pepper=_pepper(settings))
+    ):
+        raise Unauthorized("Login flow is invalid.")
+    return row
 
 
 async def revoke_session(

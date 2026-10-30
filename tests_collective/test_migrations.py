@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import create_engine, delete, func, insert, inspect, select, text
+from sqlalchemy import (
+    Column,
+    ForeignKeyConstraint,
+    Index,
+    Table,
+    create_engine,
+    delete,
+    func,
+    insert,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -302,8 +314,8 @@ async def test_0003_preserves_all_p2a_state_and_admission_singleton(
                 expires_at=now + timedelta(days=1),
             )
         )
-        db.add(
-            LoginPending(
+        await db.execute(
+            insert(cast(Table, LoginPending.__table__)).values(
                 id=str(uuid4()),
                 browser_token_hash="b" * 64,
                 verifier_enc="synthetic",
@@ -316,7 +328,9 @@ async def test_0003_preserves_all_p2a_state_and_admission_singleton(
     async def snapshot() -> dict[str, list[Any]]:
         async with factory() as db:
             return {
-                model.__tablename__: list((await db.execute(select(model.__table__))).all())
+                model.__tablename__: list(
+                    (await db.execute(select(*_historical_columns(model.__table__)))).all()
+                )
                 for model in [User, Identity, ConsoleSession, LoginPending, Audit, AuthAdmission]
             }
 
@@ -327,13 +341,7 @@ async def test_0003_preserves_all_p2a_state_and_admission_singleton(
     assert await snapshot() == before
     await migrate("0003")
     assert await snapshot() == before
-    # Historical 0003 stays explicit, two additive tables behind current metadata.
-    assert sorted((diff[0], diff[1].name) for diff in await _drift(engine)) == [
-        ("add_index", "ix_ac_oauth_pending_client_expiry"),
-        ("add_index", "ix_ac_oauth_pending_expiry"),
-        ("add_table", "ac_oauth_clients"),
-        ("add_table", "ac_oauth_pending_authorizations"),
-    ]
+    await _assert_historical_drift(engine, "0003")
 
 
 async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential preservation proof)
@@ -387,8 +395,8 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
                 expires_at=now + timedelta(days=1),
             )
         )
-        db.add(
-            LoginPending(
+        await db.execute(
+            insert(cast(Table, LoginPending.__table__)).values(
                 id="preserved-pending",
                 browser_token_hash="b" * 64,
                 verifier_enc="synthetic",
@@ -418,7 +426,9 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
     async def snapshot() -> dict[str, list[Any]]:
         async with factory() as db:
             return {
-                model.__tablename__: list((await db.execute(select(model.__table__))).all())
+                model.__tablename__: list(
+                    (await db.execute(select(*_historical_columns(model.__table__)))).all()
+                )
                 for model in [
                     User,
                     Identity,
@@ -436,9 +446,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0005"
+    assert head_revision() == "0006"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0005"]
+    assert script.get_heads() == ["0006"]
+    assert script.get_revision("0006").down_revision == "0005"
     assert script.get_revision("0005").down_revision == "0004"
     assert script.get_revision("0004").down_revision == "0003"
     await migrate("0004")
@@ -462,11 +473,7 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
     assert await tables() == tables_before
     await migrate("0004")
     assert await snapshot() == before
-    assert sorted((diff[0], diff[1].name) for diff in await _drift(engine)) == [
-        ("add_index", "ix_ac_oauth_pending_client_expiry"),
-        ("add_index", "ix_ac_oauth_pending_expiry"),
-        ("add_table", "ac_oauth_pending_authorizations"),
-    ]
+    await _assert_historical_drift(engine, "0004")
     async with factory() as db:
         assert await db.get(OAuthClient, client.client_id) is None
     with pytest.raises(SchemaNotAtHead):
@@ -529,8 +536,8 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
                 expires_at=now + timedelta(days=1),
             )
         )
-        db.add(
-            LoginPending(
+        await db.execute(
+            insert(cast(Table, LoginPending.__table__)).values(
                 id="login",
                 browser_token_hash="b" * 64,
                 verifier_enc="synthetic",
@@ -556,7 +563,9 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
     async def snapshot() -> dict[str, list[Any]]:
         async with factory() as db:
             return {
-                model.__tablename__: list((await db.execute(select(model.__table__))).all())
+                model.__tablename__: list(
+                    (await db.execute(select(*_historical_columns(model.__table__)))).all()
+                )
                 for model in [
                     User,
                     Identity,
@@ -570,14 +579,12 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
             }
 
     before = await snapshot()
-    await upgrade_to_head_async(engine)
+    await migrate("0005")
     assert await current_revision(engine) == "0005"
     assert await snapshot() == before
-    assert await _drift(engine) == []
-    await check_revision(engine)
-    async with engine.connect() as conn:
-        database_names, _ = await conn.run_sync(_database_constraint_names)
-    assert _model_constraint_names() <= database_names
+    await _assert_historical_drift(engine, "0005")
+    with pytest.raises(SchemaNotAtHead):
+        await check_revision(engine)
     pending = dict(
         id="pending",
         handle_hash="f" * 64,
@@ -600,12 +607,20 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
     for changes in invalid_rows:
         with pytest.raises(IntegrityError):
             async with factory.begin() as db:
-                db.add(OAuthPendingAuthorization(**(pending | changes)))
+                await db.execute(
+                    insert(cast(Table, OAuthPendingAuthorization.__table__)).values(
+                        **(pending | changes)
+                    )
+                )
     async with factory.begin() as db:
-        db.add(OAuthPendingAuthorization(**pending))
+        await db.execute(insert(cast(Table, OAuthPendingAuthorization.__table__)).values(**pending))
     with pytest.raises(IntegrityError):
         async with factory.begin() as db:
-            db.add(OAuthPendingAuthorization(**(pending | {"id": "duplicate"})))
+            await db.execute(
+                insert(cast(Table, OAuthPendingAuthorization.__table__)).values(
+                    **(pending | {"id": "duplicate"})
+                )
+            )
     await migrate("0004", down=True)
     assert await snapshot() == before
     async with engine.connect() as conn:
@@ -613,7 +628,313 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
             lambda c: inspect(c).get_table_names()
         )
     await migrate("0005")
-    assert await snapshot() == before and await _drift(engine) == []
+    assert await snapshot() == before
+    await _assert_historical_drift(engine, "0005")
     async with factory() as db:
         assert await db.scalar(select(func.count()).select_from(OAuthPendingAuthorization)) == 0
+    with pytest.raises(SchemaNotAtHead):
+        await check_revision(engine)
+
+
+_D_COLUMNS = {
+    "ac_login_pending": {"oauth_pending_id", "oauth_browser_nonce_hash"},
+    "ac_oauth_pending_authorizations": {
+        "browser_nonce_hash",
+        "console_session_id",
+        "owner_user_id",
+    },
+}
+
+
+def _historical_columns(table: Any) -> list[Any]:
+    return [column for column in table.c if column.name not in _D_COLUMNS.get(table.name, set())]
+
+
+def _normalized_drift(value: Any) -> Any:
+    """Retain nested Alembic operations and complete changed-object inventories."""
+    if isinstance(value, Column):
+        return (
+            "column",
+            value.table.name if value.table is not None else None,
+            value.name,
+            str(value.type),
+            value.nullable,
+            tuple(sorted((fk.target_fullname, fk.ondelete) for fk in value.foreign_keys)),
+        )
+    if isinstance(value, Table):
+        return (
+            "table",
+            value.name,
+            tuple(_normalized_drift(c) for c in value.c),
+            tuple(sorted(str(c.name) for c in value.constraints)),
+        )
+    if isinstance(value, Index):
+        return (
+            "index",
+            value.table.name if value.table is not None else None,
+            value.name,
+            value.unique,
+            tuple(c.name for c in value.columns),
+        )
+    if isinstance(value, ForeignKeyConstraint):
+        return (
+            "fk",
+            value.table.name,
+            value.name,
+            tuple(c.name for c in value.columns),
+            tuple(fk.target_fullname for fk in value.elements),
+            value.ondelete,
+        )
+    if isinstance(value, list | tuple):
+        return tuple(_normalized_drift(item) for item in value)
+    return value
+
+
+async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
+    missing = {"ac_oauth_consents", "ac_oauth_authorization_codes"}
+    if revision in {"0003", "0004"}:
+        missing.add("ac_oauth_pending_authorizations")
+    if revision == "0003":
+        missing.add("ac_oauth_clients")
+    expected: list[Any] = []
+    for name in sorted(missing):
+        table = Base.metadata.tables[name]
+        expected.append(("add_table", table))
+        expected.extend(("add_index", index) for index in table.indexes)
+    for name, columns in _D_COLUMNS.items():
+        if name in missing:
+            continue
+        table = Base.metadata.tables[name]
+        expected.extend(("add_column", None, name, table.c[column]) for column in sorted(columns))
+        expected.extend(
+            ("add_fk", fk)
+            for fk in table.foreign_key_constraints
+            if any(c.name in columns for c in fk.columns)
+        )
+    actual = await _drift(engine)
+    assert sorted((_normalized_drift(x) for x in actual), key=repr) == sorted(
+        (_normalized_drift(x) for x in expected), key=repr
+    )
+    # Alembic does not compare CHECKs: assert reflected names separately, excluding
+    # ONLY the two explicitly new checks at historical revisions.
+    async with engine.connect() as conn:
+
+        def check(connection: Connection) -> None:
+            inspector = inspect(connection)
+            for table in Base.metadata.sorted_tables:
+                if table.name in missing:
+                    continue
+                expected_checks = {
+                    c.name
+                    for c in table.constraints
+                    if c.__class__.__name__ == "CheckConstraint"
+                    and not str(c.name).endswith(("session_owner_pair", "oauth_context_pair"))
+                }
+                assert {
+                    c["name"] for c in inspector.get_check_constraints(table.name)
+                } == expected_checks
+
+        await conn.run_sync(check)
+
+
+async def test_0006_preserves_oauth_pending_and_login_state(
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    engine = isolated_auth_engine
+
+    async def migrate(revision: str, *, down: bool = False) -> None:
+        async with engine.begin() as conn:
+
+            def run(connection: Connection) -> None:
+                cfg = alembic_config()
+                cfg.attributes["connection"] = connection
+                (command.downgrade if down else command.upgrade)(cfg, revision)
+
+            await conn.run_sync(run)
+
+    await migrate("0005")
+    now = utcnow()
+    # Reflect the actual old schema for both seed and snapshot, not current ORM.
+    async with engine.begin() as conn:
+        metadata = await conn.run_sync(lambda c: _reflect_0005(c))
+        await conn.execute(
+            insert(metadata.tables["ac_users"]).values(id="migration-owner", created_at=now)
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_console_sessions"]).values(
+                id="migration-session",
+                user_id="migration-owner",
+                token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation row)
+                token_hash="h" * 64,
+                csrf_hash="c" * 64,
+                created_at=now,
+                expires_at=now + timedelta(days=1),
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_clients"]).values(
+                client_id="migration-client", client_metadata={}, created_at=now
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_pending_authorizations"]).values(
+                id="migration-intent",
+                handle_hash="f" * 64,
+                client_id="migration-client",
+                redirect_uri="https://client.example/cb",
+                redirect_uri_provided_explicitly=True,
+                resource="https://server.example/mcp",
+                scope="collective",
+                code_challenge="A" * 43,
+                state="preserved 雪",
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_login_pending"]).values(
+                id="migration-login",
+                browser_token_hash="b" * 64,
+                verifier_enc="preserve-encrypted",
+                return_path="/login",
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+            )
+        )
+
+    async def snapshot() -> dict[str, list[Any]]:
+        async with engine.connect() as conn:
+            return {
+                name: list((await conn.execute(select(table))).all())
+                for name, table in metadata.tables.items()
+                if name != "alembic_version"
+            }
+
+    before = await snapshot()
+    await upgrade_to_head_async(engine)
+    assert await current_revision(engine) == "0006"
+    assert await snapshot() == before and await _drift(engine) == []
     await check_revision(engine)
+    from agents_collective.models import LoginPending, OAuthConsent, OAuthPendingAuthorization
+
+    factory = async_sessionmaker(engine)
+    async with factory.begin() as db:
+        pending = await db.get(OAuthPendingAuthorization, "migration-intent")
+        login = await db.get(LoginPending, "migration-login")
+        assert pending is not None and login is not None
+        assert (
+            pending.browser_nonce_hash is None
+            and pending.console_session_id is None
+            and pending.owner_user_id is None
+        )
+        assert login.oauth_pending_id is None and login.oauth_browser_nonce_hash is None
+        # D continuation fields can be populated and removed without deleting original rows.
+        pending.browser_nonce_hash = "n" * 64
+        pending.console_session_id = "migration-session"
+        pending.owner_user_id = "migration-owner"
+        login.oauth_pending_id = pending.id
+        login.oauth_browser_nonce_hash = "n" * 64
+        db.add(
+            OAuthConsent(
+                id="migration-consent",
+                owner_user_id="migration-owner",
+                client_id="migration-client",
+                console_session_id="migration-session",
+                originating_session_id="migration-session",
+                resource="https://server.example/mcp",
+                scope="collective",
+                approved_at=now,
+                issuance_expires_at=now + timedelta(seconds=60),
+                lifecycle="issued",
+            )
+        )
+    await migrate("0005", down=True)
+    assert await snapshot() == before
+    await _assert_historical_drift(engine, "0005")
+    with pytest.raises(SchemaNotAtHead):
+        await check_revision(engine)
+    await upgrade_to_head_async(engine)
+    assert await snapshot() == before and await _drift(engine) == []
+    await check_revision(engine)
+
+
+def _reflect_0005(connection: Connection) -> Any:
+    from sqlalchemy import MetaData
+
+    metadata = MetaData()
+    metadata.reflect(connection)
+    return metadata
+
+
+def test_0006_names_do_not_depend_on_postgres_identifier_truncation() -> None:
+    from sqlalchemy.dialects.postgresql import dialect
+
+    preparer = dialect().identifier_preparer  # type: ignore[no-untyped-call]
+    for name in (
+        "ac_oauth_consents",
+        "ac_oauth_authorization_codes",
+        "ac_oauth_pending_authorizations",
+        "ac_login_pending",
+    ):
+        table = Base.metadata.tables[name]
+        for constraint in table.constraints:
+            assert constraint.name is not None
+            assert preparer.format_constraint(constraint) == constraint.name
+
+
+def test_0006_postgres_ddl_orders_columns_before_dependent_checks() -> None:
+    """PG executes batch operations in order; SQLite rebuild masked this failure."""
+    import io
+
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    revision = ScriptDirectory.from_config(alembic_config()).get_revision("0006")
+    assert revision is not None
+    output = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output, "target_metadata": Base.metadata},
+    )
+    with Operations.context(context):
+        revision.module.upgrade()
+    sql = " ".join(output.getvalue().split())
+    for table, check, columns in (
+        (
+            "ac_oauth_pending_authorizations",
+            "session_owner_pair",
+            ("browser_nonce_hash", "console_session_id", "owner_user_id"),
+        ),
+        (
+            "ac_login_pending",
+            "oauth_context_pair",
+            ("oauth_pending_id", "oauth_browser_nonce_hash"),
+        ),
+    ):
+        constraint = sql.index(f"ALTER TABLE {table} ADD CONSTRAINT ck_{table}_{check} CHECK")
+        for column in columns:
+            assert sql.index(f"ALTER TABLE {table} ADD COLUMN {column} ") < constraint
+    output.seek(0)
+    output.truncate()
+    with Operations.context(context):
+        revision.module.downgrade()
+    sql = " ".join(output.getvalue().split())
+    for table, check, columns in (
+        (
+            "ac_oauth_pending_authorizations",
+            "session_owner_pair",
+            ("console_session_id", "owner_user_id"),
+        ),
+        (
+            "ac_login_pending",
+            "oauth_context_pair",
+            ("oauth_pending_id", "oauth_browser_nonce_hash"),
+        ),
+    ):
+        constraint = sql.index(f"ALTER TABLE {table} DROP CONSTRAINT ck_{table}_{check}")
+        for column in columns:
+            assert constraint < sql.index(f"ALTER TABLE {table} DROP COLUMN {column}")

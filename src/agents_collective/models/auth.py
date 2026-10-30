@@ -33,6 +33,11 @@ class ConsoleSession(Base):
 class LoginPending(Base):
     __tablename__ = "ac_login_pending"
     __table_args__ = (
+        CheckConstraint(
+            "(oauth_pending_id IS NULL AND oauth_browser_nonce_hash IS NULL) OR "
+            "(oauth_pending_id IS NOT NULL AND oauth_browser_nonce_hash IS NOT NULL)",
+            name="oauth_context_pair",
+        ),
         Index("ix_ac_login_pending_expires_at", "expires_at"),
         Index("ix_ac_login_pending_consumed_at", "consumed_at"),
     )
@@ -44,6 +49,15 @@ class LoginPending(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+    oauth_pending_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "ac_oauth_pending_authorizations.id",
+            ondelete="CASCADE",
+            name="fk_ac_login_pending_oauth_pending",
+        )
+    )
+    oauth_browser_nonce_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class AuthAdmission(Base):

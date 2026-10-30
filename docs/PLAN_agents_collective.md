@@ -1633,11 +1633,24 @@ Exit P1: F01–F12 are applied and re-review approved; PostgreSQL verification, 
 
 ### Phase 2: Identity, login, OAuth 2.1, API keys (Haiku; Opus `/review` + `/codex`)
 
-Current P2 execution is split into reviewed P2A Google identity, implemented P2B1 API credentials
-(offline verified, independent review/live handoff PENDING), and a later
-SDK authorization-server/MCP batch. P2B1 keys grant only identity:read; no native chat client,
-agent/workspace authority or phase-wide P2 completion is claimed. The approved R2 and Amendment 1
-receipts govern only the first batch; runtime handoff remains separately deferred.
+Current active P2 split (2026-10-30): P2A Google identity and P2B1 identity-only API
+credentials are implemented/reviewed; their live local handoffs remain historical receipts.
+P2B2c is committed at `65c420e`. P2B2d is independently **APPROVE / VERIFIED for D LOCAL
+SCOPE**, including bounded security review, with no blocking findings; D is pending local
+commit and final status-only confirmation. Both D receipts come from the same independent
+reviewer. Its accepted consent/code implementation is unmounted at source migration head0006;
+no live migration, public AS/consent/token/discovery/MCP mount or native/human approval is implied.
+
+Accepted D local tests: PostgreSQL1418 passed/zero skips,94.94326591021213% exact coverage;
+SQLite1015 passed/403 expected PG-only skips,94.89%; unchanged frozen AgentBoard3755/17.
+P2 remains IN PROGRESS. Next is a separately planned/reviewed LOCAL token-exchange and refresh
+phase, preserving the contracts in [the approved D plan](collective/PLAN_P2B2d_oauth.md).
+Working token/provider/AS/MCP composition, agent/workspace authority and native compatibility
+are incomplete. User directs local implementation/tests now; public HTTPS staging origin
+and associated HTTPS/native OAuth/MCP tests remain unchecked DEFERRED TODOs in
+[PROGRESS](collective/PROGRESS.md), not local blockers. Graph stale.
+[Local review](../agent-logs/reviewer-collective-p2b2d.md) and
+[verifier/security scope](../agent-logs/verifier-collective-p2b2d.md).
 
 Revision 12 splits this former phase into P2A and P2B. P2A is exactly
 `docs/collective/PLAN_P2_supabase.md` Revision 2: hosted Supabase Google login, local identity/session
