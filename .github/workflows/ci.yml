@@ -49,7 +49,7 @@ jobs:
             ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
             ':(exclude)docs/AgentBoard collaborative agent protocol.md' \
             ':(exclude)AGENTS.md' ':(exclude)docs/PLAN_graphify_agents_collective.md' \
-          && git diff --exit-code --stat d18b628 -- AGENTS.md \
+          && git diff --exit-code --stat cd72d3b2e772da793a9b3d34efc69e153dac8665 -- AGENTS.md \
           && git diff --exit-code --stat 66aa0fe -- docs/PLAN_graphify_agents_collective.md \
           && test -z "$(git ls-files --others --exclude-standard -- src/agentboard tests examples docs AGENTS.md README.md \
             ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \

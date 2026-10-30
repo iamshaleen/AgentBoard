@@ -1,5 +1,11 @@
 # Collective work memory
 
+**2026-10-30 P2B2a current:** dormant OAuthClient persistence implemented under exact approved plan SHA256 `ce16ef5f03c0e5c2403bd0ebaf2f65cebf80d25762f80c59aca10b6677fbbe98` and separate R2 APPROVE. PostgreSQL acceptance and canonical U2 closeout checks passed under the separately [approved closeout amendment](PLAN_P2B2a_closeout.md); independent closeout review is **APPROVE — no remaining closure gaps or required corrections** ([receipt](../../agent-logs/reviewer-collective-p2b2-closeout.md)); final status-only confirmation and commit remain pending. P1 CLOSED; P2 IN PROGRESS. OAuth AS/provider/routes/consent, token/refresh families and MCP remain unimplemented, including future provider protections/public registration policy. This is public-client metadata storage only, with no confidential-client support.
+
+Parent-executed owned PostgreSQL17.11 evidence: focused **120 passed / zero skips**; full Collective **619 passed / zero skips / 95.53% exact coverage** (96% rounded table). Exact-CID removal and owned anonymous-volume absence were verified. Canonical CI/main-plan parity and actual U2 pass with `U2_BASE` unset, product base9f1069e, AGENTS full pin `cd72d3b2e772da793a9b3d34efc69e153dac8665`, graph66aa0fe and unchanged guards. External synthetic controls passed17/17, including14 expected failures and allowed Collective docs. Seven source/test and five Figma hashes remain unchanged. Exact results, sanitized parent-run evidence, patch and preservation are recorded in the [closeout verifier receipt](../../agent-logs/verifier-collective-p2b2-closeout.md). Prior SQLite/static checks remain attributed to the unchanged [coder receipt](../../agent-logs/coder-collective-p2b2.md); pin/status editing reran no PostgreSQL or unchanged broad suite. Existing runtime/database, sessions and keys were not accessed; no live migration/restart, runtime handoff or native OAuth/MCP acceptance is claimed. New startup against0003 correctly refuses head0004 (synthetic tests only). Graph stale; graph/checkpoints and unrelated Figma inputs preserved.
+
+### Historical P2B1 checkpoint
+
 **2026-10-30 checkpoint:** P2B1 is independently reviewed **APPROVE**, locally handed off **VERIFIED**, and committed as `833af33`. P1 CLOSED; P2 IN PROGRESS. Current product is an identity/access foundation; native OAuth/MCP and collaborative workspaces, invites, agents, tasks and A2A remain unimplemented. Keys grant fixed `identity:read`, not ChatGPT native auth. Human Google login/logout is confirmed; owner-form evidence is synthetic/local and no real human new-key mint has been performed. Logout204/redirect remains **DEFERRED**. See [MVP status](MVP_STATUS.md), [source review](../../agent-logs/reviewer-collective-p2b1.md) and [handoff receipt](../../agent-logs/verifier-collective-p2b1.md).
 
 The verifier recorded SQLite head0003, retained backup `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db`, and owned loopback listener PID48117, uv48116/session15767. Those are prior handoff observations; this writer did not inspect private env/DB, cookies, sessions or current server state. Backup/additive DDL and synthetic preservation tests support preservation, without full live table-value proof. All existing runtime/private state is left untouched.
@@ -20,9 +26,11 @@ Historical P2A checkpoint (before logout fix): Updated 2026-10-29. P2A F1-F5 rep
 
 ## Authority and provenance
 
-- Latest AGENTS.md change: `d18b628` adds the explicit prohibition on reading,
-  writing, modifying, or deleting `CLAUDE.md`. No newer AGENTS.md diff is reported.
-  Never access that file, including through scans or cache rebuilding.
+- Latest AGENTS.md revision: `cd72d3b2e772da793a9b3d34efc69e153dac8665`, the already
+  committed authorized model-role instruction revision. Canonical U2 now pins that exact
+  revision under the separately approved P2B2a closeout amendment. Historical `d18b628`
+  added the explicit prohibition on reading, writing, modifying, or deleting `CLAUDE.md`;
+  that prohibition remains. Never access that file, including through scans or cache rebuilding.
 - Baseline HEAD: `eca425f`; P1 foundations: `a500653`; graph snapshot: `66aa0fe`;
   subsequent configuration: `d18b628` / `eca425f`.
 - Historical validation only: 205 passed, 5 PostgreSQL skips, 95.39% coverage.
@@ -58,6 +66,10 @@ Historical P2A checkpoint (before logout fix): Updated 2026-10-29. P2A F1-F5 rep
 - Graph extraction happened before this final status metadata update. This closure text is not claimed indexed; no recursive graph refresh is requested.
 
 ## Current step
+
+Independent Sol closeout review is **APPROVE — no remaining closure gaps or required corrections** ([closeout receipt](../../agent-logs/reviewer-collective-p2b2-closeout.md)). PostgreSQL acceptance/cleanup, canonical U2 parity/green execution and17 controls are reviewed; measured120 focused/619 full passes, zero PostgreSQL skips and95.53% reported coverage remain unchanged. Next: reviewer confirmation of this status-only follow-up, then the separately assigned selective committer; commit remains pending. The earlier [implementation review](../../agent-logs/reviewer-collective-p2b2.md) is historical APPROVE_WITH_GAPS, superseded for closure by the new receipt. P1 CLOSED; P2 IN PROGRESS; graph stale. No runtime migration/handoff, native OAuth/MCP or live validation is claimed. No next-feature coding is authorized here.
+
+## Previous checkpoint step (historical)
 
 Original checkpoint plan R2 approval and the separately [approved Amendment 1](../../agent-logs/plan-reviewer-p2b1-checkpoint-mvp-amendment1.md) bind full amended-plan SHA256 `ff6251de31947507a233a207eab9965ecf45f52bb7372761aab58b28f6076a7a`. Product commit1 is complete. Dedicated runner steps6–10 apply the exact protected-basename policy line, full incremental graph pipeline and checkpoint metadata only. First integrity pass succeeded; status/log source inputs now freeze before the affected final semantic pass and final QA. Final outcomes are recorded only in the generated audit/external evidence. No feature or runtime authority is added; later P2B steps9–13 remain separately gated. Commit2 is pending the separate committer after final graph gates.
 

@@ -219,7 +219,7 @@ git diff --exit-code --stat "${U2_BASE:-9f1069e}" -- \
   ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
   ':(exclude)docs/AgentBoard collaborative agent protocol.md' \
   ':(exclude)AGENTS.md' ':(exclude)docs/PLAN_graphify_agents_collective.md' \
-&& git diff --exit-code --stat d18b628 -- AGENTS.md \
+&& git diff --exit-code --stat cd72d3b2e772da793a9b3d34efc69e153dac8665 -- AGENTS.md \
 && git diff --exit-code --stat 66aa0fe -- docs/PLAN_graphify_agents_collective.md \
 && test -z "$(git ls-files --others --exclude-standard -- src/agentboard tests examples docs AGENTS.md README.md \
   ':(exclude)docs/collective' ':(exclude)docs/PLAN_agents_collective.md' \
@@ -229,7 +229,7 @@ git diff --exit-code --stat "${U2_BASE:-9f1069e}" -- \
 Why it can pass: git pathspecs match whole path components (probe 2026-10-28: `git ls-files -- src/agent`
 returns 0 files, `-- src/agentboard` returns 156), so `tests` and `examples` do not match the new
 top-level `tests_collective/` and `examples_collective/`. `docs` excludes `docs/collective/`, this plan
-and the user's memo. Tracked-only exceptions pin `AGENTS.md` to `d18b628` and `docs/PLAN_graphify_agents_collective.md` to `66aa0fe`; edits or deletions fail. The unchanged untracked guard covers both paths and new files inside all protected paths. CI needs
+and the user's memo. Tracked-only exceptions pin `AGENTS.md` to `cd72d3b2e772da793a9b3d34efc69e153dac8665` (the already committed authorized model-role instruction revision) and `docs/PLAN_graphify_agents_collective.md` to `66aa0fe`; edits or deletions fail. The unchanged untracked guard covers both paths and new files inside all protected paths. CI needs
 `fetch-depth: 0` for the base commit (P1.2).
 
 Resolution of the first review's divergences: D-a by U1 (§4.11). D-b by U4 (new product, no rename).

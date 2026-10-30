@@ -327,4 +327,141 @@ async def test_0003_preserves_all_p2a_state_and_admission_singleton(
     assert await snapshot() == before
     await migrate("0003")
     assert await snapshot() == before
+    # Historical 0003 is intentionally one additive table behind current head metadata.
+    assert [(diff[0], diff[1].name) for diff in await _drift(engine)] == [
+        ("add_table", "ac_oauth_clients")
+    ]
+
+
+async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential preservation proof)
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    from datetime import timedelta
+
+    from alembic.script import ScriptDirectory
+    from mcp.shared.auth import OAuthClientInformationFull
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from agents_collective.auth.oauth_clients import client_from_row, client_to_row
+    from agents_collective.models import ApiKey, AuthAdmission, LoginPending, OAuthClient
+
+    engine = isolated_auth_engine
+
+    async def migrate(revision: str, *, down: bool = False) -> None:
+        async with engine.begin() as conn:
+
+            def run(connection: Connection) -> None:
+                cfg = alembic_config()
+                cfg.attributes["connection"] = connection
+                (command.downgrade if down else command.upgrade)(cfg, revision)
+
+            await conn.run_sync(run)
+
+    await migrate("0003")
+    with pytest.raises(SchemaNotAtHead):
+        await check_revision(engine)
+    now = utcnow()
+    factory = async_sessionmaker(engine)
+    async with factory.begin() as db:
+        db.add(User(id="preserved-user", email="synthetic@example.test", display_name="migration"))
+        await db.flush()
+        db.add(
+            Identity(
+                id="preserved-identity",
+                user_id="preserved-user",
+                issuer="synthetic",
+                subject="synthetic-subject",
+                provider="google",
+            )
+        )
+        db.add(
+            ConsoleSession(
+                id="preserved-session",
+                user_id="preserved-user",
+                token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation row)
+                token_hash="h" * 64,
+                csrf_hash="c" * 64,
+                expires_at=now + timedelta(days=1),
+            )
+        )
+        db.add(
+            LoginPending(
+                id="preserved-pending",
+                browser_token_hash="b" * 64,
+                verifier_enc="synthetic",
+                return_path="/login",
+                expires_at=now + timedelta(minutes=5),
+            )
+        )
+        db.add(
+            Audit(
+                id="preserved-audit", at=now, actor_user="preserved-user", action="migration.p2b2"
+            )
+        )
+        db.add(
+            ApiKey(
+                id="preserved-key",
+                user_id="preserved-user",
+                name="synthetic",
+                key_prefix="abcdefgh",
+                key_hash="a" * 64,
+                created_at=now,
+                expires_at=now + timedelta(days=1),
+                last_used_at=now,
+                revoked_at=now,
+            )
+        )
+
+    async def snapshot() -> dict[str, list[Any]]:
+        async with factory() as db:
+            return {
+                model.__tablename__: list((await db.execute(select(model.__table__))).all())
+                for model in [
+                    User,
+                    Identity,
+                    ConsoleSession,
+                    LoginPending,
+                    Audit,
+                    AuthAdmission,
+                    ApiKey,
+                ]
+            }
+
+    async def tables() -> set[str]:
+        async with engine.connect() as conn:
+            return await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
+
+    before = await snapshot()
+    tables_before = await tables()
+    assert head_revision() == "0004"
+    script = ScriptDirectory.from_config(alembic_config())
+    assert script.get_heads() == ["0004"]
+    assert script.get_revision("0004").down_revision == "0003"
+    await migrate("head")
+    assert await current_revision(engine) == "0004"
+    assert await snapshot() == before
+    assert await tables() == tables_before | {"ac_oauth_clients"}
+    client = OAuthClientInformationFull(client_id="preserved-client", client_name="Synthetic 雪")
+    async with factory.begin() as db:
+        db.add(client_to_row(client))
+    async with factory() as db:
+        stored = await db.get(OAuthClient, client.client_id)
+        assert stored is not None
+        assert client_from_row(stored).model_dump(mode="json") == client.model_dump(mode="json")
+    await migrate("head")
+    assert await snapshot() == before
+    async with factory() as db:
+        assert await db.get(OAuthClient, client.client_id) is not None
+    await migrate("0003", down=True)
+    assert await current_revision(engine) == "0003"
+    assert await snapshot() == before
+    assert await tables() == tables_before
+    await migrate("head")
+    assert await snapshot() == before
     assert await _drift(engine) == []
+    async with factory() as db:
+        assert await db.get(OAuthClient, client.client_id) is None
+    async with engine.connect() as conn:
+        database_names, _ = await conn.run_sync(_database_constraint_names)
+    assert _model_constraint_names() <= database_names
+    await check_revision(engine)

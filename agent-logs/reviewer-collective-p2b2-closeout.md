@@ -1,0 +1,49 @@
+# P2B2a independent closeout review
+
+2026-10-30. Verdict: **APPROVE — no remaining closure gaps or required corrections.** PostgreSQL and canonical U2 gaps in the preserved original implementation review are closed by the evidence below. This approves the dormant persistence closeout at the reviewed bytes; it does not claim runtime/native acceptance or a completed commit. Parent must record this actual outcome in the two status documents, then obtain the specified final status-only delta confirmation before step7.
+
+## Assignment, authority and method
+
+Independent finished-work reviewer, directly assigned; no implementation or self-approval. Requested model `gpt-6.1-sol`; explicit model selection and actual independent runtime model attestation are unavailable in this interface. No fabricated model claim, children or concurrent correlated tasks.
+
+Read repository AGENTS.md, the selected closeout plan, separate APPROVE, original implementation reviewer receipt, and newest resumed verifier portion (retaining its earlier blocked handoff as history). Closeout plan SHA256 `1ec769f034dbc6b92b1c25877b832996cfe809390c81e3a13243d76872512d85` and original implementation plan SHA256 `ce16ef5f03c0e5c2403bd0ebaf2f65cebf80d25762f80c59aca10b6677fbbe98` match the separate approval and preservation manifest. Stale pending text in the immutable plan is superseded by the separately hash-bound APPROVE, not rewritten.
+
+Applied installed gstack `/review` critical/informational checklist and `/qa-only` finite functional evidence checks. User restrictions override global startup/telemetry/helpers, broad research, further suites and extra artifacts. No install-health claim. Graphify orientation: `/Users/shaleen/.local/share/uv/tools/graphifyy/bin/python -B -m graphify query 'U2_CHECK' --budget 1200`, cwd `/private/tmp/p2b2-close-query-1dzbhx4v`, exit0. Useful CI/main-plan guard locations, with truncated unrelated neighbors; current source wins over the snapshot built from833af335. No graph writes; **graph stale**. Initial attempted external repo.py lookup found no such file; used only the repository-recorded interpreter as required. Memory registry P2B2 search returned no hits; no memory-derived facts used.
+
+## Source binding and implementation
+
+All27 paths in external `final-verifier-manifest.json` independently SHA256-verified against current bytes, including seven source/tests, five Figma inputs, root AGENTS, historical plans/receipts, current verifier and the four approved CI/plan/status edits. All22 non-excepted original checkpoint paths also match parent-run evidence. Original reviewer receipt remains byte-identical (`d21410d9c6c4adfb6262b8c73fa44235d0a4e497a91856737e1a6da0dd728abe`); earlier static/SQLite acceptance remains attributed evidence, not a fresh execution claim.
+
+Re-read current converter, ORM model, additive0004 migration and registration/test diffs against the original review. No new implementation defect found. Sole text PK/nonempty constraint, nonnull JSON/timestamp, detached lossless SDK conversion, rejection of secrets/private JWKS/coercive JSON/cycles and sanitized error context agree with the reviewed contracts. Migration only creates/drops the new table. Preservation tests exercise prior seven tables through0003→0004→0003→0004; route inventory and synthetic absent-surface probes retain dormant scope. Existing original review supplies its deeper caller/import and SDK audit on these identical seven hashes; this bounded closure review does not claim a second whole OAuth audit.
+
+## PostgreSQL evidence and coverage
+
+Consumed parent-executed `/private/tmp/p2b2-closeout-pg-handoff-20261030/evidence.json` and focused/full stdout/stderr, inspected harness acceptance/preservation/cleanup code, and checked current source binding. No PG suite or Docker lifecycle operation rerun.
+
+- Focused exact five-file command: exit0,120 passed,zero skips,4.00s pytest duration.
+- Full exact Collective command with `--cov=agents_collective --cov-fail-under=90`: exit0,619 passed,zero skips,23.83s pytest duration. No deselection/filter substitution.
+- Independently loaded external `.coverage` with the installed Coverage API and analyzed its35 measured files against current source. Totals:2310 statements,79 missing;510 branches,47 missing branches,41 partial;27 excluded. Exact combined percentage `(2310-79+510-47)/(2310+510)*100` = **95.53191489361703%**. Pytest's95.53% and table/evidence rounded96% agree. The status wording uses the two-decimal reported percentage and does not claim mathematically exact96%.
+- Immutable image `sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f`, server170011 / PostgreSQL17.11, loopback127.0.0.1:49800 recorded by the successful parent run.
+- Cleanup proof consumed: exact CID `3cc488bb54a4b4afa9dd30334b9540eaf8a7889e67712278d0aa7104308aac60`, unique ownership label, anonymous volume `83760cc20da9da8c6e103531dab1f7e7c520e25478ac03c4fbb879b1faf78e9c`, final `exact-CID-and-owned-anonymous-volumes-absent`. Harness checks ownership before exact-CID removal with volumes, queries that CID and each recorded volume for absence, and sets success only afterward; finally runs on failure/interruption. No broad cleanup or existing-volume reuse. This is reviewed retained parent proof, not fresh daemon inspection.
+
+## U2, finite fresh checks and preservation
+
+Independently reconstructed both changed files from external before-copies using only the three authorized pin substitutions and bounded provenance explanation; byte-for-byte match. Full pin `cd72d3b2e772da793a9b3d34efc69e153dac8665`; product base9f1069e, graph66aa0fe, all pathspecs/exclusions/conjunctions/untracked guards and fetch-depth unchanged. Root AGENTS remains unchanged.
+
+Freshly extracted actual CI shell body, removed indentation only, and matched canonical main-plan text and external canonical body exactly. Body SHA256 `0c19823a8434c9164abebc88a6bb283f827d929ee299677e3cc392383c7cac05`. Executed that actual body with U2_BASE removed: exit0, stdout/stderr empty. Fresh `git diff --check`, `git diff --exit-code HEAD -- graphify-out`, and staged-name inventory all exit0/empty. HEAD remains full approved pin; branch remains `claude/project-pivot-plan-2afb77`; nothing staged.
+
+Independently parsed external `u2-controls.json`: exact tested command equals current extracted canonical body; all17 outcomes agree with expected whole-command result and individual failing guard. Fourteen negative cases fail only the expected guard; baseline, allowed Collective docs and restored baseline pass. Coverage includes AGENTS modification/deletion/staged change, frozen source/tests/examples/README/ordinary docs, graph-plan modification/deletion, and protected untracked files. The approved revision-only Git shim maps the three operands to synthetic commits because full40-hex fixture refs fail native resolution; retained native failure is disclosed. Fixture behavior proof is distinct from real checkout pin identity. Controls were inspected, not rerun.
+
+## Status review and remaining scope
+
+PROGRESS and WORKING_MEMORY current sections correctly distinguish measured PG/U2 closure from independent approval still pending at their authoring checkpoint, pending commit, P1 CLOSED / P2 IN PROGRESS, graph stale and dormant public-client metadata scope. Historical receipts/checkpoints remain intact; latest AGENTS provenance is corrected without rewriting earlier history. No live migration/restart, runtime handoff, provider/consent/token/refresh-family or native OAuth/MCP acceptance is claimed. Those remain future runtime/product work, not residual gaps in this bounded persistence closure.
+
+Parent's prescribed status-only follow-up should now replace current independent-review-pending wording with this APPROVE and name the final confirmation/commit gate, preserving historical provenance and all measured results. Confirmation of that future delta is pending its existence; it does not invalidate this approval of the current reviewed artifact.
+
+Only this receipt written. No source/config/status fixes, private env/DB/session/server access, prohibited-file reads, network, global helpers, graph writes, staging, commit, branch or publication. No new broad tests. All five unrelated Figma inputs and original receipts preserved. **APPROVE; zero unresolved closure corrections.**
+
+## Final step6 status-only confirmation and step7 handoff
+
+2026-10-30. **CONFIRMED / APPROVE.** Reviewed writer follow-up in PROGRESS and WORKING_MEMORY plus appended verifier receipt. Actual independent APPROVE is linked, prior receipts retained, measured acceptance and runtime/native limitations preserved. Final status SHA256: PROGRESS `a5f82363c5dec8c1db0f7a021eb0c0f1080f76e4f4b3d1764ccc4c137ad30ee7`; WORKING_MEMORY `a6b6a9322f55649da893c9e157a1e489d6d5313c93a9e0ff6923c5c7f568cb49`. All other final-verifier-manifest paths match, including seven source/tests, CI/main-plan pins, AGENTS and five Figma inputs. No source/test/pin delta in this follow-up. Pending-confirmation wording records the writer's pre-confirmation checkpoint; this appended independent confirmation satisfies that gate without recursively rewriting statuses.
+
+User explicitly assigns this reviewer the already-approved step7 local selective commit after confirmation. Commit message uses installed caveman-commit guidance, with a migration body explaining additive0004 and explicit future runtime upgrade. No /ship, source fixes, tests, push, branch or graph writes. Only this pre-commit receipt append is authorized; no repository docs/log writes after commit. Final staged review, actual pre/post U2/whitespace, exact22-path commit and residual five-Figma checks belong to execution evidence returned to parent; no future commit success is preclaimed here. If index writes are sandbox-blocked, return bounded exact external commands for parent escalation.

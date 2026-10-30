@@ -620,7 +620,7 @@ async def test_real_startup_refuses_0002_and_closes_resources(
         assert (await client.get("/readyz")).status_code == _NOT_READY
     with pytest.raises(SchemaNotAtHead):
         async with app.router.lifespan_context(app):
-            pytest.fail("must not start with schema 0002 behind 0003")
+            pytest.fail("must not start with schema 0002 behind current head")
     assert owned_http_client.is_closed and app.state.supabase_auth._client is None
     assert engine.pool is not pool_before
     await upgrade_to_head_async(engine)
@@ -628,3 +628,55 @@ async def test_real_startup_refuses_0002_and_closes_resources(
     async with app.router.lifespan_context(app), _client(app) as client:
         assert (await client.get("/readyz")).status_code == _OK
     assert engine.pool is not next_pool
+
+
+async def test_oauth_storage_adds_no_public_surface(
+    collective_settings: Factory, tmp_path: Path
+) -> None:
+    app = await _migrated_app(collective_settings, tmp_path)
+
+    def inventory(routes: Any) -> set[tuple[str, tuple[str, ...]]]:
+        result: set[tuple[str, tuple[str, ...]]] = set()
+        for route in routes:
+            if hasattr(route, "path"):
+                result.add((route.path, tuple(sorted(route.methods))))
+            else:
+                result.update(inventory(route.original_router.routes))
+        return result
+
+    # Captured from the pre-slice cd72d3b app; includes non-OpenAPI routes.
+    expected = {
+        ("/openapi.json", ("GET", "HEAD")),
+        ("/docs", ("GET", "HEAD")),
+        ("/docs/oauth2-redirect", ("GET", "HEAD")),
+        ("/redoc", ("GET", "HEAD")),
+        ("/v1/me", ("GET",)),
+        ("/console/keys", ("GET",)),
+        ("/console/api/api-keys", ("GET",)),
+        ("/console/api/api-keys", ("POST",)),
+        ("/console/api/api-keys/{key_id}/revoke", ("POST",)),
+        ("/", ("GET",)),
+        ("/login", ("GET",)),
+        ("/auth/google", ("GET",)),
+        ("/auth/callback", ("GET",)),
+        ("/auth/me", ("GET",)),
+        ("/logout", ("POST",)),
+        ("/healthz", ("GET",)),
+        ("/readyz", ("GET",)),
+    }
+    assert inventory(app.routes) == expected
+    async with app.router.lifespan_context(app), _client(app) as client:
+        for path in (
+            "/authorize",
+            "/token",
+            "/register",
+            "/oauth/consent",
+            "/mcp",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-protected-resource",
+        ):
+            for method in ("GET", "POST"):
+                response = await client.request(method, path)
+                assert response.status_code == _NOT_FOUND, (method, path)
+                assert response.json()["error"]["code"] == "not_found"
+                assert response.headers["cache-control"] == "no-store"
