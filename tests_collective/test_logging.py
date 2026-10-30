@@ -565,3 +565,78 @@ def test_local_token_route_queries_redacted_at_actual_access_emitter(route: str)
     )
     assert "opaque-canary" not in stream.getvalue()
     assert "[REDACTED]" in stream.getvalue()
+
+
+async def test_all_confirmed_sdk_events_normalize_before_rendering() -> None:
+    from agents_collective.logging import (
+        _SDK_EVENTS,
+        JsonFormatter,
+        RedactingFilter,
+        set_request_id,
+    )
+
+    class Opaque:
+        def __str__(self) -> str:
+            raise AssertionError("must not render attacker object")
+
+        def __repr__(self) -> str:
+            raise AssertionError("must not repr attacker object")
+
+    set_request_id("trusted-request-123")
+    try:
+        for name, events in _SDK_EVENTS.items():
+            for pattern, label in events:
+                for mode in ("filter", "formatter", "combined"):
+                    for forged in ("forged-request-123", Opaque(), 42):
+                        cause = OSError("arbitrary-private-sentinel-cause")
+                        error = ExceptionGroup("arbitrary-private-sentinel", [cause])
+                        error.__cause__ = cause
+                        error.__context__ = RuntimeError("arbitrary-private-sentinel-context")
+                        record = logging.LogRecord(
+                            name,
+                            logging.ERROR,
+                            "opaque-source",
+                            1,
+                            pattern,
+                            (Opaque(),),
+                            (ExceptionGroup, error, None),
+                        )
+                        record.exc_text = "arbitrary-private-sentinel"
+                        record.stack_info = "arbitrary-private-sentinel"
+                        record.opaque = Opaque()
+                        record.request_id = forged
+                        if mode != "formatter":
+                            assert RedactingFilter().filter(record)
+                            assert record.exc_info is None and record.exc_text is None
+                            assert record.stack_info is None and record.args == ()
+                            assert "opaque" not in record.__dict__
+                            assert record.__dict__["request_id"] == "trusted-request-123"
+                        if mode == "filter":
+                            rendered = logging.Formatter("%(message)s %(request_id)s").format(
+                                record
+                            )
+                            assert rendered == label + " trusted-request-123"
+                        else:
+                            value = json.loads(JsonFormatter().format(record))
+                            assert value["message"] == label
+                            assert value["request_id"] == "trusted-request-123"
+                            assert set(value) == {
+                                "timestamp",
+                                "level",
+                                "logger",
+                                "message",
+                                "request_id",
+                            }
+                            assert "arbitrary-private-sentinel" not in str(value)
+        for name, message in (
+            ("mcp.server.mcpserver.server", "Resource safe neighboring message"),
+            ("mcp.server.mcpserver.resources.resource_manager", "Listing templates"),
+            ("mcp.server.mcpserver.resources.resource_manager", "Getting resource neighbor"),
+        ):
+            record = logging.LogRecord(name, logging.DEBUG, "", 0, message, (), None)
+            record.count = 0
+            assert RedactingFilter().filter(record)
+            value = json.loads(JsonFormatter().format(record))
+            assert value["message"] == message and value["count"] == 0
+    finally:
+        set_request_id(None)

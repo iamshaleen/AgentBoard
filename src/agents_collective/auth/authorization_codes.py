@@ -68,10 +68,11 @@ async def load_authorization_code_in_transaction(
     ):
         raise _invalid()
     await _lock_admission(db)
-    current_client = _stored_client(
+    current_client = await _stored_client(
+        db,
         await db.scalar(
             select(OAuthClient).where(OAuthClient.client_id == client.client_id).with_for_update()
-        )
+        ),
     )
     if current_client is None:
         raise _invalid()

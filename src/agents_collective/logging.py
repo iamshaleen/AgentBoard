@@ -182,11 +182,51 @@ def _field_name(key: object) -> str:
     return key.decode("ascii", errors="replace") if isinstance(key, bytes) else str(key)
 
 
+_SDK_EVENTS: Final = {
+    "mcp.server.transport_security": (
+        ("Invalid Host header:", "MCP invalid host"),
+        ("Missing Host header in request", "MCP missing host"),
+        ("Invalid Origin header:", "MCP invalid origin"),
+    ),
+    "mcp.server.streamable_http": (("Error handling POST request", "MCP POST failed"),),
+    "mcp.server.streamable_http_manager": (
+        ("Stateless session crashed", "MCP stateless session failed"),
+    ),
+    "mcp.server.auth.middleware.bearer_auth": (
+        ("Bearer token resource %r is not resource_server_url %s", "MCP resource rejected"),
+    ),
+    "mcp.server.mcpserver.server": (
+        ("Tool %r rejected arguments: %r", "MCP tool arguments rejected"),
+        ("Tool %r failed: %r", "MCP tool failed"),
+        ("Tool %r raised an unexpected exception", "MCP tool crashed"),
+        ("Resource %r failed: %r", "MCP resource failed"),
+        ("Resource %r raised an unexpected exception", "MCP resource crashed"),
+    ),
+    "mcp.server.mcpserver.resources.resource_manager": (
+        ("Getting resource", "MCP resource lookup"),
+    ),
+    "mcp.shared.jsonrpc_dispatcher": (("handler for %r raised", "MCP legacy handler crashed"),),
+    "mcp.server.runner": (("modern request handler raised", "MCP modern handler crashed"),),
+}
+
+
+def _sdk_event(record: logging.LogRecord) -> str | None:
+    if record.name == "mcp.server.auth.handlers.authorize":
+        return "OAuth authorization SDK event"
+    if type(record.msg) is str:
+        for pattern, event in _SDK_EVENTS.get(record.name, ()):
+            if record.msg in (event, pattern) or (
+                pattern.endswith(":") and record.msg.startswith(pattern)
+            ):
+                return event
+    return None
+
+
 class RedactingFilter(logging.Filter):
     """Scrubs Collective credential patterns from log messages before formatting."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.name == "mcp.server.auth.handlers.authorize":
+        if (event := _sdk_event(record)) is not None:
             # Normalize before touching msg/args, exception graphs, cached text or extras.
             # A fresh standard record also protects ordinary handlers sharing this record.
             request_id = get_request_id()
@@ -201,7 +241,7 @@ class RedactingFilter(logging.Filter):
                 record.levelno,
                 "",
                 0,
-                "OAuth authorization SDK event",
+                event,
                 (),
                 None,
             )
@@ -251,7 +291,7 @@ class JsonFormatter(logging.Formatter):
     """Renders log records as single-line JSON objects, extras and tracebacks included."""
 
     def format(self, record: logging.LogRecord) -> str:
-        if record.name == "mcp.server.auth.handlers.authorize":
+        if (event := _sdk_event(record)) is not None:
             # Independent defense for direct calls and previously formatted records.
             # Shape is not provenance: never trust request_id supplied in record extras.
             request_id = get_request_id()
@@ -265,8 +305,8 @@ class JsonFormatter(logging.Formatter):
                 {
                     "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
                     "level": logging.getLevelName(record.levelno),
-                    "logger": "mcp.server.auth.handlers.authorize",
-                    "message": "OAuth authorization SDK event",
+                    "logger": record.name,
+                    "message": event,
                     "request_id": trusted,
                 }
             )

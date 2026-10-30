@@ -1,4 +1,4 @@
-"""Raw pre-SDK authorization input guard. Deliberately not mounted in production."""
+"""Raw authorization input guard, before the SDK can normalize request authority."""
 
 from __future__ import annotations
 
@@ -99,10 +99,19 @@ async def validate_raw_authorization_request(request: Request) -> dict[str, str]
     if request.method == "GET":
         raw = request.scope.get("query_string", b"")
     elif request.method == "POST":
+        types = [
+            value
+            for key, value in request.scope.get("headers", [])
+            if key.lower() == b"content-type"
+        ]
         if (
             request.scope.get("query_string", b"")
-            or request.headers.get("content-type", "").split(";", 1)[0].lower()
-            != "application/x-www-form-urlencoded"
+            or len(types) != 1
+            or types[0].lower()
+            not in (
+                b"application/x-www-form-urlencoded",
+                b"application/x-www-form-urlencoded; charset=utf-8",
+            )
         ):
             raise AuthorizeError("invalid_request", "Invalid OAuth authorization request.")
         body = bytearray()

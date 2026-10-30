@@ -611,6 +611,7 @@ async def test_real_startup_refuses_0002_and_closes_resources(
     await app.state.engine.dispose()
     app.state.engine = engine
     app.state.sessionmaker = async_sessionmaker(engine)
+    app.state.oauth_store.factory = app.state.sessionmaker
     owned_http_client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda request: httpx.Response(500))
     )
@@ -630,7 +631,7 @@ async def test_real_startup_refuses_0002_and_closes_resources(
     assert engine.pool is not next_pool
 
 
-async def test_oauth_storage_adds_no_public_surface(
+async def test_oauth_integration_adds_only_reviewed_public_surface(
     collective_settings: Factory, tmp_path: Path
 ) -> None:
     app = await _migrated_app(collective_settings, tmp_path)
@@ -639,7 +640,7 @@ async def test_oauth_storage_adds_no_public_surface(
         result: set[tuple[str, tuple[str, ...]]] = set()
         for route in routes:
             if hasattr(route, "path"):
-                result.add((route.path, tuple(sorted(route.methods))))
+                result.add((route.path, tuple(sorted(route.methods or []))))
             else:
                 result.update(inventory(route.original_router.routes))
         return result
@@ -664,19 +665,151 @@ async def test_oauth_storage_adds_no_public_surface(
         ("/healthz", ("GET",)),
         ("/readyz", ("GET",)),
     }
+    methods = ("DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT")
+    expected |= {(path, methods) for path in ("/register", "/authorize", "/token", "/revoke")}
+    expected |= {
+        ("/oauth/consent", ("GET",)),
+        ("/oauth/consent", ("POST",)),
+        ("/oauth/consent/continue", ("POST",)),
+        ("/mcp", ()),
+        ("/.well-known/oauth-authorization-server", ("GET", "HEAD", "OPTIONS")),
+        ("/.well-known/oauth-protected-resource/mcp", ("GET", "HEAD", "OPTIONS")),
+    }
     assert inventory(app.routes) == expected
-    async with app.router.lifespan_context(app), _client(app) as client:
-        for path in (
-            "/authorize",
-            "/token",
-            "/register",
-            "/oauth/consent",
-            "/mcp",
-            "/.well-known/oauth-authorization-server",
-            "/.well-known/oauth-protected-resource",
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=app.state.settings.public_base_url,
+            follow_redirects=False,
+        ) as client,
+    ):
+        for path, status in (
+            ("/authorize", 400),
+            ("/token", 405),
+            ("/register", 405),
+            ("/oauth/consent", 400),
+            ("/mcp", 401),
+            ("/.well-known/oauth-authorization-server", 200),
+            ("/.well-known/oauth-protected-resource/mcp", 200),
+            ("/.well-known/oauth-protected-resource", 404),
         ):
-            for method in ("GET", "POST"):
-                response = await client.request(method, path)
-                assert response.status_code == _NOT_FOUND, (method, path)
-                assert response.json()["error"]["code"] == "not_found"
-                assert response.headers["cache-control"] == "no-store"
+            response = await client.get(path)
+            assert response.status_code == status, (path, response.text)
+            expected_cache = (
+                "public, max-age=3600"
+                if path == "/.well-known/oauth-protected-resource/mcp"
+                else "no-store"
+            )
+            assert response.headers["cache-control"] == expected_cache
+
+
+async def test_owned_lifespan_unwinds_sdk_start_failure(
+    collective_settings: Factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    app = await _migrated_app(collective_settings, tmp_path)
+    before = set(asyncio.all_tasks())
+
+    @asynccontextmanager
+    async def fail_sdk(sdk: Any) -> AsyncIterator[None]:
+        raise RuntimeError("synthetic SDK startup failure")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(app.state.mcp_sdk_app.router, "lifespan_context", fail_sdk)
+    with pytest.raises(RuntimeError, match="synthetic SDK startup failure"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("must not yield after SDK startup failure")
+    assert not [task for task in set(asyncio.all_tasks()) - before if not task.done()]
+    assert app.state.supabase_auth._client is None
+
+
+async def test_owned_scheduled_pending_cleanup_batches(
+    collective_settings: Factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    from sqlalchemy import func, insert, select
+
+    from agents_collective.auth import routes
+    from agents_collective.db import utcnow
+    from agents_collective.models import OAuthClient, OAuthClientActivity, OAuthPendingAuthorization
+
+    app = await _migrated_app(collective_settings, tmp_path)
+    queue: asyncio.Queue[None] = asyncio.Queue()
+    done: asyncio.Queue[None] = asyncio.Queue()
+    original_sleep = asyncio.sleep
+    original_cleanup = routes._cleanup
+
+    async def sleep(seconds: float) -> None:
+        if seconds == 60:  # noqa: PLR2004 (scheduled interval)
+            await queue.get()
+        else:
+            await original_sleep(seconds)
+
+    async def cleanup(store: Any) -> None:
+        await original_cleanup(store)
+        done.put_nowait(None)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(routes, "_cleanup", cleanup)
+    async with app.router.lifespan_context(app):
+        await done.get()  # startup
+        now = utcnow()
+        old = now - timedelta(days=31)
+        async with app.state.sessionmaker.begin() as db:
+            await db.execute(
+                insert(OAuthClient),
+                [
+                    dict(client_id=f"pending-only-{n}", client_metadata={}, created_at=old)
+                    for n in range(71)
+                ],
+            )
+            await db.execute(
+                insert(OAuthClientActivity),
+                [
+                    dict(
+                        client_id=f"pending-only-{n}",
+                        created_at=old,
+                        idle_expires_at=old + timedelta(days=30),
+                    )
+                    for n in range(71)
+                ],
+            )
+            await db.execute(
+                insert(OAuthPendingAuthorization),
+                [
+                    dict(
+                        id=f"pending-only-{n}",
+                        handle_hash=f"{n:064x}",
+                        client_id=f"pending-only-{n}",
+                        redirect_uri="https://client.example/cb",
+                        redirect_uri_provided_explicitly=False,
+                        resource=app.state.settings.public_base_url + "/mcp",
+                        scope="collective",
+                        code_challenge="A" * 43,
+                        created_at=now - timedelta(seconds=300),
+                        expires_at=now + timedelta(seconds=300)
+                        if n == 70  # noqa: PLR2004 (one live pending fixture)
+                        else now - timedelta(seconds=1),
+                    )
+                    for n in range(71)
+                ],
+            )
+        for remaining in (21, 1):
+            queue.put_nowait(None)
+            await asyncio.wait_for(done.get(), 3)
+            async with app.state.sessionmaker() as db:
+                assert (
+                    await db.scalar(select(func.count()).select_from(OAuthPendingAuthorization))
+                    == remaining
+                )
+                assert await db.scalar(select(func.count()).select_from(OAuthClient)) == remaining
+    assert not [
+        t
+        for t in asyncio.all_tasks()
+        if t.get_name() in {"collective-oauth-cleanup", "collective-lifespan"} and not t.done()
+    ]

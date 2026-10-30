@@ -446,9 +446,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0007"
+    assert head_revision() == "0008"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0007"]
+    assert script.get_heads() == ["0008"]
+    assert script.get_revision("0008").down_revision == "0007"
     assert script.get_revision("0007").down_revision == "0006"
     assert script.get_revision("0006").down_revision == "0005"
     assert script.get_revision("0005").down_revision == "0004"
@@ -693,6 +694,7 @@ def _normalized_drift(value: Any) -> Any:
 
 async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
     missing = {
+        "ac_oauth_client_activity",
         "ac_oauth_consents",
         "ac_oauth_authorization_codes",
         "ac_oauth_token_families",
@@ -702,13 +704,15 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
         missing.add("ac_oauth_pending_authorizations")
     if revision == "0003":
         missing.add("ac_oauth_clients")
+    if revision == "0007":
+        missing = {"ac_oauth_client_activity"}
     expected: list[Any] = []
     for name in sorted(missing):
         table = Base.metadata.tables[name]
         expected.append(("add_table", table))
         expected.extend(("add_index", index) for index in table.indexes)
     for name, columns in _D_COLUMNS.items():
-        if name in missing:
+        if revision == "0007" or name in missing:
             continue
         table = Base.metadata.tables[name]
         expected.extend(("add_column", None, name, table.c[column]) for column in sorted(columns))
@@ -734,7 +738,10 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
                     c.name
                     for c in table.constraints
                     if c.__class__.__name__ == "CheckConstraint"
-                    and not str(c.name).endswith(("session_owner_pair", "oauth_context_pair"))
+                    and (
+                        revision == "0007"
+                        or not str(c.name).endswith(("session_owner_pair", "oauth_context_pair"))
+                    )
                 }
                 assert {
                     c["name"] for c in inspector.get_check_constraints(table.name)
@@ -822,7 +829,7 @@ async def test_0006_preserves_oauth_pending_and_login_state(
 
     before = await snapshot()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0007"
+    assert await current_revision(engine) == "0008"
     assert await snapshot() == before and await _drift(engine) == []
     await check_revision(engine)
     from agents_collective.models import LoginPending, OAuthConsent, OAuthPendingAuthorization
@@ -1075,10 +1082,539 @@ async def test_0007_preserves_oauth_consent_codes(isolated_auth_engine: AsyncEng
 
     before = await snapshot()
     await migrate("0007")
-    assert await _drift(engine) == []
+    await _assert_historical_drift(engine, "0007")
     assert before == await snapshot()
     await migrate("0006", down=True)
     assert before == await snapshot()
     await migrate("0007")
-    assert await _drift(engine) == []
+    await _assert_historical_drift(engine, "0007")
     assert before == await snapshot()
+
+
+async def test_0008_preserves_held_client_pending(isolated_auth_engine: AsyncEngine) -> None:
+    """A referenced0007 client must survive activity backfill without FK cascades."""
+    from datetime import timedelta
+
+    from sqlalchemy import MetaData
+
+    engine = isolated_auth_engine
+    async with engine.begin() as conn:
+
+        def old_head(connection: Connection) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = connection
+            command.upgrade(cfg, "0007")
+
+        await conn.run_sync(old_head)
+        metadata = MetaData()
+        await conn.run_sync(metadata.reflect)
+        now = utcnow()
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_clients"]).values(
+                client_id="f-held-client", client_metadata={}, created_at=now
+            )
+        )
+        await conn.execute(
+            insert(metadata.tables["ac_oauth_pending_authorizations"]).values(
+                id="f-held-pending",
+                handle_hash="f" * 64,
+                client_id="f-held-client",
+                redirect_uri="https://client.example/cb",
+                redirect_uri_provided_explicitly=False,
+                resource="https://fixture.example/mcp",
+                scope="collective",
+                code_challenge="A" * 43,
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+            )
+        )
+    await upgrade_to_head_async(engine)
+    async with engine.connect() as conn:
+        assert (
+            await conn.scalar(
+                select(func.count()).select_from(metadata.tables["ac_oauth_pending_authorizations"])
+            )
+            == 1
+        )
+        clients = metadata.tables["ac_oauth_clients"]
+        assert await conn.scalar(select(func.count()).select_from(clients)) == 1
+
+
+async def _revision(engine: AsyncEngine, target: str, *, down: bool = False) -> None:
+    async with engine.begin() as conn:
+
+        def run(connection: Connection) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = connection
+            (command.downgrade if down else command.upgrade)(cfg, target)
+
+        await conn.run_sync(run)
+
+
+async def _seed_activity_graph(engine: AsyncEngine) -> Any:
+    """Revision-reflected0007, including every inbound owner and opaque stored column."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import MetaData
+
+    await _revision(engine, "0007")
+    now = datetime(2020, 1, 1, tzinfo=UTC)
+    future = utcnow() + timedelta(days=1)
+    async with engine.begin() as conn:
+        metadata = MetaData()
+        await conn.run_sync(metadata.reflect)
+        t = metadata.tables
+        await conn.execute(insert(t["ac_users"]).values(id="owner-f", created_at=now))
+        await conn.execute(
+            insert(t["ac_identities"]).values(
+                id="identity-f",
+                user_id="owner-f",
+                issuer="fixture",
+                subject="subject-f",
+                provider="google",
+                created_at=now,
+            )
+        )
+        for n, life in enumerate(("issued", "active", "abandoned", "revoked")):
+            cid, sid = f"client-{n}", f"session-{n}"
+            browser_bound = life in {"abandoned", "revoked"}
+            await conn.execute(
+                insert(t["ac_oauth_clients"]).values(
+                    client_id=cid, client_metadata={"opaque": ["雪", n]}, created_at=now
+                )
+            )
+            await conn.execute(
+                insert(t["ac_console_sessions"]).values(
+                    id=sid,
+                    user_id="owner-f",
+                    token_prefix=f"prefix-{n}",
+                    token_hash=str(n) * 64,
+                    csrf_hash="c" * 64,
+                    created_at=now,
+                    expires_at=now + timedelta(days=1) if n % 2 else future,
+                    revoked_at=now if n % 2 else None,
+                )
+            )
+            await conn.execute(
+                insert(t["ac_api_keys"]).values(
+                    id=f"key-{n}",
+                    user_id="owner-f",
+                    name="fixture",
+                    key_prefix=f"pref-{n}",
+                    key_hash=str(n) * 64,
+                    created_at=now,
+                    expires_at=now + timedelta(days=1) if n % 2 else future,
+                    revoked_at=now if n % 2 else None,
+                )
+            )
+            await conn.execute(
+                insert(t["ac_oauth_pending_authorizations"]).values(
+                    id=f"pending-{n}",
+                    handle_hash=str(n) * 64,
+                    client_id=cid,
+                    redirect_uri="https://client.example/cb",
+                    redirect_uri_provided_explicitly=bool(n % 2),
+                    resource="https://fixture.example/mcp",
+                    scope="collective",
+                    code_challenge="A" * 43,
+                    state="opaque-state-雪",
+                    created_at=now,
+                    expires_at=future if n % 2 else now + timedelta(seconds=1),
+                    console_session_id=sid if browser_bound else None,
+                    owner_user_id="owner-f" if browser_bound else None,
+                    browser_nonce_hash="b" * 64 if browser_bound else None,
+                )
+            )
+            await conn.execute(
+                insert(t["ac_login_pending"]).values(
+                    id=f"login-{n}",
+                    browser_token_hash=str(n) * 64,
+                    verifier_enc="opaque-ciphertext",
+                    return_path="/oauth/consent",
+                    created_at=now,
+                    expires_at=now + timedelta(seconds=300),
+                    oauth_pending_id=f"pending-{n}",
+                    oauth_browser_nonce_hash="b" * 64,
+                )
+            )
+            approved = now + timedelta(seconds=10)
+            issuance_end = now + timedelta(seconds=70)
+            terminal = (
+                issuance_end
+                if life == "abandoned"
+                else now + timedelta(seconds=80)
+                if life == "revoked"
+                else None
+            )
+            await conn.execute(
+                insert(t["ac_oauth_consents"]).values(
+                    id=f"consent-{n}",
+                    owner_user_id="owner-f",
+                    client_id=cid,
+                    console_session_id=sid,
+                    originating_session_id=sid,
+                    resource="https://fixture.example/mcp",
+                    scope="collective",
+                    approved_at=approved,
+                    issuance_expires_at=issuance_end,
+                    lifecycle=life,
+                    activated_at=approved if life in ("active", "revoked") else None,
+                    terminal_at=terminal,
+                    revoked_at=terminal if life == "revoked" else None,
+                )
+            )
+            await conn.execute(
+                insert(t["ac_oauth_authorization_codes"]).values(
+                    id=f"code-{n}",
+                    code_hash=str(n) * 64,
+                    consent_id=f"consent-{n}",
+                    client_id=cid,
+                    owner_user_id="owner-f",
+                    console_session_id=sid,
+                    redirect_uri="https://client.example/cb",
+                    redirect_uri_provided_explicitly=bool(n % 2),
+                    resource="https://fixture.example/mcp",
+                    scope="collective",
+                    code_challenge="A" * 43,
+                    created_at=approved,
+                    expires_at=issuance_end,
+                    consumed_at=approved if n % 2 else None,
+                )
+            )
+            if life in ("active", "revoked"):
+                issued = now + timedelta(seconds=20)
+                await conn.execute(
+                    insert(t["ac_oauth_token_families"]).values(
+                        id=f"family-{n}",
+                        consent_id=f"consent-{n}",
+                        owner_user_id="owner-f",
+                        client_id=cid,
+                        resource="https://fixture.example/mcp",
+                        scope="collective",
+                        created_at=issued,
+                        refresh_expires_at=now + timedelta(days=30),
+                        retention_expires_at=now + timedelta(days=31),
+                        current_generation=1,
+                        revoked_at=terminal,
+                    )
+                )
+                for generation in (0, 1):
+                    rotated = issued + timedelta(seconds=5) if generation == 0 else None
+                    await conn.execute(
+                        insert(t["ac_oauth_token_pairs"]).values(
+                            id=f"pair-{n}-{generation}",
+                            family_id=f"family-{n}",
+                            generation=generation,
+                            access_hash=f"{n}{generation}" * 32,
+                            refresh_hash=f"{n}{generation}" * 32,
+                            created_at=issued + timedelta(seconds=5 * generation),
+                            access_expires_at=now + timedelta(hours=1),
+                            refresh_expires_at=now + timedelta(days=30),
+                            rotated_at=rotated,
+                            revoked_at=rotated or terminal,
+                            successor_id=f"pair-{n}-1" if rotated else None,
+                            successor_enc="opaque-grace-ciphertext" if rotated else None,
+                            grace_expires_at=issued + timedelta(seconds=35) if rotated else None,
+                        )
+                    )
+        # More than two backfill batches, no issuance evidence, including an idle registration.
+        await conn.execute(
+            insert(t["ac_oauth_clients"]),
+            [
+                dict(client_id=f"plain-{n:03}", client_metadata={}, created_at=now)
+                for n in range(205)
+            ],
+        )
+    return metadata
+
+
+async def _graph_snapshot(engine: AsyncEngine, metadata: Any) -> Any:
+    async with engine.connect() as conn:
+        data = {
+            name: list(
+                (await conn.execute(select(table).order_by(*table.primary_key.columns))).all()
+            )
+            for name, table in sorted(metadata.tables.items())
+            if name != "alembic_version"
+        }
+
+        def schema(connection: Connection) -> Any:
+            inspector = inspect(connection)
+            return {
+                name: {
+                    "columns": [
+                        {**column, "type": str(column["type"])}
+                        for column in inspector.get_columns(name)
+                    ],
+                    "pk": inspector.get_pk_constraint(name),
+                    "fk": inspector.get_foreign_keys(name),
+                    "checks": inspector.get_check_constraints(name),
+                    "unique": inspector.get_unique_constraints(name),
+                    "indexes": inspector.get_indexes(name),
+                }
+                for name in sorted(metadata.tables)
+                if name != "alembic_version"
+            }
+
+        shape = await conn.run_sync(schema)
+        if conn.dialect.name == "sqlite":
+            assert await conn.scalar(text("PRAGMA foreign_keys")) == 1
+            assert (await conn.execute(text("PRAGMA foreign_key_check"))).all() == []
+        return data, shape
+
+
+async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine) -> None:
+    from datetime import timedelta
+
+    from agents_collective.db import to_aware_utc
+    from agents_collective.models import OAuthClientActivity
+
+    engine = isolated_auth_engine
+    metadata = await _seed_activity_graph(engine)
+    before = await _graph_snapshot(engine, metadata)
+    # Assert reflected inbound edges, not a handpicked child count alone.
+    inbound = {
+        (table.name, fk.parent.name, fk.column.table.name, fk.ondelete)
+        for table in metadata.tables.values()
+        for fk in table.foreign_keys
+    }
+    assert {
+        ("ac_oauth_pending_authorizations", "client_id", "ac_oauth_clients", "CASCADE"),
+        ("ac_oauth_consents", "client_id", "ac_oauth_clients", "CASCADE"),
+        ("ac_oauth_authorization_codes", "client_id", "ac_oauth_clients", "CASCADE"),
+        ("ac_oauth_token_families", "client_id", "ac_oauth_clients", "RESTRICT"),
+        ("ac_login_pending", "oauth_pending_id", "ac_oauth_pending_authorizations", "CASCADE"),
+        ("ac_oauth_token_pairs", "family_id", "ac_oauth_token_families", "CASCADE"),
+    } <= inbound
+    first = None
+    for turn in range(2):
+        await upgrade_to_head_async(engine)
+        assert await current_revision(engine) == "0008"
+        assert await _drift(engine) == []
+        assert await _graph_snapshot(engine, metadata) == before
+        async with engine.connect() as conn:
+            activity = (
+                await conn.execute(
+                    select(OAuthClientActivity.__table__).order_by(OAuthClientActivity.client_id)
+                )
+            ).all()
+            assert len(activity) == 209  # noqa: PLR2004 (four graph clients and205 backfill rows)
+            by_id = {r.client_id: r for r in activity}
+            created = to_aware_utc(before[0]["ac_oauth_clients"][0].created_at)
+            assert by_id["plain-000"].last_token_issued_at is None
+            assert by_id["plain-000"].idle_expires_at == created + timedelta(days=30)
+            assert by_id["client-3"].last_token_issued_at == created + timedelta(seconds=25)
+            assert by_id["client-3"].idle_expires_at == created + timedelta(seconds=25, days=30)
+            if first is None:
+                first = activity
+            else:
+                assert activity == first
+        if turn == 0:
+            await _revision(engine, "0007", down=True)
+            assert await _graph_snapshot(engine, metadata) == before
+            async with engine.connect() as conn:
+                assert not await conn.run_sync(
+                    lambda c: inspect(c).has_table("ac_oauth_client_activity")
+                )
+    # New physical connection enforces FK/check/uniqueness after both directions.
+    from sqlalchemy.exc import IntegrityError
+
+    async with engine.connect() as one, engine.connect() as two:
+        assert one.sync_connection is not None and two.sync_connection is not None
+        assert one.sync_connection.connection is not two.sync_connection.connection
+        if two.dialect.name == "sqlite":
+            assert await two.scalar(text("PRAGMA foreign_keys")) == 1
+        await two.rollback()
+        for values in [
+            dict(
+                client_id="orphan", created_at=created, idle_expires_at=created + timedelta(days=30)
+            ),
+            dict(
+                client_id="plain-000",
+                created_at=created,
+                idle_expires_at=created + timedelta(days=30),
+            ),
+            dict(client_id="plain-001", created_at=created, idle_expires_at=created),
+        ]:
+            with pytest.raises(IntegrityError):
+                async with two.begin():
+                    await two.execute(insert(OAuthClientActivity), values)
+    from sqlalchemy import update
+
+    async with engine.connect() as conn:
+        for invalid in (
+            {"idle_expires_at": created},
+            {"last_token_issued_at": created - timedelta(seconds=1)},
+        ):
+            with pytest.raises(IntegrityError):
+                async with conn.begin():
+                    await conn.execute(
+                        update(OAuthClientActivity)
+                        .where(OAuthClientActivity.client_id == "plain-000")
+                        .values(**invalid)
+                    )
+    assert await _graph_snapshot(engine, metadata) == before
+
+
+@pytest.mark.parametrize("stage", ["created", "backfill", "version", "downgrade"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_0008_transactional_fault_rollback_retry(
+    isolated_auth_engine: AsyncEngine, stage: str, cancel: bool
+) -> None:
+    import asyncio
+
+    from sqlalchemy import event
+
+    engine = isolated_auth_engine
+    metadata = await _seed_activity_graph(engine)
+    if stage == "downgrade":
+        await upgrade_to_head_async(engine)
+    expected_revision = "0008" if stage == "downgrade" else "0007"
+    before = await _graph_snapshot(engine, metadata)
+    fired = False
+    inserts = 0
+
+    def fault(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: Any
+    ) -> None:
+        nonlocal fired, inserts
+        sql = statement.strip().lower()
+        if sql.startswith("insert into ac_oauth_client_activity"):
+            inserts += 1
+        match = (
+            (stage == "created" and sql.startswith("create table ac_oauth_client_activity"))
+            or (
+                stage == "backfill"
+                and inserts == 2  # noqa: PLR2004 (mid-batch failure)
+                and sql.startswith("insert into ac_oauth_client_activity")
+            )
+            or (stage == "version" and sql.startswith("update alembic_version"))
+            or (stage == "downgrade" and sql.startswith("drop table ac_oauth_client_activity"))
+        )
+        if match:
+            fired = True
+            raise (
+                asyncio.CancelledError() if cancel else RuntimeError("synthetic migration failure")
+            )
+
+    event.listen(engine.sync_engine, "after_cursor_execute", fault)
+    try:
+        with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+            await _revision(
+                engine, "0007", down=True
+            ) if stage == "downgrade" else await upgrade_to_head_async(engine)
+    finally:
+        event.remove(engine.sync_engine, "after_cursor_execute", fault)
+    assert fired
+    assert await current_revision(engine) == expected_revision
+    assert await _graph_snapshot(engine, metadata) == before
+    async with engine.connect() as conn:
+        assert await conn.run_sync(lambda c: inspect(c).has_table("ac_oauth_client_activity")) is (
+            stage == "downgrade"
+        )
+    # Reconnect concurrently to prove the failed transaction did not weaken FK enforcement.
+    from sqlalchemy.exc import IntegrityError
+
+    pending = metadata.tables["ac_oauth_pending_authorizations"]
+    invalid = dict(before[0][pending.name][0]._mapping)
+    invalid.update(id="orphan-after-fault", handle_hash="e" * 64, client_id="not-a-parent")
+    async with engine.connect() as held, engine.connect() as independent:
+        assert held.sync_connection is not independent.sync_connection
+        if independent.dialect.name == "sqlite":
+            assert await independent.scalar(text("PRAGMA foreign_keys")) == 1
+            await independent.rollback()
+        with pytest.raises(IntegrityError):
+            async with independent.begin():
+                await independent.execute(insert(pending).values(**invalid))
+    if stage == "downgrade":
+        assert await _drift(engine) == []
+        await _revision(engine, "0007", down=True)
+    await upgrade_to_head_async(engine)
+    assert await current_revision(engine) == "0008"
+    assert await _graph_snapshot(engine, metadata) == before
+
+
+async def test_0008_impossible_history_rolls_back_without_lifetime_invention(
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    engine = isolated_auth_engine
+    metadata = await _seed_activity_graph(engine)
+    table = metadata.tables["ac_oauth_clients"]
+    async with engine.begin() as conn:
+        original = await conn.scalar(
+            select(table.c.created_at).where(table.c.client_id == "client-1")
+        )
+        assert original is not None
+        await conn.execute(
+            update(table)
+            .where(table.c.client_id == "client-1")
+            .values(created_at=original + timedelta(days=1))
+        )
+    before = await _graph_snapshot(engine, metadata)
+    with pytest.raises(ValueError, match="Invalid OAuth activity history"):
+        await upgrade_to_head_async(engine)
+    assert await current_revision(engine) == "0007"
+    assert await _graph_snapshot(engine, metadata) == before
+    async with engine.begin() as conn:
+        assert not await conn.run_sync(lambda c: inspect(c).has_table("ac_oauth_client_activity"))
+        await conn.execute(
+            update(table).where(table.c.client_id == "client-1").values(created_at=original)
+        )
+    await upgrade_to_head_async(engine)
+    assert await _drift(engine) == []
+
+
+async def test_0008_independent_connection_lock_release(isolated_auth_engine: AsyncEngine) -> None:
+    import asyncio
+    from contextlib import suppress
+
+    from sqlalchemy import event
+
+    from agents_collective.models import AuthAdmission
+
+    engine = isolated_auth_engine
+    metadata = await _seed_activity_graph(engine)
+    before = await _graph_snapshot(engine, metadata)
+    entered = asyncio.Event()
+    async with engine.connect() as first, engine.connect() as second:
+
+        def observe(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+            if conn is second.sync_connection and (
+                statement.startswith("BEGIN IMMEDIATE") or "FOR UPDATE" in statement
+            ):
+                entered.set()
+
+        event.listen(engine.sync_engine, "before_cursor_execute", observe)
+
+        async def competing() -> None:
+            async with second.begin():
+                await second.execute(
+                    select(AuthAdmission).where(AuthAdmission.id == 1).with_for_update()
+                )
+                if second.dialect.name == "sqlite":
+                    assert await second.scalar(text("PRAGMA foreign_keys")) == 1
+                    assert (await second.execute(text("PRAGMA foreign_key_check"))).all() == []
+
+        waiter = None
+        try:
+            async with first.begin():
+                await first.execute(
+                    select(AuthAdmission).where(AuthAdmission.id == 1).with_for_update()
+                )
+                waiter = asyncio.create_task(competing())
+                await asyncio.wait_for(entered.wait(), 3)
+                assert not waiter.done()
+            await asyncio.wait_for(waiter, 3)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", observe)
+            if waiter is not None and not waiter.done():
+                waiter.cancel()
+                with suppress(asyncio.CancelledError):
+                    await waiter
+    assert await _graph_snapshot(engine, metadata) == before
+    await upgrade_to_head_async(engine)
+    assert await _graph_snapshot(engine, metadata) == before

@@ -23,6 +23,7 @@ from agents_collective.db import utcnow
 from agents_collective.models import (
     Identity,
     OAuthClient,
+    OAuthClientActivity,
     OAuthConsent,
     OAuthTokenFamily,
     OAuthTokenPair,
@@ -208,6 +209,7 @@ class OAuthTokenStore:
                         )
                         db.add(family)
                         await db.flush()
+                        await self._record_issuance(db, family.client_id, now)
                         pair, plain = self._new_pair(family, now)
                         db.add(pair)
                         await db.flush()
@@ -218,6 +220,18 @@ class OAuthTokenStore:
                     raise _invalid() from None
                 await asyncio.sleep(0.01 * (attempt + 1))
         raise _invalid()
+
+    @staticmethod
+    async def _record_issuance(db: AsyncSession, client_id: str, now: datetime) -> None:
+        # Caller already holds admission and client locks; grace retries never call this.
+        result = await db.scalars(
+            update(OAuthClientActivity)
+            .where(OAuthClientActivity.client_id == client_id)
+            .values(last_token_issued_at=now, idle_expires_at=now + timedelta(days=30))
+            .returning(OAuthClientActivity.client_id)
+        )
+        if result.one_or_none() != client_id:
+            raise _invalid()
 
     @staticmethod
     def _busy(error: OperationalError) -> bool:
@@ -266,7 +280,7 @@ class OAuthTokenStore:
     async def _admitted(
         self, db: AsyncSession, family: OAuthTokenFamily, consent: OAuthConsent | None
     ) -> bool:
-        client = _stored_client(await db.get(OAuthClient, family.client_id))
+        client = await _stored_client(db, await db.get(OAuthClient, family.client_id))
         owner = await db.get(User, family.owner_user_id)
         identities = (
             await db.scalars(select(Identity).where(Identity.user_id == family.owner_user_id))
@@ -388,12 +402,13 @@ class OAuthTokenStore:
                 async with self.factory() as db:
                     async with db.begin():
                         await _lock_admission(db)
-                        request_client = _stored_client(
+                        request_client = await _stored_client(
+                            db,
                             await db.scalar(
                                 select(OAuthClient)
                                 .where(OAuthClient.client_id == client_id)
                                 .with_for_update()
-                            )
+                            ),
                         )
                         if request_client is None:
                             return None
@@ -437,12 +452,13 @@ class OAuthTokenStore:
                     async with db.begin():
                         await _lock_admission(db)
                         await self.sweep_in_transaction(db)
-                        request_client = _stored_client(
+                        request_client = await _stored_client(
+                            db,
                             await db.scalar(
                                 select(OAuthClient)
                                 .where(OAuthClient.client_id == client_id)
                                 .with_for_update()
-                            )
+                            ),
                         )
                         if request_client is None:
                             raise _invalid()
@@ -481,6 +497,7 @@ class OAuthTokenStore:
                                 ):
                                     await self._capacity(db, family=family)
                                     family.current_generation += 1
+                                    await self._record_issuance(db, family.client_id, now)
                                     successor, plain = self._new_pair(family, now)
                                     encrypted = self._encrypt(successor, plain, family)
                                     await db.execute(

@@ -1,6 +1,23 @@
 # PLAN: Agents Collective (new product, new package `src/agents_collective/`)
 
-## Active P2 split (2026-10-30)
+## Active P2 split (2026-10-30; F local code approved)
+
+P1 CLOSED / **P2 IN PROGRESS / MVP NOT READY**. D `aafbf2d`, E `25c0329` and Figma
+HEAD `962dff5` are committed. F source0008 is independently **APPROVE LOCAL CODE**,
+F-R1 CLOSED, zero local blockers, **pending reviewed local commit**. Actual create_app/lifespan
+now mounts AS/OAuth and canonical stateless JSON POST `/mcp`, with verified-human whoami.
+Public-none OAuth is implemented; API-key MCP, CIMD, agents/workspace permissions and the
+remaining collaboration roadmap are still pending.
+
+Full current evidence, scope limits and deferred public HTTPS/native ChatGPT/logout work are
+in [PROGRESS](collective/PROGRESS.md). The [pending MVP queue](collective/MVP_STATUS.md)
+prioritizes separately reviewed local handoff/Google consent validation, isolation/membership/
+invites, agent scoping, task/MCP/human join and A2A/inbox/events toward one verified-host,
+two-human/two-agent loop. This changes no security, bridge or full-roadmap gate and promises
+no date. No live0008 migration/restart, new human consent or native compatibility proof.
+Graph stale; canonical U2 below is byte-unchanged.
+
+### Historical E checkpoint before F (superseded current-state claims)
 
 P1 CLOSED; **P2 IN PROGRESS**. P2A Google login/logout is human-confirmed; logout redirect
 remains DEFERRED. P2B1 provides identity-only API keys, owner console/CLI and `/v1/me`.
@@ -1653,6 +1670,15 @@ Evidence: `agent-logs/verifier-collective-p1-closeout.md`; code re-review: `agen
 Exit P1: F01–F12 are applied and re-review approved; PostgreSQL verification, corrected U2 and its fixture controls passed; graph integrity/source audit completed. **P1 foundations are CLOSED.** Final status metadata edits made after graph extraction are not claimed indexed.
 
 ### Phase 2: Identity, login, OAuth 2.1, API keys (Haiku; Opus `/review` + `/codex`)
+
+Current active P2 split (2026-10-30): D/E committed; F source0008 locally code-approved,
+F-R1 CLOSED, pending reviewed local commit. AS/OAuth and exact stateless JSON POST `/mcp`
+are mounted; OAuth-only verified-human whoami grants no workspace/agent/API-key MCP authority.
+P2 remains IN PROGRESS. See [current evidence](collective/PROGRESS.md) and
+[pending priorities and unchanged acceptance gates](collective/MVP_STATUS.md). No live rollout
+or native host proof; public HTTPS/native ChatGPT and logout redirect remain DEFERRED.
+
+Historical D checkpoint before E/F (the following claims were true only at that checkpoint):
 
 Current active P2 split (2026-10-30): P2A Google identity and P2B1 identity-only API
 credentials are implemented/reviewed; their live local handoffs remain historical receipts.

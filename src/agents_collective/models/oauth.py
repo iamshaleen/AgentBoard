@@ -30,6 +30,27 @@ class OAuthClient(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
+class OAuthClientActivity(Base):
+    """Derived inactivity state, paired with registration by its transaction owner."""
+
+    __tablename__ = "ac_oauth_client_activity"
+    __table_args__ = (
+        CheckConstraint(
+            "(last_token_issued_at IS NULL OR last_token_issued_at >= created_at) AND "
+            "idle_expires_at > COALESCE(last_token_issued_at, created_at)",
+            name="activity_timestamps",
+        ),
+        Index("ix_ac_oauth_client_idle", "idle_expires_at", "client_id"),
+    )
+
+    client_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("ac_oauth_clients.client_id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    last_token_issued_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    idle_expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
 class OAuthPendingAuthorization(Base):
     """Anonymous pending intent. Expiry is logical; physical cleanup is opportunistic."""
 

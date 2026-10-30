@@ -1,4 +1,4 @@
-"""Unmounted SDK HTTP composition. Raw guards precede lossy header/form parsing."""
+"""Local SDK HTTP composition. Raw guards precede lossy header/form parsing."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from mcp.server.auth.handlers.revoke import RevocationHandler
 from mcp.server.auth.handlers.token import TokenHandler
@@ -52,7 +52,9 @@ def _error(error: str, status: int = 400) -> JSONResponse:
     )
 
 
-async def _raw(request: Request, store: OAuthTokenStore) -> dict[str, str]:
+async def _raw(
+    request: Request, store: OAuthTokenStore, *, purpose: Literal["token", "revoke"]
+) -> dict[str, str]:
     headers = request.scope.get("headers", [])
     content_types = [value for key, value in headers if key.lower() == b"content-type"]
     if (
@@ -76,7 +78,12 @@ async def _raw(request: Request, store: OAuthTokenStore) -> dict[str, str]:
     params = strict_urlencoded(request._body)
     if not params.get("client_id") or "client_secret" in params:
         raise TokenError("invalid_request", "Invalid request.")
-    client = await OAuthClientRegistry(store.factory).get_client(params["client_id"])
+    registry = OAuthClientRegistry(store.factory)
+    client = await (
+        registry.get_retained_client_for_revocation(params["client_id"])
+        if purpose == "revoke"
+        else registry.get_client(params["client_id"])
+    )
     if (
         client is None
         or client.token_endpoint_auth_method != "none"  # noqa: S105 (OAuth protocol literal)
@@ -87,7 +94,7 @@ async def _raw(request: Request, store: OAuthTokenStore) -> dict[str, str]:
 
 
 async def validate_raw_token_request(request: Request, store: OAuthTokenStore) -> RawTokenInput:
-    p = await _raw(request, store)
+    p = await _raw(request, store, purpose="token")
     grant = p.get("grant_type")
     if grant not in ("authorization_code", "refresh_token"):
         raise TokenError("unsupported_grant_type", "Invalid grant type.")
@@ -127,7 +134,7 @@ async def validate_raw_token_request(request: Request, store: OAuthTokenStore) -
 async def validate_raw_revocation_request(
     request: Request, store: OAuthTokenStore
 ) -> RawTokenInput:
-    p = await _raw(request, store)
+    p = await _raw(request, store, purpose="revoke")
     if (
         set(p) - {"token", "client_id", "token_type_hint"}
         or not p.get("token")
@@ -183,15 +190,18 @@ async def revoke_endpoint(request: Request, store: OAuthTokenStore) -> Response:
 
 
 def create_local_token_routes(
-    sessionmaker: async_sessionmaker[AsyncSession], settings: CollectiveSettings
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: CollectiveSettings,
+    *,
+    store: OAuthTokenStore | None = None,
 ) -> list[Route]:
-    store = OAuthTokenStore(sessionmaker, settings)
+    shared_store = store if store is not None else OAuthTokenStore(sessionmaker, settings)
 
     async def token(request: Request) -> Response:
-        return await token_endpoint(request, store)
+        return await token_endpoint(request, shared_store)
 
     async def revoke(request: Request) -> Response:
-        return await revoke_endpoint(request, store)
+        return await revoke_endpoint(request, shared_store)
 
     return [
         Route(

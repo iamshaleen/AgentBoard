@@ -27,7 +27,12 @@ from agents_collective.auth.client_info import _valid_client_id, collective_clie
 from agents_collective.auth.oauth_clients import client_from_row
 from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
-from agents_collective.models import AuthAdmission, OAuthClient, OAuthPendingAuthorization
+from agents_collective.models import (
+    AuthAdmission,
+    OAuthClient,
+    OAuthClientActivity,
+    OAuthPendingAuthorization,
+)
 
 _PENDING_TTL = 300
 _CLIENT_CAP = 20
@@ -141,8 +146,16 @@ def validate_authorization_request(
     raise AuthorizeError("invalid_request", "Invalid OAuth authorization request.")
 
 
-def _stored_client(row: OAuthClient | None) -> OAuthClientInformationFull | None:
-    if row is not None:
+async def _stored_client(
+    db: AsyncSession, row: OAuthClient | None
+) -> OAuthClientInformationFull | None:
+    activity = await db.get(OAuthClientActivity, row.client_id) if row is not None else None
+    if (
+        row is not None
+        and activity is not None
+        and activity.created_at == row.created_at
+        and activity.idle_expires_at > utcnow()
+    ):
         try:
             return collective_client(client_from_row(row))
         except (ValueError, RegistrationError):
@@ -177,7 +190,7 @@ class OAuthAuthorizationRequests:
                 row = await session.scalar(
                     select(OAuthClient).where(OAuthClient.client_id == client_id).with_for_update()
                 )
-                authoritative = _stored_client(row)
+                authoritative = await _stored_client(session, row)
                 if authoritative is None or authoritative.client_id != client_id:
                     raise AuthorizeError("invalid_request", "Invalid OAuth authorization request.")
                 bound = validate_authorization_request(authoritative, params, self._settings)
@@ -220,6 +233,13 @@ class OAuthAuthorizationRequests:
         return result
 
     @staticmethod
+    async def sweep_expired_pending_in_transaction(
+        db: AsyncSession, now: datetime, limit: int = 50
+    ) -> int:
+        """Caller owns the transaction and admission lock; pending ownership only."""
+        return await OAuthAuthorizationRequests._cleanup(db, now, None, min(limit, 50))
+
+    @staticmethod
     async def _cleanup(
         session: AsyncSession, now: datetime, client_id: str | None, limit: int
     ) -> int:
@@ -258,7 +278,9 @@ class OAuthAuthorizationRequests:
                     )
                 )
                 if row is not None:
-                    client = _stored_client(await session.get(OAuthClient, row.client_id))
+                    client = await _stored_client(
+                        session, await session.get(OAuthClient, row.client_id)
+                    )
                     if client is not None:
                         bound = self._restore(client, row)
         except (SQLAlchemyError, OSError):

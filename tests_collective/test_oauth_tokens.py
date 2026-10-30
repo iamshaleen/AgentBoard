@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import pytest
 from mcp.server.auth.provider import TokenError
@@ -14,7 +14,12 @@ from sqlalchemy import func, select
 from agents_collective.auth import oauth_tokens
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.db import utcnow
-from agents_collective.models import OAuthConsent, OAuthTokenFamily, OAuthTokenPair
+from agents_collective.models import (
+    OAuthClientActivity,
+    OAuthConsent,
+    OAuthTokenFamily,
+    OAuthTokenPair,
+)
 from tests_collective.test_oauth_authorization_codes import issued
 from tests_collective.test_oauth_consent import Harness, http_flow  # noqa: F401
 
@@ -104,6 +109,15 @@ async def fill_pairs(h: Harness, target: int, *, global_rows: bool = False) -> N
                     OAuthClient(
                         client_id=cid,
                         client_metadata={**client.client_metadata, "client_name": "fixture"},
+                        created_at=family.created_at,
+                    )
+                )
+                await db.flush()
+                db.add(
+                    OAuthClientActivity(
+                        client_id=cid,
+                        created_at=family.created_at,
+                        idle_expires_at=family.created_at + timedelta(days=30),
                     )
                 )
                 await db.flush()
@@ -882,3 +896,73 @@ async def test_sqlite_busy_reopens_complete_transaction(
     else:
         await store.sweep()
     assert len(calls) == 3
+
+
+async def test_activity_new_issuance_only_and_missing_rollback(http_flow: Harness) -> None:
+    from sqlalchemy import delete
+
+    from agents_collective.models import OAuthClientActivity
+
+    h = http_flow
+    store = OAuthTokenStore(h.factory, h.settings)
+    first = await store.exchange_code(**await issued(h))
+    async with h.factory() as db:
+        before = await db.get(OAuthClientActivity, h.client.client_id)
+        assert before is not None and before.last_token_issued_at is not None
+        initial = before.last_token_issued_at
+        assert before.idle_expires_at == initial + timedelta(days=30)
+    args: RefreshInput = dict(resource=h.settings.public_base_url + "/mcp", scopes=("collective",))
+    second = await store.rotate_refresh(first.refresh_token, h.client.client_id, **args)
+    async with h.factory() as db:
+        row = await db.get(OAuthClientActivity, h.client.client_id)
+        assert row is not None and row.last_token_issued_at is not None
+        latest = row.last_token_issued_at
+        assert latest >= initial
+    retry = await store.rotate_refresh(first.refresh_token, h.client.client_id, **args)
+    assert retry.access_token == second.access_token
+    with pytest.raises(TokenError):
+        await store.rotate_refresh(
+            second.refresh_token,
+            h.client.client_id,
+            resource="https://wrong.invalid/mcp",
+            scopes=("collective",),
+        )
+    async with h.factory.begin() as db:
+        row = await db.get(OAuthClientActivity, h.client.client_id)
+        assert row is not None and row.last_token_issued_at == latest
+        await db.execute(delete(OAuthClientActivity))
+    with pytest.raises(TokenError):
+        await store.rotate_refresh(second.refresh_token, h.client.client_id, **args)
+    assert await store.load_access(second.access_token) is None
+    await store.revoke(second.access_token, h.client.client_id)
+    async with h.factory() as db:
+        assert await db.scalar(select(func.count()).select_from(OAuthTokenPair)) == 2
+        assert (await db.scalars(select(OAuthTokenFamily.revoked_at))).one() is not None
+
+
+async def test_missing_activity_during_issuance_rolls_back_code_and_pair(
+    http_flow: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import delete
+
+    from agents_collective.models import OAuthAuthorizationCode, OAuthClientActivity
+
+    h = http_flow
+    store = OAuthTokenStore(h.factory, h.settings)
+    args = await issued(h)
+    original = store._record_issuance
+
+    async def missing(db: Any, client_id: str, now: Any) -> None:
+        await db.execute(
+            delete(OAuthClientActivity).where(OAuthClientActivity.client_id == client_id)
+        )
+        await original(db, client_id, now)
+
+    monkeypatch.setattr(store, "_record_issuance", missing)
+    with pytest.raises(TokenError):
+        await store.exchange_code(**args)
+    async with h.factory() as db:
+        assert await db.get(OAuthClientActivity, h.client.client_id) is not None
+        assert (await db.scalars(select(OAuthAuthorizationCode.consumed_at))).one() is None
+        assert await db.scalar(select(func.count()).select_from(OAuthTokenPair)) == 0
+        assert (await db.scalars(select(OAuthConsent.lifecycle))).one() == "issued"

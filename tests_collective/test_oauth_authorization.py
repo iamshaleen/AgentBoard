@@ -307,10 +307,12 @@ async def _seed(
 ) -> set[str]:
     now = utcnow()
     ids = set()
+    # Register all parents before expired fixture rows: DCR now legitimately sweeps pending.
+    if not target:
+        for number in range(len(counts)):
+            await store.registry.register_client(_client(client_id="foreign-" + str(number)))
     for number, count in enumerate(counts):
         client_id = store.client.client_id if target else "foreign-" + str(number)
-        if not target:
-            await store.registry.register_client(_client(client_id=client_id))
         async with store.factory.begin() as db:
             for _ in range(count):
                 identity = str(uuid4())

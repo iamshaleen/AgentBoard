@@ -42,6 +42,8 @@ class LocalOAuthTokenProvider:
         self._loaded: AuthorizationCode | AccessToken | RefreshToken | None = None
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        if self.raw.purpose == "revoke":
+            return await self.registry.get_retained_client_for_revocation(client_id)
         return await self.registry.get_client(client_id)
 
     def _code_args(self, client: OAuthClientInformationFull) -> CodeExchangeInput:
@@ -174,9 +176,31 @@ class LocalOAuthTokenProvider:
         await self.store.revoke(self.raw.token, self.raw.client_id)
 
 
+class OAuthBearerStoreUnavailable(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("OAuth bearer store unavailable.")
+
+
 class LocalOAuthTokenVerifier:
     def __init__(self, store: OAuthTokenStore) -> None:
         self.store = store
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        return await self.store.load_access(token)
+        failed = False
+        snapshot = None
+        try:
+            snapshot = await self.store.load_access(token)
+        except Exception:
+            failed = True
+        if failed:
+            raise OAuthBearerStoreUnavailable()
+        if snapshot is not None and (
+            type(snapshot.subject) is not str
+            or not snapshot.subject
+            or snapshot.resource != self.store.settings.public_base_url + "/mcp"
+            or not snapshot.claims
+            or snapshot.claims.get("iss") != self.store.settings.public_base_url
+            or snapshot.scopes != ["collective"]
+        ):
+            return None
+        return snapshot

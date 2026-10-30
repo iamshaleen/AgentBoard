@@ -671,3 +671,46 @@ async def test_actual_sdk_encrypt_failure_rolls_back_rotation(
     async with h.factory() as db:
         assert (await db.scalars(select(OAuthTokenFamily.revoked_at))).one() is None
         assert await db.scalar(select(func.count()).select_from(OAuthTokenPair)) == 1
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_retained_idle_or_missing_activity_revoke_removes_authority(
+    http_flow: Harness, missing: bool
+) -> None:
+    from sqlalchemy import delete
+
+    from agents_collective.db import utcnow
+    from agents_collective.models import OAuthClientActivity
+
+    h = http_flow
+    async with client(h) as b:
+        pair = await mint(h, b)
+        async with h.factory.begin() as db:
+            activity = await db.get(OAuthClientActivity, h.client.client_id)
+            assert activity is not None
+            if missing:
+                await db.execute(
+                    delete(OAuthClientActivity).where(
+                        OAuthClientActivity.client_id == h.client.client_id
+                    )
+                )
+            else:
+                past = utcnow() - timedelta(days=31)
+                activity.created_at = past
+                activity.last_token_issued_at = None
+                activity.idle_expires_at = past + timedelta(days=30)
+        assert await OAuthClientRegistry(h.factory).get_client(h.client.client_id) is None
+        assert (await refresh(h, b, pair["refresh_token"])).status_code == 400
+        revoked = await b.post(
+            "/revoke", data={"client_id": h.client.client_id, "token": pair["refresh_token"]}
+        )
+        assert revoked.status_code == 200, revoked.text
+        async with h.factory() as db:
+            assert (await db.scalars(select(OAuthTokenFamily.revoked_at))).one() is not None
+            assert (await db.scalars(select(OAuthTokenPair.successor_enc))).one() is None
+        assert (
+            await b.post("/revoke", data={"client_id": "unknown-registration", "token": "unknown"})
+        ).json()["error"] == "invalid_client"
+        assert (
+            await b.post("/revoke", data={"client_id": h.client.client_id, "token": "unknown"})
+        ).status_code == 200

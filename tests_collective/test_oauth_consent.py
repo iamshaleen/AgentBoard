@@ -40,6 +40,7 @@ from agents_collective.models import (
     LoginPending,
     OAuthAuthorizationCode,
     OAuthClient,
+    OAuthClientActivity,
     OAuthConsent,
     OAuthPendingAuthorization,
     User,
@@ -214,6 +215,10 @@ async def http_flow(
             pending = await flow.requests.create(client, params)
             return "/oauth/consent?" + urlencode({"pending": pending.handle})
 
+    # D-only fixture owns its authorize adapter; full composition has a separate fixture.
+    app.router.routes[:] = [
+        r for r in app.router.routes if getattr(r, "path", None) != "/authorize"
+    ]
     handler = AuthorizationHandler(cast(Any, Adapter()))
 
     @app.api_route("/authorize", methods=["GET", "POST"])
@@ -845,7 +850,7 @@ async def test_retained_target_cap_never_evicts_grace_or_active_grants(
         assert await h.counts() == ((1, 20, 0) if table == "consents" else (1, 1, 20))
 
 
-async def test_unmounted_production_rejects_continuation(http_flow: Harness) -> None:
+async def test_mounted_production_rejects_forged_continuation(http_flow: Harness) -> None:
     h = http_flow
     app = create_app(h.settings)
     app.state.sessionmaker = h.factory
@@ -853,13 +858,13 @@ async def test_unmounted_production_rejects_continuation(http_flow: Harness) -> 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=h.settings.public_base_url
         ) as browser:
-            for path in (
-                "/authorize",
-                "/oauth/consent",
-                "/token",
-                "/.well-known/oauth-authorization-server",
+            for path, status in (
+                ("/authorize", 400),
+                ("/oauth/consent", 400),
+                ("/token", 405),
+                ("/.well-known/oauth-authorization-server", 200),
             ):
-                assert (await browser.get(path)).status_code == 404
+                assert (await browser.get(path)).status_code == status
             assert (await browser.get("/auth/google?flow=forged")).status_code == 401
             assert (
                 "sign_in_failed"
@@ -951,7 +956,17 @@ async def test_retained_global_cap_refuses_without_target_saturation(
             grant = (await db.scalars(select(OAuthConsent))).one()
             code = (await db.scalars(select(OAuthAuthorizationCode))).one()
             common = {c.name: getattr(grant, c.name) for c in OAuthConsent.__table__.c}
-            db.add(client_to_row(h.client.model_copy(update={"client_id": "foreign-cap-client"})))
+            foreign = client_to_row(h.client.model_copy(update={"client_id": "foreign-cap-client"}))
+            foreign.created_at = utcnow()
+            db.add(foreign)
+            await db.flush()
+            db.add(
+                OAuthClientActivity(
+                    client_id=foreign.client_id,
+                    created_at=foreign.created_at,
+                    idle_expires_at=foreign.created_at + timedelta(days=30),
+                )
+            )
             await db.flush()
             if table == "consents":
                 await db.execute(delete(OAuthAuthorizationCode))

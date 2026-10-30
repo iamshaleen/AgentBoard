@@ -2,7 +2,22 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current local OAuth source status (P2B2e)
+## Current local AS/OAuth/MCP source status (P2B2f)
+
+D `aafbf2d`, E `25c0329` and Figma HEAD `962dff5` are committed. F source0008 is
+independently **APPROVE LOCAL CODE**, F-R1 CLOSED, **pending reviewed local commit**.
+The app now mounts configured-origin OAuth discovery/DCR/authorize/consent/token/revoke
+and canonical stateless JSON POST `/mcp` with minimal verified-human whoami. API keys remain
+identity-only `/v1/me` credentials; cookies and Google/Supabase JWTs do not authenticate MCP.
+Workspace/agent collaboration and CIMD remain pending.
+
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. See [PROGRESS](PROGRESS.md) for source-bound
+SQLite/PG/static evidence, review and historical distinctions, and [MVP_STATUS](MVP_STATUS.md)
+for the pending dependency queue. Existing-app migration/restart and new human Google consent
+need a separate reviewed local handoff; none occurred in F. Native compatibility is unproven;
+public HTTPS and its native ChatGPT test, plus logout redirect, remain DEFERRED. Graph stale.
+
+### Historical E checkpoint before F
 
 P2B2d is committed at `aafbf2d`. P2B2e is independently **APPROVE LOCAL CODE**, with no
 blocking findings; its reviewed snapshot is **pending local commit** and this final status
@@ -33,7 +48,13 @@ Graph stale. [Local code review](../../agent-logs/reviewer-collective-p2b2e.md),
 - [ARCHITECTURE.md](ARCHITECTURE.md): the living design (plan sections 1-5, copied verbatim at Revision 9).
 - `docs/PLAN_agents_collective.md`: the approved plan, including the work plan (section 6) and the revision history.
 
-## Running the P1 foundation locally
+## Historical fresh-install examples — not authorization for the existing app
+
+These examples are retained setup documentation, not current runtime observations. F source
+requires0008 readiness; existing user storage/processes need the separate reviewed local
+handoff after commit. Do not apply an old0002/0003 handoff recipe to the current app.
+
+### P1 foundation example
 
 ```bash
 uv sync --frozen --all-extras
@@ -44,7 +65,7 @@ uv run python -m agents_collective.main --port 8000      # serves /healthz and /
 
 `GET /healthz` returns `{"status": "ok"}`. `GET /readyz` returns `{"status": "ready"}` when the database is at the migration head, and 503 otherwise.
 
-## P2A local Google sign-in
+### P2A sign-in configuration reference (historical runtime receipts below)
 
 P2A uses Google through the configured Supabase Auth project and keeps user identity and browser
 sessions in the local Collective database. Set `COLLECTIVE_SUPABASE_URL` to the hosted project
@@ -80,13 +101,13 @@ and read-only server-side success audit, linked Google identity and active sessi
 /auth/me, logout and old-session denial remain unverified; the user session is preserved. See `agent-logs/reviewer-collective-p2a-fixes.md` and
 `agent-logs/verifier-collective-p2a-local.md`; P2B remains gated, graph stale.
 
-## P2B1 API credentials (2026-10-30)
+### P2B1 API credentials and historical0003 handoff (superseded rollout recipe)
 
 P2B1 implements expiring API keys for **self-introspection only**; API credentials and minimal owner UI are verified. Independent finished-work review **APPROVE** (zero required changes, zero blocked offline checks); local step 8 handoff **VERIFIED**. SQLite is at head0003; cookie-free/no-follow health/readiness/login/auth/header smoke passed. Owned app http://127.0.0.1:8000: listener PID48117, uv PID48116, exec session15767. Backup retained at `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db` (0700 directory/0600 file, WAL included). Private env/key-material fingerprint unchanged; no real user credential creation or cookie/session access performed. Preservation rests on backup, additive DDL and accepted synthetic tests, not full live table-value proof. Native OAuth/MCP NOT IMPLEMENTED; P2 IN PROGRESS; graph stale. See [independent review](../../agent-logs/reviewer-collective-p2b1.md) and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
 The P2A evidence above is historical. Human Google login/logout was confirmed separately;
 logout still returns 204 and its page redirect remains deferred.
 
-The local app is ready for the human operator; credential creation has not been performed. Sign in at the configured `/login` origin
+The P2B1 app was then reported ready for its human operator; current readiness is uninspected. Credential creation was not performed in that handoff. Sign in at the configured `/login` origin
 and follow **Manage API keys** to `/console/keys`. Create a named key, copy its one-time
 output, list its metadata or revoke it. Forms require the verified owner cookie, exact
 configured Origin and session-bound CSRF. A bearer key cannot manage keys; another owner's

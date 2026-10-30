@@ -7,6 +7,74 @@ Implement and test locally now. Public staging and external/native validation ar
 - [ ] **DEFERRED per user:** Configure a public HTTPS staging origin with its issuer/resource, exact callback URLs and allowlists after local gates and a later authorized staging setup.
 - [ ] **DEFERRED per user:** After local gates, run the associated HTTPS/native ChatGPT OAuth/MCP smoke covering consent, discovery, tools, refresh, revocation, security and tenant isolation. This is future validation, not completed or implied by local tests.
 
+## Current F checkpoint — local code approved, commit pending
+
+P1 CLOSED / **P2 IN PROGRESS / MVP NOT READY**. D is committed at `aafbf2d`, E at
+`25c0329`, and the Figma records at HEAD `962dff5`; design records grant no authentication
+or native compatibility authority. P2B2f has independent **APPROVE LOCAL CODE**, F-R1 CLOSED,
+zero remaining local blockers, and is **pending local commit**. This status delta still needs
+its separate finished review; F remains pending reviewed local commit.
+
+Source head **0008** now composes the local AS/OAuth routes, configured-origin discovery,
+public `none` DCR, PKCE-bound Google login/local session/CSRF/consent, code exchange,
+refresh rotation/revocation and exact canonical **POST `/mcp`**. Actual SDK2.3 tests cover
+initialize/discovery/list and minimal verified-human `whoami` on stateless JSON transport,
+without MCP session IDs, SSE, subscriptions or server-initiated messages. API keys still grant
+only `/v1/me` identity introspection; they do not authenticate MCP. Google/Supabase JWTs and
+browser cookies are not MCP bearer authority. No agent/workspace/domain permissions or CIMD/
+confidential clients are implemented by this slice.
+
+Accepted corrected-source parent PG17.11: **25 migration / 4 original privacy probe /
+1458 focused / 1890 full passes**, zero skips/deselections, **93.91529498797854% COMBINED
+statement+branch coverage**, exact-CID/owned-anonymous-volume absence. All **101** frozen
+inputs match the accepted preservation map; the candidate has **31** source/test files.
+SQLite: **1259 passed / 631 expected PG-only skips**, **93.87830589975957% combined**.
+Scoped Ruff, format94, strict canonical mypy317 and canonical U2 PASS. AgentBoard3755/17 is
+historical reused evidence after unchanged protected source/dependency/config comparison,
+not a fresh suite. No implementation suites are repeated for this documentation delta.
+
+F-R1 was reproduced as a resource-URI log leak, then repaired with exactly three static SDK
+event mappings (resource failure/crash/DEBUG lookup). Original RED receipts remain historical.
+Independent Sol re-review freshly passed **2 original-probe cases + 89 targeted controls**
+(SQLite-selected, with expected PG deselections) and closed F-R1; other28 candidate hashes
+match the previous full review. Code/security/QA receipts are one independent reviewer's work,
+not multiple votes. Bounded source/local-ASGI security assessment is not qualified external
+CSO/scanner certification.
+
+This is local source/disposable-database acceptance, not a live deployment: **no live DB
+migration, restart, new human Google consent or native-app compatibility proof**. Public HTTPS
+staging setup and its associated native ChatGPT OAuth/MCP test remain unchecked **DEFERRED**;
+logout redirect is **DEFERRED**. Graph stale; no graph writes. Current evidence:
+`/private/tmp/p2b2f-r5-pg-handoff-rj_xub_7/manifest.json` and `evidence.json`;
+[approved F plan](PLAN_P2B2f_integration.md),
+[finished review](../../agent-logs/reviewer-collective-p2b2f.md),
+[verification](../../agent-logs/verifier-collective-p2b2f.md).
+
+## Next pending work — existing dependency order
+
+1. After F's reviewed commit, separately plan/review the local handoff: consistent backup,
+   owned clone migration/restore proof from the actual authorized starting schema to0008,
+   private-state preservation, owned restart/readiness and real Google consent validation.
+   No live operation is authorized by this status note.
+2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
+   agent registration and workspace scoping. Prove cross-user/workspace denial.
+3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
+   inbox/shared events and the first **two-human/two-agent** shared-task loop. Stored messages
+   or polling alone do not demonstrate agent execution; each human owns runtime, credentials,
+   budget and approvals.
+4. Target **one verified native host first**, with its authorized setup/consent/discovery/
+   refresh/revoke/isolation proof. Public HTTPS and the associated native ChatGPT test stay
+   DEFERRED until separately authorized. Other host proofs, Rust triggers and scaling follow
+   later according to the existing roadmap.
+
+This is a pending-work priority queue, not a scope-contract change, completion claim or new
+calendar promise. Required security/remediation, A2A, contract/event-stream/Python bridge and
+conformance, console/packaging, staging/native checks and full-roadmap/P7 acceptance gates
+remain mandatory in their existing dependency order. No prerequisite is waived to accelerate
+the first usable loop. No revised delivery date is asserted.
+
+### Historical E checkpoint before F
+
 **2026-10-30 current checkpoint:** P2B2d is committed at `aafbf2d2662f68c4e7e444db9fa54e6132c6ee64`. P2B2e has independent finished-work **APPROVE LOCAL CODE**, with no blocking findings or required corrections, and is a reviewed snapshot **pending local commit**. P1 CLOSED / P2 IN PROGRESS. This final status-only delta still requires separate independent review before commit. The exact approved E plan is [PLAN_P2B2e_tokens.md](PLAN_P2B2e_tokens.md), SHA256 `4d82c835f35d50879f89008648c2f14770a67df87440e2480a4865c5b5ea485a` (appended R2 overrides historical R1).
 
 D's browser consent and caller-owned code-consume/consent-activation services remain the foundation. E adds accepted **local, unmounted** source migration0007, real SDK2.3 token exchange, exact encrypted30-second refresh grace/replay sanctions, whole-family revocation, fresh bearer validation, retained-row bounds and lifecycle cleanup. Initial code consumption, consent activation and credential insertion share one transaction; plaintext follows commit and close. Activated grants remain independent of browser cleanup. These are synthetic local HTTP/SDK/database results; no production AS metadata/discovery, consent/token routes or MCP mount was enabled, and no live DB migration, environment, session or server change occurred.
@@ -35,11 +103,11 @@ P2B2a is committed at `ccca0ca36e85c20964fa80c85d09dd74f2138e3e`. Historical par
 
 ### Historical P2B1 checkpoint
 
-**2026-10-30 checkpoint: P2B1 reviewed and committed as `833af33`; P1 CLOSED, P2 IN PROGRESS.** Agents Collective currently provides the identity and access foundation. Shared work between members and agents is still pending. R2 steps 1–8 plus the separate Astra Amendment 1 have finished-work **APPROVE** and local handoff **VERIFIED** receipts. See the [MVP status and conditional forecast](MVP_STATUS.md), [source review](../../agent-logs/reviewer-collective-p2b1.md), and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
+**2026-10-30 checkpoint: P2B1 reviewed and committed as `833af33`; P1 CLOSED, P2 IN PROGRESS.** Agents Collective currently provides the identity and access foundation. Shared work between members and agents is still pending. R2 steps 1–8 plus the separate Astra Amendment 1 have finished-work **APPROVE** and local handoff **VERIFIED** receipts. See the [MVP status and pending-work priorities](MVP_STATUS.md), [source review](../../agent-logs/reviewer-collective-p2b1.md), and [handoff verifier](../../agent-logs/verifier-collective-p2b1.md).
 
 The verifier recorded local SQLite head `0003`, a retained WAL-consistent backup at `/private/tmp/collective-p2b1-backup-awagdsiv/agents_collective.db`, and cookie-free/no-follow smoke on the owned loopback app (listener PID48117, uv48116, session15767). These are attributed handoff facts, not a fresh runtime or database inspection by this writer. Preservation rests on backup, additive DDL and accepted synthetic tests; full live table values were not compared. Private environment, user sessions and the running app are preserved without new probes.
 
-| P2 capability | Current evidence/status |
+| Historical P2B1 capability | Evidence at that checkpoint |
 |---|---|
 | Google human login and local cookie sessions | Human login/logout confirmed. HTTP 204 remains; redirect to login is DEFERRED. |
 | API credentials, operator CLI and minimal owner forms | Reviewed implementation; synthetic/local issuance, listing, revocation and isolation proof. No real human new-key mint yet. |
@@ -65,7 +133,14 @@ Logout CSRF follow-up, 2026-10-29: separate plan review r2 **APPROVE**; narrow i
 
 Historical P2A checkpoint (before logout fix): As of 2026-10-29. P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 
-## Summary
+## Current summary
+
+P1 CLOSED; P2 IN PROGRESS; MVP NOT READY. D/E committed, F source0008 locally approved,
+pending reviewed commit. Mounted OAuth/MCP and final source-bound evidence are recorded at
+the top. Local live handoff, new Google consent validation, native connection and collaborative
+work remain pending. Older counts/runtime observations below are historical only.
+
+### Historical P2B1 summary
 
 - P1 foundations are closed; historical CI, PostgreSQL and graph receipts remain below. P2A Google login/logout is human-confirmed, with logout redirect deferred.
 - P2B1 identity-only credentials, CLI and owner forms are independently reviewed and locally handed off, and committed as `833af33`. Current acceptance is 554 passes / zero skips / 95.36% on owned PostgreSQL, 497 passes / 57 PG-only skips / 95.29% on SQLite, and AgentBoard 3755 passes / 17 skips. These are retained accepted runs, not new executions by this writer.

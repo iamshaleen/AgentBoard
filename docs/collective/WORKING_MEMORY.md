@@ -7,6 +7,24 @@ Implement and test locally now. Public staging and external/native validation ar
 - [ ] **DEFERRED per user:** Configure a public HTTPS staging origin with its issuer/resource, exact callback URLs and allowlists after local gates and a later authorized staging setup.
 - [ ] **DEFERRED per user:** After local gates, run the associated HTTPS/native ChatGPT OAuth/MCP smoke covering consent, discovery, tools, refresh, revocation, security and tenant isolation. This is future validation, not completed or implied by local tests.
 
+## Current F checkpoint — local code approved, commit pending
+
+D `aafbf2d` and E `25c0329` are committed; HEAD `962dff5` includes the Figma records.
+F source0008 is **APPROVE LOCAL CODE**, F-R1 CLOSED, no remaining local blocker, pending
+reviewed local commit. Current AS/OAuth and canonical stateless JSON `/mcp` are mounted;
+real SDK tests exercise PKCE/consent/rotation/revoke/whoami with only upstream transport fake.
+No API-key MCP/agent/workspace authority, live migration/restart or new human consent proof.
+
+Use [PROGRESS](PROGRESS.md) for the canonical final R5 PG/SQLite/static/review evidence;
+older E and pre-R5 F receipts below are historical, not current executions. See
+[MVP_STATUS](MVP_STATUS.md) for the pending local-handoff→isolated collaboration→first
+verified-host two-human/two-agent loop queue. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY;
+security/A2A/bridge/full-roadmap gates remain. Public HTTPS/native ChatGPT and logout redirect
+stay DEFERRED. Graph stale. This writer remains delegated coder; separate status review and
+commit are next, with no implementation tests repeated for the docs-only delta.
+
+### Historical E checkpoint before F
+
 **2026-10-30 current checkpoint:** P2B2d is committed at `aafbf2d2662f68c4e7e444db9fa54e6132c6ee64`. P2B2e has independent finished-work **APPROVE LOCAL CODE**, with no blocking findings or required corrections, and is a reviewed snapshot **pending local commit**. P1 CLOSED / P2 IN PROGRESS. This final status-only delta still requires separate independent review before commit. The exact approved E plan is [PLAN_P2B2e_tokens.md](PLAN_P2B2e_tokens.md), SHA256 `4d82c835f35d50879f89008648c2f14770a67df87440e2480a4865c5b5ea485a` (appended R2 overrides historical R1).
 
 D's browser consent and caller-owned code-consume/consent-activation services remain the foundation. E adds accepted **local, unmounted** source migration0007, real SDK2.3 token exchange, exact encrypted30-second refresh grace/replay sanctions, whole-family revocation, fresh bearer validation, retained-row bounds and lifecycle cleanup. Initial code consumption, consent activation and credential insertion share one transaction; plaintext follows commit and close. Activated grants remain independent of browser cleanup. These are synthetic local HTTP/SDK/database results; no production AS metadata/discovery, consent/token routes or MCP mount was enabled, and no live DB migration, environment, session or server change occurred.
@@ -41,7 +59,7 @@ The verifier recorded SQLite head0003, retained backup `/private/tmp/collective-
 
 Product checkpoint commit1 is `833af3359ebaf79721e9750501b1b68dfcfb0b25`. The first full AST+semantic snapshot passed integrity at 13,847 nodes / 36,912 edges / 76 hyperedges / 1,053 communities, with all 45 baseline self-loops retained. These are **first-pass counts**, before the final affected pass over finalized status/log inputs. Snapshot boundary: committed product sources plus approved later plan, ignore policy, review/execution receipts and checkpoint metadata; these later files are not all inside commit1. Final counts, source hashes, EOF/cache freshness and QA outcomes belong in [the generated final audit](../../graphify-out/checkpoint-p2b1-source-audit.json). This metadata and the runner source log are finalized before that pass; final generation/QA success is not preclaimed. Five unrelated Figma inputs and `.codex/hooks.json` remain queued; unsupported `.graphifyignore` and `.env.collective.example` receive no fabricated index stamps. Commit2 remains the separate committer’s next step after all final gates pass.
 
-## P2B1 current evidence
+## Historical P2B1 evidence
 
 SQLite **497 passed / 57 PostgreSQL-only skips / 95.29% coverage**; full owned PostgreSQL 17 **554 passed / zero skips / 95.36% coverage**; focused **334 passed / 46 PostgreSQL-only skips**. Repo-wide frozen Ruff lint/format and strict mypy (287 files), exact canonical CI/main-plan U2 including its untracked guard, import-boundary and actual synthetic DBCLI migration/credential proof pass. Unchanged AgentBoard baseline: **3755 passed / 17 skipped** (existing escalated run collected, not restarted).
 
@@ -53,7 +71,7 @@ Logout CSRF follow-up, 2026-10-29: separate plan review r2 **APPROVE**; narrow i
 
 Historical P2A checkpoint (before logout fix): Updated 2026-10-29. P2A F1-F5 repairs have independent finished-work **APPROVE**, with no required changes. Final offline acceptance remains 366 passed, zero skips, 94.71%; independent focused re-review passed 216 tests. Ignored local env is configured privately (0600), local SQLite is at head 0002, and owned server at http://127.0.0.1:8000 passed health/readiness, root/login browser smoke and non-followed Google authorize/cookie checks. Post-env hermetic checks: 39 passed, 1 PG case deselected. **REAL GOOGLE CALLBACK CONFIRMED** from the user’s successful-login report plus read-only server-side audit/Google-identity/active-session evidence at 2026-10-29 10:27:58 UTC. Live authenticated /auth/me, logout and old-session denial remain unverified; the user session is preserved. P1 CLOSED, P2 IN PROGRESS, P2B gated; no phase-wide completion. Evidence: `agent-logs/reviewer-collective-p2a-fixes.md`, `agent-logs/verifier-collective-p2a-local.md`, `agent-logs/coder-collective-p2a-review-fixes.md` and `agent-logs/plan-reviewer-collective-p2a-fixes-r2.md`. Graph stale; no graph writes.
 
-## Authority and provenance
+## Historical checkpoint authority and provenance
 
 - Latest AGENTS.md revision: `cd72d3b2e772da793a9b3d34efc69e153dac8665`, the already
   committed authorized model-role instruction revision. Canonical U2 now pins that exact
@@ -72,7 +90,11 @@ Historical P2A checkpoint (before logout fix): Updated 2026-10-29. P2A F1-F5 rep
   `docs/collective/UPDATE_2026-10-28_1930.md`, and
   `graphify-out/cache/last_query_stamp` work.
 
-## Roles and execution constraints
+## Historical checkpoint roles and execution constraints
+
+Current authorization is approved F item19 and the parent status-only instruction; older writer-scope restrictions below describe the P2B1 checkpoint. Orchestrator remains delegation-only; this writer is the delegated coder.
+
+### Retained checkpoint constraints
 
 - Sol plans, orchestrates, fixes, and reviews finished work; Astra reviews plans
   and architecture; Luna implements/builds. Use explicit `gpt-6.1-sol` when
@@ -94,7 +116,7 @@ Historical P2A checkpoint (before logout fix): Updated 2026-10-29. P2A F1-F5 rep
 - Graph runner completed the 15-source full audit: 13,116 nodes, 35,157 edges, 77 hyperedges, 983 communities; source counts AgentBoard 2,705, Collective 256, tests 275. Zero forbidden/dangling/cross-product-import findings; 45 pre-existing self-loops unchanged. Five Figma docs and `.codex/hooks.json` remain queued outside P1 scope. Token/cost is UNKNOWN where unavailable, not zero/free.
 - Graph extraction happened before this final status metadata update. This closure text is not claimed indexed; no recursive graph refresh is requested.
 
-## Current step
+## Historical registry checkpoint step
 
 P2B2b registry implemented; SQLite/PostgreSQL/static/U2 green. Parent PostgreSQL323 focused/822 full passes, zero skips, 95.67% coverage and exact cleanup are recorded; independent finished-work Sol [review](../../agent-logs/reviewer-collective-p2b2b.md) is **APPROVE**, with no blocking findings. Reviewer freshly ran135 registry tests with68 expected PostgreSQL-only skips and accepted the retained full PostgreSQL evidence. Next: reviewer confirmation of this status-only delta; no test reruns or implementation changes. P2B2a `ccca0ca` committed; P1 CLOSED / P2 IN PROGRESS, graph stale. No runtime or public/native acceptance. See current evidence above and the [coder log](../../agent-logs/coder-collective-p2b2b.md).
 

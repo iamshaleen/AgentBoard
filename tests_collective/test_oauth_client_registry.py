@@ -7,7 +7,7 @@ import json
 import socket
 import sqlite3
 from contextlib import closing
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import Any, cast
 
 import pytest
@@ -35,8 +35,9 @@ from agents_collective.auth.client_registry import (
     _duplicate_client_id,
 )
 from agents_collective.auth.oauth_clients import client_to_row
+from agents_collective.db import utcnow
 from agents_collective.migrations import upgrade_to_head_async
-from agents_collective.models.oauth import OAuthClient
+from agents_collective.models.oauth import OAuthClient, OAuthClientActivity
 
 _CANARY = "SYNTHETIC-REGISTRY-PRIVATE-CANARY"
 
@@ -337,6 +338,15 @@ async def test_lookup_corrupt_json_and_bound_id(
         await session.execute(
             insert(OAuthClient).values(client_id="corrupt", client_metadata=[_CANARY])
         )
+        parent = await session.get(OAuthClient, "corrupt")
+        assert parent is not None
+        session.add(
+            OAuthClientActivity(
+                client_id=parent.client_id,
+                created_at=parent.created_at,
+                idle_expires_at=parent.created_at + timedelta(days=30),
+            )
+        )
     assert await registry.get_client("corrupt") is None
     identity = "https://cimd.invalid/' OR 1=1 --" + _CANARY
     await registry.register_client(_client(client_id=identity))
@@ -417,6 +427,24 @@ class _FaultSession:
         return Transaction()
 
     def add(self, row: OAuthClient) -> None:
+        if self.stage in ("execute", "cancel", "rollback"):
+            raise self.error
+
+    async def scalar(self, *args: Any) -> Any:
+        if self.stage in ("execute", "cancel", "rollback"):
+            raise self.error
+        # Admission singleton, then missing-activity lookup and count queries.
+        query = str(args[0])
+        return object() if "ac_auth_admission" in query else None
+
+    async def scalars(self, *args: Any) -> Any:
+        class Empty:
+            def all(self) -> list[Any]:
+                return []
+
+        return Empty()
+
+    async def flush(self) -> None:
         if self.stage in ("execute", "cancel", "rollback"):
             raise self.error
 
@@ -610,3 +638,165 @@ async def test_sdk_registration_handler_public_client(
         assert saved.client_secret is None and saved.client_secret_expires_at is None
     else:
         assert body["error"] in ("invalid_client_metadata", "invalid_redirect_uri")
+
+
+async def test_missing_activity_fails_closed_and_blocks_admission(
+    store: tuple[OAuthClientRegistry, async_sessionmaker[AsyncSession]],
+) -> None:
+    from sqlalchemy import delete
+
+    registry, factory = store
+    await registry.register_client(_client())
+    async with factory.begin() as db:
+        await db.execute(delete(OAuthClientActivity))
+    assert await registry.get_client("synthetic-client") is None
+    assert await registry.get_retained_client_for_revocation("synthetic-client") is not None
+    with pytest.raises(OAuthClientStoreUnavailable):
+        await registry.register_client(_client(client_id="must-not-admit"))
+    assert await _count(factory) == 1
+
+
+async def test_exact_active_cap_last_slot_race(
+    store: tuple[OAuthClientRegistry, async_sessionmaker[AsyncSession]],
+) -> None:
+    registry, factory = store
+    now = utcnow()
+    metadata = client_to_row(_client()).client_metadata
+    async with factory.begin() as db:
+        await db.execute(
+            insert(OAuthClient),
+            [
+                dict(client_id=f"full-{n}", client_metadata=metadata, created_at=now)
+                for n in range(9999)
+            ],
+        )
+        await db.execute(
+            insert(OAuthClientActivity),
+            [
+                dict(
+                    client_id=f"full-{n}", created_at=now, idle_expires_at=now + timedelta(days=30)
+                )
+                for n in range(9999)
+            ],
+        )
+    result = await asyncio.gather(
+        registry.register_client(_client(client_id="last-a")),
+        registry.register_client(_client(client_id="last-b")),
+        return_exceptions=True,
+    )
+    assert sum(item is None for item in result) == 1
+    assert sum(isinstance(item, OAuthClientStoreUnavailable) for item in result) == 1
+    assert await _count(factory) == 10000  # noqa: PLR2004 (production cap)
+
+
+async def test_cleanup_excludes_held_before_limit_and_keeps_fk_graph(
+    store: tuple[OAuthClientRegistry, async_sessionmaker[AsyncSession]],
+) -> None:
+    from agents_collective.auth.sessions import _lock_admission
+    from agents_collective.models import OAuthPendingAuthorization
+
+    registry, factory = store
+    now = utcnow()
+    old = now - timedelta(days=31)
+    metadata = client_to_row(_client()).client_metadata
+    async with factory.begin() as db:
+        await db.execute(
+            insert(OAuthClient),
+            [
+                dict(client_id=f"idle-{n:03}", client_metadata=metadata, created_at=old)
+                for n in range(130)
+            ],
+        )
+        await db.execute(
+            insert(OAuthClientActivity),
+            [
+                dict(
+                    client_id=f"idle-{n:03}",
+                    created_at=old,
+                    idle_expires_at=old + timedelta(days=30),
+                )
+                for n in range(130)
+            ],
+        )
+        await db.execute(
+            insert(OAuthPendingAuthorization),
+            [
+                dict(
+                    id=f"held-{n}",
+                    handle_hash=f"{n:064x}",
+                    client_id=f"idle-{n:03}",
+                    redirect_uri="https://client.example/cb",
+                    redirect_uri_provided_explicitly=False,
+                    resource="https://fixture.example/mcp",
+                    scope="collective",
+                    code_challenge="A" * 43,
+                    created_at=now,
+                    expires_at=now + timedelta(seconds=300),
+                )
+                for n in range(60)
+            ],
+        )
+    for expected in (50, 20, 0):
+        async with factory.begin() as db:
+            await _lock_admission(db)
+            assert await registry.sweep_in_transaction(db, now) == expected
+    assert await _count(factory) == 60  # noqa: PLR2004 (held fixture rows)
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(OAuthPendingAuthorization)) == 60  # noqa: PLR2004
+        assert await db.scalar(select(func.count()).select_from(OAuthClientActivity)) == 60  # noqa: PLR2004
+
+
+async def test_exact_retained_cap_preserves_held_idle_clients(
+    store: tuple[OAuthClientRegistry, async_sessionmaker[AsyncSession]],
+) -> None:
+    from agents_collective.models import OAuthPendingAuthorization
+
+    registry, factory = store
+    now = utcnow()
+    created = now - timedelta(days=31)
+    metadata = client_to_row(_client()).client_metadata
+    limit = 20000
+    async with factory.begin() as db:
+        await db.execute(
+            insert(OAuthClient),
+            [
+                dict(client_id=f"retained-{n}", client_metadata=metadata, created_at=created)
+                for n in range(limit)
+            ],
+        )
+        await db.execute(
+            insert(OAuthClientActivity),
+            [
+                dict(
+                    client_id=f"retained-{n}",
+                    created_at=created,
+                    idle_expires_at=created + timedelta(days=30),
+                )
+                for n in range(limit)
+            ],
+        )
+        await db.execute(
+            insert(OAuthPendingAuthorization),
+            [
+                dict(
+                    id=f"held-{n}",
+                    handle_hash=f"{n:064x}",
+                    client_id=f"retained-{n}",
+                    redirect_uri="https://client.example/cb",
+                    redirect_uri_provided_explicitly=False,
+                    resource="https://fixture.example/mcp",
+                    scope="collective",
+                    code_challenge="A" * 43,
+                    created_at=now,
+                    expires_at=now + timedelta(seconds=300),
+                )
+                for n in range(limit)
+            ],
+        )
+    results = await asyncio.gather(
+        registry.register_client(_client(client_id="retained-a")),
+        registry.register_client(_client(client_id="retained-b")),
+        return_exceptions=True,
+    )
+    assert all(isinstance(result, OAuthClientStoreUnavailable) for result in results)
+    assert await _count(factory) == limit

@@ -13,13 +13,15 @@ substituted as the plan's table says.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -33,6 +35,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agents_collective.api.account import router as account_router
 from agents_collective.api.console_keys import router as console_keys_router
 from agents_collective.auth.login import router as login_router
+from agents_collective.auth.oauth_tokens import OAuthTokenStore
+from agents_collective.auth.routes import mount_auth, oauth_lifespan
 from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings, get_settings
 from agents_collective.db import build_engine
@@ -44,6 +48,7 @@ from agents_collective.errors import (
     error_envelope,
 )
 from agents_collective.logging import set_request_id
+from agents_collective.mcp_server import mount as mount_mcp
 from agents_collective.migrations import check_revision
 from agents_collective.security.rate_limit import Limiter
 
@@ -258,8 +263,12 @@ def _host_without_port(host: str) -> str:
 class HostCheckMiddleware:
     """`ALLOWED_HOSTS` allow-list with the envelope (`400 invalid_host`), SEC-17."""
 
-    def __init__(self, app: ASGIApp, *, allowed_hosts: Sequence[str]) -> None:
+    def __init__(
+        self, app: ASGIApp, *, allowed_hosts: Sequence[str], public_base_url: str | None = None
+    ) -> None:
         self.app = app
+        self.public_host = urlsplit(public_base_url).netloc if public_base_url else None
+        self.public_origin = public_base_url
         allowed = [host.strip().lower() for host in allowed_hosts if host.strip()]
         self.allow_any = "*" in allowed
         self.exact = frozenset(host for host in allowed if not host.startswith("*."))
@@ -274,6 +283,31 @@ class HostCheckMiddleware:
         return host in self.exact or host.endswith(self.suffixes)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and self.public_host is not None
+            and (
+                scope.get("path") in {"/register", "/authorize", "/token", "/revoke", "/mcp"}
+                or scope.get("path", "").startswith(("/.well-known/oauth-", "/oauth/consent"))
+            )
+        ):
+            hosts = [
+                v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"host"
+            ]
+            origins = [
+                v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"origin"
+            ]
+            if hosts != [self.public_host]:
+                await _send_json_error(scope, send, 400, "invalid_host", "Invalid Host header.")
+                return
+            if (
+                origins
+                and origins != [self.public_origin]
+                and not scope.get("path", "").startswith("/oauth/consent")
+            ):
+                # Consent retains D's own fixed local400 rejection contract.
+                await _send_json_error(scope, send, 403, "forbidden", "Invalid Origin header.")
+                return
         if scope["type"] == "http" and not self._allowed(_raw_header(scope, b"host")):
             await _send_json_error(scope, send, 400, "invalid_host", "Invalid Host header.")
             return
@@ -494,12 +528,33 @@ def _make_unhandled_exception_handler(hsts: bool) -> Any:
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Refuse to start on a database that is not at head; dispose the engine on shutdown."""
+    ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    stop = asyncio.Event()
+
+    async def own_resources() -> None:
+        # SDK task-group cancel scopes must enter/exit in one task, including ASGI test hosts.
+        try:
+            async with AsyncExitStack() as stack:
+                stack.push_async_callback(app.state.engine.dispose)
+                stack.push_async_callback(app.state.supabase_auth.close)
+                await check_revision(app.state.engine)
+                await stack.enter_async_context(oauth_lifespan(app.state.oauth_store))
+                sdk_app = app.state.mcp_sdk_app
+                await stack.enter_async_context(sdk_app.router.lifespan_context(sdk_app))
+                ready.set_result(None)
+                await stop.wait()
+        except BaseException as error:
+            if not ready.done():
+                ready.set_exception(error)
+            raise
+
+    owner = asyncio.create_task(own_resources(), name="collective-lifespan")
     try:
-        await check_revision(app.state.engine)
+        await asyncio.shield(ready)
         yield
     finally:
-        await app.state.supabase_auth.close()
-        await app.state.engine.dispose()
+        stop.set()
+        await owner
 
 
 def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
@@ -523,11 +578,18 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.include_router(account_router)
     app.include_router(console_keys_router)
     app.include_router(login_router)
+    store = OAuthTokenStore(app.state.sessionmaker, resolved)
+    mount_auth(app, store)
+    mount_mcp(app, store)
     hsts = prod
 
     # Starlette wraps the last-added middleware outermost.
     app.add_middleware(BodyLimitMiddleware, max_bytes=resolved.max_request_body_bytes)
-    app.add_middleware(HostCheckMiddleware, allowed_hosts=resolved.allowed_hosts)
+    app.add_middleware(
+        HostCheckMiddleware,
+        allowed_hosts=resolved.allowed_hosts,
+        public_base_url=resolved.public_base_url,
+    )
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(SecurityHeadersMiddleware, hsts=hsts)
 

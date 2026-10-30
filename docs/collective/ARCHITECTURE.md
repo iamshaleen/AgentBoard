@@ -2,7 +2,31 @@
 
 Living design for Agents Collective, a separate product that lives in `src/agents_collective/` and shares no runtime code with AgentBoard. This file was copied, verbatim, from sections 1 to 5 of `docs/PLAN_agents_collective.md` (Revision 9; section 4.22 is part of section 4). Once P1 lands, change this file rather than the plan.
 
-## Current implemented credential boundary (through P2B2e, 2026-10-30)
+## Current implemented boundary (through P2B2f, 2026-10-30)
+
+D `aafbf2d` and E `25c0329` are committed; F source0008 is independently code-approved,
+F-R1 CLOSED, pending reviewed local commit. Actual create_app/lifespan owns the AS/OAuth
+routes, SDK transport and awaited cleanup through one AsyncExitStack owner. Configured issuer
+and resource are exact base/base+`/mcp`; bearer/scope checks precede POST-only dispatch.
+Stateless JSON MCP exposes only verified-human whoami, with no sessions/SSE/subscriptions.
+Cookies/Google JWTs/API keys do not authenticate MCP; workspace/agent/CIMD authority is pending.
+
+FK-safe0008 adds only OAuthClientActivity (client-id PK/FK CASCADE, copied registration time,
+latest family/pair issuance,30-day idle expiry, constraint/index), preserving the0007 parent
+graph. Backfill includes revoked/rotated history and never migration time. New issuance updates
+one activity row atomically; grace/reject/revoke never extend it. Missing activity fails closed;
+admission-first active10000/retained20000 caps and FK-aware cleanup preserve held grants.
+The64KiB SDK adapter sanitizes semantic failures while retaining validated RPC IDs, successful
+data and trusted auth/method responses. Fixed local Filter/Formatter events include the three
+R5 resource failure/crash/DEBUG emitters; no resource/prompt authority was added.
+
+See [PROGRESS](PROGRESS.md) for final source-bound acceptance/review and [MVP_STATUS](MVP_STATUS.md)
+for pending work. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. This describes local source and
+disposable tests, not live0008 rollout, new human consent or native compatibility. Public
+HTTPS/native ChatGPT and logout redirect remain DEFERRED; graph stale. Older implementation
+receipts and the phase-wide design below are historical/roadmap context, not implemented F scope.
+
+### Historical boundary at E before F
 
 P2A uses Supabase for verified Google identity only and local opaque cookie sessions. P2B1
 adds expiring `ac_` keys in `ac_api_keys` through migration 0003 and one shared admitted-owner

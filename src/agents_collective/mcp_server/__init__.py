@@ -1,0 +1,260 @@
+"""Exact stateless JSON MCP route. Only freshly verified human identity is exposed."""
+
+from __future__ import annotations
+
+import json
+from http import HTTPStatus
+from typing import Any, Literal, TypedDict
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI
+from mcp.server.auth.middleware.auth_context import AuthContextMiddleware, get_access_token
+from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend, RequireAuthMiddleware
+from mcp.server.auth.routes import build_resource_metadata_url
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, JSONRPCError, JSONRPCResponse, RequestId, ToolAnnotations
+from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
+from starlette.applications import Starlette
+from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from agents_collective.auth.oauth_token_http import validate_raw_bearer_request
+from agents_collective.auth.oauth_token_provider import LocalOAuthTokenVerifier
+from agents_collective.auth.oauth_tokens import OAuthTokenStore
+from agents_collective.config import CollectiveSettings
+
+_RESPONSE_LIMIT = 64 * 1024
+_RESPONSE_ID = TypeAdapter[RequestId | None](RequestId | None)
+
+
+class _Identity(TypedDict):
+    owner_user_id: str
+    scope: Literal["collective"]
+
+
+def build_server(settings: CollectiveSettings) -> MCPServer[Any]:
+    server: MCPServer[Any] = MCPServer("Agents Collective", subscriptions=False)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=True, idempotentHint=True, destructiveHint=False, openWorldHint=False
+        )
+    )
+    def whoami() -> _Identity:
+        token = get_access_token()
+        if (
+            token is None
+            or not token.subject
+            or token.resource != settings.public_base_url + "/mcp"
+            or token.scopes != ["collective"]
+            or not token.claims
+            or token.claims.get("iss") != settings.public_base_url
+        ):
+            raise ValueError("Verified identity required.")
+        return {"owner_user_id": token.subject, "scope": "collective"}
+
+    return server
+
+
+class McpMethodGuardMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["method"] != "POST":
+            await Response(status_code=405, headers={"Allow": "POST"})(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _sanitize(body: bytes, status: int) -> bytes:
+    if status == HTTPStatus.ACCEPTED and not body:
+        return body
+    valid_id: RequestId | None = None
+    try:
+        value = json.loads(body)
+        if type(value) is not dict:
+            raise ValueError
+        valid_id = _RESPONSE_ID.validate_python(value.get("id"))
+        if "error" in value:
+            error = JSONRPCError.model_validate(value)
+            return json.dumps(
+                {
+                    "jsonrpc": error.jsonrpc,
+                    "id": error.id,
+                    "error": {"code": error.error.code, "message": "MCP request failed"},
+                }
+            ).encode()
+        response = JSONRPCResponse.model_validate(value)
+        result = response.result
+        if result.get("isError") is True and "content" in result:
+            tool = CallToolResult.model_validate(result)
+            if tool.is_error:
+                return json.dumps(
+                    {
+                        "jsonrpc": response.jsonrpc,
+                        "id": response.id,
+                        "result": {
+                            "content": [{"type": "text", "text": "MCP tool call failed"}],
+                            "isError": True,
+                        },
+                    }
+                ).encode()
+        if status < HTTPStatus.BAD_REQUEST:
+            return body
+    except (ValueError, ValidationError):
+        pass
+    return json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": valid_id,
+            "error": {"code": -32600, "message": "MCP request failed"},
+        }
+    ).encode()
+
+
+class _SdkResponseBoundary:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        start: Message | None = None
+        body = bytearray()
+        size = 0
+        complete = False
+
+        async def buffer(message: Message) -> None:
+            nonlocal start, size, complete
+            if complete:
+                raise RuntimeError("Unexpected MCP response.")
+            if message["type"] == "http.response.start" and start is None:
+                headers = message.get("headers", [])
+                size += sum(len(k) + len(v) for k, v in headers)
+                if any(
+                    k.lower() == b"content-type" and b"text/event-stream" in v.lower()
+                    for k, v in headers
+                ):
+                    raise RuntimeError("Unexpected MCP stream.")
+                start = message
+            elif message["type"] == "http.response.body" and start is not None:
+                chunk = message.get("body", b"")
+                size += len(chunk)
+                if size > _RESPONSE_LIMIT:
+                    raise RuntimeError("MCP response limit.")
+                body.extend(chunk)
+                complete = not message.get("more_body", False)
+            else:
+                raise RuntimeError("Unexpected MCP response.")
+            if size > _RESPONSE_LIMIT:
+                raise RuntimeError("MCP response limit.")
+
+        await self.app(scope, receive, buffer)
+        if start is None or not complete:
+            raise RuntimeError("Incomplete MCP response.")
+        original = bytes(body)
+        safe = _sanitize(original, start["status"])
+        if safe != original:
+            headers = [
+                (k, v)
+                for k, v in start.get("headers", [])
+                if k.lower() not in (b"content-length", b"transfer-encoding", b"content-type")
+            ]
+            headers.extend(
+                [
+                    (b"content-length", str(len(safe)).encode()),
+                    (b"content-type", b"application/json"),
+                ]
+            )
+            start = {**start, "headers": headers}
+        await send(start)
+        await send({"type": "http.response.body", "body": safe})
+
+
+class McpRequestBoundaryMiddleware:
+    def __init__(self, app: ASGIApp, settings: CollectiveSettings) -> None:
+        self.app = app
+        self.host = urlsplit(settings.public_base_url).netloc.encode("ascii")
+        self.origin = settings.public_base_url.encode("ascii")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        headers = scope.get("headers", [])
+        hosts = [v for k, v in headers if k.lower() == b"host"]
+        origins = [v for k, v in headers if k.lower() == b"origin"]
+        if hosts != [self.host]:
+            await JSONResponse({"error": "invalid_host"}, status_code=400)(scope, receive, send)
+            return
+        if origins and origins != [self.origin]:
+            await JSONResponse({"error": "invalid_origin"}, status_code=403)(scope, receive, send)
+            return
+        started = False
+
+        async def track(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, track)
+            return
+        except Exception:
+            if started:
+                return
+        await JSONResponse(
+            {"error": "temporarily_unavailable"},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )(scope, receive, send)
+
+
+class _RawBearerGuard:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not validate_raw_bearer_request(Request(scope, receive)):
+            # Preserve the real SDK's configured challenge, without accepting ambiguous headers.
+            scope = dict(scope)
+            scope["headers"] = [
+                (k, v) for k, v in scope["headers"] if k.lower() != b"authorization"
+            ]
+        await self.app(scope, receive, send)
+
+
+def mount(app: FastAPI, store: OAuthTokenStore) -> Starlette:
+    settings = store.settings
+    resource = AnyHttpUrl(settings.public_base_url + "/mcp")
+    server = build_server(settings)
+    sdk_app = server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        max_request_body_size=settings.max_request_body_bytes,
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[urlsplit(settings.public_base_url).netloc],
+            allowed_origins=[settings.public_base_url],
+        ),
+    )
+    endpoint = next(
+        route.app for route in sdk_app.routes if isinstance(route, Route) and route.path == "/mcp"
+    )
+    wrapped = McpMethodGuardMiddleware(AuthContextMiddleware(_SdkResponseBoundary(endpoint)))
+    required = RequireAuthMiddleware(
+        wrapped,
+        required_scopes=["collective"],
+        resource_metadata_url=build_resource_metadata_url(resource),
+    )
+    authenticated = AuthenticationMiddleware(
+        required,
+        backend=BearerAuthBackend(LocalOAuthTokenVerifier(store), resource_server_url=resource),
+    )
+    app.router.routes.append(
+        Route("/mcp", McpRequestBoundaryMiddleware(_RawBearerGuard(authenticated), settings))
+    )
+    app.state.mcp_server = server
+    app.state.mcp_sdk_app = sdk_app
+    return sdk_app

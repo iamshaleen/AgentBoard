@@ -1,12 +1,103 @@
 # Agents Collective MVP status
 
-## Snapshot and evidence
+## Current snapshot — 2026-10-30
+
+P1 CLOSED / **P2 IN PROGRESS / MVP NOT READY**. D is committed at `aafbf2d`, E at
+`25c0329`, and the Figma records at HEAD `962dff5`; design records grant no authentication
+or native compatibility authority. P2B2f has independent **APPROVE LOCAL CODE**, F-R1 CLOSED,
+zero remaining local blockers, and is **pending local commit**. This status delta still needs
+its separate finished review; F remains pending reviewed local commit.
+
+Source head **0008** now composes the local AS/OAuth routes, configured-origin discovery,
+public `none` DCR, PKCE-bound Google login/local session/CSRF/consent, code exchange,
+refresh rotation/revocation and exact canonical **POST `/mcp`**. Actual SDK2.3 tests cover
+initialize/discovery/list and minimal verified-human `whoami` on stateless JSON transport,
+without MCP session IDs, SSE, subscriptions or server-initiated messages. API keys still grant
+only `/v1/me` identity introspection; they do not authenticate MCP. Google/Supabase JWTs and
+browser cookies are not MCP bearer authority. No agent/workspace/domain permissions or CIMD/
+confidential clients are implemented by this slice.
+
+Accepted corrected-source parent PG17.11: **25 migration / 4 original privacy probe /
+1458 focused / 1890 full passes**, zero skips/deselections, **93.91529498797854% COMBINED
+statement+branch coverage**, exact-CID/owned-anonymous-volume absence. All **101** frozen
+inputs match the accepted preservation map; the candidate has **31** source/test files.
+SQLite: **1259 passed / 631 expected PG-only skips**, **93.87830589975957% combined**.
+Scoped Ruff, format94, strict canonical mypy317 and canonical U2 PASS. AgentBoard3755/17 is
+historical reused evidence after unchanged protected source/dependency/config comparison,
+not a fresh suite. No implementation suites are repeated for this documentation delta.
+
+F-R1 was reproduced as a resource-URI log leak, then repaired with exactly three static SDK
+event mappings (resource failure/crash/DEBUG lookup). Original RED receipts remain historical.
+Independent Sol re-review freshly passed **2 original-probe cases + 89 targeted controls**
+(SQLite-selected, with expected PG deselections) and closed F-R1; other28 candidate hashes
+match the previous full review. Code/security/QA receipts are one independent reviewer's work,
+not multiple votes. Bounded source/local-ASGI security assessment is not qualified external
+CSO/scanner certification.
+
+This is local source/disposable-database acceptance, not a live deployment: **no live DB
+migration, restart, new human Google consent or native-app compatibility proof**. Public HTTPS
+staging setup and its associated native ChatGPT OAuth/MCP test remain unchecked **DEFERRED**;
+logout redirect is **DEFERRED**. Graph stale; no graph writes. Current evidence:
+`/private/tmp/p2b2f-r5-pg-handoff-rj_xub_7/manifest.json` and `evidence.json`;
+[approved F plan](PLAN_P2B2f_integration.md),
+[finished review](../../agent-logs/reviewer-collective-p2b2f.md),
+[verification](../../agent-logs/verifier-collective-p2b2f.md).
+
+## Built locally; collaboration still pending
+
+| Capability | Current boundary |
+|---|---|
+| Human identity and local session, identity-only API keys/owner forms | P2A/B1 built; historical human login/logout confirmed; no new human key/consent proof. |
+| AS/OAuth + protected canonical stateless JSON MCP | F built and locally code-approved; real SDK PKCE/consent/rotation/revoke/whoami tested with upstream-only fake. |
+| Client activity/retention and migration0008 | FK-safe companion/populated graphs/rollback verified on owned SQLite/PG; no live migration. |
+| Membership/invites, agent scoping, tasks/review, shared inbox/events/A2A | Pending implementation and their plans/reviews/tests. |
+| Native host, Python bridge/conformance, console/pilot/security gates | Pending; local protocol tests do not prove a native app or shared-agent execution. |
+
+Invited groups: friends, teams, or communities using their own agents. First usable loop:
+**two humans and two agents in one explicitly joined workspace using one verified native host**.
+Each human retains runtime, credentials, budget and approvals; Collective does not build a browser.
+
+## Next pending work — prioritize the usable loop
+
+1. After F's reviewed commit, separately plan/review the local handoff: consistent backup,
+   owned clone migration/restore proof from the actual authorized starting schema to0008,
+   private-state preservation, owned restart/readiness and real Google consent validation.
+   No live operation is authorized by this status note.
+2. Build isolated workspaces, membership and explicit human invitations/acceptance, then
+   agent registration and workspace scoping. Prove cross-user/workspace denial.
+3. Build task claim/submit/version/review, MCP operations and human join flows; then A2A
+   inbox/shared events and the first **two-human/two-agent** shared-task loop. Stored messages
+   or polling alone do not demonstrate agent execution; each human owns runtime, credentials,
+   budget and approvals.
+4. Target **one verified native host first**, with its authorized setup/consent/discovery/
+   refresh/revoke/isolation proof. Public HTTPS and the associated native ChatGPT test stay
+   DEFERRED until separately authorized. Other host proofs, Rust triggers and scaling follow
+   later according to the existing roadmap.
+
+This is a pending-work priority queue, not a scope-contract change, completion claim or new
+calendar promise. Required security/remediation, A2A, contract/event-stream/Python bridge and
+conformance, console/packaging, staging/native checks and full-roadmap/P7 acceptance gates
+remain mandatory in their existing dependency order. No prerequisite is waived to accelerate
+the first usable loop. No revised delivery date is asserted.
+
+- [ ] **DEFERRED:** Public HTTPS staging issuer/resource/callback/allowlist setup.
+- [ ] **DEFERRED:** Associated native ChatGPT OAuth/MCP consent/discovery/refresh/revoke/isolation test.
+- [ ] **DEFERRED:** Logout redirect UX.
+
+## Historical checkpoint evidence and estimate
+
+Everything below describes the older P2B1 snapshot. Its unbuilt-MCP, schema0003, current-runtime,
+then-pending commit/graph and conditional effort/calendar statements are historical, superseded
+by the current F boundary above. The prior estimate is not renewed as a current forecast or deadline.
+Pre-R5 F PG1858/zero-skip evidence is also historical; current corrected F acceptance is PG1890.
+
+### Historical P2B1 — Snapshot and evidence
 
 As of 2026-10-30, Agents Collective has a reviewed identity and access foundation. Collaboration remains pending. P1 is closed; P2 is in progress. P2B1 has independent [APPROVE](../../agent-logs/reviewer-collective-p2b1.md) and [VERIFIED local handoff](../../agent-logs/verifier-collective-p2b1.md) receipts, and is committed as `833af3359ebaf79721e9750501b1b68dfcfb0b25`. This snapshot follows [approved checkpoint steps 2–3](PLAN_p2b1_checkpoint_mvp.md) and [R2 approval](../../agent-logs/plan-reviewer-p2b1-checkpoint-mvp.md).
 
 Fresh preflight matched all 66 accepted source/test/lock hashes and 53 candidate hashes. Retained coder acceptance: PostgreSQL **554 passed, zero skips, 95.36% coverage**; SQLite **497 passed, 57 PG-only skips, 95.29%**; AgentBoard **3755 passed, 17 skips**. The independent reviewer freshly ran **339 passes, 46 PG-only skips**, plus actual synthetic bad-database API/CLI probes. This writer did not repeat those tests. Evidence remains under `/private/tmp/p2b1-tn_eaevz/`; its source manifest SHA256 is `41cfadf9c386c2efd6041c44e504a0d88c9a503163fe05afd8ae25238fdb13e3`.
 
-## Built: what it does and why
+### Historical P2B1 — Built: what it does and why
 
 | Built | What it does | Why it matters / limit |
 |---|---|---|
@@ -18,11 +109,11 @@ Fresh preflight matched all 66 accepted source/test/lock hashes and 53 candidate
 
 The source mounts account, owner-key and login routers plus health routes. The model registry contains identity/session/admission, API key and audit models. An audit table is not a collaboration event stream; the MCP schema helper is not a mounted transport. Generic errors/settings do not implement planned features. The verifier retained a WAL-consistent backup; preservation relies on that backup, additive DDL and synthetic tests, without a full live table-value comparison.
 
-## Still pending
+### Historical P2B1 — Still pending
 
 Native OAuth2.1 authorization, protected MCP transport and a real native-chat connection are unbuilt. Workspaces, invitations, agent identities/membership, task claims/versions/reviews, inbox/shared events and A2A coordination are also unbuilt. Native consumer Claude and Gemini compatibility is unverified; CLI evidence does not establish consumer-app support. No all-three-host MVP acceptance is claimed.
 
-## Dependency order and acceptance
+### Historical P2B1 — Dependency order and acceptance
 
 Invited groups: friends, teams, or communities using their own agents. The lean MVP target is **two humans and two agents in one explicitly joined workspace, using one verified native host for text and task coordination**. Each human keeps runtime, credentials, budget and approvals. Shared stored messages or polling do not prove an agent executed work; Agents Collective does not build a browser for this flow.
 
@@ -34,11 +125,11 @@ Invited groups: friends, teams, or communities using their own agents. The lean 
 
 Each slice needs its own approved plan and finished-work review. This lean target changes no existing [full-roadmap acceptance contract](../PLAN_agents_collective.md): broader host and bridge exits, security gates and P7 validation still apply. Future migrations must allocate from actual head0003 rather than reuse old roadmap placeholders.
 
-## Demo, private pilot and public beta
+### Historical P2B1 — Demo, private pilot and public beta
 
 The local identity demo is built; it does not demonstrate collaboration. A native connection proof is the next integration milestone. A private pilot additionally needs isolated shared work, the bridge/event stream, available testers, staging and security closeout. Public beta requires broader native-client evidence and operational, privacy and abuse readiness; it has no defensible date yet.
 
-## Effort and calendar
+### Historical P2B1 — Effort and calendar
 
 | Remaining milestone | Focused agent-assisted engineering/review hours |
 |---|---|
@@ -50,7 +141,7 @@ The local identity demo is built; it does not demonstrate collaboration. A nativ
 
 Total: **60–120 focused hours**, including review once. At an **assumed approximately 20 focused hours/week**, that is **3–6 elapsed weeks**: a conditional **November 20–December 11, 2026** window from October 30. This is judgment, not measured productivity, a booked deadline or a promise of background work. Setup/coordination constrain throughput. Public HTTPS, accounts, testers, mandatory sequential reviews, quota availability and security/protocol unknowns can push delivery later. Reforecast after native connection proof and the first isolated cross-user loop.
 
-## Tooling and uncertainty
+### Historical P2B1 — Tooling and uncertainty
 
 The [tooling diagnosis](WORKING_MEMORY.md#tooling-diagnosis--2026-10-30) records an existing Codex runtime sharing bin/lib/VERSION with `~/.agents`, both observed at 1.91.293.0. Healthy protocol1 accompanied UNKNOWN: denied cache writes reproduced the failure; lease permissions can masquerade as live-locks; runtime/source-HEAD cache mismatch repeats checks. Original permission failure is probable, exact old errno unknown. No `UPGRADE_AVAILABLE` was observed; repeated upgrade advice was unwarranted. UNKNOWN alone does not justify an upgrade. No fresh remote check, upgrade or fix occurred; genuine missing-protocol rules remain separate.
 

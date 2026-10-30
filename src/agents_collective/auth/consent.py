@@ -278,10 +278,11 @@ class OAuthConsentFlow:
                 OAuthPendingAuthorization.id == _uuid(flow)
             )
         )
-        client = _stored_client(
+        client = await _stored_client(
+            db,
             await db.scalar(
                 select(OAuthClient).where(OAuthClient.client_id == client_id).with_for_update()
-            )
+            ),
         )
         if client is None:
             raise Unauthorized()
@@ -641,7 +642,7 @@ async def show_consent(
             body = f"<a href='/auth/google?flow={row.id}'>Continue with Google</a>"
         else:
             principal = await flow._pin(db, row, inputs, pin=True)
-            client = _stored_client(await db.get(OAuthClient, row.client_id))
+            client = await _stored_client(db, await db.get(OAuthClient, row.client_id))
             if client is None:
                 raise Unauthorized()
             label = html.escape(client.client_name or client.client_id)

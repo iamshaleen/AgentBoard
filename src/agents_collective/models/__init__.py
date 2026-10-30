@@ -9,6 +9,7 @@ from agents_collective.models.identity import Identity, User
 from agents_collective.models.oauth import (
     OAuthAuthorizationCode,
     OAuthClient,
+    OAuthClientActivity,
     OAuthConsent,
     OAuthPendingAuthorization,
     OAuthTokenFamily,
@@ -24,6 +25,7 @@ __all__ = [
     "LoginPending",
     "OAuthAuthorizationCode",
     "OAuthClient",
+    "OAuthClientActivity",
     "OAuthConsent",
     "OAuthPendingAuthorization",
     "OAuthTokenFamily",
