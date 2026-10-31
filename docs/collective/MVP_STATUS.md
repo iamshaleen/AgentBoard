@@ -1,24 +1,35 @@
 # Agents Collective MVP status
 
-## Current snapshot — 2026-10-31: private workspace foundation accepted locally
+## Current snapshot — 2026-10-31: P3a1b local0009 handoff verified
 
-**P3a1 FOUNDATION SOURCE/LOCAL ACCEPTANCE COMPLETE; included in this phase closeout.
+**P3a1b local0009 handoff and human-reported Chrome/storage acceptance VERIFIED;
+included in this phase closeout.
 P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
-Auth documentation closeout is already committed at
-`d006f7f2179d2b074ae836da0162859895b9651c`; its human Google/SDK receipts remain
-historical below. P3a1 is the private owner-workspace foundation, not complete P3a,
-collaboration, native-host acceptance or a live0009 rollout.
+Source/runtime checkpoint `e189573c4b807b2b395a2684a79fe73007ad0c73` has accepted
+actual0008→0009 preservation, backup/clone/restore and normal owned restart/readiness,
+with source/config unchanged. App19752/parent19351 remains parent-owned in exec84404.
+Independent verdict: **APPROVE_HANDOFF_RESULT**. [PROGRESS](PROGRESS.md) holds the
+operational/result receipts, retained private original0008 backup and exact docs-only
+commit/postcommit proof protocol. Earlier human-pending status is historical.
+
+The user chose own Chrome and reported successful create/owner/reload/list checks;
+the parent read-only probe verified the single active test workspace, active owner,
+matching Audit/Event and consistent linked effects. The workspace is intentionally
+kept. This is human-reported UI plus actual storage acceptance, not an automated
+Testing pass, observed screenshot or captured HTTP303. Owned Testing cleanup is
+parent-reported; user's Chrome/app untouched. It does not complete P3a, shared-agent
+collaboration, native-host acceptance or the MVP.
 
 | Capability | Current status |
 |---|---|
 | Human identity/session and identity-only API keys/OAuth/MCP | Prior local auth/SDK acceptance retained; no implicit workspace or agent permission. |
-| Private workspace create + atomic creator-owner membership; console list/detail/isolation | **DONE locally:** built, reviewed, SQLite/PG/browser/wheel gates PASS; included in this phase closeout. Human validation awaits a separately reviewed owned0009 handoff. |
+| Private workspace create + atomic creator-owner membership; console list/detail/isolation | **VERIFIED locally:** source/0009 operations plus human-reported own-Chrome and exact linked-row acceptance. |
 | P3a2 explicit invites/acceptance and membership lifecycle | **PENDING:** next separate plan/review and implementation. |
 | Agent scoping, task claim/version/review and domain MCP | **PENDING:** explicit authorization and further slices required. |
 | A2A, shared inbox/event stream and two-human/two-agent loop | **PENDING:** transactional audit/events do not demonstrate agent execution. |
 | Native host, bridge/conformance, full console, staging/security/P7 | **PENDING:** existing roadmap exits remain required; public HTTPS/native ChatGPT/logout redirect DEFERRED. |
 
-Accepted saved gates: SQLite **1357/691 expected PG skips**, combined
+Prior P3a1 source checkpoint, retained gates (not rerun): SQLite **1357/691 expected PG skips**, combined
 **94.04186795491144%**; targeted **154/58**. PG **136 focused / 2048 full passed**,
 **zero skips/deselections**, combined **94.10628019323671%**. Ruff check/format,
 canonical mypy343 and exact U2 PASS; legacy3755/17 is unchanged protected-input reuse.
@@ -31,12 +42,16 @@ See [PROGRESS acceptance evidence](PROGRESS.md#accepted-p3a1-evidence),
 [approved plan](PLAN_P3a1_workspaces.md), [final review](../../agent-logs/reviewer-collective-p3a1.md)
 and [coder closeout](../../agent-logs/coder-collective-p3a1.md).
 
-No live migration/restart/provider/configuration change or new real Google proof.
-Source0009 can affect an existing0008 runtime's dynamic readiness (503) without a
-restart; current live readiness was not checked or claimed. Graph/stamp remain stale.
+That prior source checkpoint preceded live migration/restart; its0008 readiness503
+caveat is superseded by accepted0009 operations above. Helper39 checks and four
+reviewer migration seeds are synthetic, not real-human browser acceptance. No new
+provider/config change is claimed; current real-human/storage evidence is separately
+attributed above. Graph/stamp stay stale.
 
-Next: a separately reviewed owned0009 local handoff before human workspace validation. Separately plan/review P3a2 human
-invitations/acceptance/membership, then agent scopes and task/review/MCP/A2A slices.
+Next product work: separate Sol P3a2 invitations/acceptance/membership plan, Astra
+review and build, then agent scopes and task/review/MCP/A2A slices. Closeout uses
+independently reviewed nine-path commit inputs and external fresh postcommit
+binding/review; no postcommit success is inferred from this handoff receipt.
 Invited groups remain friends, teams or communities using their own agents: each human
 owns runtime, credentials, private context, budget and approvals. Target two humans and
 two agents in an explicitly joined workspace with one verified native host. Public

@@ -2,20 +2,32 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current source status — 2026-10-31: P3a1 private workspace foundation
+## Current status — 2026-10-31: P3a1b local0009 handoff verified
 
-**P3a1 source/local acceptance complete; included in this phase closeout.**
-P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. Local auth documentation closeout is
-committed at `d006f7f2179d2b074ae836da0162859895b9651c`; earlier auth/runtime receipts
-below are historical. No future commit SHA or live0009 success is preclaimed.
+**P3a1b local0009 handoff and human-reported Chrome/storage acceptance VERIFIED;
+included in this phase closeout.**
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. Source/runtime checkpoint
+`e189573c4b807b2b395a2684a79fe73007ad0c73`: actual0008→0009 exact preservation,
+backup/clone/restore and normal owned restart/readiness accepted; source/config same.
+Independent review records **APPROVE_HANDOFF_RESULT**.
+Parent retains app19752/parent19351 in exec84404. The user chose own Chrome and
+reported successful create/owner/reload/list checks; the parent read-only probe
+verified exactly one active test workspace/creator-owner and matching Audit/Event.
+The test workspace and private backup are intentionally retained. Human UI evidence
+is reported, not tool-observed: no automated Testing pass, screenshot or HTTP303
+claim. Earlier Testing failure was before Create; parent-owned Testing cleanup
+left the user's Chrome and app untouched.
+See [current operations and backup evidence](PROGRESS.md) and
+[independent review](../../agent-logs/reviewer-collective-p3a1b.md).
+Earlier partial human-pending checkpoints remain chronological history in the logs.
 
 | Local capability | Boundary |
 |---|---|
-| Private workspace creation with creator-owner membership; cookie-only human console list/detail | **DONE locally** with atomic audit/events, membership isolation and text/secret protections. Human use awaits a separately reviewed owned0009 local handoff. |
+| Private workspace creation with creator-owner membership; cookie-only human console list/detail | **VERIFIED locally:** source/0009 operations, human-reported own-Chrome flow and exact-marker linked storage effects accepted. |
 | Explicit invites/acceptance/membership lifecycle | **PENDING P3a2**, separately planned/reviewed. |
 | Agent scopes, tasks/review/domain MCP, inbox/stream/A2A | **PENDING**; API keys/OAuth remain identity-only. No shared-agent execution is demonstrated. |
 
-Accepted saved evidence: PG **136 focused / 2048 full**, zero skips/deselections,
+Prior P3a1 source checkpoint, retained evidence (not rerun): PG **136 focused / 2048 full**, zero skips/deselections,
 **94.10628019323671%** combined; SQLite **1357/691 expected PG skips**,
 **94.04186795491144%** combined, targeted154/58. Ruff check/format, mypy343 and exact
 U2 PASS; legacy3755/17 is protected-input historical reuse. Genuine offline wheel
@@ -29,15 +41,20 @@ execution inputs preserved and exact owned container/browser/listener cleanup pr
 [coder/evidence closeout](../../agent-logs/coder-collective-p3a1.md) and
 [full results and retained evidence links](PROGRESS.md#accepted-p3a1-evidence).
 Browser proof uses a synthetic upstream with real installed app/lifespan/session/CSRF;
-it is not real Google or native chat-host acceptance. No live migration/restart/provider/
-configuration change occurred. Source0009 may cause existing0008 dynamic readiness503;
-no current healthy readiness claim. Graph/stamp stale and untouched by this closeout.
+it is not real Google or native chat-host acceptance. Its pre-handoff0008/readiness503
+caveat is historical; accepted0009 operations are recorded above. Helper39 checks
+plus four reviewer migration seeds remain synthetic. No provider/config change or
+real-human workspace acceptance is inferred from those synthetic tests; current
+human/storage evidence is attributed separately above. Graph/stamp stale and preserved.
 
-Next: separately reviewed owned0009 handoff, P3a2 explicit
-human invitations/acceptance/membership, then agent scoping/task/review/MCP/A2A toward
+Next product work: separate Sol P3a2 invitations/acceptance/membership plan, Astra
+review and build, then agent scoping/task/review/MCP/A2A toward
 the two-human/two-agent loop and one verified native host. Public HTTPS/native ChatGPT
 and logout redirect remain DEFERRED. Full-roadmap/security/bridge/conformance gates
 remain mandatory; no deadline or complete P3a/MVP claim. See [MVP_STATUS](MVP_STATUS.md).
+The [closeout protocol](PROGRESS.md) reviews exact nine-path commit inputs and binds
+the reviewed docs-only child to unchanged runtime/config/owned readiness in external
+postcommit receipts; this status text does not preclaim that proof.
 
 ## Historical H local AS/OAuth/MCP status — 2026-10-31
 

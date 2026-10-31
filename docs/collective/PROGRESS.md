@@ -1,12 +1,62 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-10-31: P3a1 private workspace foundation accepted locally
+## Current checkpoint — 2026-10-31: P3a1b local0009 handoff verified
 
-**P3a1 FOUNDATION SOURCE/LOCAL ACCEPTANCE COMPLETE; INCLUDED IN THIS PHASE CLOSEOUT.
+**P3a1b local0009 handoff and human-reported Chrome/storage acceptance VERIFIED;
+included in this phase closeout.
 P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
-The earlier local auth documentation closeout is committed at
-`d006f7f2179d2b074ae836da0162859895b9651c`; its Google/SDK and rollout receipts are
-retained below as historical evidence. No future P3a1 commit SHA is preclaimed.
+Runtime source checkpoint is `e189573c4b807b2b395a2684a79fe73007ad0c73`.
+The [independent handoff-result review](../../agent-logs/reviewer-collective-p3a1b.md)
+records **APPROVE_HANDOFF_RESULT**. Earlier operations-only/human-pending status is
+a prior checkpoint; its chronological receipts remain in the logs.
+
+Parent-executed, independently accepted actual0008→0009 migration preserved exact
+old values/activity and schema objects, matched the approved clone and metadata,
+passed integrity/FKs and verified the three new tables empty before normal startup.
+WAL-consistent original0008 backup, clone0009 and disposable restore0008 equality
+were independently accepted. Original backup remains
+`/private/tmp/collective-p3a1b-bse80bsn/backup-2ec4dc4f4785.db`; actual clone-review
+SHA256 is `380ca06c3c27b626c9fb4893a0f4ad25705b9d55ce94f380ca4658c00f0b464b`.
+No backup contents or private-data hashes are published here.
+
+Accepted normal owned restart: app19752/parent19351, sourcee189573, parent exec84404
+held alive with stdin. Fresh execution checks passed healthz/readyz/login200,
+console keys/workspaces303→login, v1/me401 and MCP401, plus metadata/cache/security
+headers and exact ownership before/after; source and in-memory config/keys remained
+unchanged. These are accepted parent execution receipts, not fresh live observations
+by this documentation writer. Helper39 synthetic checks and four independent
+reviewer migration seeds passed; full P3a1 suites below remain retained history,
+not reruns.
+
+The user explicitly chose their own Chrome and reported successful creation plus
+owner, reload and list checks. The parent-executed, source-inspected read-only probe
+then passed: exactly one active marker workspace, one active creator-owner member,
+one matching workspace.created Audit and one matching Event, with consistent
+actors/refs/timestamps in the same query-only snapshot. The controlled test workspace
+is intentionally retained. This is **human-reported own-Chrome UI plus actual storage
+acceptance**, not an automated gstack browser pass, observed screenshot or directly
+captured HTTP303. The earlier Testing runner stopped before Create at the login guard;
+no product fix was needed. Parent cleanup found no owned Testing/gstack processes;
+the user's Chrome and app were untouched, and private evidence/profile artifacts remain.
+See the
+[browser verifier](../../agent-logs/verifier-collective-p3a1b.md) and
+[approved handoff plan](PLAN_P3a1b_local_handoff.md).
+
+Private accepted result: `human-flow-result.json` and `result-review.json` under
+`/private/tmp/collective-p3a1b-browser-zp6q_t6f/`; the result-review SHA256 is
+`d08e6a67b532e1855d580f4c8890b947a4d1dc4980acba7ec1ab02484fc6a88d`.
+The closeout protocol independently reviews exact status/path/blob inputs for the
+nine-path local commit. Fresh postcommit proof binds its exact reviewed docs-only
+child of e189573, identical runtime bytes, private config and owned readiness in the
+retained owner session; the authoritative proof/review is kept in external private
+receipts, without a self-referential tracked commit SHA. No postcommit pass is
+inferred from the precommit handoff result.
+
+### Prior P3a1 foundation checkpoint — retained source/local acceptance
+
+P3a1 foundation source/local acceptance is complete at the source checkpoint above;
+it does not complete P3a or the MVP. Earlier auth documentation closeout
+`d006f7f2179d2b074ae836da0162859895b9651c` and Google/SDK receipts remain historical.
 
 The bounded human console now provides private workspace creation with atomic owner
 membership, membership-filtered list/detail, strict cookie/session/admission/CSRF and
@@ -16,7 +66,7 @@ agent authority is granted. No invite, join, agent, task or A2A workflow was add
 
 | Capability | Status and boundary |
 |---|---|
-| Private workspace + creator owner membership; human console create/list/detail | **DONE locally:** source built, both-store gates and independent source acceptance PASS; included in this phase closeout. Human validation awaits a separately reviewed owned0009 handoff. |
+| Private workspace + creator owner membership; human console create/list/detail | **VERIFIED locally at0009:** source/operations accepted; own-Chrome human report and exact-marker storage proof independently accepted. |
 | Explicit invitations, human acceptance and membership lifecycle | **PENDING P3a2:** separate plan/review and implementation. Owner creation is not invitation acceptance. |
 | Agent registration/scoping; task claims/versions/review; domain MCP | **PENDING:** explicit permissions and later reviewed slices. |
 | Shared inbox/event stream, A2A and two-human/two-agent execution loop | **PENDING:** stored audit/events and polling alone do not prove collaboration or agent execution. |
@@ -52,19 +102,20 @@ Retained local evidence: [SQLite output](/private/tmp/p3a1-sol-full-sqlite-final
 [cleanup proof](/private/tmp/p3a1-browser-wheel-zbhvjw0l/browser-cleanup.json).
 Temporary paths are retained local artifacts, not portable/public deployment links.
 
-This synthetic upstream/installed-app browser proof is not real Google or native
-ChatGPT/other chat-host acceptance. No live database migration, restart, provider or
-configuration change occurred. Source head0009 can make the existing0008 runtime's
-dynamic readiness return503 even without a restart; no current healthy/live0009
-readiness claim is made. No readiness masking/caching was introduced. Graph stale;
-the existing query stamp is untouched by this docs closeout.
+This prior synthetic upstream/installed-app proof is not real Google or native
+ChatGPT/other chat-host acceptance. At that source-acceptance checkpoint, no live
+migration/restart/provider/configuration change had occurred, and0008 could return503
+against source0009. The accepted0009 operations above supersede that runtime caveat;
+no readiness masking/caching was introduced. Graph remains stale; its existing dirty
+query stamp is preserved.
 
 ### Next concrete work
 
-1. Before human workspace validation, separately plan/review an owned0009 local
-   handoff with preservation, ownership and recovery checks.
-2. Separately plan/review P3a2 explicit invitations, human acceptance and membership
-   lifecycle; then agent registration/workspace scoping with explicit permissions.
+1. Route a separate Sol P3a2 invitations/acceptance/membership plan, Astra review
+   and build through the existing sequential review process. The P3a1b handoff and
+   real-user/storage result are verified; closeout follows the proof protocol above.
+2. Add agent registration/workspace scoping with explicit permissions after the
+   membership slice and its acceptance gates.
 3. Build task claim/submit/version/review, domain MCP and A2A/inbox/event-stream slices
    in approved dependency order toward the two-human/two-agent loop. Each human retains
    runtime, credentials, private context, budget and approvals.
