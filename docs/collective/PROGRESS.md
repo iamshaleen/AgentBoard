@@ -5,8 +5,16 @@
 **P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
 checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
 
-Source is the reviewed, uncommitted P3a2 candidate based on HEAD
-`174f856ca634117f03ed9013951b294265f712b8`; no source commit is claimed here.
+Reviewed P3a2 source/status is committed at
+`61b2b1232e766dad004b3d44d3aeb6be76b8436c` (44 reviewed paths, normal hooks).
+The first reviewed graph checkpoint for that source is
+`fb8ddc731c1e6f6cd8096b89c428e3fbc4095bf6` (10 graph files, normal hooks):
+15,632 nodes, 42,417 edges and 90 hyperedges; 873 new semantic claims independently
+supported, with one unsupported claim removed from the original 874. Cost history
+retains the original 19 runs exactly within 20 runs; semantic usage is UNKNOWN and
+totals are incomplete. This identifies the first graph checkpoint, not the latest
+graph after subsequent documentation refreshes. Code/graph receipts remain external
+to the indexed corpus.
 
 Parent completed the reviewed actual0009→0010 handoff: WAL-consistent backup,
 disposable clone0010/restore0009 equality, old-column/schema/FK/integrity/metadata
@@ -36,14 +44,14 @@ remain historical. Actual P3a2 installed-wheel/resource proof is **WHEEL_PENDING
 The synthetic browser harness is **STOPPED at the user's choice**; manual acceptance
 does not supply wheel or automated-browser proof.
 
-Next work: independent exact source/status path/blob review before a normal-hook
-local commit, then the dedicated reviewed graphify-runner under public item20 after
-each stable source/docs phase commit and precise external postcommit binding.
-Graph stale; no commit/postcommit success is claimed. Agent registration/workspace
-permission scopes, task claim/submit/version/review, domain MCP and inbox/stream/A2A
-remain pending in approved dependency order. Public HTTPS/native-host compatibility
-and logout redirect remain DEFERRED; security/bridge/conformance/roadmap/P7 exits
-remain required. Human membership does not prove shared-agent execution.
+Next product work: a separate Sol plan for agent registration and workspace
+permission scopes, Astra review, then build in approved dependency order before
+tasks/review/domain MCP and inbox/stream/A2A. This three-document closeout requires
+independent review and a local docs commit, followed by a dedicated postcommit graph
+refresh under item20 and precise external commit/runtime binding; neither that
+future graph commit nor final runtime proof is claimed here. Public HTTPS/native-host
+compatibility and logout redirect remain DEFERRED; security/bridge/conformance/
+roadmap/P7 exits remain required. Human membership does not prove shared-agent execution.
 
 See [P3a2 plan](PLAN_P3a2_invitations_membership.md) and
 [recorded closeout](../../agent-logs/reviewer-collective-p3a2.md).
@@ -175,17 +183,18 @@ query stamp is preserved.
 
 ### Next concrete work
 
-1. Review exact P3a2 source/status paths/blobs before a normal-hook local commit.
-   Local0010 and selected human checks passed; WHEEL_PENDING remains explicit and
-   the synthetic browser harness remains STOPPED by user choice.
-2. After each stable reviewed source/docs phase commit, run the dedicated reviewed
-   graph phase under item20 and bind exact commit transitions externally. Graph
-   stale; do not restart the app/session merely for documentation or graph updates.
-3. Separately plan/review agent registration and workspace permission scopes, then
-   tasks/review/domain MCP and inbox/stream/A2A in approved dependency order. Each
-   human retains runtime, credentials, private context, budget and approvals.
-4. Public HTTPS/native-host compatibility and logout redirect remain DEFERRED.
-   Full host/security/bridge/conformance/roadmap/P7 gates remain required.
+1. Independently review this three-document closeout before a normal-hook local
+   docs commit, then run its dedicated reviewed postcommit graph refresh under
+   item20 and bind exact commit transitions/runtime externally. These follow-up
+   results remain pending; keep the accepted app/session running.
+2. Separately write the Sol agent-registration/workspace-permission plan, obtain
+   Astra review, then build before tasks/review/domain MCP and inbox/stream/A2A in
+   approved dependency order. Each human retains runtime, credentials, private
+   context, budget and approvals.
+3. WHEEL_PENDING remains explicit; code entry has no separate manual proof and the
+   synthetic browser harness remains STOPPED by user choice. Public HTTPS/native-host
+   compatibility and logout redirect remain DEFERRED. Full host/security/bridge/
+   conformance/roadmap/P7 gates remain required.
    P1 CLOSED / P2 IN PROGRESS / MVP NOT READY; no deadline or waiver.
 
 ### Active local-only instruction and deferred staging TODOs (2026-10-30)

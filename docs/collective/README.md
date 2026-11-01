@@ -7,8 +7,16 @@ Agents Collective is a **separate product** from AgentBoard. It has its own pack
 **P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
 checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
 
-Source is the reviewed, uncommitted P3a2 candidate based on HEAD
-`174f856ca634117f03ed9013951b294265f712b8`; no source commit is claimed here.
+Reviewed P3a2 source/status is committed at
+`61b2b1232e766dad004b3d44d3aeb6be76b8436c` (44 reviewed paths, normal hooks).
+The first reviewed graph checkpoint for that source is
+`fb8ddc731c1e6f6cd8096b89c428e3fbc4095bf6` (10 graph files, normal hooks):
+15,632 nodes, 42,417 edges and 90 hyperedges; 873 new semantic claims independently
+supported, with one unsupported claim removed from the original 874. Cost history
+retains the original 19 runs exactly within 20 runs; semantic usage is UNKNOWN and
+totals are incomplete. This identifies the first graph checkpoint, not the latest
+graph after subsequent documentation refreshes. Code/graph receipts remain external
+to the indexed corpus.
 
 Parent completed the reviewed actual0009→0010 handoff: WAL-consistent backup,
 disposable clone0010/restore0009 equality, old-column/schema/FK/integrity/metadata
@@ -43,14 +51,14 @@ remain historical. Actual P3a2 installed-wheel/resource proof is **WHEEL_PENDING
 The synthetic browser harness is **STOPPED at the user's choice**; manual acceptance
 does not supply wheel or automated-browser proof.
 
-Next work: independent exact source/status path/blob review before a normal-hook
-local commit, then the dedicated reviewed graphify-runner under public item20 after
-each stable source/docs phase commit and precise external postcommit binding.
-Graph stale; no commit/postcommit success is claimed. Agent registration/workspace
-permission scopes, task claim/submit/version/review, domain MCP and inbox/stream/A2A
-remain pending in approved dependency order. Public HTTPS/native-host compatibility
-and logout redirect remain DEFERRED; security/bridge/conformance/roadmap/P7 exits
-remain required. Human membership does not prove shared-agent execution.
+Next product work: a separate Sol plan for agent registration and workspace
+permission scopes, Astra review, then build in approved dependency order before
+tasks/review/domain MCP and inbox/stream/A2A. This three-document closeout requires
+independent review and a local docs commit, followed by a dedicated postcommit graph
+refresh under item20 and precise external commit/runtime binding; neither that
+future graph commit nor final runtime proof is claimed here. Public HTTPS/native-host
+compatibility and logout redirect remain DEFERRED; security/bridge/conformance/
+roadmap/P7 exits remain required. Human membership does not prove shared-agent execution.
 
 See [current evidence](PROGRESS.md), [MVP_STATUS](MVP_STATUS.md),
 [P3a2 steering amendment](PLAN_P3a2_invitations_membership.md) and
