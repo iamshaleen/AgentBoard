@@ -2,14 +2,53 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current status — 2026-11-01: P3a2 local0010 and reported Chrome checks PASS
+## Current status — 2026-11-01: P3a3 source built/reviewed; local handoff pending
+
+**P3a3's 31 implementation/test files are built and independently Sol-approved.
+Live actual0010 remains unchanged; local handoff and manual acceptance are pending.
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+
+The built connections page is `/console/agents`, linked from `/console/workspaces`.
+After the separate0011 local handoff, sign in, select your owned active OAuth
+connection and name its agent; then separately choose **Grant workspace read**.
+Registration grants nothing by itself. The grant names your exact current membership
+generation; leaving/rejoining requires a new explicit grant. **Revoke** removes the
+grant; **Disable** is terminal for the registration without revoking its identity
+connection. Revocation prevents future access but cannot recall delivered content.
+Limits are 20 enabled registrations by default, 100 retained rows and 10 grants per
+agent; there is no automatic re-enable, eviction or registration cleanup.
+
+MCP has exactly `whoami` and `workspace_get`: only an enabled owned OAuth-family
+registration with an explicit current grant can read that workspace's metadata and
+brief, with viewer projection. Human membership/identity alone grant no agent access.
+No roster, task write, tool management or A2A is included. Existing identity-only
+`whoami` and API-key `/v1/me` remain unchanged; API keys do not authenticate MCP.
+Users retain their own agent runtime, credentials, private context, budget and approvals.
+
+Retained full production snapshot: PG17.11 **2911/0 skips**; SQLite **1800/1111
+expected PG skips**, **94.16% branch-enabled coverage ≥90%**. Later only
+`test_agent_mcp.py` was strengthened: affected module **152/0 skips** across both
+backends, production hashes unchanged. Ruff/format/strict mypy360 and exact U2 PASS.
+The expanded full corpus was not rerun; accepted bounded proof limits are in
+[PROGRESS](PROGRESS.md) and the [P3a3 record](PLAN_P3a3_agent_registration.md).
+
+Next: the smallest reviewed0010→0011 backup/restore/preservation, wheel, runtime-binding
+and restart handoff, then the user's own manual Chrome registration/grant/deny/revoke/
+disable/privacy checks. No automated browser harness is to be recreated. Broader
+task/review/domain MCP follows toward a usable MVP. Public HTTPS and actual native
+ChatGPT OAuth/MCP compatibility, plus logout redirect, remain explicitly DEFERRED;
+shared-agent execution and MVP readiness are unproven. Latest completed P3a2
+documentation graph checkpoint: `d38a7ec`; graph stale after these docs, dedicated
+runner only after phase commit.
+
+### Historical P3a2 local0010 and reported Chrome checks PASS
 
 **P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
 checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
 
 Reviewed P3a2 source/status is committed at
 `61b2b1232e766dad004b3d44d3aeb6be76b8436c` (44 reviewed paths, normal hooks).
-The first reviewed graph checkpoint for that source is
+The historical first code graph checkpoint for that source is
 `fb8ddc731c1e6f6cd8096b89c428e3fbc4095bf6` (10 graph files, normal hooks):
 15,632 nodes, 42,417 edges and 90 hyperedges; 873 new semantic claims independently
 supported, with one unsupported claim removed from the original 874. Cost history
@@ -175,6 +214,7 @@ Graph stale. [Local code review](../../agent-logs/reviewer-collective-p2b2e.md),
 ## Documents
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): the living design (plan sections 1-5, copied verbatim at Revision 9).
+- [PLAN_P3a3_agent_registration.md](PLAN_P3a3_agent_registration.md): approved-plan provenance, implemented registration/read boundary, retained evidence and pending local/manual handoff.
 - `docs/PLAN_agents_collective.md`: the approved plan, including the work plan (section 6) and the revision history.
 
 ## Historical fresh-install examples — not authorization for the existing app

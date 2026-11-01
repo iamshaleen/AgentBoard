@@ -178,3 +178,44 @@ class MemberPage(BaseModel):
     items: list[MemberOut]
     self_member_id: str
     untrusted_fields: list[str]
+
+
+class AgentRegister(StrictInput):
+    family_id: StrictStr
+    name: StrictStr = Field(max_length=1024)
+
+    @field_validator("family_id")
+    @classmethod
+    def canonical_family_id(cls, value: str) -> str:
+        return WorkspaceLeave.canonical_member_id(value)
+
+
+class AgentGrantRevoke(WorkspaceLeave):
+    pass
+
+
+class AgentGrant(AgentGrantRevoke):
+    permission: Literal["workspace:read"]
+
+
+class AgentConnectionOut(StrictInput):
+    id: str
+    label: str = Field(max_length=64)
+    created_at: str
+
+
+class AgentGrantOut(StrictInput):
+    workspace_id: str
+    expected_member_id: str
+    permission: Literal["workspace:read"]
+    workspace_name: str | None
+
+
+class AgentOut(StrictInput):
+    id: str
+    name: str = Field(min_length=1, max_length=40)
+    created_at: str
+    disabled: bool
+    connected: bool
+    grants: list[AgentGrantOut] = Field(default_factory=list, max_length=10)
+    untrusted_fields: list[str]

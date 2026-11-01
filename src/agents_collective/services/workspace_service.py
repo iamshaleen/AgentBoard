@@ -20,7 +20,12 @@ from agents_collective.db import utcnow
 from agents_collective.errors import InvalidCursor, QuotaExceeded, ValidationFailed
 from agents_collective.models import Audit, Member, User, Workspace
 from agents_collective.security.secret_scan import require_clean
-from agents_collective.services.authz import HumanActor, require_member
+from agents_collective.services.authz import (
+    AgentActor,
+    HumanActor,
+    require_agent_workspace,
+    require_member,
+)
 from agents_collective.services.events import EventDraft, commit_with_events
 from agents_collective.services.untrusted import response_with_markers
 
@@ -197,7 +202,9 @@ async def create(
     return result
 
 
-async def get(db: AsyncSession, actor: HumanActor, workspace_id: str) -> dict[str, Any]:
+async def get(
+    db: AsyncSession, actor: HumanActor | AgentActor, workspace_id: str
+) -> dict[str, Any]:
     try:
         canonical = str(uuid.UUID(workspace_id)) == workspace_id
     except (ValueError, AttributeError):
@@ -206,7 +213,12 @@ async def get(db: AsyncSession, actor: HumanActor, workspace_id: str) -> dict[st
         from agents_collective.errors import WorkspaceNotFound
 
         raise WorkspaceNotFound()
-    workspace, member = await require_member(db, actor, workspace_id)
+    if isinstance(actor, AgentActor):
+        workspace, member = await require_agent_workspace(
+            db, actor, workspace_id, permission="workspace:read"
+        )
+    else:
+        workspace, member = await require_member(db, actor, workspace_id)
     if workspace.state not in {"active", "archived"}:
         from agents_collective.errors import WorkspaceNotFound
 
@@ -218,7 +230,7 @@ async def get(db: AsyncSession, actor: HumanActor, workspace_id: str) -> dict[st
             "brief": workspace.brief,
             "brief_version": workspace.brief_version,
             "state": workspace.state,
-            "role": member.role,
+            "role": "viewer" if isinstance(actor, AgentActor) else member.role,
             "secret_scan": workspace.secret_scan,
             "created_at": _iso(workspace.created_at),
         }

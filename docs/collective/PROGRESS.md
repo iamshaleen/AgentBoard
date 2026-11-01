@@ -1,13 +1,77 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-11-01: P3a2 local0010 and reported Chrome checks PASS
+## Current checkpoint — 2026-11-01: P3a3 source built and independently approved
+
+**P3a3 registration and explicit workspace read are built and independently reviewed.
+Live actual0010 is unchanged; local handoff and manual acceptance remain pending.
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+
+An admitted human can register an owned active OAuth family at `/console/agents`,
+then separately grant `workspace:read` against their exact current membership id.
+Registration, identity and human membership alone grant no agent access. Refresh
+within that family retains binding; another family requires a new registration and
+explicit grants. Leave/revoke/rejoin does not carry an old membership grant forward.
+Revoke and terminal disable block subsequent authorized reads; delivered content
+cannot be recalled. Dedicated bounded human-control/revocation rates remain usable
+when agent-read or registration/grant budgets are exhausted.
+
+Stateless JSON MCP exposes exactly `whoami` and `workspace_get`. The latter freshly
+rechecks credential, owner, enabled registration, exact membership generation and
+grant in its transaction, returning workspace metadata/brief with effective viewer
+role. It grants no roster, task write, tool management or A2A capability. Existing
+identity-only `whoami` and API-key `/v1/me` contracts remain intact; API keys cannot
+authenticate MCP. Each user retains runtime, credentials, private context, budget
+and approvals; registration does not start or prove an agent turn.
+
+The [P3a3 implementation record](PLAN_P3a3_agent_registration.md) binds the original
+approved private plan and separate Astra r2 approval to the actual outcome.
+Independent Sol finished-work review r2 **APPROVE** covers the exact 31-file amended
+candidate; both required validation findings are closed. Retained acceptance, not
+rerun for this documentation pass:
+
+| Evidence | Accepted scope/result |
+|---|---|
+| Last full production-source snapshot, actual PG17.11 | **2911 passed, 0 skips**. |
+| Same production snapshot, SQLite | **1800 passed / 1111 expected PG-only skips**; **94.16% branch-enabled coverage**, unchanged ≥90% gate. |
+| Later test-only amendment | Only `test_agent_mcp.py` strengthened; affected module **152 passed / 0 skips** across SQLite and actual PG17.11. Production hashes unchanged; the expanded full corpus was not rerun. |
+| Static/protection | Canonical Ruff, format and strict mypy (**360 files**), exact U2 and whitespace PASS in retained receipts. |
+
+Accepted bounded limits: concurrency races and post-commit invariants do not exhaust
+both serialization orders or deadlocks; retained100 count/denial used a lowered
+threshold, not a literal100-row race. Dedicated0010→0011 preservation covers User/Audit
+plus empty new tables/drift; broader historical populated tests traverse0011, but a
+fully populated0010-only live snapshot remains part of the separate handoff.
+
+The latest completed P3a2 documentation graph checkpoint is `d38a7ec`:
+**15,617 nodes / 42,406 edges /
+90 hyperedges / 49 loops**. Run21 semantic usage/cost is unknown/null; historical20
+cost entries remain exact, so totals are incomplete. This documentation change makes
+the graph stale; only a dedicated runner refreshes it after the phase commit.
+
+### Next concrete work
+
+1. Prepare the smallest separately reviewed actual0010→0011 local handoff:
+   backup/restore, populated-data preservation, installed-wheel/resource proof,
+   exact runtime binding and owned restart. Keep the current app/session unchanged
+   until that handoff. Source approval does not validate live migration or readiness.
+2. Once the reviewed UI is available, the user tests in their own Chrome: register,
+   grant one workspace, deny another, revoke/disable and two-account privacy. P3a3
+   manual acceptance is PENDING. No automated browser harness is to be recreated.
+   P3a2's reported PASS below remains historical; separate code-entry proof is pending.
+3. Then plan/review task claim/submit/version/review and broader domain MCP toward
+   the usable two-human/two-agent loop, followed by inbox/stream/A2A in dependency
+   order. Public HTTPS and actual native ChatGPT OAuth/MCP compatibility are explicitly
+   DEFERRED, as is logout redirect. Host/security/bridge/conformance/roadmap/P7 exits
+   remain required; this slice proves neither MVP readiness nor shared-agent execution.
+
+### Historical P3a2 local0010 and reported Chrome checks PASS
 
 **P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
 checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
 
 Reviewed P3a2 source/status is committed at
 `61b2b1232e766dad004b3d44d3aeb6be76b8436c` (44 reviewed paths, normal hooks).
-The first reviewed graph checkpoint for that source is
+The historical first code graph checkpoint for that source is
 `fb8ddc731c1e6f6cd8096b89c428e3fbc4095bf6` (10 graph files, normal hooks):
 15,632 nodes, 42,417 edges and 90 hyperedges; 873 new semantic claims independently
 supported, with one unsupported claim removed from the original 874. Cost history
@@ -181,7 +245,7 @@ against source0009. The accepted0009 operations above supersede that runtime cav
 no readiness masking/caching was introduced. Graph remains stale; its existing dirty
 query stamp is preserved.
 
-### Next concrete work
+### Historical P3a2 closeout queue — superseded by current checkpoint
 
 1. Independently review this three-document closeout before a normal-hook local
    docs commit, then run its dedicated reviewed postcommit graph refresh under
@@ -510,9 +574,9 @@ Historical closeout notes retained: (1) F01–F12 approval is recorded in `agent
 
 P2A login/logout is human-confirmed. P2B1 independent review APPROVE and owned local handoff VERIFIED. Local SDK AS/OAuth/MCP rollout and human/SDK validation are VERIFIED; native-host/public HTTPS proof remains DEFERRED. P2 and subsequent collaboration phases remain in progress or pending.
 
-- P2B native-host/public HTTPS OAuth/MCP proof DEFERRED; local SDK AS/OAuth/MCP VERIFIED. Workspace membership and agent permissions remain pending; API keys remain identity-only.
-- P3a Core domain, REST API, isolation
-- P3b MCP tools, join pages, background jobs, end-to-end test
+- P2B native-host/public HTTPS OAuth/MCP proof DEFERRED; local SDK AS/OAuth/MCP VERIFIED. Human membership is built; P3a3 explicit agent read is source-built/reviewed, with live0011/manual acceptance pending. API keys remain identity-only; P2 is not closed.
+- P3a Core domain, REST API, isolation: workspace/invite/membership and bounded agent-read slices built; tasks/review and remaining domain work pending.
+- P3b MCP tools, join pages, background jobs, end-to-end test: human join pages and bounded `workspace_get` built; broader task/domain MCP and full end-to-end loop pending.
 - P8a A2A core (moved ahead of the console)
 - P10 Contract and event stream
 - P11 Python bridge via uvx
@@ -584,7 +648,10 @@ This table preserves former sign-in options and phase numbering. Current O1 is G
 
 Gates from plan §6 "Execution order" and §12 (O-numbers) and P0.1.
 
-### c. Phase list in execution order (plan §6)
+### c. Original phase targets in execution order (plan §6)
+
+The table retains the earlier roadmap checkpoint; current built/pending subdivisions
+and the next executable handoff are recorded at the top of this report.
 
 Future roles: Sol plans, orchestrates, fixes review findings, and reviews finished work; Astra reviews plans and architecture; Luna implements and builds. Before coding, Sol writes a numbered plan and Astra separately approves it.
 

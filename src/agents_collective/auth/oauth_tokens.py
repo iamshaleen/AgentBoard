@@ -252,7 +252,7 @@ class OAuthTokenStore:
         ).first()
         if identity is None:
             return None
-        family = await db.get(OAuthTokenFamily, identity.family_id)
+        family = await db.get(OAuthTokenFamily, identity.family_id, populate_existing=True)
         if family is None:
             return None
         if locks:
@@ -261,7 +261,11 @@ class OAuthTokenStore:
                 .where(OAuthClient.client_id == family.client_id)
                 .with_for_update()
             )
-        consent_query = select(OAuthConsent).where(OAuthConsent.id == family.consent_id)
+        consent_query = (
+            select(OAuthConsent)
+            .where(OAuthConsent.id == family.consent_id)
+            .execution_options(populate_existing=True)
+        )
         consent = await db.scalar(consent_query.with_for_update() if locks else consent_query)
         if locks:
             await db.scalar(select(User).where(User.id == family.owner_user_id).with_for_update())
@@ -271,7 +275,11 @@ class OAuthTokenStore:
                 .execution_options(populate_existing=True)
                 .with_for_update()
             )
-        pair_query = select(OAuthTokenPair).where(OAuthTokenPair.id == identity.id)
+        pair_query = (
+            select(OAuthTokenPair)
+            .where(OAuthTokenPair.id == identity.id)
+            .execution_options(populate_existing=True)
+        )
         pair = await db.scalar(pair_query.with_for_update() if locks else pair_query)
         if family is None or pair is None:
             return None
@@ -280,8 +288,11 @@ class OAuthTokenStore:
     async def _admitted(
         self, db: AsyncSession, family: OAuthTokenFamily, consent: OAuthConsent | None
     ) -> bool:
-        client = await _stored_client(db, await db.get(OAuthClient, family.client_id))
-        owner = await db.get(User, family.owner_user_id)
+        await db.get(OAuthClientActivity, family.client_id, populate_existing=True)
+        client = await _stored_client(
+            db, await db.get(OAuthClient, family.client_id, populate_existing=True)
+        )
+        owner = await db.get(User, family.owner_user_id, populate_existing=True)
         identities = (
             await db.scalars(select(Identity).where(Identity.user_id == family.owner_user_id))
         ).all()
@@ -363,33 +374,63 @@ class OAuthTokenStore:
                     raise _invalid() from None
                 await asyncio.sleep(0.01 * (attempt + 1))
 
+    async def active_family_in_transaction(
+        self, db: AsyncSession, family_id: str
+    ) -> OAuthTokenFamily | None:
+        family = await db.get(OAuthTokenFamily, family_id, populate_existing=True)
+        if family is None or family.revoked_at is not None or family.refresh_expires_at <= utcnow():
+            return None
+        consent = await db.get(OAuthConsent, family.consent_id, populate_existing=True)
+        if not await self._admitted(db, family, consent):
+            return None
+        live_pair = await db.scalar(
+            select(OAuthTokenPair.id)
+            .where(
+                OAuthTokenPair.family_id == family.id,
+                OAuthTokenPair.revoked_at.is_(None),
+                OAuthTokenPair.rotated_at.is_(None),
+                OAuthTokenPair.access_expires_at > utcnow(),
+            )
+            .limit(1)
+        )
+        return family if live_pair is not None else None
+
     async def load_access(self, raw_token: str) -> AccessToken | None:
+        async with self.factory() as db, db.begin():
+            return await self.load_access_in_transaction(db, raw_token)
+
+    async def load_access_in_transaction(
+        self, db: AsyncSession, raw_token: str
+    ) -> AccessToken | None:
         if not raw_token.startswith("aco_"):
             return None
-        async with self.factory() as db, db.begin():
-            found = await self._resolve(db, raw_token, locks=False)
-            if found is None:
-                return None
-            family, pair, consent = found
-            now = utcnow()
-            if (
-                family.revoked_at is not None
-                or family.refresh_expires_at <= now
-                or pair.revoked_at is not None
-                or pair.rotated_at is not None
-                or pair.access_expires_at <= now
-                or not await self._admitted(db, family, consent)
-            ):
-                return None
-            return AccessToken(
-                token=raw_token,
-                client_id=family.client_id,
-                scopes=["collective"],
-                expires_at=int(pair.access_expires_at.timestamp()),
-                resource=family.resource,
-                subject=family.owner_user_id,
-                claims={"iss": self.settings.public_base_url},
-            )
+        found = await self._resolve(db, raw_token, locks=False)
+        if found is None:
+            return None
+        family, pair, consent = found
+        now = utcnow()
+        if (
+            family.revoked_at is not None
+            or family.refresh_expires_at <= now
+            or pair.revoked_at is not None
+            or pair.rotated_at is not None
+            or pair.access_expires_at <= now
+            or not await self._admitted(db, family, consent)
+        ):
+            return None
+        return AccessToken(
+            token=raw_token,
+            client_id=family.client_id,
+            scopes=["collective"],
+            expires_at=int(pair.access_expires_at.timestamp()),
+            resource=family.resource,
+            subject=family.owner_user_id,
+            claims={
+                "iss": self.settings.public_base_url,
+                "family_id": family.id,
+                "pair_id": pair.id,
+            },
+        )
 
     async def load_refresh(self, raw: str, client_id: str) -> TokenIdentity | None:
         """Sanction foreign refresh before SDK's mismatch guard; no rotation here."""

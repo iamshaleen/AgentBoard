@@ -11,6 +11,9 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from agents_collective.api.schemas import (
+    AgentGrant,
+    AgentGrantRevoke,
+    AgentRegister,
     InviteCreate,
     InviteRedeem,
     InviteSelect,
@@ -22,6 +25,7 @@ from agents_collective.api.schemas import (
     WorkspaceTransfer,
 )
 from agents_collective.auth.api_keys import require_admitted_owner
+from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.sessions import (
     clear_join_selection,
     selection_from_session,
@@ -32,14 +36,21 @@ from agents_collective.auth.sessions import (
 from agents_collective.errors import (
     CollectiveError,
     CredentialStoreUnavailable,
+    ForbiddenRole,
     InviteInvalid,
     RateLimited,
     ValidationFailed,
 )
 from agents_collective.security.buckets import RateLimitExceeded
 from agents_collective.security.csrf import require_csrf
+from agents_collective.security.rate_limit import Limiter
 from agents_collective.security.workspace_inputs import WorkspaceSecurityInputs
-from agents_collective.services import invite_service, member_service, workspace_service
+from agents_collective.services import (
+    agent_service,
+    invite_service,
+    member_service,
+    workspace_service,
+)
 from agents_collective.services.authz import HumanActor, require_member
 
 _MAX_PAGE_SIZE = 50
@@ -104,6 +115,26 @@ OPERATIONS.update(
 )
 
 
+OPERATIONS.update(
+    {
+        "connection_list": OperationSpec(
+            "connection_list", False, "agent-control-read", "owned account"
+        ),
+        "agent_list": OperationSpec("agent_list", False, "agent-control-read", "owned account"),
+        "agent_register": OperationSpec("agent_register", True, "agent-configure", "owned account"),
+        "agent_disable": OperationSpec("agent_disable", True, "agent-revoke", "owned account"),
+        "agent_grant": OperationSpec(
+            "agent_grant", True, "agent-configure", "own membership", "viewer"
+        ),
+        "agent_revoke_grant": OperationSpec(
+            "agent_revoke_grant", True, "agent-revoke", "owned stored grant"
+        ),
+    }
+)
+_AGENT_CONTROL_LISTS = {"connection_list", "agent_list"}
+_AGENT_REVOKES = {"agent_disable", "agent_revoke_grant"}
+
+
 def operation(name: str) -> OperationSpec:
     return OPERATIONS[name]
 
@@ -126,10 +157,14 @@ def _query(request: Request, operation_name: str) -> dict[str, str]:
         if key in values:
             bad_query()
         values[key] = value
-    allowed = {"limit", "cursor"} if operation_name in {"workspace_list", "invite_list"} else set()
+    allowed = (
+        {"limit", "cursor"}
+        if operation_name in {"workspace_list", "invite_list", "connection_list", "agent_list"}
+        else set()
+    )
     if set(values) - allowed:
         bad_query()
-    if operation_name not in {"workspace_list", "invite_list"}:
+    if operation_name not in {"workspace_list", "invite_list", "connection_list", "agent_list"}:
         return {}
     limit_raw = values.get("limit", "20")
     if (
@@ -155,6 +190,9 @@ def decode_body(raw: bytes, media: str | None, media_valid: bool) -> tuple[dict[
 
 def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
     models: dict[str, type[BaseModel]] = {
+        "agent_register": AgentRegister,
+        "agent_grant": AgentGrant,
+        "agent_revoke_grant": AgentGrantRevoke,
         "workspace_create": WorkspaceCreate,
         "invite_create": InviteCreate,
         "invite_select": InviteSelect,
@@ -260,7 +298,10 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     )
                 await require_admitted_owner(db, settings, principal.user_id)
                 actor = HumanActor(principal.user_id)
-                limiter.check_workspace_read(principal.user_id)
+                if name in _AGENT_CONTROL_LISTS:
+                    limiter.check_agent_control_read(principal.user_id)
+                elif name not in _AGENT_REVOKES:
+                    limiter.check_workspace_read(principal.user_id)
                 domain = {}
                 if spec.mutation:
                     envelope, form = decode_body(
@@ -278,6 +319,8 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     domain = _domain(name, envelope, form)
                 else:
                     _query(request, name)
+                if name in _AGENT_REVOKES or name in {"agent_register", "agent_grant"}:
+                    limiter.check_agent_mutation(actor.user_id, revoking=name in _AGENT_REVOKES)
                 locked_users = None
                 if name == "workspace_transfer_owner":
                     locked_users = await member_service._lock_transfer_users(
@@ -291,7 +334,42 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     limiter.check_invite_preview(request, settings, actor.user_id)
                 elif name == "invite_redeem":
                     limiter.check_invite_guess(request, settings, actor.user_id)
-                if name == "workspace_create":
+                if name in _AGENT_CONTROL_LISTS:
+                    args = _query(request, name)
+                    if name == "connection_list":
+                        data = await agent_service.list_connections(
+                            db,
+                            actor,
+                            settings,
+                            request.app.state.oauth_store,
+                            limit=int(args["limit"]),
+                            cursor=args.get("cursor"),
+                        )
+                    else:
+                        data = await agent_service.list_for_user(
+                            db, actor, settings, limit=int(args["limit"]), cursor=args.get("cursor")
+                        )
+                elif name == "agent_register":
+                    data = await agent_service.register(
+                        db, actor, settings, request.app.state.oauth_store, **domain
+                    )
+                elif name == "agent_disable":
+                    data = await agent_service.disable(db, actor, settings, path_id or "")
+                elif name == "agent_grant":
+                    data = await agent_service.grant_workspace(
+                        db,
+                        actor,
+                        settings,
+                        request.app.state.oauth_store,
+                        path_id or "",
+                        target_id or "",
+                        **domain,
+                    )
+                elif name == "agent_revoke_grant":
+                    data = await agent_service.revoke_workspace(
+                        db, actor, settings, path_id or "", target_id or "", **domain
+                    )
+                elif name == "workspace_create":
                     limiter.check_workspace_create(principal.user_id)
                     data = await workspace_service.create(
                         db, actor, settings, domain["name"], domain.get("brief", "")
@@ -414,5 +492,26 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
         if name not in {"workspace_create", "workspace_list", "workspace_get"}:
             await _audit_refusal(request, actor.user_id if actor else None, name, exc.code)
         raise
+    except SQLAlchemyError:
+        raise CredentialStoreUnavailable() from None
+
+
+async def run_agent_operation(
+    store: OAuthTokenStore, limiter: Limiter, name: str, workspace_id: str
+) -> dict[str, Any]:
+    # Generic viewer/read registry metadata must never authorize another agent operation.
+    if name != "workspace_get":
+        raise ForbiddenRole()
+    from mcp.server.auth.middleware.auth_context import get_access_token
+
+    from agents_collective.auth.principal import principal_from_access_token
+
+    try:
+        async with store.factory() as db, db.begin():
+            actor = await principal_from_access_token(db, store, get_access_token())
+            limiter.check_agent_read(actor.user_id, actor.family_id, store.settings)
+            return await agent_service.get_workspace(db, actor, workspace_id)
+    except RateLimitExceeded as exc:
+        raise RateLimited(retry_after_seconds=exc.retry_after_seconds) from None
     except SQLAlchemyError:
         raise CredentialStoreUnavailable() from None

@@ -8,7 +8,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents_collective.errors import ForbiddenRole, WorkspaceNotFound
-from agents_collective.models import Member, Workspace
+from agents_collective.models import Agent, AgentWorkspace, Member, User, Workspace
 
 ROLE_ORDER = {"viewer": 0, "member": 1, "admin": 2, "owner": 3}
 
@@ -16,6 +16,64 @@ ROLE_ORDER = {"viewer": 0, "member": 1, "admin": 2, "owner": 3}
 @dataclass(frozen=True, slots=True)
 class HumanActor:
     user_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class AgentActor:
+    user_id: str
+    agent_id: str
+    family_id: str
+
+
+async def require_agent_workspace(
+    db: AsyncSession, actor: AgentActor, workspace_id: str, *, permission: str
+) -> tuple[Workspace, Member]:
+    if not isinstance(actor, AgentActor) or permission != "workspace:read":
+        raise ForbiddenRole()
+    await db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    agent = await db.scalar(
+        select(Agent)
+        .where(Agent.id == actor.agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    await db.get(
+        AgentWorkspace, (actor.agent_id, workspace_id), populate_existing=True, with_for_update=True
+    )
+    owner = await db.get(User, actor.user_id, populate_existing=True)
+    if agent is None or owner is None or owner.disabled_at is not None:
+        raise WorkspaceNotFound()
+    row = (
+        await db.execute(
+            select(Workspace, Member)
+            .join(AgentWorkspace, AgentWorkspace.workspace_id == Workspace.id)
+            .join(Agent, Agent.id == AgentWorkspace.agent_id)
+            .join(Member, Member.id == AgentWorkspace.member_id)
+            .where(
+                Workspace.id == workspace_id,
+                Workspace.state.in_(("active", "archived")),
+                Agent.id == actor.agent_id,
+                Agent.user_id == actor.user_id,
+                Agent.oauth_family_id == actor.family_id,
+                Agent.disabled_at.is_(None),
+                AgentWorkspace.permission == permission,
+                Member.workspace_id == Workspace.id,
+                Member.user_id == actor.user_id,
+                Member.role.in_(tuple(ROLE_ORDER)),
+                Member.left_at.is_(None),
+                Member.revoked_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if row is None:
+        raise WorkspaceNotFound()
+    return row[0], row[1]
 
 
 async def require_member(
@@ -27,6 +85,8 @@ async def require_member(
     for_write: bool = False,
     lock_workspace: bool = False,
 ) -> tuple[Workspace, Member]:
+    if not isinstance(actor, HumanActor):
+        raise ForbiddenRole()
     if lock_workspace:
         await db.scalar(
             select(Workspace)
@@ -60,6 +120,8 @@ async def require_member(
 
 
 def visible_workspace_ids(actor: HumanActor) -> Select[tuple[str]]:
+    if not isinstance(actor, HumanActor):
+        raise ForbiddenRole()
     return (
         select(Member.workspace_id)
         .join(Workspace, Workspace.id == Member.workspace_id)

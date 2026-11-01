@@ -81,3 +81,27 @@ def test_workspace_buckets_have_declared_limits_and_protected_create_prefix() ->
         limiter.check_workspace_create("synthetic-user")
     assert "workspace-create:" in PROTECTED_KEY_PREFIXES
     assert any(key.startswith("workspace-create:") for key in store._protected)
+
+
+def test_agent_read_and_human_control_namespaces_are_disjoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    limiter = Limiter(InMemoryBucketStore())
+    settings = _settings(rl_api_read_per_minute=1)
+    limiter.check_agent_read("owner", "family", settings)
+    with pytest.raises(RateLimitExceeded):
+        limiter.check_agent_read("owner", "family", settings)
+    limiter.check_agent_control_auth(_request(), settings)
+    limiter.check_agent_control_read("owner")
+    for _ in range(20):
+        limiter.check_agent_mutation("owner")
+    with pytest.raises(RateLimitExceeded):
+        limiter.check_agent_mutation("owner")
+    for _ in range(20):
+        limiter.check_agent_mutation("owner", revoking=True)
+    with pytest.raises(RateLimitExceeded):
+        limiter.check_agent_mutation("owner", revoking=True)

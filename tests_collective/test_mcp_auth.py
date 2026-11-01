@@ -122,7 +122,9 @@ async def test_canonical_post_schema_capabilities(
             headers={**headers, "Mcp-Method": "tools/list"},
             json=rpc("tools/list", version=version),
         )
-        tool = listed.json()["result"]["tools"][0]
+        tools = {t["name"]: t for t in listed.json()["result"]["tools"]}
+        assert set(tools) == {"whoami", "workspace_get"}
+        tool = tools["whoami"]
         assert tool["name"] == "whoami"
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["destructiveHint"] is False

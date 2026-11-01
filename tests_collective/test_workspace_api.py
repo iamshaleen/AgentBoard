@@ -653,6 +653,24 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                 {"Authorization": "Bearer synthetic-upstream-JWT"} if state == "bearer" else {}
             )
             for operation, method, path in (
+                ("connection_list", "GET", "/console/api/agent-connections"),
+                ("agent_list", "GET", "/console/api/agents"),
+                ("agent_register", "POST", "/console/api/agents"),
+                (
+                    "agent_disable",
+                    "POST",
+                    "/console/api/agents/00000000-0000-0000-0000-000000000000/disable",
+                ),
+                (
+                    "agent_grant",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/agents/00000000-0000-0000-0000-000000000000/grant",
+                ),
+                (
+                    "agent_revoke_grant",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/agents/00000000-0000-0000-0000-000000000000/revoke",
+                ),
                 ("workspace_create", "POST", "/console/api/workspaces"),
                 ("workspace_list", "GET", "/console/api/workspaces"),
                 (
@@ -858,6 +876,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
 
     from fastapi.routing import APIRoute
 
+    from agents_collective.api.console_agents import router as agents_router
     from agents_collective.api.console_members import router as members_router
     from agents_collective.api.console_workspaces import router
     from agents_collective.api.join import router as join_router
@@ -867,6 +886,12 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         key: (spec.policy, spec.min_role, spec.mutation, spec.rate_action)
         for key, spec in OPERATIONS.items()
     } == {
+        "connection_list": ("owned account", None, False, "agent-control-read"),
+        "agent_list": ("owned account", None, False, "agent-control-read"),
+        "agent_register": ("owned account", None, True, "agent-configure"),
+        "agent_disable": ("owned account", None, True, "agent-revoke"),
+        "agent_grant": ("own membership", "viewer", True, "agent-configure"),
+        "agent_revoke_grant": ("owned stored grant", None, True, "agent-revoke"),
         "workspace_create": ("admitted-human provision", None, True, "create"),
         "workspace_list": ("membership-filtered read", None, False, "read"),
         "workspace_get": ("membership", "viewer", False, "read"),
@@ -892,9 +917,21 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
     }
     assert {
         (route.path, tuple(sorted(route.methods or set())))
-        for route in [*router.routes, *members_router.routes, *join_router.routes]
+        for route in [
+            *router.routes,
+            *members_router.routes,
+            *join_router.routes,
+            *agents_router.routes,
+        ]
         if isinstance(route, APIRoute)
     } == {
+        ("/console/agents", ("GET",)),
+        ("/console/api/agents", ("GET",)),
+        ("/console/api/agent-connections", ("GET",)),
+        ("/console/api/agents", ("POST",)),
+        ("/console/api/agents/{agent_id}/disable", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/grant", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/revoke", ("POST",)),
         ("/console/workspaces", ("GET",)),
         ("/console/workspaces/{workspace_id}", ("GET",)),
         ("/console/api/workspaces", ("GET",)),
@@ -920,6 +957,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
     registered_all = set()
     for source in (
         "src/agents_collective/api/console_workspaces.py",
+        "src/agents_collective/api/console_agents.py",
         "src/agents_collective/api/console_members.py",
         "src/agents_collective/api/join.py",
     ):
@@ -938,7 +976,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "_run"
+            and node.func.id in {"_run", "_mutate"}
             and len(node.args) > 1
             and isinstance(node.args[1], ast.Constant)
         }
@@ -1141,6 +1179,7 @@ async def test_inflight_authority_serializes_revoke_or_disable(  # noqa: PLR0915
 async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> None:
     from fastapi.routing import APIRoute
 
+    from agents_collective.api.console_agents import router as agents_router
     from agents_collective.api.console_members import router as members_router
     from agents_collective.api.console_workspaces import router
     from agents_collective.api.join import router as join_router
@@ -1148,7 +1187,12 @@ async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> 
     app, (owner, _) = workspace_app
     declared = {
         (route.path, method)
-        for route in [*router.routes, *members_router.routes, *join_router.routes]
+        for route in [
+            *router.routes,
+            *members_router.routes,
+            *join_router.routes,
+            *agents_router.routes,
+        ]
         if isinstance(route, APIRoute)
         for method in route.methods or set()
         if "workspaces" in route.path

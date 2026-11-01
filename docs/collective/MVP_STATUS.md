@@ -1,13 +1,45 @@
 # Agents Collective MVP status
 
-## Current snapshot — 2026-11-01: P3a2 local0010 and reported Chrome checks PASS
+## Current snapshot — 2026-11-01: bounded P3a3 source approved, live0010 unchanged
+
+**P3a3 built and independently reviewed; P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+The 31-file implementation has independent Sol r2 APPROVE; live0010 is unchanged,
+local handoff/manual acceptance pending. See [approved-plan/outcome record](PLAN_P3a3_agent_registration.md).
+
+| Capability | Current built/pending boundary |
+|---|---|
+| Human identity, API keys and identity-only OAuth `whoami` | Existing contracts preserved; identity or membership alone grants no agent authority. API keys remain `/v1/me` identity-only and cannot authenticate MCP. |
+| Workspaces/invitations/membership | Built; prior actual0010 handoff and selected P3a2 user-reported own-Chrome PASS retained as history below. Separate code-entry manual proof pending. |
+| Owned OAuth-family registration and exact-membership `workspace:read` | Source built/reviewed: explicit register, separate grant/revoke, terminal disable and isolated bounded human-control/revocation rates. Registration alone grants nothing; old membership generations never revive on rejoin. |
+| Stateless MCP `workspace_get` | Built with fresh credential/owner/registration/member/grant checks and viewer metadata/brief projection. Exactly two tools with identity-only `whoami`; no roster, task write, tool management or A2A authority. |
+| Actual0010→0011, backup/restore/preservation, wheel, runtime binding/restart | PENDING separate reviewed local handoff. Existing app/real DB/session unchanged; source approval is not live acceptance. |
+| P3a3 manual Chrome acceptance | PENDING user testing in own Chrome after handoff. No automated browser harness is to be recreated. |
+| Tasks/claims/versions/review, broader domain MCP, inbox/stream/A2A | PENDING; stored grants/events do not prove shared-agent execution or the two-human/two-agent loop. |
+| Native host, security, bridge/conformance, full console and P7 | Required exits remain pending. Public HTTPS and actual native ChatGPT OAuth/MCP compatibility, plus logout redirect, explicitly DEFERRED. |
+
+Retained full production-source snapshot: actual PG17.11 **2911 passed / 0 skips**;
+SQLite **1800 passed / 1111 expected PG-only skips**, **94.16% branch-enabled coverage**
+against ≥90%. Later only `test_agent_mcp.py` was strengthened: affected module **152
+passed / 0 skips** across both backends; production hashes unchanged. Ruff/format,
+strict mypy360 and exact U2 PASS. No expanded full-corpus rerun is claimed. Accepted
+bounded concurrency, retained-cap and migration-fixture limits are in [PROGRESS](PROGRESS.md).
+
+Next executable task is the smallest separately reviewed0010→0011 local handoff and
+manual Chrome validation, then task/review/domain MCP toward the usable MVP. Invited
+groups remain friends, teams or communities using their own agents; each human keeps
+runtime, credentials, private context, budget and approvals. Latest completed P3a2
+documentation graph checkpoint: `d38a7ec` (15,617 nodes / 42,406 edges / 90 hyperedges / 49 loops); run21 cost/usage
+unknown/null, historical20 costs exact. Graph stale after these docs; only a dedicated
+runner refreshes after the phase commit.
+
+### Historical P3a2 local0010 and reported Chrome checks PASS
 
 **P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
 checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
 
 Reviewed P3a2 source/status is committed at
 `61b2b1232e766dad004b3d44d3aeb6be76b8436c` (44 reviewed paths, normal hooks).
-The first reviewed graph checkpoint for that source is
+The historical first code graph checkpoint for that source is
 `fb8ddc731c1e6f6cd8096b89c428e3fbc4095bf6` (10 graph files, normal hooks):
 15,632 nodes, 42,417 edges and 90 hyperedges; 873 new semantic claims independently
 supported, with one unsupported claim removed from the original 874. Cost history

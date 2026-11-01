@@ -966,3 +966,22 @@ async def test_missing_activity_during_issuance_rolls_back_code_and_pair(
         assert (await db.scalars(select(OAuthAuthorizationCode.consumed_at))).one() is None
         assert await db.scalar(select(func.count()).select_from(OAuthTokenPair)) == 0
         assert (await db.scalars(select(OAuthConsent.lifecycle))).one() == "issued"
+
+
+async def test_access_transaction_preserves_verified_server_provenance(http_flow: Harness) -> None:
+    h = http_flow
+    store = OAuthTokenStore(h.factory, h.settings)
+    pair = await store.exchange_code(**await issued(h))
+    assert pair.refresh_token is not None
+    snapshot = await store.load_access(pair.access_token)
+    assert snapshot is not None and snapshot.claims
+    async with h.factory.begin() as db:
+        verified = await store.load_access_in_transaction(db, pair.access_token)
+        assert verified is not None and verified.claims == snapshot.claims
+        assert set(verified.claims) == {"iss", "family_id", "pair_id"}
+        row = await db.get(OAuthTokenPair, verified.claims["pair_id"])
+        assert row is not None and row.family_id == verified.claims["family_id"]
+        assert await store.load_access_in_transaction(db, pair.refresh_token) is None
+        row.revoked_at = utcnow()
+        await db.flush()
+        assert await store.load_access_in_transaction(db, pair.access_token) is None

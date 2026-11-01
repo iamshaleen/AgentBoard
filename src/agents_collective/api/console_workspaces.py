@@ -137,7 +137,8 @@ def _list_html(data: dict[str, Any], csrf: str, limit: int = 20) -> str:
         next_link = "<a rel='next' href='" + html.escape(url, quote=True) + "'>Next page</a>"
     token = html.escape(csrf, quote=True)
     return (
-        "<h1>Your workspaces</h1><p><a href='/join'>Join a workspace</a></p><ul>"
+        "<h1>Your workspaces</h1><a href='/console/agents'>Your agents</a>"
+        "<p><a href='/join'>Join a workspace</a></p><ul>"
         + rows
         + "</ul>"
         + next_link
@@ -192,7 +193,8 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
         + html.escape(data["id"], quote=True)
         + "/invites'>Invitations</a> · <a href='/console/workspaces/"
         + html.escape(data["id"], quote=True)
-        + "/members'>Members</a></nav><h2>Brief</h2><pre>"
+        + "/members'>Members</a> · <a href='/console/agents'>Your agents</a></nav>"
+        "<h2>Brief</h2><pre>"
         + html.escape(data["brief"])
         + "</pre><a href='/console/workspaces'>Back to workspaces</a>"
     )

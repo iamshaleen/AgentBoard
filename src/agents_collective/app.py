@@ -33,6 +33,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agents_collective.api.account import router as account_router
+from agents_collective.api.console_agents import router as console_agents_router
 from agents_collective.api.console_keys import router as console_keys_router
 from agents_collective.api.console_members import router as console_members_router
 from agents_collective.api.console_workspaces import router as console_workspaces_router
@@ -602,6 +603,7 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.include_router(account_router)
     app.include_router(console_keys_router)
     app.include_router(console_workspaces_router)
+    app.include_router(console_agents_router)
     app.include_router(console_members_router)
     app.include_router(join_router)
     app.include_router(login_router)

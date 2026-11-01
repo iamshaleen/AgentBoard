@@ -1,3 +1,4 @@
+# ruff: noqa: F811, PLR2004
 from __future__ import annotations
 
 from typing import Any
@@ -7,6 +8,8 @@ import pytest
 from agents_collective.errors import WorkspaceNotFound
 from agents_collective.services.authz import HumanActor
 from agents_collective.services.workspace_service import create, get
+from tests_collective.test_agents import agent_world  # noqa: F401
+from tests_collective.test_oauth_flow import mounted_flow  # noqa: F401
 
 
 async def test_nonmember_get_is_opaque(key_store: Any) -> None:
@@ -65,3 +68,24 @@ async def test_all_role_thresholds_and_terminal_memberships(key_store: Any) -> N
             await db.begin()
             with pytest.raises(WorkspaceNotFound):
                 await require_member(db, HumanActor(peer), workspace_id)
+
+
+async def test_granted_agent_cannot_use_generic_human_checks(agent_world: Any) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from agents_collective.errors import ForbiddenRole
+    from agents_collective.services.authz import require_member, visible_workspace_ids
+    from tests_collective.test_agents import grant
+
+    w = agent_world
+    assert (await grant(w)).status_code == 200
+    async with w.h.factory() as db:
+        for actor in (w.agent, SimpleNamespace(user_id=w.actor.user_id)):
+            for min_role in ("viewer", "owner"):
+                with pytest.raises(ForbiddenRole):
+                    await require_member(db, cast(Any, actor), w.wid, min_role=min_role)
+            with pytest.raises(ForbiddenRole):
+                visible_workspace_ids(cast(Any, actor))
+        assert (await require_member(db, w.actor, w.wid))[1].id == w.mid
+        assert w.wid in (await db.scalars(visible_workspace_ids(w.actor))).all()

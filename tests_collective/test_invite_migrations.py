@@ -136,7 +136,7 @@ async def test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults( 
 
     before, old_objects = await snapshot(), await objects()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0010"
+    assert await current_revision(engine) == "0011"
     assert await snapshot() == before
     after_objects = await objects()
     for table, kinds in old_objects.items():
@@ -182,7 +182,7 @@ async def test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults( 
         await conn.run_sync(checks)
     with pytest.raises(NotImplementedError, match="forward-only"):
         await revision("0009", down=True)
-    assert await current_revision(engine) == "0010" and await snapshot() == before
+    assert await current_revision(engine) == "0011" and await snapshot() == before
 
 
 async def test_new_schema_enforces_context_pair_exclusivity_and_digest_uniqueness(

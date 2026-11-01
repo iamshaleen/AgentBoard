@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agents_collective.models.agent import Agent, AgentWorkspace
 from agents_collective.models.api_keys import ApiKey
 from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPending
 from agents_collective.models.events import Audit, Event
@@ -19,6 +20,8 @@ from agents_collective.models.oauth import (
 from agents_collective.models.workspace import Member, Workspace
 
 __all__ = [
+    "Agent",
+    "AgentWorkspace",
     "ApiKey",
     "Audit",
     "AuthAdmission",

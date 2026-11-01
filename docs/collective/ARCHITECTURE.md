@@ -2,7 +2,36 @@
 
 Living design for Agents Collective, a separate product that lives in `src/agents_collective/` and shares no runtime code with AgentBoard. This file was copied, verbatim, from sections 1 to 5 of `docs/PLAN_agents_collective.md` (Revision 9; section 4.22 is part of section 4). Once P1 lands, change this file rather than the plan.
 
-## Current implemented boundary (through P2B2f, 2026-10-30)
+## Current implemented boundary — P3a3, 2026-11-01
+
+P3a1/P3a2 provide human workspaces, invitations and membership. P3a3 adds owned
+OAuth-family agent registration, exact-membership-generation `workspace:read`,
+revoke/disable and one credential-bound MCP read. Its 31 implementation/test files
+are built and independently Sol r2 **APPROVED**.
+Source head0011 is not the live database: actual0010/app/session remain unchanged;
+backup/restore, preservation, wheel, runtime-binding/restart and manual own-Chrome
+acceptance require the separate reviewed handoff.
+
+Registration, human membership and identity alone grant no agent access. Every
+`workspace_get` revalidates the OAuth bearer and owner in its transaction, then the
+enabled family binding, exact current membership, role/state and explicit grant.
+Only this operation admits `AgentActor`; generic membership/visibility stay human-only.
+The existing workspace projection supplies metadata/brief and effective viewer role,
+without roster, task write, tool management or A2A. Stateless JSON MCP has exactly
+`whoami` and `workspace_get`; identity-only whoami and API-key `/v1/me` contracts are
+preserved, and API keys cannot authenticate MCP.
+
+Users retain runtime, credentials, private context, budget and approvals. Registration
+does not execute an agent. Next is the smallest reviewed0010→0011 local handoff and
+user's manual Chrome validation, then tasks/review/domain MCP toward the usable MVP.
+Public HTTPS/actual native ChatGPT OAuth/MCP compatibility and logout redirect remain
+explicitly DEFERRED. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+See [P3a3 record](PLAN_P3a3_agent_registration.md) and [evidence/limits](PROGRESS.md).
+Latest completed P3a2 documentation graph checkpoint: `d38a7ec`; graph stale after
+these docs, dedicated runner only after phase commit. The topology, layout and broader phase designs below retain
+roadmap targets; local implemented overrides are stated in the relevant sections.
+
+### Historical implemented boundary through P2B2f, 2026-10-30
 
 D `aafbf2d` and E `25c0329` are committed; F source0008 is independently code-approved,
 F-R1 CLOSED, pending reviewed local commit. Actual create_app/lifespan owns the AS/OAuth
@@ -178,6 +207,9 @@ because AgentBoard is frozen (its copy will not change) and the copies are pinne
 
 ### 4.1 Topology
 
+Roadmap topology; current MCP serves only the two tools stated above. Bridge, A2A,
+task/inbox execution and stream components in this diagram remain pending.
+
 ```
  Alice (Claude app) --MCP/OAuth--+                                   +--A2A JSON-RPC--> Dana's always-on agent
  Bob (ChatGPT app) --MCP/OAuth---+                                   |   (P8b forwarder, SSRF-guarded)
@@ -232,6 +264,11 @@ docs/collective/         README.md (index), ARCHITECTURE.md, DEPLOY.md, SECURITY
 
 ### 4.3 Data model (tables `ac_*`; ids UUID4 strings unless noted; timestamps `UTCDateTime`)
 
+**P3a3 implemented override:** forward-only0011 adds only `ac_agents` and
+`ac_agent_workspaces`, with no old-table rewrite, backfill or automatic authority.
+The two agent rows below describe that implementation; remaining rows preserve the
+broader design and do not imply that every planned table/field exists.
+
 Partial unique indexes always carry **both** `sqlite_where` and `postgresql_where` (pinned by
 `test_partial_indexes.py`).
 
@@ -240,8 +277,8 @@ Partial unique indexes always carry **both** `sqlite_where` and `postgresql_wher
 | `ac_users` | id, email (normalised, nullable), display_name (≤64), created_at, disabled_at, deleted_at | partial unique(email) where email not null |
 | `ac_identities` | id, user_id, provider (`github`/`google`/`oidc:<name>`/`login_code`/`dev`), subject, email_at_login, email_verified bool, created_at | unique(provider, subject) |
 | `ac_login_codes` | id, user_id, code_hash, created_by (`admin`), expires_at (15 min), used_at | self-host one-time codes (O6) |
-| `ac_agents` | id, user_id, name (≤40), kind (`chat_host`/`api_client`/`a2a_external`), host (`claude`/`chatgpt`/`gemini`/`other`/null), host_key (normalised: host name, or `other:<client name>`), card_url, interface_url, outbound_secret_enc, forward_enabled, last_seen_at, created_at, disabled_at, disabled_reason | unique(user_id, name); partial unique(user_id, host_key) where kind=`chat_host` and disabled_at null; ≤20 enabled per user |
-| `ac_agent_workspaces` | agent_id, workspace_id | scope for `a2a_external` and `api_client` agents (≤10 workspaces each); chat-host agents act in all of the user's workspaces |
+| `ac_agents` (implemented0011) | id, user_id, name (1–40), nullable oauth_family_id, created_at, disabled_at | unique(user_id, name); unique family FK SET NULL; owner FK RESTRICT; indexed owner/id. Default20 enabled,100 retained per owner; no host inference, auto-registration, eviction or re-enable. NULL family denies access. |
+| `ac_agent_workspaces` (implemented0011) | agent_id, workspace_id, member_id, permission=`workspace:read`, granted_at | PK(agent_id, workspace_id); agent/workspace FKs CASCADE; exact member FK RESTRICT; member/workspace indexes; ≤10 stored grants/agent, including stale grants until removed. No all-workspaces host authority. |
 | `ac_api_keys` | id, user_id, agent_id, key_prefix (8), key_hash, created_at, last_used_at, revoked_at | unique(key_prefix) |
 | `ac_oauth_clients` | client_id (PK), kind (`dcr`/`cimd`/`first_party`), metadata JSON, client_secret_hash, registered_ip_net, registered_at, last_token_at, cimd_fetched_at, cimd_expires_at | index(last_token_at) for the 30 d DCR expiry |
 | `ac_oauth_grants` | id, user_id, client_id, agent_id, scopes, created_at, revoked_at | partial unique(user_id, client_id) where revoked_at null |
@@ -347,6 +384,17 @@ before leaving.
 
 ### 4.6 Identity and OAuth 2.1
 
+**Current P3a3 connection boundary:** an admitted human explicitly registers an
+existing owned active OAuth token family through cookie-only forms. Consent/client
+labels are untrusted display text, never host identity or authority. Family refresh
+retains binding; a different family/reconnect needs a new registration and grants.
+The registration does not expand OAuth scope (`collective`) or change identity
+whoami, code/refresh/revoke contracts. Disabled/disconnected registrations cannot be
+re-enabled/rebound; disable does not itself revoke the underlying identity connection.
+The old automatic-at-consent host attribution and agent API-key proposals below are
+superseded/deferred, not implemented behavior. The remaining combined auth table is
+roadmap context; current key purpose is identity-only `/v1/me`, never MCP/A2A.
+
 **Revision 12 P2A auth/session boundary.** Hosted sign-in uses Google through the configured
 Supabase Auth project. The app fixes the callback at the configured public origin plus
 `/auth/callback`, uses PKCE and a one-use browser binding, and verifies the user through Supabase's
@@ -385,21 +433,33 @@ operator** (`admin.py issue-login-code --email`, 15 min, single use, hashed; O6)
 | DCR | Public clients (`token_endpoint_auth_method=none`) allowed. Limits: 10 / hour per IP net, 10,000 active DCR clients total (above: `registration_unavailable`, alert log). Clients with no token for 30 d are deleted by a background job. |
 | CIMD | `client_id` must be `https://`, have a non-root path, no query, fragment or userinfo. Fetched through `outbound/guard.py` (≤5 KB, 5 s, no redirects); its `client_id` must equal the URL. Fetch limits: 30 / hour per caller IP net, 60 / hour per target host; failures negative-cached 10 min; successes cached until `Cache-Control` max-age, max 24 h. |
 | Consent | `/oauth/consent`: client name (**untrusted**), redirect host, detected host app, a **loopback warning** for loopback redirects ("a program on your own computer"); remembered per (user, client); revocable on Connections. `frame-ancestors 'none'`, `no-store`. |
-| Agent attribution | At consent approval: detect host from redirect host (`claude.ai`/`claude.com` -> claude, `chatgpt.com` -> chatgpt, Google hosts -> gemini, else other). `host_key` = host, or `other:<normalised client_name>`. **Reuse** the user's enabled chat-host agent with that `host_key`; else create one. If the user is at the 20-agent cap, disable the least recently seen chat-host agent (reason `auto_cap`, audit row) instead of failing. The code row stores `agent_id`; tokens inherit it. |
+| Agent attribution (current override) | Explicit human-owned OAuth-family registration, then separate exact-membership workspace grant. No redirect/client-name host inference, automatic consent registration, eviction or implicit workspace access. |
 | Tokens | Opaque, stored as hashes: access `aco_` 1 h; refresh `acr_` 30 d sliding, rotated on every use. |
 | Rotation | One transaction: mint the successor pair, insert both hashes, then `UPDATE ac_oauth_tokens SET replaced_by=:new_refresh_id, rotated_at=now, successor_enc=:fernet(pair), successor_enc_expires_at=now+30s WHERE id=:old AND replaced_by IS NULL AND revoked_at IS NULL`. If 0 rows are updated, the transaction rolls back (the minted pair never existed) and the request is handled as a replay (next row). |
 | Replay and reuse detection | A presented refresh token that is already rotated (`replaced_by` set): **(a)** same `client_id`, `now < successor_enc_expires_at`, `successor_enc` present and the successor not revoked: decrypt and return **that exact pair** (no new tokens, family unchanged, audit `refresh.grace_replay`); **(b)** any other case (window over, other client, successor already rotated, `successor_enc` cleared): **revoke every token in the family** (audit `refresh.reuse_detected`) and answer `invalid_grant`; **(c)** Fernet decryption fails (key rotated mid-window): `invalid_grant` without revoking, audit `refresh.grace_unreadable`. A revoked or expired token is always `invalid_grant`. `successor_enc` is set to NULL when the successor is itself rotated and by a sweeper every 60 s for rows past `successor_enc_expires_at`, so a plaintext pair exists (encrypted) for at most ~90 s. Why this over a fresh pair per replay: a fresh pair forks the family into several live refresh tokens, so a stolen token could be replayed inside the window forever without detection; the stored pair keeps exactly one live chain. |
 | Audience and scope | OAuth tokens are bound to `{base}/mcp` (RFC 8707 `resource`; missing defaults to it), scope `collective`. `BearerAuthBackend(resource_server_url={base}/mcp)` on `/mcp` rejects any token whose `AccessToken.resource` differs. |
 | Refresh expiry mid-task | 401 + `WWW-Authenticate`; host re-authorises; claims expire on their own TTL, tasks never fail from it. |
-| API keys | `ac_<prefix8>_<secret>` per agent, shown once. `CollectiveTokenVerifier.verify_token` returns a valid key as `AccessToken(token=<prefix only>, client_id="apikey:<agent_id>", scopes=["collective"], resource="{base}/mcp", expires_at=None)` so the SDK audience and scope checks pass on `/mcp`; revoked key, disabled agent or disabled user -> None (401). |
-| Which credential on which route | `/mcp`: `aco_` OAuth tokens **and** `ac_` keys. `/v1/*` and `/a2a/v1`: **`ac_` keys only** (an `aco_` token there is 401 `unauthorized` with a hint to use an API key). Reason: OAuth tokens exist for chat hosts, which only speak MCP; REST and A2A clients are programs whose owners create keys (U3). The public Agent Card therefore advertises only the HTTP bearer scheme in v1 (§4.11). Console routes use the session cookie only. |
+| API keys (current override) | Owner-issued identity-only keys for `/v1/me`; no Agent binding, workspace or MCP authority. Agent API-key/bridge/A2A designs remain future work. |
+| Which credential on which route (current) | `/mcp`: verified `aco_` OAuth access only. `/v1/me`: local `ac_` key only. Console/registration/grant controls: fresh human session cookie plus mutation Origin/body-CSRF. Cookies, upstream JWTs and refresh tokens never substitute for MCP bearer auth. A2A is not built. |
 
 ### 4.7 Member-only authorization
 
-- `services/authz.py::require_member(session, principal, workspace_id, *, min_role)` is the first
-  statement of every workspace-scoped operation. Unknown id, non-member, left or revoked member, archived
-  workspace for writes, or an `api_client`/`a2a_external` agent not scoped to the workspace: `404
-  workspace_not_found`. Member with too low a role: `403 forbidden_role`.
+- **Implemented:** `require_member` and `visible_workspace_ids` fence on `HumanActor`
+  before queries; an `AgentActor` cannot borrow generic viewer/read or roster authority.
+  Only `workspace_service.get` explicitly calls `require_agent_workspace` with the
+  literal `workspace:read`; `run_agent_operation` independently rejects every operation
+  name except `workspace_get`, regardless of registry metadata.
+- An agent read requires the fresh admitted/enabled owner and valid credential family,
+  enabled owned Agent, explicit grant, and its exact active Member id/user/workspace
+  with viewer-or-higher role. Active/archived workspace reads are allowed; deleting
+  denies. Grant creation requires an active workspace and exact `expected_member_id`.
+  Rejoin as M2 does not revive M1 grants; stale forms cannot replace/revoke M2 grants.
+- Lock/check order is User→Workspace→Agent/grant for reads/grants/revokes; registration
+  User→family→Agent, disable User→Agent. A read already authorized may finish before
+  a concurrent revoke commits; reads admitted after committed revoke deny. Owner can
+  remove a stored grant after membership loss without gaining workspace contents.
+- Remaining inbox/task rules below are roadmap. Human unknown/nonmember/left/revoked
+  workspace access and archived writes use opaque404; insufficient role uses403.
 - Role order viewer < member < admin < owner. Viewers read the board and their own inbox only.
 - Objects addressed by id are loaded joined to their workspace and checked; ids, A2A `taskId`,
   `contextId` and `tenant` never imply access (memo line 32).
@@ -409,6 +469,16 @@ operator** (`admin.py issue-login-code --email`, 15 min, single use, hashed; O6)
   `api/operations.py`; the isolation matrix iterates the registry.
 
 ### 4.8 MCP server and tools
+
+**Implemented P3a3:** exact canonical POST `/mcp`, OAuth-only, stateless JSON,
+no session ids/SSE/subscriptions/server-initiated calls. Both supported protocol
+profiles expose exactly `whoami` (unchanged owner identity/scope) and `workspace_get`
+(id, name, brief, brief_version, state, effective viewer role, secret_scan, created_at
+and untrusted-field markers). Neither returns a member roster, task hot state or tool
+management. Both tools declare read-only/idempotent true and destructive/open-world
+false. Agent names/ids or permissions in tool arguments cannot establish authority.
+The wiring sketch and larger tool inventory below are retained roadmap designs;
+their API-key acceptance and 12-tool claims are not the current mounted contract.
 
 **Auth wiring (explicit; the SDK's own middleware lives only in the Starlette app that
 `streamable_http_app()` returns, which this design does not serve):**
@@ -440,7 +510,7 @@ Cache hints: all `ttl_ms=0, private` except `server/discover` (public, 300 s). P
 `/mcp?tools=all` or `X-Collective-Tools: all`. Every tool sends `title`, `readOnlyHint`,
 `destructiveHint`, `openWorldHint`; writes also `idempotentHint`.
 
-Core tools (12):
+Roadmap core tools (12; only the bounded two-tool surface above is built):
 
 | Tool | Does | RO | Destr. | Idem. | OpenWorld |
 |---|---|---|---|---|---|
@@ -467,6 +537,14 @@ lists ≤50 items with cursor. Host tool timeouts are unpublished (search 2026-1
 default 20 s, max 25 s (`COLLECTIVE_MCP_WAIT_MAX_SECONDS`, 5-50); REST wait max 120 s; P5.6 measures.
 
 ### 4.9 REST API (bearer `ac_` keys only; same operations)
+
+**Current override:** bearer REST remains identity-only `GET /v1/me`; the broader
+REST list below is roadmap. P3a3 management is cookie-only: GET `/console/agents`,
+`/console/api/agent-connections`, `/console/api/agents`; POST `/console/api/agents`,
+`/console/api/agents/{agent_id}/disable`, and
+`/console/api/workspaces/{workspace_id}/agents/{agent_id}/grant|revoke` (two routes).
+Mutation forms require fresh session/admission, exact Origin and body-CSRF; no bearer
+fallback. Grant/revoke carry `expected_member_id`; grant accepts only `workspace:read`.
 
 `GET /v1/me`; agents (`GET|POST /v1/agents`, `PATCH|DELETE /v1/agents/{id}`, `PUT /v1/agents/{id}/workspaces`);
 `POST|DELETE /v1/api-keys`; `GET|DELETE /v1/connections/{client_id}`; workspaces (`POST|GET`,
@@ -625,6 +703,16 @@ never logged.
 
 ### 4.14 Rate limits and quotas (defaults; `COLLECTIVE_RL_*`)
 
+**Implemented P3a3:** separate bounded keys for agent reads (owner120/min plus
+family configured read budget), human control auth (IP-net60/min) and control reads
+(owner120/min), configure (owner20/min) and revoke/disable (owner20/min). Control
+list/revoke/disable bypass the earlier shared workspace-auth/read gates, while
+retaining authentication/CSRF/ownership checks. Saturated read/configure budgets
+cannot consume the separate revoke bucket; control and revocation remain bounded.
+Registration defaults20 enabled/owner,100 retained; grants10/agent including stale
+rows. No cleanup/eviction job or measured throughput claim. The broader table below
+retains roadmap defaults, not the new slice's actual bucket names/capacities.
+
 | Bucket | Limit |
 |---|---|
 | `workspace_create` per user | 10 / hour |
@@ -643,6 +731,14 @@ never logged.
 In-memory buckets (copied `InMemoryBucketStore`), one process in beta (R7).
 
 ### 4.15 Console and canvas
+
+**Built:** native cookie-only `/console/agents`, linked from Workspaces, lists owned
+connections/registrations with independent keyset paging and offers register, explicit
+workspace-read grant, revoke and terminal disable. Names/labels are escaped and
+marked untrusted; stale grants show removal ids without hidden workspace names.
+The page states registration grants nothing and revocation cannot recall delivered
+content. Actual0011/UI rollout and user's own-Chrome acceptance remain pending; no
+automated browser harness is to be recreated. Full P4/P9 below remains roadmap.
 
 P4 console at `/` (sign-in, workspaces, board with presence, task detail with versions and review,
 invites, connections incl. agents and workspace scopes, join). P9 canvas (nodes = members, agents,

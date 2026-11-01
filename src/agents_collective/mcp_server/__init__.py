@@ -1,8 +1,9 @@
-"""Exact stateless JSON MCP route. Only freshly verified human identity is exposed."""
+"""Stateless JSON MCP identity and one explicitly granted workspace read."""
 
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from http import HTTPStatus
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from mcp.server.auth.middleware.auth_context import AuthContextMiddleware, get_a
 from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend, RequireAuthMiddleware
 from mcp.server.auth.routes import build_resource_metadata_url
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, JSONRPCError, JSONRPCResponse, RequestId, ToolAnnotations
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
@@ -22,11 +24,18 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agents_collective.api.operations import run_agent_operation
+from agents_collective.api.schemas import WorkspaceOut
 from agents_collective.auth.oauth_token_http import validate_raw_bearer_request
 from agents_collective.auth.oauth_token_provider import LocalOAuthTokenVerifier
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.config import CollectiveSettings
+from agents_collective.errors import CollectiveError, RateLimited
+from agents_collective.security.rate_limit import Limiter
 
+_RATE_ERRORS: ContextVar[list[RateLimited] | None] = ContextVar(
+    "agent_read_rate_errors", default=None
+)
 _RESPONSE_LIMIT = 64 * 1024
 _RESPONSE_ID = TypeAdapter[RequestId | None](RequestId | None)
 
@@ -36,7 +45,9 @@ class _Identity(TypedDict):
     scope: Literal["collective"]
 
 
-def build_server(settings: CollectiveSettings) -> MCPServer[Any]:
+def build_server(
+    settings: CollectiveSettings, store: OAuthTokenStore, limiter: Limiter
+) -> MCPServer[Any]:
     server: MCPServer[Any] = MCPServer("Agents Collective", subscriptions=False)
 
     @server.tool(
@@ -56,6 +67,20 @@ def build_server(settings: CollectiveSettings) -> MCPServer[Any]:
         ):
             raise ValueError("Verified identity required.")
         return {"owner_user_id": token.subject, "scope": "collective"}
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=True, idempotentHint=True, destructiveHint=False, openWorldHint=False
+        )
+    )
+    async def workspace_get(workspace_id: str) -> WorkspaceOut:
+        try:
+            result = await run_agent_operation(store, limiter, "workspace_get", workspace_id)
+            return WorkspaceOut.model_validate(result)
+        except CollectiveError as exc:
+            if isinstance(exc, RateLimited) and (errors := _RATE_ERRORS.get()) is not None:
+                errors.append(exc)
+            raise ToolError("MCP tool call failed") from None
 
     return server
 
@@ -152,7 +177,21 @@ class _SdkResponseBoundary:
             if size > _RESPONSE_LIMIT:
                 raise RuntimeError("MCP response limit.")
 
-        await self.app(scope, receive, buffer)
+        errors: list[RateLimited] = []
+        marker = _RATE_ERRORS.set(errors)
+        try:
+            await self.app(scope, receive, buffer)
+        finally:
+            _RATE_ERRORS.reset(marker)
+        if start is not None and errors:
+            start = {
+                **start,
+                "status": 429,
+                "headers": [
+                    *start.get("headers", []),
+                    (b"retry-after", errors[0].headers.get("Retry-After", "1").encode("ascii")),
+                ],
+            }
         if start is None or not complete:
             raise RuntimeError("Incomplete MCP response.")
         original = bytes(body)
@@ -228,7 +267,7 @@ class _RawBearerGuard:
 def mount(app: FastAPI, store: OAuthTokenStore) -> Starlette:
     settings = store.settings
     resource = AnyHttpUrl(settings.public_base_url + "/mcp")
-    server = build_server(settings)
+    server = build_server(settings, store, app.state.workspace_limiter)
     sdk_app = server.streamable_http_app(
         streamable_http_path="/mcp",
         stateless_http=True,

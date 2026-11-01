@@ -103,6 +103,21 @@ class Limiter:
             now=time.monotonic(),
         )
 
+    def check_agent_control_auth(self, request: Request, settings: CollectiveSettings) -> None:
+        ip = resolve_client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
+        self._consume(f"agent-control-auth:{aggregate_net(ip) or ip}", 60)
+
+    def check_agent_control_read(self, user_id: str) -> None:
+        self._consume(f"agent-control-read:{user_id}", 120)
+
+    def check_agent_mutation(self, user_id: str, *, revoking: bool = False) -> None:
+        key = "agent-revoke" if revoking else "agent-configure"
+        self._consume(f"{key}:{user_id}", 20)
+
+    def check_agent_read(self, user_id: str, family_id: str, settings: CollectiveSettings) -> None:
+        self._consume(f"agent-read-owner:{user_id}", 120)
+        self._consume(f"agent-read-family:{family_id}", settings.rl_api_read_per_minute)
+
     def check_workspace_create(self, user_id: str) -> None:
         check_rate_limit(
             self.store,

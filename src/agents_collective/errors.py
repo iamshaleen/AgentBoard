@@ -58,6 +58,14 @@ class WorkspaceNotFound(CollectiveError):
         super().__init__(self.CODE, self.STATUS, message, details)
 
 
+class AgentNotFound(CollectiveError):
+    CODE: ClassVar[str] = "agent_not_found"
+    STATUS: ClassVar[int] = 404
+
+    def __init__(self) -> None:
+        super().__init__(self.CODE, self.STATUS, "Agent not found.")
+
+
 class ForbiddenRole(CollectiveError):
     CODE: ClassVar[str] = "forbidden_role"
     STATUS: ClassVar[int] = 403

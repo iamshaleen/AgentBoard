@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: PLR2004 (HTTP contract status codes)
+# ruff: noqa: F811, PLR2004 (HTTP contract status codes)
 from typing import Any, cast
 
 import pytest
@@ -10,6 +10,8 @@ from agents_collective.errors import ForbiddenRole, WorkspaceNotFound
 from agents_collective.models import Member, Workspace
 from agents_collective.services.authz import HumanActor, require_member
 from agents_collective.services.workspace_service import create, get
+from tests_collective.test_agents import agent_world, grant  # noqa: F401
+from tests_collective.test_oauth_flow import mounted_flow  # noqa: F401
 
 
 async def test_workspace_role_and_terminal_state_matrix(key_store: Any) -> None:
@@ -227,6 +229,8 @@ async def _policy_snapshot(world: Any) -> dict[str, list[dict[str, Any]]]:
     from sqlalchemy import Table, select
 
     from agents_collective.models import (
+        Agent,
+        AgentWorkspace,
         Audit,
         ConsoleSession,
         Event,
@@ -240,6 +244,8 @@ async def _policy_snapshot(world: Any) -> dict[str, list[dict[str, Any]]]:
         for model in (
             Workspace,
             Member,
+            Agent,
+            AgentWorkspace,
             Invite,
             InviteRedemption,
             Event,
@@ -862,3 +868,32 @@ async def test_mounted_leave_never_substitutes_another_membership(
         await _policy_snapshot(world),
         ("workspace_leave", "workspace_not_found", world.peer.user_id),
     )
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "member", "viewer"])
+@pytest.mark.parametrize("state", ["active", "archived", "deleting", "left", "revoked", "foreign"])
+async def test_agent_grant_membership_policy_matrix(
+    agent_world: Any, role: str, state: str
+) -> None:
+    from sqlalchemy import update
+
+    w = agent_world
+    async with w.h.factory.begin() as db:
+        await db.execute(
+            update(Member)
+            .where(Member.id == w.mid)
+            .values(
+                role=role,
+                left_at=utcnow() if state == "left" else None,
+                revoked_at=utcnow() if state == "revoked" else None,
+            )
+        )
+        if state in {"archived", "deleting"}:
+            await db.execute(update(Workspace).where(Workspace.id == w.wid).values(state=state))
+        if state == "foreign":
+            from tests_collective.test_invites import _user, _workspace
+    if state == "foreign":
+        foreign_owner = await _user(w.h.factory, w.h.settings)
+        w.wid = await _workspace(w.h.factory, w.h.settings, foreign_owner)
+    result = await grant(w)
+    assert result.status_code == (200 if state == "active" else 404), result.text

@@ -18,6 +18,7 @@ from agents_collective.errors import (
 _EXPECTED: tuple[tuple[str, str, int], ...] = (
     ("Unauthorized", "unauthorized", 401),
     ("WorkspaceNotFound", "workspace_not_found", 404),
+    ("AgentNotFound", "agent_not_found", 404),
     ("ForbiddenRole", "forbidden_role", 403),
     ("InviteInvalid", "invite_invalid", 404),
     ("StaleAttempt", "stale_attempt", 409),
