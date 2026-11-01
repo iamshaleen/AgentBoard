@@ -1,0 +1,491 @@
+{
+  "aggregate_semantic_review_sha256": "9d2b461611aea9ab6bf52b1efe333cb4058d750ddcce1019c5691e60810f076a",
+  "baseline": {
+    "edges": 36925,
+    "hyperedges": 76,
+    "nodes": 13861,
+    "source_commit": "833af3359ebaf79721e9750501b1b68dfcfb0b25"
+  },
+  "candidate": {
+    "nodes": 15632,
+    "edges": 42417,
+    "hyperedges": 90,
+    "communities": 1178,
+    "directed": false
+  },
+  "candidate_output_bindings": [
+    {
+      "base_blob": "69987f7955802a7fced1f171a08ce2c63ee8bde3",
+      "blob": "a1309b97971f20251dcafcb9cd23dbc01a95075e",
+      "bytes": 23872634,
+      "changed": true,
+      "path": "graphify-out/graph.json",
+      "sha256": "9ab4f5022f6d500bf347ca130dc72a65777bdf2295926b3caf485510af1d5ae7",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "1e4bad60477a85f3cf1f2e6d1c3163b899c4dedd",
+      "blob": "7b8151e949a598ff47680f1b133f0524f1297799",
+      "bytes": 241304,
+      "changed": true,
+      "path": "graphify-out/GRAPH_REPORT.md",
+      "sha256": "d8b86f7e1cb3ffee0ace625639aa881794eea6b5039b0348358d4fc1d77f0975",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "1154809398cf43a8c36c6fb827326ba747873c2f",
+      "blob": "22bb0b47c09d3a5affc8cd7bf458ccdd7ef3b1c2",
+      "bytes": 986677,
+      "changed": true,
+      "path": "graphify-out/graph.html",
+      "sha256": "41627bc4e13ed812f6c14211cb05dd54cf6b08192067ae3ed72a54fc7a1679b1",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "a2648e1b771c01569894e3f8518a3b43b5d7c022",
+      "blob": "d1dc5494252ccea97da3a34a312de8201d3ce4c6",
+      "bytes": 245668,
+      "changed": true,
+      "path": "graphify-out/manifest.json",
+      "sha256": "0f2b499cd34e00d73790374c701d59017227f3f6979a066ee16a7ea83cf5a3b1",
+      "tracked": true,
+      "changed_from_pre_fix": false
+    },
+    {
+      "base_blob": "aa86642b01a1c23ee6384155a30f50b6cc8c4694",
+      "blob": "a8dc26ddd2eb60fecf9cd13abfc60d3ad0b0765c",
+      "bytes": 11299,
+      "changed": true,
+      "path": "graphify-out/cost.json",
+      "sha256": "d960c609f7e70812b89646b45a6fe6575286c179703167f3e85ff24ae1dfbed3",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "106ccafc473befe0b2efd159174143bb0b24de0b",
+      "blob": "553479c4d8c12e4f38c43d63a5119d08286c4310",
+      "bytes": 1011768,
+      "changed": true,
+      "path": "graphify-out/.graphify_analysis.json",
+      "sha256": "b6aaac8acc9b47bab5cd1febe7a7f54392ad4dcc323fa54518ebd1a25eb00244",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "e20ceb49648acf33538582850f6652fe8594188c",
+      "blob": "d9440a0fbac3aa7daadbbea429d00e9e9771f117",
+      "bytes": 47797,
+      "changed": true,
+      "path": "graphify-out/.graphify_labels.json",
+      "sha256": "4866480fdd17acb4dec87538db6d83a8e4db91ab298e2f18fe60dff4bf438f32",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "536b17f8983faf2fd345cad9cd90968204d0dcea",
+      "blob": "8bcbeafb32171e50fb481db667de574f6952c959",
+      "bytes": 34232,
+      "changed": true,
+      "path": "graphify-out/.graphify_labels.json.sig",
+      "sha256": "2ab56488b6ee74a8b010f332a5355fed5f319e22dafe3e8efa49fdb9d36890a1",
+      "tracked": true,
+      "changed_from_pre_fix": true
+    },
+    {
+      "base_blob": "945c9b46d684f08ec84cb316e1dc0061e361f794",
+      "blob": "975ff92f65b044d191078e1dd46fe59bc8f1190a",
+      "bytes": 94,
+      "changed": true,
+      "path": "graphify-out/.graphify_root",
+      "sha256": "e06dc7e3f58fcdc96a9a4410c40db75c2a3a9c26bb8af7e9c4c53c634de48482",
+      "tracked": true,
+      "changed_from_pre_fix": false
+    }
+  ],
+  "detected_files": 1040,
+  "force": false,
+  "held_manifest_rows_preserved": 64,
+  "historical_reference_anchors": 9,
+  "input_digest_sha256": "c6f896d9f23fd89e9f081e066bbd83106330ea8368893d3fd00176e0601affc5",
+  "integrity": {
+    "baseline_self_loops": 45,
+    "exact_duplicate_edges": 0,
+    "historical_duplicate_hyperedge_id": "agentboard_vs_independent_comparison",
+    "missing_or_dangling_edge_endpoints": 0,
+    "new_duplicate_hyperedge_ids": 0,
+    "self_loops": 49
+  },
+  "new_cost_run_semantic_usage": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "status": "UNKNOWN"
+  },
+  "new_semantic_approval_sha256": "34945433c2411d0f31b58ec095fe2892bbf39cfd516116c6d2297b50cf7f5a89",
+  "new_semantic_claims_approved": 873,
+  "original_cost_runs_preserved": 19,
+  "published": false,
+  "runtime_validation_performed": false,
+  "schema": "p3a2-graph-source-audit-v1",
+  "selected_outside_formats": 12,
+  "selected_public_blobs": 1052,
+  "source_commit": "61b2b1232e766dad004b3d44d3aeb6be76b8436c",
+  "state": "PRIVATE_CORRECTED_CANDIDATE_FOR_BOUNDED_SOL_OUTPUT_REREVIEW",
+  "unchanged_source_references_retained_via_anchors": 41,
+  "historical_reference_endpoints_added": 58,
+  "historical_legacy_edges_restored": 67,
+  "historical_evidence_scope": "Historical baseline reference retained from graph checkpoint 833af3359ebaf79721e9750501b1b68dfcfb0b25 only. Original source hash/location/status describe prior evidence, not validation or implementation status at source commit 61b2b1232e766dad004b3d44d3aeb6be76b8436c. No fresh extraction claim.",
+  "output_review_sha256": "c5717329dbb6db82851b408acbe59339551be0977a860bd60800f501fab9b1df",
+  "corrected_findings": [
+    "F01",
+    "F02",
+    "F03"
+  ],
+  "self_loop_exclusions": [
+    {
+      "edge": {
+        "source": "tests_collective_browser_consent_acceptance_run_case_acae8e_authorize_url",
+        "target": "tests_collective_browser_consent_acceptance_run_case_acae8e_authorize_url",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/browser_consent_acceptance.py",
+        "source_location": "L279",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "13bfccb27ee7c5e6e4b16c68cb318fd748f78e91ea8f1e478a66bb6d571e4a08",
+      "candidate_link_index": 3960,
+      "source_sha256": "e55e134caa0f9d6a7e42379a82a313b7f9f3c3eb0857efee7068e2686f9b116d",
+      "source_commit_blob": "d867eb55ea3452dc1bc93048444de7f1338706c6",
+      "source_line": "            return provider_origin + \"/authorize?\" + urlsplit(super().authorize_url(verifier)).query",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "super() dispatches to the parent implementation, not the currently defined overriding method; false self-call resolution."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_login_logoutform_init",
+        "target": "tests_collective_test_login_logoutform_init",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_login.py",
+        "source_location": "L339",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "34bb23bd6293ad967c2147fd52532d46bdf3b42c816d3e50c8476ec27e5427d5",
+      "candidate_link_index": 4514,
+      "source_sha256": "820d09903737c76e9be6887af796fb3c0739724008cc391d3d18d61972dfc944",
+      "source_commit_blob": "9a15aa58650ddaf06cdaeca47f9d23e64687547c",
+      "source_line": "        super().__init__()",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "super() dispatches to the parent implementation, not the currently defined overriding method; false self-call resolution."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_oauth_authorization_store",
+        "target": "tests_collective_test_oauth_authorization_store",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_oauth_authorization.py",
+        "source_location": "L91",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "1b806f26682f3532ad9b69bd6dde3c63f4f6468819e743520a212fcb043be844",
+      "candidate_link_index": 4675,
+      "source_sha256": "b03dfa7536cc97e0d696ae34c17a7835522dc283db505cbc1ba6652de613dc96",
+      "source_commit_blob": "88978e4c34c8c8b02ef36400a840a305cf199a27",
+      "source_line": "    return Store(",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "store fixture calls the separate dataclass Store (definition L75-L81), not itself; case-folded name collision."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_oauth_client_registry_test_real_transaction_failures_never_report_success_close",
+        "target": "tests_collective_test_oauth_client_registry_test_real_transaction_failures_never_report_success_close",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_oauth_client_registry.py",
+        "source_location": "L519",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "f10b27e241d99977020fd75f189d51e180f5f567fc1fa6ad5e0c5a5b6c42fc31",
+      "candidate_link_index": 4795,
+      "source_sha256": "21156a179d952545d247d3dc5026d79fc9896642e9b58e6bce036ee59aec1ffb",
+      "source_commit_blob": "5fd89c6b46f6e419bdbc4392f3478fae026c4a5b",
+      "source_line": "            await super().close()",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "super() dispatches to the parent implementation, not the currently defined overriding method; false self-call resolution."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_oauth_consent_inputs_init",
+        "target": "tests_collective_test_oauth_consent_inputs_init",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_oauth_consent.py",
+        "source_location": "L339",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "839eadf7a5cb506386a6cebed80959d4efa986417159167fca7f35f9d2ba8cd3",
+      "candidate_link_index": 4866,
+      "source_sha256": "4ee3a7b8711b49d74ee12aea4ecd906e67d74faf6da9d87b3e298b5610cdf3fc",
+      "source_commit_blob": "07cbb28ec5207bd94dace616da46c6b8fc17b1cf",
+      "source_line": "        super().__init__()",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "super() dispatches to the parent implementation, not the currently defined overriding method; false self-call resolution."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_oauth_token_http_test_actual_sdk_fault_response_has_no_plaintext_close",
+        "target": "tests_collective_test_oauth_token_http_test_actual_sdk_fault_response_has_no_plaintext_close",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_oauth_token_http.py",
+        "source_location": "L607",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "5b36e32b1963abf0ecba9260aa732120be331bdee724505ca11dfb9ccbe59df3",
+      "candidate_link_index": 4910,
+      "source_sha256": "0ea36c74084bc3e67db933275a0228532ae7c6ecd3626b520a8ecdfd7b419a36",
+      "source_commit_blob": "0d02facf270a502dcc8fffbb441b7c63192bb29d",
+      "source_line": "            await super().close()",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "super() dispatches to the parent implementation, not the currently defined overriding method; false self-call resolution."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_oauth_tokens_test_atomic_exchange_faults_never_publish_plaintext_close",
+        "target": "tests_collective_test_oauth_tokens_test_atomic_exchange_faults_never_publish_plaintext_close",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_oauth_tokens.py",
+        "source_location": "L444",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "1a2640f4f398cf0afbf9e3b7b6b37b42ed98da42cd2b7a7ce09378f8fb432744",
+      "candidate_link_index": 4936,
+      "source_sha256": "cd9d7179ee67e31826af8e44c4413925ad7efa549be35a01d2fea886a08d1c8a",
+      "source_commit_blob": "efbc1155fb90189930fdda81c88b0407e981f49b",
+      "source_line": "            await super().close()",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "super() dispatches to the parent implementation, not the currently defined overriding method; false self-call resolution."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_oauth_clients_int",
+        "target": "tests_collective_test_oauth_clients_int",
+        "relation": "inherits",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "source_file": "tests_collective/test_oauth_clients.py",
+        "source_location": "L154",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "00bb8d93e5455bcca0bbd2f4d9db9916edc53326f294d83f3f40fddb5143a676",
+      "candidate_link_index": 31305,
+      "source_sha256": "4f7d5f35c9514a5578154b4de738a44b8d63fb18d8f26a65fb0a85c165e5fee9",
+      "source_commit_blob": "ed0dd976c4ea0489f4f98936a271302ef27530e1",
+      "source_line": "class _Int(int):",
+      "disposition": "EXCLUDE_EXACT_NEW_FALSE_SELF_LOOP",
+      "reason": "class _Int(int) inherits the distinct built-in int, not itself; normalized-name collision."
+    }
+  ],
+  "valid_new_recursions": [
+    {
+      "edge": {
+        "source": "src_agents_collective_auth_oauth_clients_validate_payload_copy",
+        "target": "src_agents_collective_auth_oauth_clients_validate_payload_copy",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "src/agents_collective/auth/oauth_clients.py",
+        "source_location": "L34",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "65af288d1dec6cb2cae0547339522b3df117cc348e295135fe765184a84d5327",
+      "candidate_link_index": 3386,
+      "source_sha256": "dddaa5a2a7a08534ae82da8a354d86defde1b248125427a8461ce3b22a7538d2",
+      "source_commit_blob": "898fecfeac44f281819db1cab8bb5025882ca575",
+      "source_line": "                return [copy(child) for child in node]",
+      "disposition": "RETAIN_SOURCE_PROVEN_RECURSION",
+      "reason": "Actual recursive call in the selected source."
+    },
+    {
+      "edge": {
+        "source": "src_agents_collective_logging_redact_value",
+        "target": "src_agents_collective_logging_redact_value",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "src/agents_collective/logging.py",
+        "source_location": "L160",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "5809c4877e1e7cf0e08d34076b8835a108886dec573de1bc01af296637273f2c",
+      "candidate_link_index": 3673,
+      "source_sha256": "76c7f257e1a86f7f7941b7b474562c2f998c1d7fc87d904bc12a2ae37cdf1150",
+      "source_commit_blob": "05da8c5c1f5ff87e57ffe55e4726782215475bb4",
+      "source_line": "            else _redact_value(v, depth=depth + 1)",
+      "disposition": "RETAIN_SOURCE_PROVEN_RECURSION",
+      "reason": "Actual recursive call in the selected source. Logging recursion moved L134 to L160; this is a replacement, not a new recursive behavior."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_app_edge_test_oauth_integration_adds_only_reviewed_public_surface_inventory",
+        "target": "tests_collective_test_app_edge_test_oauth_integration_adds_only_reviewed_public_surface_inventory",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_app_edge.py",
+        "source_location": "L645",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "7d1eed8600410daaeeff34922ed988bcb439f78579aa6bbb586e44fc2d0a1a17",
+      "candidate_link_index": 4070,
+      "source_sha256": "d688a9534d3bbb1b669d1782ae5d670fe42ebe1bf7af6cb9947b19af3ce4c7d3",
+      "source_commit_blob": "6ae4e386712b0a7232b148b83cef2720cf7063df",
+      "source_line": "                result.update(inventory(route.original_router.routes))",
+      "disposition": "RETAIN_SOURCE_PROVEN_RECURSION",
+      "reason": "Actual recursive call in the selected source."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_invite_migrations_test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults_objects_read_normalize",
+        "target": "tests_collective_test_invite_migrations_test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults_objects_read_normalize",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_invite_migrations.py",
+        "source_location": "L116",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "6236a4a132cacfa3c1b6e35bab9b27edb8bb297c0493170979c879738f456f3d",
+      "candidate_link_index": 4242,
+      "source_sha256": "87137b98125caaa2a11b075639e4f3a5b468dfd8bc7629b25033b0586c2c5c74",
+      "source_commit_blob": "e157d7e985610b24029ad264c7ded870c07d70f3",
+      "source_line": "                        return {key: normalize(item) for key, item in value.items()}",
+      "disposition": "RETAIN_SOURCE_PROVEN_RECURSION",
+      "reason": "Actual recursive call in the selected source."
+    },
+    {
+      "edge": {
+        "source": "tests_collective_test_migrations_normalized_drift",
+        "target": "tests_collective_test_migrations_normalized_drift",
+        "relation": "calls",
+        "_origin": "ast",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0,
+        "context": "call",
+        "source_file": "tests_collective/test_migrations.py",
+        "source_location": "L678",
+        "weight": 1.0
+      },
+      "edge_metadata_sha256": "478297a2eb22821cd7cf4b55994b0a6c1d88d580690e49f2a311e305d7a39320",
+      "candidate_link_index": 4605,
+      "source_sha256": "8326e51cbbe27b0d05edc9b61201652ee4f3c7e35b347e7bceec0c02ba93d4fe",
+      "source_commit_blob": "b5091918810ae733c52a9a27ea60abe354616a32",
+      "source_line": "            tuple(_normalized_drift(c) for c in value.c),",
+      "disposition": "RETAIN_SOURCE_PROVEN_RECURSION",
+      "reason": "Actual recursive call in the selected source."
+    }
+  ],
+  "raw_producer_diagnostics_preserved": true,
+  "protected1634_noncommunity_metadata_exact": true,
+  "raw_semantic_shrink_dispositions": [
+    {
+      "source_file": "docs/PLAN_agents_collective.md",
+      "source_sha256": "691054c47b44c7c872df3ab825655154a9c9a1184ac7e81d11bb1d760c2f6da0",
+      "raw_prior_fresh_counts": [
+        43,
+        32
+      ],
+      "candidate_source_counts_with_nine_anchors": [
+        43,
+        33
+      ],
+      "disposition": "APPROVE_EXACT_FRESH_SEMANTIC_REPLACEMENT_ONLY_UNDER_REUSED873CLAIM_REVIEW",
+      "basis": "Selected source bytes and exact16approved blobs are bound; smaller semantic node count alone is not proof of an omission. Fresh semantics may replace old semantics. Historical endpoint/reference preservation is handled independently by F01; no restoration of every old semantic definition and no generic shrink waiver.",
+      "remaining_required_change": "F01 historical reference closure and scope wording"
+    },
+    {
+      "source_file": "docs/collective/ARCHITECTURE.md",
+      "source_sha256": "32eaca437cb101189fde9d947c5537943f479c199baaed057a6e427c3e45946b",
+      "raw_prior_fresh_counts": [
+        34,
+        17
+      ],
+      "candidate_source_counts_with_nine_anchors": [
+        34,
+        21
+      ],
+      "disposition": "APPROVE_EXACT_FRESH_SEMANTIC_REPLACEMENT_ONLY_UNDER_REUSED873CLAIM_REVIEW",
+      "basis": "Selected source bytes and exact16approved blobs are bound; smaller semantic node count alone is not proof of an omission. Fresh semantics may replace old semantics. Historical endpoint/reference preservation is handled independently by F01; no restoration of every old semantic definition and no generic shrink waiver.",
+      "remaining_required_change": "F01 historical reference closure and scope wording"
+    },
+    {
+      "source_file": "docs/collective/MVP_STATUS.md",
+      "source_sha256": "97f7870927761dcc1a42d3ec6b0eee0fda18e412261798a68e970c4e89002dba",
+      "raw_prior_fresh_counts": [
+        9,
+        8
+      ],
+      "candidate_source_counts_with_nine_anchors": null,
+      "disposition": "APPROVE_EXACT_FRESH_SEMANTIC_REPLACEMENT_ONLY_UNDER_REUSED873CLAIM_REVIEW",
+      "basis": "Selected source bytes and exact16approved blobs are bound; smaller semantic node count alone is not proof of an omission. Fresh semantics may replace old semantics. Historical endpoint/reference preservation is handled independently by F01; no restoration of every old semantic definition and no generic shrink waiver.",
+      "remaining_required_change": "Historical anchor evidence_scope wording under F01; do not repeat semantic extraction."
+    },
+    {
+      "source_file": "docs/collective/WORKING_MEMORY.md",
+      "source_sha256": "29e4482ac1a5a1a339aa567689c6d9a9a821b6165411c981d9d140ed5ff22b11",
+      "raw_prior_fresh_counts": [
+        8,
+        7
+      ],
+      "candidate_source_counts_with_nine_anchors": null,
+      "disposition": "APPROVE_EXACT_FRESH_SEMANTIC_REPLACEMENT_ONLY_UNDER_REUSED873CLAIM_REVIEW",
+      "basis": "Selected source bytes and exact16approved blobs are bound; smaller semantic node count alone is not proof of an omission. Fresh semantics may replace old semantics. Historical endpoint/reference preservation is handled independently by F01; no restoration of every old semantic definition and no generic shrink waiver.",
+      "remaining_required_change": "Historical anchor evidence_scope wording under F01; do not repeat semantic extraction."
+    }
+  ],
+  "verification": {
+    "retained_unchanged_tier_edges": 35196,
+    "missing_unchanged_tier_edges": 0,
+    "protected_noncommunity_metadata_exact": 1634,
+    "retained_unchanged_hyperedges": 75,
+    "refreshed_call_proofs": 4,
+    "refreshed_query_proofs": 3,
+    "duplicate_endpoint_pairs": 0,
+    "dangling_endpoints": 0,
+    "self_loops": 49
+  }
+}

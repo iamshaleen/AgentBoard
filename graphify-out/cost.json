@@ -185,6 +185,51 @@
       "committed_input": "833af3359ebaf79721e9750501b1b68dfcfb0b25",
       "prompt_sha256": "f72a6d2dfa67446f06f27a8f0053af1adc8d53b02e393c8472045f6740c6183e",
       "note": "Full skill AST+native semantic pipeline. Final affected pass reuses prior AST and20unchanged semantic inputs, reextracts3statusdocs+finalizedrunnerlog. No external paid calls/providerkeylookup. Numeric0schema placeholders are not measured zero/free usage."
+    },
+    {
+      "date": "2026-11-01T09:24:45.775598+00:00",
+      "source_commit": "61b2b1232e766dad004b3d44d3aeb6be76b8436c",
+      "input_digest_sha256": "c6f896d9f23fd89e9f081e066bbd83106330ea8368893d3fd00176e0601affc5",
+      "files": 1040,
+      "changed_files": 176,
+      "input_tokens": null,
+      "output_tokens": null,
+      "usage_status": "UNKNOWN",
+      "totals_incomplete": true,
+      "totals_complete": false,
+      "structural": {
+        "source_files": 91,
+        "nodes": 1894,
+        "edges": 7386,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "accounting_basis": "Deterministic installed AST extraction uses no LLM; semantic schema zeros are never measurement."
+      },
+      "semantic": {
+        "source_files": 85,
+        "chunks": 16,
+        "nodes": 499,
+        "edges": 359,
+        "hyperedges": 15,
+        "approved_claims": 873,
+        "input_tokens": null,
+        "output_tokens": null,
+        "actual_host_model": null,
+        "requested_model": "gpt-6-luna",
+        "usage_status": "UNKNOWN"
+      },
+      "historical_reference_anchors": 9,
+      "note": "All historical numeric totals and disclosures preserved as incomplete legacy subtotals; current unknown semantic usage excluded from numeric arithmetic.",
+      "historical_reference_endpoints_added": 58,
+      "artifact_output": {
+        "nodes": 15632,
+        "edges": 42417,
+        "hyperedges": 90,
+        "self_loops": 49,
+        "communities": 1178,
+        "restored_historical_reference_edges": 67,
+        "excluded_source_disproven_self_loops": 8
+      }
     }
   ],
   "total_input_tokens": 0,
@@ -196,5 +241,6 @@
   "p2b1_unmeasured_run_numbers": [
     18,
     19
-  ]
+  ],
+  "current_run_usage_note": "Current semantic usage UNKNOWN; legacy numeric totals remain INCOMPLETE historical subtotals and exclude this unknown run."
 }
