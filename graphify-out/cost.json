@@ -230,6 +230,46 @@
         "restored_historical_reference_edges": 67,
         "excluded_source_disproven_self_loops": 8
       }
+    },
+    {
+      "date": "2026-11-01T11:28:56.905071+00:00",
+      "source_commit": "c2b47a7547a6e4e418c99f5efab26caeccc8fc1c",
+      "input_digest_sha256": "b03e6fae50f76188eb2ef0a8ff0f8f0deba19386aee5499007b3a430ca667c62",
+      "files": 1040,
+      "changed_files": 3,
+      "input_tokens": null,
+      "output_tokens": null,
+      "usage_status": "UNKNOWN",
+      "totals_incomplete": true,
+      "totals_complete": false,
+      "structural": {
+        "state": "NOT_RUN",
+        "reason": "ZERO_CHANGED_CODE",
+        "source_files": 0,
+        "nodes": 0,
+        "edges": 0
+      },
+      "semantic": {
+        "source_files": 3,
+        "chunks": 1,
+        "nodes": 26,
+        "edges": 20,
+        "hyperedges": 3,
+        "approved_claims": 49,
+        "input_tokens": null,
+        "output_tokens": null,
+        "requested_model": "gpt-6-luna",
+        "actual_host_model": null,
+        "usage_status": "UNKNOWN"
+      },
+      "artifact_output": {
+        "nodes": 15617,
+        "edges": 42406,
+        "hyperedges": 90,
+        "self_loops": 49,
+        "communities": 1196
+      },
+      "note": "UNKNOWN semantic usage excluded from numeric arithmetic. Prior20 runs and nonrun fields preserved. Disjoint review candidate only; stock baseline shrink guard refused; no publication."
     }
   ],
   "total_input_tokens": 0,

@@ -4908,16 +4908,16 @@
     "semantic_hash": "80b6e700e746f29279dc7e194fda95e2"
   },
   "docs/collective/PROGRESS.md": {
-    "mtime": 1793518103.2566214,
-    "seen": 1793525085.851467,
-    "ast_hash": "93f7fc3c267a41bb270636c268f95376",
-    "semantic_hash": "93f7fc3c267a41bb270636c268f95376"
+    "mtime": 1793532360.3692083,
+    "seen": 1793532536.901673,
+    "ast_hash": "ebf102ab95c9ce634c008c623a76b9a0",
+    "semantic_hash": "ebf102ab95c9ce634c008c623a76b9a0"
   },
   "docs/collective/README.md": {
-    "mtime": 1793518103.25674,
-    "seen": 1793525085.851467,
-    "ast_hash": "dac19a2d821c0f005d1489bf8516ec7c",
-    "semantic_hash": "dac19a2d821c0f005d1489bf8516ec7c"
+    "mtime": 1793532360.3693485,
+    "seen": 1793532536.901674,
+    "ast_hash": "44916df24cb2d53b6243b21a0e893129",
+    "semantic_hash": "44916df24cb2d53b6243b21a0e893129"
   },
   "agent-logs/planner-collective-p1-closeout.md": {
     "mtime": 1793518103.230906,
@@ -5322,10 +5322,10 @@
     "semantic_hash": "9ce76c8f93daacac6e9f45a394913684"
   },
   "docs/collective/MVP_STATUS.md": {
-    "mtime": 1793518103.253515,
-    "seen": 1793525085.851458,
-    "ast_hash": "ba5f2b54324ac73984c899e3fb1dbf26",
-    "semantic_hash": "ba5f2b54324ac73984c899e3fb1dbf26"
+    "mtime": 1793532360.3629332,
+    "seen": 1793532536.901671,
+    "ast_hash": "64d0ef5c1800b909474a094b7b0870d0",
+    "semantic_hash": "64d0ef5c1800b909474a094b7b0870d0"
   },
   "docs/collective/PLAN_P2B_auth.md": {
     "mtime": 1793518103.2553198,
