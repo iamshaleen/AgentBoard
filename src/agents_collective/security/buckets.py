@@ -110,6 +110,8 @@ class BucketStore(Protocol):
 PROTECTED_KEY_PREFIXES: tuple[str, ...] = (
     "api-auth:",
     "console-keys:",
+    "invite-create:",
+    "invite-refusal-audit:",
     "invite_redeem_fail",
     "invite_preview",
     "login",

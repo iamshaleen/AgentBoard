@@ -65,7 +65,13 @@ _OWNER_CLIENT_CAP = 20
 _CALLBACK_QUERY_FIELDS = 2
 
 consent_router = APIRouter()
-_SECURITY_NAMES = ("ac_session", "ac_login_pending", "ac_oauth_browser", "ac_oauth_browser_stamp")
+_SECURITY_NAMES = (
+    "ac_session",
+    "ac_login_pending",
+    "ac_oauth_browser",
+    "ac_oauth_browser_stamp",
+    "ac_join_pending",
+)
 _COOKIE_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 _STAMP = re.compile(r"(0|[1-9][0-9]{0,19})\.([A-Za-z0-9_-]{43})\Z")
 _RESERVED = frozenset({"code", "state", "error", "error_description"})
@@ -100,7 +106,7 @@ class BrowserSecurityInputs:
     origin: str | None
 
 
-def read_browser_security_inputs(request: Request) -> BrowserSecurityInputs:
+def read_browser_security_inputs(request: Request) -> BrowserSecurityInputs:  # noqa: PLR0912 (ordered raw-cookie policy)
     """Reject raw ambiguity before Starlette's lossy cookie/header dictionaries."""
     fields = [v for k, v in request.scope["headers"] if k.lower() == b"cookie"]
     origins = [v for k, v in request.scope["headers"] if k.lower() == b"origin"]
@@ -137,9 +143,15 @@ def read_browser_security_inputs(request: Request) -> BrowserSecurityInputs:
                 if canonical in security_seen or not value or len(value) > _MAX_SECURITY_VALUE:
                     raise Unauthorized()
                 security_seen.add(canonical)
-                if canonical in ("ac_oauth_browser", "ac_login_pending") and not _canonical_256(
-                    value
+                if canonical == "ac_join_pending" and name != _name(
+                    request.app.state.settings, canonical
                 ):
+                    raise Unauthorized()
+                if canonical in (
+                    "ac_oauth_browser",
+                    "ac_login_pending",
+                    "ac_join_pending",
+                ) and not _canonical_256(value):
                     raise Unauthorized()
                 if canonical == "ac_session" and not extract_prefix(value, scheme="acs"):
                     raise Unauthorized()

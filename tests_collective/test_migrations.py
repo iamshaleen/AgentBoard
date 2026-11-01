@@ -304,8 +304,8 @@ async def test_0003_preserves_all_p2a_state_and_admission_singleton(
                 id=str(uuid4()), user_id=owner, issuer="synthetic", subject=owner, provider="google"
             )
         )
-        db.add(
-            ConsoleSession(
+        await db.execute(
+            insert(cast(Table, ConsoleSession.__table__)).values(
                 id=str(uuid4()),
                 user_id=owner,
                 token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation row)
@@ -385,8 +385,8 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
                 provider="google",
             )
         )
-        db.add(
-            ConsoleSession(
+        await db.execute(
+            insert(cast(Table, ConsoleSession.__table__)).values(
                 id="preserved-session",
                 user_id="preserved-user",
                 token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation row)
@@ -446,9 +446,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0009"
+    assert head_revision() == "0010"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0009"]
+    assert script.get_heads() == ["0010"]
+    assert script.get_revision("0010").down_revision == "0009"
     assert script.get_revision("0009").down_revision == "0008"
     assert script.get_revision("0008").down_revision == "0007"
     assert script.get_revision("0007").down_revision == "0006"
@@ -529,8 +530,8 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
                 provider="google",
             )
         )
-        db.add(
-            ConsoleSession(
+        await db.execute(
+            insert(cast(Table, ConsoleSession.__table__)).values(
                 id="session",
                 user_id="preserved-user",
                 token_prefix="abcdefgh",  # noqa: S106 (synthetic preservation)
@@ -650,7 +651,13 @@ _D_COLUMNS = {
 
 
 def _historical_columns(table: Any) -> list[Any]:
-    return [column for column in table.c if column.name not in _D_COLUMNS.get(table.name, set())]
+    return [
+        column
+        for column in table.c
+        if column.name
+        not in _D_COLUMNS.get(table.name, set())
+        | {"pending_join_token_hash", "pending_join_expires_at", "join_pending_id"}
+    ]
 
 
 def _normalized_drift(value: Any) -> Any:
@@ -710,7 +717,19 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
     if revision == "0008":
         missing = {"ac_workspaces", "ac_members", "ac_events"}
     missing.update({"ac_workspaces", "ac_members", "ac_events"})
+    missing.update({"ac_invites", "ac_invite_redemptions", "ac_join_pending"})
     expected: list[Any] = []
+    for name, columns in {
+        "ac_console_sessions": {"pending_join_token_hash", "pending_join_expires_at"},
+        "ac_login_pending": {"join_pending_id"},
+    }.items():
+        table = Base.metadata.tables[name]
+        expected.extend(("add_column", None, name, table.c[column]) for column in sorted(columns))
+        expected.extend(
+            ("add_fk", fk)
+            for fk in table.foreign_key_constraints
+            if any(c.name in columns for c in fk.columns)
+        )
     for name in sorted(missing):
         table = Base.metadata.tables[name]
         expected.append(("add_table", table))
@@ -742,6 +761,11 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
                     c.name
                     for c in table.constraints
                     if c.__class__.__name__ == "CheckConstraint"
+                    and str(c.name)
+                    not in {
+                        "ck_ac_console_sessions_join_context_pair",
+                        "ck_ac_login_pending_join_context_exclusive",
+                    }
                     and (
                         revision in {"0007", "0008"}
                         or not str(c.name).endswith(("session_owner_pair", "oauth_context_pair"))
@@ -838,12 +862,20 @@ async def test_0006_preserves_oauth_pending_and_login_state(
     await _assert_historical_drift(engine, "0008")
     with pytest.raises(SchemaNotAtHead):
         await check_revision(engine)
+    from sqlalchemy import update
+
     from agents_collective.models import LoginPending, OAuthConsent, OAuthPendingAuthorization
 
     factory = async_sessionmaker(engine)
     async with factory.begin() as db:
         pending = await db.get(OAuthPendingAuthorization, "migration-intent")
-        login = await db.get(LoginPending, "migration-login")
+        login = (
+            await db.execute(
+                select(*[c for c in LoginPending.__table__.c if c.name != "join_pending_id"]).where(
+                    LoginPending.id == "migration-login"
+                )
+            )
+        ).one()
         assert pending is not None and login is not None
         assert (
             pending.browser_nonce_hash is None
@@ -855,8 +887,11 @@ async def test_0006_preserves_oauth_pending_and_login_state(
         pending.browser_nonce_hash = "n" * 64
         pending.console_session_id = "migration-session"
         pending.owner_user_id = "migration-owner"
-        login.oauth_pending_id = pending.id
-        login.oauth_browser_nonce_hash = "n" * 64
+        await db.execute(
+            update(LoginPending)
+            .where(LoginPending.id == "migration-login")
+            .values(oauth_pending_id=pending.id, oauth_browser_nonce_hash="n" * 64)
+        )
         db.add(
             OAuthConsent(
                 id="migration-consent",
@@ -1422,10 +1457,13 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
                 assert not await conn.run_sync(
                     lambda c: inspect(c).has_table("ac_oauth_client_activity")
                 )
-    await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0009"
-    assert await _drift(engine) == []
+    await _revision(engine, "0009")
     assert await _graph_snapshot(engine, metadata) == before
+    await upgrade_to_head_async(engine)
+    assert await current_revision(engine) == "0010"
+    assert await _drift(engine) == []
+    at_head = await _graph_snapshot(engine, metadata)
+    assert at_head[0] == before[0]
     # New physical connection enforces FK/check/uniqueness after both directions.
     from sqlalchemy.exc import IntegrityError
 
@@ -1463,7 +1501,7 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
                         .where(OAuthClientActivity.client_id == "plain-000")
                         .values(**invalid)
                     )
-    assert await _graph_snapshot(engine, metadata) == before
+    assert await _graph_snapshot(engine, metadata) == at_head
 
 
 @pytest.mark.parametrize("stage", ["created", "backfill", "version", "downgrade"])
@@ -1626,5 +1664,7 @@ async def test_0008_independent_connection_lock_release(isolated_auth_engine: As
                 with suppress(asyncio.CancelledError):
                     await waiter
     assert await _graph_snapshot(engine, metadata) == before
-    await upgrade_to_head_async(engine)
+    await _revision(engine, "0009")
     assert await _graph_snapshot(engine, metadata) == before
+    await upgrade_to_head_async(engine)
+    assert (await _graph_snapshot(engine, metadata))[0] == before[0]

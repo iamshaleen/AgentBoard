@@ -17,6 +17,8 @@ _MAX_COOKIE_BYTES = 8192
 _MAX_HEADER_VALUE = 256
 _MAX_COOKIE_PAIRS = 32
 _MAX_CONTENT_TYPE_BYTES = 128
+_HANDLE_LENGTH = 43
+_HANDLE_BYTES = 32
 _ASCII_PRINTABLE_MIN = 32
 _ASCII_PRINTABLE_MAX = 126
 
@@ -27,6 +29,7 @@ class WorkspaceSecurityInputs:
     origin: str | None
     media_type: str | None
     media_valid: bool
+    join_browser_token: str | None = field(default=None, repr=False)
 
 
 def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-security policy)
@@ -61,6 +64,7 @@ def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-securi
                 raise Unauthorized()
             canonical = name[7:] if name.startswith("__Host-") else name
             if canonical in {
+                "ac_join_pending",
                 "ac_session",
                 "ac_login_pending",
                 "ac_oauth_browser",
@@ -75,6 +79,20 @@ def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-securi
                 counts.setdefault(canonical, []).append((name, value))
     if any(len(values) != 1 for values in counts.values()):
         raise Unauthorized()
+    join_values = counts.get("ac_join_pending", [])
+    if join_values:
+        from agents_collective.auth.sessions import join_cookie_name
+        from agents_collective.services.workspace_service import _unb64
+
+        try:
+            if (
+                join_values[0][0] != join_cookie_name(request.app.state.settings)
+                or len(join_values[0][1]) != _HANDLE_LENGTH
+                or len(_unb64(join_values[0][1])) != _HANDLE_BYTES
+            ):
+                raise ValueError
+        except (ValueError, UnicodeError):
+            raise Unauthorized() from None
     session_values = counts.get("ac_session", [])
     if session_values and session_values[0][0] != expected:
         raise Unauthorized()
@@ -133,4 +151,6 @@ def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-securi
         media = media.split(";", 1)[0].strip()
     if any(name.lower() in csrf_names for name, _ in headers):
         raise CollectiveError("csrf_failed", 403, "CSRF verification failed.")
-    return WorkspaceSecurityInputs(credential, origin, media, valid)
+    return WorkspaceSecurityInputs(
+        credential, origin, media, valid, join_values[0][1] if join_values else None
+    )

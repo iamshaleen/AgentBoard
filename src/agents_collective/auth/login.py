@@ -17,6 +17,7 @@ from agents_collective.auth.sessions import (
     consume_pending,
     create_pending,
     issue_session,
+    join_cookie_name,
     require_console_user,
     resolve_user,
     revoke_session,
@@ -99,13 +100,31 @@ async def root() -> RedirectResponse:
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, authenticated: str | None = None) -> HTMLResponse:
     settings = request.app.state.settings
+    from agents_collective.auth.consent import read_browser_security_inputs
+
+    inputs = read_browser_security_inputs(request)
+    join_mode = list(request.query_params.multi_items()) == [("join", "1")]
+    if "join" in request.query_params and not join_mode:
+        raise Unauthorized("Login flow is invalid.")
     session_cookie, _ = console_cookie_names(request)
     principal: ConsolePrincipal | None = None
     with suppress(Unauthorized):
         principal = await require_console_user(
-            request.app.state.sessionmaker, settings, request.cookies.get(session_cookie)
+            request.app.state.sessionmaker, settings, inputs.cookies.get(session_cookie)
         )
-    if principal:
+    if join_mode:
+        content = (
+            "<a href='/join'>Continue to join</a>"
+            if principal
+            else "<a href='/auth/google?join=1'>Continue with Google</a>"
+            if settings.supabase_url
+            else "<p>Google sign-in is not configured.</p>"
+        )
+        body = (
+            "<!doctype html><html><head><meta charset='utf-8'><title>Join workspace</title>"
+            "</head><body><main><h1>Sign in to join</h1>" + content + "</main></body></html>"
+        )
+    elif principal:
         label = html.escape(principal.display_name or principal.email or "Signed in")
         csrf = html.escape(principal.csrf_token)
         body = (
@@ -134,7 +153,7 @@ async def login_page(request: Request, authenticated: str | None = None) -> HTML
             ),
             "Cache-Control": "no-store",
             # Native same-origin logout forms need a non-null Origin for strict CSRF.
-            "Referrer-Policy": "same-origin",
+            "Referrer-Policy": "no-referrer" if join_mode else "same-origin",
         },
     )
     return response
@@ -153,20 +172,21 @@ async def start_google(request: Request) -> Response:
     oauth_pending_id = None
     oauth_nonce = None
     oauth_expiry = None
-    cookies = {}
+    from agents_collective.auth.consent import read_browser_security_inputs
+
+    inputs = read_browser_security_inputs(request)
+    cookies = inputs.cookies
+    join_mode = False
     if request.query_params:
         pairs = list(request.query_params.multi_items())
-        if integration is None or len(pairs) != 1 or pairs[0][0] != "flow":
+        if pairs == [("join", "1")]:
+            join_mode = True
+        elif integration is not None and len(pairs) == 1 and pairs[0][0] == "flow":
+            oauth_nonce = integration.nonce(inputs)
+            oauth_expiry = integration.nonce_expires_at(inputs)
+            oauth_pending_id = pairs[0][1]
+        else:
             raise Unauthorized("Login flow is invalid.")
-        inputs = integration.security_inputs(request)
-        oauth_nonce = integration.nonce(inputs)
-        oauth_expiry = integration.nonce_expires_at(inputs)
-        oauth_pending_id = pairs[0][1]
-        cookies = inputs.cookies
-    elif integration is not None:
-        cookies = integration.security_inputs(request).cookies
-    else:
-        cookies = request.cookies
     pending = await create_pending(
         request.app.state.sessionmaker,
         settings,
@@ -174,9 +194,13 @@ async def start_google(request: Request) -> Response:
         oauth_pending_id=oauth_pending_id,
         oauth_browser_nonce=oauth_nonce,
         oauth_browser_expires_at=oauth_expiry,
+        join_browser_token=cookies.get(join_cookie_name(settings)) if join_mode else None,
+        join_return=join_mode,
     )
     response = RedirectResponse(
-        request.app.state.supabase_auth.authorize_url(pending.verifier), status_code=302
+        request.app.state.supabase_auth.authorize_url(pending.verifier),
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
     _set_cookie(
         response, request, pending_cookie, pending.browser_token, settings.login_pending_ttl_seconds
@@ -185,7 +209,7 @@ async def start_google(request: Request) -> Response:
 
 
 @router.get("/auth/callback")
-async def google_callback(
+async def google_callback(  # noqa: PLR0915 (ordered provider continuation)
     request: Request, code: str | None = None, error: str | None = None
 ) -> Response:
     _rate_limit(request, "callback")
@@ -200,10 +224,15 @@ async def google_callback(
             inputs = integration.security_inputs(request)
             cookies = inputs.cookies
             if any("ac_oauth_browser" in name for name in cookies):
-                oauth_nonce = integration.nonce(inputs)
-                oauth_expiry = integration.nonce_expires_at(inputs)
+                # consume_pending requires this proof only for its bound OAuth context.
+                with suppress(Unauthorized):
+                    oauth_nonce = integration.nonce(inputs)
+                    oauth_expiry = integration.nonce_expires_at(inputs)
         else:
-            cookies = request.cookies
+            from agents_collective.auth.consent import read_browser_security_inputs
+
+            inputs = read_browser_security_inputs(request)
+            cookies = inputs.cookies
         callback_pairs = list(request.query_params.multi_items())
         if len({key for key, _ in callback_pairs}) != len(callback_pairs) or any(
             key not in {"code", "error", "error_description"} for key, _ in callback_pairs
@@ -212,39 +241,63 @@ async def google_callback(
         browser_token = cookies.get(pending_cookie)
         if error or not code or len(code) > _MAX_CALLBACK_CODE_LENGTH:
             raise AuthFailure("provider denied or malformed callback")
-        verifier, return_path = await consume_pending(
+        verifier, return_path, join_continuation = await consume_pending(
             request.app.state.sessionmaker,
             settings,
             browser_token,
             oauth_browser_nonce=oauth_nonce,
             consent_enabled=integration is not None,
             oauth_browser_expires_at=oauth_expiry,
+            join_browser_token=cookies.get(join_cookie_name(settings)),
         )
         access_token = await request.app.state.supabase_auth.exchange_code(code, verifier)
         identity = await request.app.state.supabase_auth.get_user(access_token)
-        if integration is not None:
+        if integration is not None and join_continuation is None:
             await integration.validate_login_return(return_path, inputs)
         user = await resolve_user(request.app.state.sessionmaker, settings, identity)
         previous_session = cookies.get(session_cookie)
         principal = await issue_session(
-            request.app.state.sessionmaker, settings, user.id, replaced_credential=previous_session
+            request.app.state.sessionmaker,
+            settings,
+            user.id,
+            replaced_credential=previous_session,
+            join_continuation=join_continuation,
+            join_browser_token=cookies.get(join_cookie_name(settings))
+            if join_continuation
+            else None,
         )
     except (AuthFailure, Unauthorized, CollectiveError) as exc:
         await _audit_refusal(request, type(exc).__name__)
         if isinstance(exc, AuthFailure):
             logger.warning("hosted_login_upstream_failure", extra={"status_code": exc.status_code})
-        response = RedirectResponse("/login?error=sign_in_failed", status_code=303)
+        response = RedirectResponse(
+            "/login?error=sign_in_failed",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
         _clear_cookie(response, request, pending_cookie)
+        if cookies.get(join_cookie_name(settings)):
+            _clear_cookie(response, request, join_cookie_name(settings))
         return response
     except Exception:
         await _audit_refusal(request, "provider_error")
         logger.warning("hosted_login_failed")
-        response = RedirectResponse("/login?error=sign_in_failed", status_code=303)
+        response = RedirectResponse(
+            "/login?error=sign_in_failed",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
         _clear_cookie(response, request, pending_cookie)
+        if cookies.get(join_cookie_name(settings)):
+            _clear_cookie(response, request, join_cookie_name(settings))
         return response
     parts = urlsplit(return_path)
     query = [*parse_qsl(parts.query, keep_blank_values=True), ("authenticated", "1")]
-    response = RedirectResponse(urlunsplit(parts._replace(query=urlencode(query))), status_code=303)
+    response = RedirectResponse(
+        "/join" if return_path == "/join" else urlunsplit(parts._replace(query=urlencode(query))),
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
     _set_cookie(
         response,
         request,
@@ -253,6 +306,8 @@ async def google_callback(
         settings.console_session_ttl_seconds,
     )
     _clear_cookie(response, request, pending_cookie)
+    if join_continuation:
+        _clear_cookie(response, request, join_cookie_name(settings))
     return response
 
 

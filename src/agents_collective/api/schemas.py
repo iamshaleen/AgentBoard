@@ -67,3 +67,114 @@ class WorkspacePage(BaseModel):
     items: list[WorkspaceListItem]
     next_cursor: str | None
     untrusted_fields: list[str]
+
+
+class StrictInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class InviteCreate(StrictInput):
+    role: Literal["member", "viewer"] = "member"
+    max_uses: int = Field(default=1, ge=1, le=50)
+    expiry_days: int | None = Field(default=None, ge=1, le=30)
+
+
+class InviteSelect(StrictInput):
+    code: StrictStr
+
+
+class InviteRedeem(StrictInput):
+    confirmation: StrictStr = Field(max_length=128)
+    note: StrictStr = Field(default="", max_length=32768)
+
+
+class MemberNote(StrictInput):
+    note: StrictStr = Field(max_length=32768)
+
+
+class MemberRole(StrictInput):
+    role: Literal["admin", "member", "viewer"]
+
+
+class WorkspaceLeave(StrictInput):
+    expected_member_id: StrictStr
+
+    @field_validator("expected_member_id")
+    @classmethod
+    def canonical_member_id(cls, value: str) -> str:
+        from uuid import UUID
+
+        if str(UUID(value)) != value:
+            raise ValueError("invalid membership")
+        return value
+
+
+class WorkspaceTransfer(StrictInput):
+    member_id: StrictStr
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def explicit_confirmation(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("confirmation required")
+        return value
+
+    @field_validator("member_id")
+    @classmethod
+    def canonical_member_id(cls, value: str) -> str:
+        return WorkspaceLeave.canonical_member_id(value)
+
+
+class InviteOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    role: Literal["member", "viewer"]
+    max_uses: int
+    uses: int
+    expires_at: datetime
+    revoked_at: datetime | None
+    created_at: datetime
+    state: Literal["active", "expired", "exhausted", "revoked"]
+
+
+class InviteCreateOut(InviteOut):
+    link: str
+    code: str
+
+
+class InvitePage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[InviteOut]
+    next_cursor: str | None
+    untrusted_fields: list[str]
+
+
+class InvitePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    brief: str
+    role: Literal["member", "viewer"]
+    inviter_label: str
+    sharing_rules: str
+    expected_contribution: str
+    secret_scan: Literal["clean", "suspected"]
+    untrusted_fields: list[str]
+
+
+class MemberOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    role: Literal["owner", "admin", "member", "viewer"]
+    label: str
+    participation_note: str
+    joined_at: datetime
+    secret_scan: Literal["clean", "suspected"]
+    untrusted_fields: list[str]
+
+
+class MemberPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[MemberOut]
+    self_member_id: str
+    untrusted_fields: list[str]

@@ -114,7 +114,12 @@ async def create(
     except ValidationError:
         raise ValidationFailed() from None
     scan = require_clean(name + "\n" + brief, normalized.name + "\n" + normalized.brief)
-    user = await db.scalar(select(User).where(User.id == actor.user_id).with_for_update())
+    user = await db.scalar(
+        select(User)
+        .where(User.id == actor.user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if user is None or user.disabled_at is not None:
         from agents_collective.errors import Unauthorized
 

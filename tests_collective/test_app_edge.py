@@ -645,7 +645,7 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
                 result.update(inventory(route.original_router.routes))
         return result
 
-    # Captured from cd72d3b plus five approved P3a1 routes, including non-OpenAPI routes.
+    # Captured from cd72d3b plus approved P3a1/P3a2 routes, including non-OpenAPI routes.
     expected = {
         ("/openapi.json", ("GET", "HEAD")),
         ("/docs", ("GET", "HEAD")),
@@ -679,6 +679,24 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
         ("/mcp", ()),
         ("/.well-known/oauth-authorization-server", ("GET", "HEAD", "OPTIONS")),
         ("/.well-known/oauth-protected-resource/mcp", ("GET", "HEAD", "OPTIONS")),
+    }
+    expected |= {
+        ("/console/workspaces/{workspace_id}/invites", ("GET",)),
+        ("/console/workspaces/{workspace_id}/members", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/invites", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/invites/{invite_id}/revoke", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/members", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/members/{member_id}/role", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/members/{member_id}/revoke", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/members/me/note", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/leave", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/transfer-owner", ("POST",)),
+        ("/join/_forms.js", ("GET",)),
+        ("/join", ("GET",)),
+        ("/join", ("POST",)),
+        ("/join/accept", ("POST",)),
+        ("/join/cancel", ("POST",)),
+        ("/join/{aci_token}", ("GET",)),
     }
     assert inventory(app.routes) == expected
     async with (

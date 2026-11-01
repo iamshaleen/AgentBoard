@@ -1,6 +1,65 @@
 # Agents Collective MVP status
 
-## Current snapshot — 2026-10-31: P3a1b local0009 handoff verified
+## Current snapshot — 2026-11-01: P3a2 local0010 and reported Chrome checks PASS
+
+**P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
+checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+
+Source is the reviewed, uncommitted P3a2 candidate based on HEAD
+`174f856ca634117f03ed9013951b294265f712b8`; no source commit is claimed here.
+
+| Capability | Current status |
+|---|---|
+| Human identity/session and identity-only API keys/OAuth/MCP | Prior local auth/SDK acceptance retained; no implicit workspace or agent permission. |
+| Workspaces, creator-owner membership and human console | Prior P3a1b acceptance retained; new workspace creation user-reported PASS. |
+| Invitations and membership lifecycle | Built/reviewed on schema0010; selected manual invite/accept/reload/revoke checks PASS as reported below. Broader manual lifecycle proof unclaimed. |
+| Installed P3a2 wheel/resource proof | WHEEL_PENDING. |
+| Synthetic browser harness | STOPPED by user choice; no automated P3a2 browser PASS. |
+| Agent registration/scopes, tasks/review/domain MCP, inbox/stream/A2A | PENDING; membership and audit/events do not establish agent execution. |
+| Native host, bridge/conformance/full console/security/P7 | PENDING; public HTTPS/native compatibility and logout redirect DEFERRED. |
+
+Parent completed the reviewed actual0009→0010 handoff: WAL-consistent backup,
+disposable clone0010/restore0009 equality, old-column/schema/FK/integrity/metadata
+preservation, then a single actual upgrade/db-check and normal same-private-config
+restart. New nullable fields and empty new tables were verified before startup and
+maintenance. Old workspace/owner/auth sessions/keys/activity, backups and history
+were retained. Parent records independent Nietzsche approval of the actual result.
+The private receipt at `/private/tmp/collective-p3a2-stopfix-_w_h3oeu/receipt.json`
+records ACTUAL_MIGRATION_PASS, anonymous smoke, FRESH_RUNTIME_PASS and OWNED_READY.
+Accepted launch: app93347/parent92545 in retained session48509 at
+`http://127.0.0.1:8000`. **Keep the app/session running.** These are accepted parent
+execution receipts; this documentation pass makes no new live observation.
+
+The user reports **“All checks passed”** for a new workspace, a one-use member
+invitation, second-account acceptance, membership after reload and revocation.
+Record this as **user-reported manual PASS in the user's own Chrome**. Separate
+code entry, no-JavaScript, lost-response, leave/transfer and preview-only nonjoining
+were not separately reported as manually tested. Code entry exists at `/join`;
+invitation links skip typing. No automated-browser, screenshot or fresh storage
+proof is inferred from the human report. The retained P3a1b workspace is kept.
+
+Retained corrected-source evidence, not rerun here: SQLite **1733 passed / 1045
+expected PG skips**, **94.1565%** combined coverage; actual PG17.11 **1529 focused /
+2778 full passed**, zero skips/failures/errors/deselections, **94.23751686909581%**
+combined; Ruff35, canonical mypy353 and exact U2 **PASS**. Earlier failing checkpoints
+remain historical. Actual P3a2 installed-wheel/resource proof is **WHEEL_PENDING**.
+The synthetic browser harness is **STOPPED at the user's choice**; manual acceptance
+does not supply wheel or automated-browser proof.
+
+Next work: independent exact source/status path/blob review before a normal-hook
+local commit, then the dedicated reviewed graphify-runner under public item20 after
+each stable source/docs phase commit and precise external postcommit binding.
+Graph stale; no commit/postcommit success is claimed. Agent registration/workspace
+permission scopes, task claim/submit/version/review, domain MCP and inbox/stream/A2A
+remain pending in approved dependency order. Public HTTPS/native-host compatibility
+and logout redirect remain DEFERRED; security/bridge/conformance/roadmap/P7 exits
+remain required. Human membership does not prove shared-agent execution.
+
+Invited groups remain friends, teams or communities using their own agents; each
+human retains private context, runtime, credentials, budget and approvals.
+See [PROGRESS](PROGRESS.md) for receipts and limits.
+
+### Prior P3a1b local0009 status — retained historical checkpoint
 
 **P3a1b local0009 handoff and human-reported Chrome/storage acceptance VERIFIED;
 included in this phase closeout.

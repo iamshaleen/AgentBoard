@@ -8,12 +8,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agents_collective.db import utcnow
-from agents_collective.migrations import current_revision, upgrade_to_head_async
+from agents_collective.migrations import current_revision
 from agents_collective.models import Member, Workspace
 
 
 async def test_migration_0009_creates_workspace_tables(file_engine: AsyncEngine) -> None:
-    await upgrade_to_head_async(file_engine)
+    from alembic import command
+
+    from agents_collective.migrations import alembic_config
+
+    async with file_engine.begin() as connection:
+
+        def old_head(conn: Any) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "0009")
+
+        await connection.run_sync(old_head)
     assert await current_revision(file_engine) == "0009"
     async with file_engine.connect() as connection:
         tables = await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))

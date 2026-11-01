@@ -37,7 +37,7 @@ _AUTH_HEADER = re.compile(
 # embedded in arbitrary messages/tracebacks. Omit that entire text rather than parse it.
 _RENDERED_HEADER = re.compile(
     r"(?i)(?:b)?['\"](?:authorization|cookie|set-cookie|apikey|location|pending|flow|"
-    r"browser_nonce|bootstrap|code_verifier|handle|stamp|state|code)['\"]\s*[:,]"
+    r"browser_nonce|bootstrap|code_verifier|handle|stamp|state|code|join_pending|selection|confirmation)['\"]\s*[:,]"
     r"|\b(?:browser_token|verifier|bootstrap|browser_nonce|stamp)\s*="
 )
 
@@ -53,6 +53,7 @@ _CALLBACK_QUERY = re.compile(
     + "|".join(
         _encoded_route(route)
         for route in (
+            "/join",
             "/auth/callback",
             "/auth/google",
             "/oauth/consent/continue",
@@ -78,7 +79,7 @@ _CREDENTIAL_ROUTE_QUERY = re.compile(
     r"(?i)((?:/v1/me|/console/keys|/console/api/api-keys(?:/[^?\s\"']*)?))\?[^\s\"']*"
 )
 _FERNET = re.compile(r"gAAAAA[A-Za-z0-9_=-]{40,}")
-_JOIN_PATH = re.compile(r"/join/[^/?\s]+")
+_JOIN_PATH = re.compile(r"(?i)" + _encoded_route("/join/") + r"[^?\s\"']+")
 _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (_TOKEN, REDACTED),
     (_CREDENTIAL_ROUTE_QUERY, r"\1?" + REDACTED),
@@ -93,7 +94,7 @@ _REDACTION_RULES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 _INVITE_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}\b")
 _INVITE_KEYS: Final = frozenset({"code", "invite_code"})
 _SECRET_KEY = re.compile(
-    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|full_key|key_hash|pepper|location|pending|flow|nonce|stamp|bootstrap|verifier|challenge|handle)"
+    r"(?i)(token|secret|password|code|state|flow_id|authorization|cookie|api_?key|full_key|key_hash|pepper|location|pending|flow|nonce|stamp|bootstrap|verifier|challenge|handle|selection|confirmation|join_context)"
 )
 _MAX_DEPTH: Final = 6
 _HTTP_STATUS_MIN: Final = 100

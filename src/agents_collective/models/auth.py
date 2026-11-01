@@ -13,6 +13,11 @@ from agents_collective.db import Base, UTCDateTime, utcnow
 class ConsoleSession(Base):
     __tablename__ = "ac_console_sessions"
     __table_args__ = (
+        CheckConstraint(
+            "(pending_join_token_hash IS NULL AND pending_join_expires_at IS NULL) OR "
+            "(pending_join_token_hash IS NOT NULL AND pending_join_expires_at IS NOT NULL)",
+            name="join_context_pair",
+        ),
         Index("ix_ac_console_sessions_expires_at", "expires_at"),
         Index("ix_ac_console_sessions_revoked_at", "revoked_at"),
         Index("ix_ac_console_sessions_user_created", "user_id", "created_at"),
@@ -29,6 +34,9 @@ class ConsoleSession(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
+    pending_join_token_hash: Mapped[str | None] = mapped_column(String(64))
+    pending_join_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
 
 class LoginPending(Base):
     __tablename__ = "ac_login_pending"
@@ -37,6 +45,9 @@ class LoginPending(Base):
             "(oauth_pending_id IS NULL AND oauth_browser_nonce_hash IS NULL) OR "
             "(oauth_pending_id IS NOT NULL AND oauth_browser_nonce_hash IS NOT NULL)",
             name="oauth_context_pair",
+        ),
+        CheckConstraint(
+            "join_pending_id IS NULL OR oauth_pending_id IS NULL", name="join_context_exclusive"
         ),
         Index("ix_ac_login_pending_expires_at", "expires_at"),
         Index("ix_ac_login_pending_consumed_at", "consumed_at"),
@@ -58,6 +69,12 @@ class LoginPending(Base):
         )
     )
     oauth_browser_nonce_hash: Mapped[str | None] = mapped_column(String(64))
+
+    join_pending_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "ac_join_pending.id", ondelete="SET NULL", name="fk_ac_login_pending_join_pending"
+        )
+    )
 
 
 class AuthAdmission(Base):

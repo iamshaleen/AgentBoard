@@ -6,6 +6,7 @@ values, so the refill windows are deterministic."""
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 from starlette.requests import Request
@@ -319,3 +320,48 @@ def test_unauthenticated_credential_churn_cannot_evict_authenticated_reads() -> 
         store.consume(f"console-keys:192.0.2.{i}", capacity=1, refill_per_second=0, now=0)
     assert store.peek("api-read:verified-uuid", capacity=1, refill_per_second=0, now=0) is not None
     assert len(store._protected) == store.max_buckets and len(store._buckets) == 1
+
+
+def test_invite_failure_lockout_is_full_deadline_and_protected_from_ordinary_churn(
+    key_settings: Any, monkeypatch: Any
+) -> None:
+    from agents_collective.security import rate_limit
+    from agents_collective.security.buckets import InMemoryBucketStore, RateLimitExceeded
+    from tests_collective.test_join_pages import _request
+
+    clock = [100.0]
+    import time
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    limiter = rate_limit.Limiter(InMemoryBucketStore(max_buckets=20))
+    request = _request(key_settings, None)
+    for _ in range(5):
+        limiter.record_invite_failure(request, key_settings, "user")
+    for index in range(100):
+        limiter.store.consume(f"ordinary:{index}", capacity=1, refill_per_second=1, now=clock[0])
+    clock[0] += 899
+    with pytest.raises(RateLimitExceeded) as error:
+        limiter.check_invite_guess(request, key_settings, "user")
+    assert 0 < error.value.retry_after_seconds <= 1
+    clock[0] += 1
+    limiter.check_invite_guess(request, key_settings, "user")
+    assert len(limiter.store) <= 2 * limiter.store.max_buckets
+
+
+def test_invite_network_limits_aggregate_and_audit_markers_are_bounded(key_settings: Any) -> None:
+    from agents_collective.security.buckets import InMemoryBucketStore, RateLimitExceeded
+    from agents_collective.security.rate_limit import Limiter
+    from tests_collective.test_join_pages import _request
+
+    limiter = Limiter(InMemoryBucketStore(max_buckets=100))
+    a = _request(key_settings, None)
+    b = _request(key_settings, None)
+    b.scope["client"] = ("192.0.2.250", 4321)
+    assert limiter._invite_net(a, key_settings) == limiter._invite_net(b, key_settings)
+    for _ in range(20):
+        limiter.record_invite_failure(a, key_settings, None)
+    with pytest.raises(RateLimitExceeded):
+        limiter.check_invite_guess(b, key_settings)
+    for index in range(500):
+        limiter.invite_refusal_audit(a, key_settings, f"user-{index}")
+    assert len(limiter.store) <= limiter.store.max_buckets

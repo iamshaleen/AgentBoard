@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from sqlalchemy import delete, func, select, update
@@ -22,6 +22,7 @@ from agents_collective.models import (
     AuthAdmission,
     ConsoleSession,
     Identity,
+    JoinPending,
     LoginPending,
     OAuthPendingAuthorization,
     User,
@@ -34,8 +35,13 @@ from agents_collective.security.tokens import (
     verify_token,
 )
 
+if TYPE_CHECKING:
+    from agents_collective.services.invite_service import StagedInviteSelection
+
 _CLEANUP_INTERVAL_SECONDS = 60
 _MAX_BROWSER_TOKEN_LENGTH = 256
+_HANDLE_LENGTH = 43
+_HANDLE_BYTES = 32
 _cleanup_clock = {"last": 0.0}
 
 
@@ -72,9 +78,21 @@ async def _lock_admission(db: AsyncSession) -> None:
 async def cleanup_auth_state(db: AsyncSession, *, now: datetime | None = None) -> tuple[int, int]:
     """Delete at most 100 old pending and 100 old session rows, preserving all live state."""
     current = now or utcnow()
+    live_join = (
+        select(JoinPending.id)
+        .where(
+            JoinPending.id == LoginPending.join_pending_id,
+            JoinPending.consumed_at.is_(None),
+            JoinPending.expires_at > current,
+        )
+        .exists()
+    )
     pending_ids = (
         select(LoginPending.id)
-        .where((LoginPending.expires_at <= current) | LoginPending.consumed_at.is_not(None))
+        .where(
+            (LoginPending.expires_at <= current)
+            | (LoginPending.consumed_at.is_not(None) & ~live_join)
+        )
         .order_by(LoginPending.expires_at, LoginPending.consumed_at)
         .limit(100)
     )
@@ -90,6 +108,16 @@ async def cleanup_auth_state(db: AsyncSession, *, now: datetime | None = None) -
     )
     pending_cursor = cast(CursorResult[Any], pending_result)
     session_cursor = cast(CursorResult[Any], session_result)
+    join_ids = (
+        select(JoinPending.id)
+        .where(
+            (JoinPending.expires_at <= current) | JoinPending.consumed_at.is_not(None),
+            ~select(LoginPending.id).where(LoginPending.join_pending_id == JoinPending.id).exists(),
+        )
+        .order_by(JoinPending.expires_at)
+        .limit(100)
+    )
+    await db.execute(delete(JoinPending).where(JoinPending.id.in_(join_ids)))
     return (
         pending_cursor.rowcount or 0,
         session_cursor.rowcount or 0,
@@ -111,6 +139,8 @@ async def create_pending(
     oauth_pending_id: str | None = None,
     oauth_browser_nonce: str | None = None,
     oauth_browser_expires_at: datetime | None = None,
+    join_browser_token: str | None = None,
+    join_return: bool = False,
 ) -> PendingLogin:
     from secrets import token_urlsafe
 
@@ -121,6 +151,14 @@ async def create_pending(
         await _lock_admission(db)
         now = utcnow()
         await cleanup_auth_state(db, now=now)
+        join_row = None
+        if (join_return or join_browser_token is not None) and any(
+            value is not None
+            for value in (oauth_pending_id, oauth_browser_nonce, oauth_browser_expires_at)
+        ):
+            raise Unauthorized("Login flow is invalid.")
+        if join_browser_token is not None:
+            join_row = await _join_pending(db, settings, join_browser_token)
         if oauth_pending_id is not None:
             if oauth_browser_expires_at is None or oauth_browser_expires_at <= utcnow():
                 raise Unauthorized("Login flow is invalid.")
@@ -150,7 +188,12 @@ async def create_pending(
                 id=str(uuid.uuid4()),
                 browser_token_hash=hash_token(browser_token, pepper=_pepper(settings)),
                 verifier_enc=_fernet(settings).encrypt(verifier.encode()).decode(),
-                return_path="/oauth/consent" if oauth_pending_id else "/login",
+                return_path="/join"
+                if join_row or join_return
+                else "/oauth/consent"
+                if oauth_pending_id
+                else "/login",
+                join_pending_id=join_row.id if join_row else None,
                 oauth_pending_id=oauth_pending_id,
                 oauth_browser_nonce_hash=(
                     hash_token(oauth_browser_nonce, pepper=_pepper(settings))
@@ -158,7 +201,11 @@ async def create_pending(
                     else None
                 ),
                 created_at=now,
-                expires_at=now + timedelta(seconds=settings.login_pending_ttl_seconds),
+                expires_at=min(
+                    now + timedelta(seconds=settings.login_pending_ttl_seconds), join_row.expires_at
+                )
+                if join_row
+                else now + timedelta(seconds=settings.login_pending_ttl_seconds),
             )
         )
     return PendingLogin(browser_token, verifier)
@@ -172,7 +219,8 @@ async def consume_pending(
     oauth_browser_nonce: str | None = None,
     oauth_browser_expires_at: datetime | None = None,
     consent_enabled: bool = False,
-) -> tuple[str, str]:
+    join_browser_token: str | None = None,
+) -> tuple[str, str, JoinContinuation | None]:
     if not browser_token or len(browser_token) > _MAX_BROWSER_TOKEN_LENGTH:
         raise Unauthorized("Login flow is missing or expired.")
     token_hash = hash_token(browser_token, pepper=_pepper(settings))
@@ -190,7 +238,17 @@ async def consume_pending(
         if row is None or row.consumed_at is not None or row.expires_at <= now:
             raise Unauthorized("Login flow is missing or expired.")
         return_path = row.return_path
-        if row.oauth_pending_id is not None:
+        continuation = None
+        if row.join_pending_id is not None:
+            if (
+                return_path != "/join"
+                or row.oauth_pending_id is not None
+                or row.oauth_browser_nonce_hash is not None
+            ):
+                raise Unauthorized("Login flow is invalid.")
+            await _join_pending(db, settings, join_browser_token, expected_id=row.join_pending_id)
+            continuation = JoinContinuation(row.id, row.join_pending_id)
+        elif row.oauth_pending_id is not None:
             if (
                 not consent_enabled
                 or return_path != "/oauth/consent"
@@ -211,7 +269,7 @@ async def consume_pending(
             if oauth_browser_expires_at <= utcnow():
                 raise Unauthorized("Login flow is invalid.")
             return_path = "/oauth/consent?flow=" + row.oauth_pending_id
-        elif return_path != "/login" or row.oauth_browser_nonce_hash is not None:
+        elif return_path not in {"/login", "/join"} or row.oauth_browser_nonce_hash is not None:
             raise Unauthorized("Login flow is invalid.")
         row.consumed_at = now
         encrypted = row.verifier_enc
@@ -219,7 +277,7 @@ async def consume_pending(
         verifier = _fernet(settings).decrypt(encrypted.encode()).decode()
     except (InvalidToken, UnicodeDecodeError) as exc:
         raise Unauthorized("Login flow is invalid.") from exc
-    return verifier, return_path
+    return verifier, return_path, continuation
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,16 +353,39 @@ async def issue_session(
     user_id: str,
     *,
     replaced_credential: str | None = None,
+    join_continuation: JoinContinuation | None = None,
+    join_browser_token: str | None = None,
 ) -> ConsolePrincipal:
     generated = generate_token("acs", pepper=_pepper(settings))
     csrf = issue_csrf(generated.full_key, settings)
     now = utcnow()
     async with sessionmaker() as db, db.begin():
         await _lock_admission(db)
-        await cleanup_auth_state(db, now=now)
+        if join_continuation is None:
+            await cleanup_auth_state(db, now=now)
         user = await db.get(User, user_id)
         if user is None or user.disabled_at is not None:
             raise Unauthorized("Account is unavailable.")
+        join_row = None
+        if join_continuation is not None:
+            from agents_collective.auth.api_keys import require_admitted_owner
+
+            await require_admitted_owner(db, settings, user_id)
+            login_row = await db.get(LoginPending, join_continuation.login_pending_id)
+            if (
+                login_row is None
+                or login_row.consumed_at is None
+                or login_row.return_path != "/join"
+                or login_row.join_pending_id != join_continuation.join_pending_id
+                or login_row.expires_at <= utcnow()
+            ):
+                raise Unauthorized("Login flow is invalid.")
+            join_row = await _join_pending(
+                db, settings, join_browser_token, expected_id=join_continuation.join_pending_id
+            )
+            join_row.consumed_at = utcnow()
+        elif join_browser_token is not None:
+            raise Unauthorized("Login flow is invalid.")
         if replaced_credential:
             old_prefix = extract_prefix(replaced_credential, scheme="acs")
             if old_prefix:
@@ -323,6 +404,7 @@ async def issue_session(
                         replaced_credential, stored_hash=old.token_hash, pepper=_pepper(settings)
                     ):
                         old.revoked_at = now
+                        clear_join_selection(old)
         active = list(
             (
                 await db.scalars(
@@ -338,7 +420,9 @@ async def issue_session(
             ).all()
         )
         while len(active) >= settings.console_sessions_per_user_max:
-            active.pop(0).revoked_at = now
+            retired = active.pop(0)
+            retired.revoked_at = now
+            clear_join_selection(retired)
         db.add(
             ConsoleSession(
                 id=str(uuid.uuid4()),
@@ -346,6 +430,8 @@ async def issue_session(
                 token_prefix=generated.key_prefix,
                 token_hash=generated.key_hash,
                 csrf_hash=hashlib.sha256(csrf.encode()).hexdigest(),
+                pending_join_token_hash=join_row.invite_token_hash if join_row else None,
+                pending_join_expires_at=join_row.expires_at if join_row else None,
                 created_at=now,
                 expires_at=now + timedelta(seconds=settings.console_session_ttl_seconds),
             )
@@ -384,6 +470,8 @@ async def verify_console_session_in_transaction(
     db: AsyncSession,
     settings: CollectiveSettings,
     credential: str | None,
+    *,
+    lock_user: bool = True,
 ) -> tuple[ConsolePrincipal, ConsoleSession]:
     """Verify real cookie credentials in the caller's transaction; no nested sessions."""
     if not credential or len(credential) > _MAX_BROWSER_TOKEN_LENGTH:
@@ -393,7 +481,10 @@ async def verify_console_session_in_transaction(
         raise Unauthorized()
     rows = (
         await db.scalars(
-            select(ConsoleSession).where(ConsoleSession.token_prefix == prefix).with_for_update()
+            select(ConsoleSession)
+            .where(ConsoleSession.token_prefix == prefix)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).all()
     session = next(
@@ -407,7 +498,10 @@ async def verify_console_session_in_transaction(
     now = utcnow()
     if session is None or session.revoked_at is not None or session.expires_at <= now:
         raise Unauthorized()
-    user = await db.scalar(select(User).where(User.id == session.user_id).with_for_update())
+    query = select(User).where(User.id == session.user_id).execution_options(populate_existing=True)
+    if lock_user:
+        query = query.with_for_update()
+    user = await db.scalar(query)
     if user is None or user.disabled_at is not None or session.expires_at <= utcnow():
         raise Unauthorized()
     csrf = issue_csrf(credential, settings)
@@ -469,6 +563,7 @@ async def revoke_session(
         if row is None or row.revoked_at is not None or row.expires_at <= now:
             raise Unauthorized()
         row.revoked_at = now
+        clear_join_selection(row)
         db.add(
             Audit(
                 id=str(uuid.uuid4()),
@@ -479,3 +574,160 @@ async def revoke_session(
                 detail={"provider": "google"},
             )
         )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class JoinContinuation:
+    login_pending_id: str
+    join_pending_id: str
+
+
+def join_cookie_name(settings: CollectiveSettings) -> str:
+    return ("__Host-" if settings.env == "prod" else "") + "ac_join_pending"
+
+
+async def _join_pending(
+    db: AsyncSession,
+    settings: CollectiveSettings,
+    raw_handle: str | None,
+    *,
+    expected_id: str | None = None,
+) -> JoinPending:
+    from agents_collective.services.workspace_service import _unb64
+
+    try:
+        if (
+            not raw_handle
+            or len(raw_handle) != _HANDLE_LENGTH
+            or len(_unb64(raw_handle)) != _HANDLE_BYTES
+        ):
+            raise ValueError
+    except (ValueError, UnicodeError):
+        raise Unauthorized("Login flow is invalid.") from None
+    row = await db.scalar(
+        select(JoinPending)
+        .where(JoinPending.browser_token_hash == hash_token(raw_handle, pepper=_pepper(settings)))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        row is None
+        or row.consumed_at is not None
+        or row.expires_at <= utcnow()
+        or (expected_id is not None and row.id != expected_id)
+        or not verify_token(
+            raw_handle, stored_hash=row.browser_token_hash, pepper=_pepper(settings)
+        )
+    ):
+        raise Unauthorized("Login flow is invalid.")
+    return row
+
+
+async def stage_anonymous_join(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: CollectiveSettings,
+    raw_link: str,
+    *,
+    old_browser_token: str | None = None,
+) -> str:
+    from secrets import token_urlsafe
+
+    from agents_collective.services.invite_service import _candidate_link_hash
+
+    candidate = _candidate_link_hash(settings, raw_link)
+    handle = token_urlsafe(32)
+    async with sessionmaker() as db, db.begin():
+        await _lock_admission(db)
+        await cleanup_auth_state(db)
+        if old_browser_token and len(old_browser_token) <= _MAX_BROWSER_TOKEN_LENGTH:
+            await db.execute(
+                update(JoinPending)
+                .where(
+                    JoinPending.browser_token_hash
+                    == hash_token(old_browser_token, pepper=_pepper(settings))
+                )
+                .values(consumed_at=utcnow())
+            )
+        count = (
+            await db.scalar(
+                select(func.count())
+                .select_from(JoinPending)
+                .where(JoinPending.consumed_at.is_(None), JoinPending.expires_at > utcnow())
+            )
+            or 0
+        )
+        if count >= min(1000, settings.login_pending_max):
+            raise CollectiveError(
+                "rate_limited",
+                429,
+                "Join is temporarily at capacity.",
+                headers={"Retry-After": "60"},
+            )
+        now = utcnow()
+        db.add(
+            JoinPending(
+                id=str(uuid.uuid4()),
+                browser_token_hash=hash_token(handle, pepper=_pepper(settings)),
+                invite_token_hash=candidate,
+                created_at=now,
+                expires_at=now + timedelta(seconds=300),
+            )
+        )
+    return handle
+
+
+def selection_from_session(
+    settings: CollectiveSettings, principal: ConsolePrincipal, row: ConsoleSession
+) -> StagedInviteSelection:
+    from agents_collective.errors import InviteInvalid
+    from agents_collective.services.invite_service import StagedInviteSelection
+
+    if (
+        row.user_id != principal.user_id
+        or row.revoked_at is not None
+        or row.expires_at <= utcnow()
+        or not verify_token(
+            principal.credential, stored_hash=row.token_hash, pepper=_pepper(settings)
+        )
+        or row.pending_join_token_hash is None
+        or row.pending_join_expires_at is None
+        or row.pending_join_expires_at <= utcnow()
+    ):
+        raise InviteInvalid()
+    return StagedInviteSelection._from_verified_session(row)
+
+
+async def stage_session_join(
+    db: AsyncSession,
+    settings: CollectiveSettings,
+    principal: ConsolePrincipal,
+    row: ConsoleSession,
+    *,
+    raw_link: str | None = None,
+    raw_code: str | None = None,
+) -> None:
+    from agents_collective.services.invite_service import resolve_raw_code, resolve_raw_link
+
+    if (
+        row.user_id != principal.user_id
+        or row.revoked_at is not None
+        or row.expires_at <= utcnow()
+        or not verify_token(
+            principal.credential, stored_hash=row.token_hash, pepper=_pepper(settings)
+        )
+    ):
+        raise Unauthorized()
+    if (raw_link is None) == (raw_code is None):
+        raise Unauthorized()
+    candidate = (
+        await resolve_raw_link(db, settings, raw_link)
+        if raw_link is not None
+        else await resolve_raw_code(db, settings, cast(str, raw_code))
+    )
+    row.pending_join_token_hash = candidate
+    row.pending_join_expires_at = utcnow() + timedelta(seconds=300)
+
+
+def clear_join_selection(row: ConsoleSession) -> None:
+    row.pending_join_token_hash = None
+    row.pending_join_expires_at = None

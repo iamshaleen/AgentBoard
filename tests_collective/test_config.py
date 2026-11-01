@@ -455,3 +455,20 @@ def test_api_limits_are_bounded(collective_settings: Any, field: str, value: int
 def test_api_ttl_default_cannot_exceed_max(collective_settings: Any) -> None:
     with pytest.raises(ValidationError, match="default TTL"):
         collective_settings(api_key_default_ttl_days=31, api_key_max_ttl_days=30)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("invite_default_expiry_days", 0),
+        ("invite_max_expiry_days", 31),
+        ("invite_max_uses_cap", 51),
+        ("max_members_per_workspace", 51),
+        ("rl_invite_failures_per_user", 6),
+        ("rl_invite_preview_per_net", 0),
+        ("login_pending_max", 1001),
+    ],
+)
+def test_invite_hard_caps(collective_settings: Any, field: str, value: int) -> None:
+    with pytest.raises(ValueError):
+        collective_settings(**{field: value})

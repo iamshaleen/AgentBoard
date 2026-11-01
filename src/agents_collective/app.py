@@ -34,7 +34,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agents_collective.api.account import router as account_router
 from agents_collective.api.console_keys import router as console_keys_router
+from agents_collective.api.console_members import router as console_members_router
 from agents_collective.api.console_workspaces import router as console_workspaces_router
+from agents_collective.api.join import router as join_router
 from agents_collective.auth.login import router as login_router
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.routes import mount_auth, oauth_lifespan
@@ -214,7 +216,27 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 message.setdefault("headers", [])
-                apply_security_headers(MutableHeaders(scope=message), hsts=self.hsts)
+                headers = MutableHeaders(scope=message)
+                apply_security_headers(headers, hsts=self.hsts)
+                path = scope.get("path", "")
+                if (
+                    path.startswith("/join/")
+                    or path == "/join"
+                    or (path.startswith("/console/api/workspaces/") and "/invites" in path)
+                ):
+                    headers["Cache-Control"] = "no-store"
+                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["Content-Security-Policy"] = (
+                        "default-src 'none'; script-src 'self'; connect-src 'self'; "
+                        "form-action 'self'; "
+                        "base-uri 'none'; frame-ancestors 'none'"
+                    )
+                elif path.startswith("/console/workspaces/") and path.endswith("/invites"):
+                    headers["Cache-Control"] = "no-store"
+                    headers["Content-Security-Policy"] = (
+                        "default-src 'none'; script-src 'self'; connect-src 'self'; "
+                        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+                    )
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
@@ -580,6 +602,8 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.include_router(account_router)
     app.include_router(console_keys_router)
     app.include_router(console_workspaces_router)
+    app.include_router(console_members_router)
+    app.include_router(join_router)
     app.include_router(login_router)
     store = OAuthTokenStore(app.state.sessionmaker, resolved)
     mount_auth(app, store)

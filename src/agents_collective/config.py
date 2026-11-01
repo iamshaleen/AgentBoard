@@ -92,7 +92,7 @@ class CollectiveSettings(BaseSettings):
     rl_oauth_revoke_per_minute: int = Field(default=60, ge=1, le=10000)
     rl_login_per_minute: int = Field(default=10, ge=1, le=1000)
     rl_callback_per_minute: int = Field(default=20, ge=1, le=1000)
-    login_pending_max: int = Field(default=1000, ge=1, le=100000)
+    login_pending_max: int = Field(default=1000, ge=1, le=1000)
     console_sessions_per_user_max: int = Field(default=10, ge=1, le=100)
     api_keys_per_user_max: int = Field(default=10, ge=1, le=100)
     api_key_default_ttl_days: int = Field(default=30, ge=1, le=90)
@@ -116,9 +116,14 @@ class CollectiveSettings(BaseSettings):
     claim_ttl_min_seconds: int = 60
     claim_ttl_max_seconds: int = 86400
     reclaim_window_seconds: int = 86400
-    invite_default_expiry_days: int = 7
-    invite_max_expiry_days: int = 30
-    invite_max_uses_cap: int = 50
+    rl_invite_create_per_hour: int = Field(default=30, ge=1, le=30)
+    rl_invite_preview_per_user: int = Field(default=30, ge=1, le=30)
+    rl_invite_preview_per_net: int = Field(default=60, ge=1, le=60)
+    rl_invite_failures_per_user: int = Field(default=5, ge=1, le=5)
+    rl_invite_failures_per_net: int = Field(default=20, ge=1, le=20)
+    invite_default_expiry_days: int = Field(default=7, ge=1, le=30)
+    invite_max_expiry_days: int = Field(default=30, ge=1, le=30)
+    invite_max_uses_cap: int = Field(default=50, ge=1, le=50)
     inbox_item_ttl_days: int = 14
     inbox_turn_cap: int = 30
     inbox_open_per_pair: int = 20
@@ -126,7 +131,7 @@ class CollectiveSettings(BaseSettings):
     access_token_ttl_seconds: int = 3600
     refresh_token_ttl_days: int = 30
     refresh_grace_seconds: int = 30
-    max_members_per_workspace: int = 50
+    max_members_per_workspace: int = Field(default=50, ge=1, le=50)
     max_open_tasks_per_workspace: int = 500
     max_owned_workspaces: int = 20
     max_agents_per_user: int = 20
@@ -225,6 +230,8 @@ class CollectiveSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_api_key_limits(self) -> Self:
+        if self.invite_default_expiry_days > self.invite_max_expiry_days:
+            raise ValueError("Invite default expiry must not exceed maximum expiry")
         if self.api_key_default_ttl_days > self.api_key_max_ttl_days:
             raise ValueError("API key default TTL must not exceed maximum TTL")
         return self

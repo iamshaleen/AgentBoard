@@ -1,6 +1,70 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-10-31: P3a1b local0009 handoff verified
+## Current checkpoint — 2026-11-01: P3a2 local0010 and reported Chrome checks PASS
+
+**P3a2 source built/reviewed; local0010 handoff accepted; selected own-Chrome
+checks user-reported PASS. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+
+Source is the reviewed, uncommitted P3a2 candidate based on HEAD
+`174f856ca634117f03ed9013951b294265f712b8`; no source commit is claimed here.
+
+Parent completed the reviewed actual0009→0010 handoff: WAL-consistent backup,
+disposable clone0010/restore0009 equality, old-column/schema/FK/integrity/metadata
+preservation, then a single actual upgrade/db-check and normal same-private-config
+restart. New nullable fields and empty new tables were verified before startup and
+maintenance. Old workspace/owner/auth sessions/keys/activity, backups and history
+were retained. Parent records independent Nietzsche approval of the actual result.
+The private receipt at `/private/tmp/collective-p3a2-stopfix-_w_h3oeu/receipt.json`
+records ACTUAL_MIGRATION_PASS, anonymous smoke, FRESH_RUNTIME_PASS and OWNED_READY.
+Accepted launch: app93347/parent92545 in retained session48509 at
+`http://127.0.0.1:8000`. **Keep the app/session running.** These are accepted parent
+execution receipts; this documentation pass makes no new live observation.
+
+The user reports **“All checks passed”** for a new workspace, a one-use member
+invitation, second-account acceptance, membership after reload and revocation.
+Record this as **user-reported manual PASS in the user's own Chrome**. Separate
+code entry, no-JavaScript, lost-response, leave/transfer and preview-only nonjoining
+were not separately reported as manually tested. Code entry exists at `/join`;
+invitation links skip typing. No automated-browser, screenshot or fresh storage
+proof is inferred from the human report. The retained P3a1b workspace is kept.
+
+Retained corrected-source evidence, not rerun here: SQLite **1733 passed / 1045
+expected PG skips**, **94.1565%** combined coverage; actual PG17.11 **1529 focused /
+2778 full passed**, zero skips/failures/errors/deselections, **94.23751686909581%**
+combined; Ruff35, canonical mypy353 and exact U2 **PASS**. Earlier failing checkpoints
+remain historical. Actual P3a2 installed-wheel/resource proof is **WHEEL_PENDING**.
+The synthetic browser harness is **STOPPED at the user's choice**; manual acceptance
+does not supply wheel or automated-browser proof.
+
+Next work: independent exact source/status path/blob review before a normal-hook
+local commit, then the dedicated reviewed graphify-runner under public item20 after
+each stable source/docs phase commit and precise external postcommit binding.
+Graph stale; no commit/postcommit success is claimed. Agent registration/workspace
+permission scopes, task claim/submit/version/review, domain MCP and inbox/stream/A2A
+remain pending in approved dependency order. Public HTTPS/native-host compatibility
+and logout redirect remain DEFERRED; security/bridge/conformance/roadmap/P7 exits
+remain required. Human membership does not prove shared-agent execution.
+
+See [P3a2 plan](PLAN_P3a2_invitations_membership.md) and
+[recorded closeout](../../agent-logs/reviewer-collective-p3a2.md).
+
+### Prior P3a1b next-work checklist — superseded historical checkpoint
+
+
+1. Route a separate Sol P3a2 invitations/acceptance/membership plan, Astra review
+   and build through the existing sequential review process. The P3a1b handoff and
+   real-user/storage result are verified; closeout follows the proof protocol above.
+2. Add agent registration/workspace scoping with explicit permissions after the
+   membership slice and its acceptance gates.
+3. Build task claim/submit/version/review, domain MCP and A2A/inbox/event-stream slices
+   in approved dependency order toward the two-human/two-agent loop. Each human retains
+   runtime, credentials, private context, budget and approvals.
+4. Verify one native host with its authorized setup/consent/discovery/refresh/revoke/
+   isolation flow when separately authorized. Public HTTPS/native ChatGPT and logout
+   redirect remain DEFERRED. Bridge/conformance, security/remediation, broader host and
+   full-roadmap/P7 requirements remain mandatory. No deadline or waiver is asserted.
+
+### Prior P3a1b local0009 status — retained historical checkpoint
 
 **P3a1b local0009 handoff and human-reported Chrome/storage acceptance VERIFIED;
 included in this phase closeout.
@@ -111,18 +175,18 @@ query stamp is preserved.
 
 ### Next concrete work
 
-1. Route a separate Sol P3a2 invitations/acceptance/membership plan, Astra review
-   and build through the existing sequential review process. The P3a1b handoff and
-   real-user/storage result are verified; closeout follows the proof protocol above.
-2. Add agent registration/workspace scoping with explicit permissions after the
-   membership slice and its acceptance gates.
-3. Build task claim/submit/version/review, domain MCP and A2A/inbox/event-stream slices
-   in approved dependency order toward the two-human/two-agent loop. Each human retains
-   runtime, credentials, private context, budget and approvals.
-4. Verify one native host with its authorized setup/consent/discovery/refresh/revoke/
-   isolation flow when separately authorized. Public HTTPS/native ChatGPT and logout
-   redirect remain DEFERRED. Bridge/conformance, security/remediation, broader host and
-   full-roadmap/P7 requirements remain mandatory. No deadline or waiver is asserted.
+1. Review exact P3a2 source/status paths/blobs before a normal-hook local commit.
+   Local0010 and selected human checks passed; WHEEL_PENDING remains explicit and
+   the synthetic browser harness remains STOPPED by user choice.
+2. After each stable reviewed source/docs phase commit, run the dedicated reviewed
+   graph phase under item20 and bind exact commit transitions externally. Graph
+   stale; do not restart the app/session merely for documentation or graph updates.
+3. Separately plan/review agent registration and workspace permission scopes, then
+   tasks/review/domain MCP and inbox/stream/A2A in approved dependency order. Each
+   human retains runtime, credentials, private context, budget and approvals.
+4. Public HTTPS/native-host compatibility and logout redirect remain DEFERRED.
+   Full host/security/bridge/conformance/roadmap/P7 gates remain required.
+   P1 CLOSED / P2 IN PROGRESS / MVP NOT READY; no deadline or waiver.
 
 ### Active local-only instruction and deferred staging TODOs (2026-10-30)
 

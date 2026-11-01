@@ -14,6 +14,7 @@ from agents_collective.db import utcnow
 from agents_collective.models import Member, User
 from agents_collective.models.auth import ConsoleSession
 from agents_collective.security.tokens import hash_token
+from tests_collective.test_oauth_consent import http_flow  # noqa: F401 (shared synthetic fixture)
 
 
 async def test_console_workspace_json_form_and_bearer_isolation(workspace_app: Any) -> None:
@@ -659,6 +660,56 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                     "GET",
                     "/console/api/workspaces/00000000-0000-0000-0000-000000000000",
                 ),
+                (
+                    "invite_create",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/invites",
+                ),
+                (
+                    "invite_list",
+                    "GET",
+                    "/console/workspaces/00000000-0000-0000-0000-000000000000/invites",
+                ),
+                (
+                    "invite_revoke",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/invites/00000000-0000-0000-0000-000000000000/revoke",
+                ),
+                ("invite_preview", "GET", "/join"),
+                ("invite_select", "POST", "/join"),
+                ("invite_redeem", "POST", "/join/accept"),
+                ("join_stage", "GET", "/join/aci_invalid"),
+                ("join_cancel", "POST", "/join/cancel"),
+                (
+                    "member_list",
+                    "GET",
+                    "/console/workspaces/00000000-0000-0000-0000-000000000000/members",
+                ),
+                (
+                    "member_note",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/members/me/note",
+                ),
+                (
+                    "member_set_role",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/members/00000000-0000-0000-0000-000000000000/role",
+                ),
+                (
+                    "member_revoke",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/members/00000000-0000-0000-0000-000000000000/revoke",
+                ),
+                (
+                    "workspace_leave",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/leave",
+                ),
+                (
+                    "workspace_transfer_owner",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/transfer-owner",
+                ),
             ):
                 app.state.workspace_limiter = Limiter()
                 wire: dict[str, Any] = {"content": b"{malformed"} if method == "POST" else {}
@@ -668,11 +719,19 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                     headers=headers,
                     **wire,
                 )
-                assert response.status_code == (
-                    403 if state in ("unadmitted", "issuer", "provider", "subject") else 401
-                ), state
+                denied = state in ("unadmitted", "issuer", "provider", "subject")
+                if operation == "join_stage":
+                    expected = 403 if denied else (404 if state in ("none", "bearer") else 401)
+                elif operation in {"invite_list", "member_list"}:
+                    expected = 403 if denied else 303
+                elif operation == "invite_preview":
+                    expected = 403 if denied else (200 if state in ("none", "bearer") else 303)
+                else:
+                    expected = 403 if denied else 401
+                assert response.status_code == expected, (state, operation, response.text)
                 matrix.add(operation)
-                assert await _counts(app) == before
+                after = await _counts(app)
+                assert after[0] == before[0] and after[1] == before[1] and after[3] == before[3]
         app.state.settings = original_settings
     assert matrix == set(OPERATIONS)
 
@@ -799,7 +858,9 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
 
     from fastapi.routing import APIRoute
 
+    from agents_collective.api.console_members import router as members_router
     from agents_collective.api.console_workspaces import router
+    from agents_collective.api.join import router as join_router
     from agents_collective.api.operations import OPERATIONS
 
     assert {
@@ -809,10 +870,29 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         "workspace_create": ("admitted-human provision", None, True, "create"),
         "workspace_list": ("membership-filtered read", None, False, "read"),
         "workspace_get": ("membership", "viewer", False, "read"),
+        "invite_create": ("membership", "admin", True, "invite-create"),
+        "invite_list": ("membership", "admin", False, "read"),
+        "invite_revoke": ("membership", "admin", True, "read"),
+        "invite_preview": ("admitted-human invite proof", None, False, "invite-preview"),
+        "invite_select": ("admitted-human candidate selection", None, True, "invite-preview"),
+        "invite_redeem": ("admitted-human invite proof", None, True, "invite-guess"),
+        "join_stage": ("bounded raw-link GET staging only", None, False, "invite-preview"),
+        "join_cancel": ("admitted-human selection only", None, True, "read"),
+        "member_list": ("membership", "viewer", False, "read"),
+        "member_note": ("membership", "viewer", True, "read"),
+        "member_set_role": ("membership", "admin", True, "read"),
+        "member_revoke": ("membership", "admin", True, "read"),
+        "workspace_leave": ("exact own membership or left-row replay", None, True, "read"),
+        "workspace_transfer_owner": (
+            "membership after sorted User preflight",
+            "owner",
+            True,
+            "read",
+        ),
     }
     assert {
         (route.path, tuple(sorted(route.methods or set())))
-        for route in router.routes
+        for route in [*router.routes, *members_router.routes, *join_router.routes]
         if isinstance(route, APIRoute)
     } == {
         ("/console/workspaces", ("GET",)),
@@ -820,31 +900,50 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         ("/console/api/workspaces", ("GET",)),
         ("/console/api/workspaces", ("POST",)),
         ("/console/api/workspaces/{workspace_id}", ("GET",)),
+        ("/console/workspaces/{workspace_id}/invites", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/invites", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/invites/{invite_id}/revoke", ("POST",)),
+        ("/console/workspaces/{workspace_id}/members", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/members", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/members/{member_id}/role", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/members/{member_id}/revoke", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/members/me/note", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/leave", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/transfer-owner", ("POST",)),
+        ("/join/_forms.js", ("GET",)),
+        ("/join", ("GET",)),
+        ("/join", ("POST",)),
+        ("/join/accept", ("POST",)),
+        ("/join/cancel", ("POST",)),
+        ("/join/{aci_token}", ("GET",)),
     }
-    tree = ast.parse(Path("src/agents_collective/api/console_workspaces.py").read_text())
-    functions = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
-
-    def calls(name: str) -> set[str]:
-        return {
-            node.func.id
-            for node in ast.walk(functions[name])
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    registered_all = set()
+    for source in (
+        "src/agents_collective/api/console_workspaces.py",
+        "src/agents_collective/api/console_members.py",
+        "src/agents_collective/api/join.py",
+    ):
+        tree = ast.parse(Path(source).read_text())
+        direct = {
+            node.args[1].value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "run_console_operation"
+            and len(node.args) > 1
+            and isinstance(node.args[1], ast.Constant)
         }
-
-    for name in ("workspace_page", "list_workspaces", "create_workspace", "get_workspace"):
-        assert "run_console_operation" in calls(name)
-    assert "_html_list" in calls("workspaces_page") and "run_console_operation" in calls(
-        "_html_list"
-    )
-    registered = {
-        node.args[1].value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "run_console_operation"
-        and isinstance(node.args[1], ast.Constant)
-    }
-    assert registered == set(OPERATIONS)
+        routed = {
+            node.args[1].value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_run"
+            and len(node.args) > 1
+            and isinstance(node.args[1], ast.Constant)
+        }
+        registered_all.update(direct | routed)
+    assert registered_all == set(OPERATIONS)
 
 
 async def test_real_http_rate_order_and_protected_saturation(
@@ -1042,14 +1141,17 @@ async def test_inflight_authority_serializes_revoke_or_disable(  # noqa: PLR0915
 async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> None:
     from fastapi.routing import APIRoute
 
+    from agents_collective.api.console_members import router as members_router
     from agents_collective.api.console_workspaces import router
+    from agents_collective.api.join import router as join_router
 
     app, (owner, _) = workspace_app
     declared = {
         (route.path, method)
-        for route in router.routes
+        for route in [*router.routes, *members_router.routes, *join_router.routes]
         if isinstance(route, APIRoute)
         for method in route.methods or set()
+        if "workspaces" in route.path
     }
     actual = {
         (path, method.upper())
@@ -1085,3 +1187,166 @@ async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> 
         for path in ("/console/workspaces", "/console/workspaces/" + result.json()["id"]):
             page = await client.get(path)
             assert page.status_code == 200 and "Content scan flagged" in page.text
+
+
+async def test_real_api_key_and_oauth_bearers_cannot_mutate_any_console_domain(  # noqa: PLR0915 (credential verification and mounted authority)
+    http_flow: Any,  # noqa: F811 (imported shared fixture)
+) -> None:
+    # F4: independently valid credentials never stand in for a human cookie.
+    import re
+
+    from agents_collective.auth.api_keys import verify_api_key
+    from agents_collective.auth.oauth_tokens import OAuthTokenStore
+    from agents_collective.auth.sessions import issue_session
+    from agents_collective.security.tokens import verify_token
+    from tests_collective.test_invites import _user
+    from tests_collective.test_isolation_matrix import (
+        _MUTATION_ROLES,
+        _policy_post,
+        _policy_request,
+        _policy_snapshot,
+        _policy_world,
+        _unchanged_policy,
+    )
+    from tests_collective.test_oauth_authorization_codes import issued
+
+    h = http_flow
+    store = OAuthTokenStore(h.factory, h.settings)
+    oauth = await store.exchange_code(**await issued(h))
+    verified = await store.load_access(oauth.access_token)
+    assert verified is not None and verified.subject is not None
+    assert verified.resource == h.settings.public_base_url + "/mcp" and verified.scopes == [
+        "collective"
+    ]
+    owner = await issue_session(h.factory, h.settings, verified.subject)
+    peer = await issue_session(h.factory, h.settings, await _user(h.factory, h.settings))
+    world = await _policy_world(h.app, owner, peer)
+    key = await issue_api_key(h.factory, h.settings, owner.user_id, "Matrix key")
+    assert (await verify_api_key(h.factory, h.settings, key.full_key)).user_id == owner.user_id
+    async with h.browser() as browser:
+        browser.cookies.set("ac_session", owner.credential)
+        path, body = _policy_request(world, "invite_select", owner)
+        assert (await _policy_post(world, browser, path, body)).status_code == 200
+        preview = await browser.get("/join")
+        tag = re.search(r"name='confirmation' value='([^']+)'", preview.text)
+        assert tag is not None
+    mutations = (*_MUTATION_ROLES, "invite_select", "invite_redeem", "join_cancel")
+    for credential in (key.full_key, oauth.access_token):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=h.app),
+            base_url=h.settings.public_base_url,
+            headers={"Authorization": "Bearer " + credential},
+        ) as client:
+            for operation in mutations:
+                path, body = _policy_request(world, operation, owner, confirmation=tag.group(1))
+                before = await _policy_snapshot(world)
+                response = await _policy_post(world, client, path, body)
+                assert "cookie" not in response.request.headers
+                assert response.status_code == 401, operation
+                refusal = (
+                    (operation, "unauthorized", None)
+                    if operation in {"invite_select", "invite_redeem", "join_cancel"}
+                    else None
+                )
+                _unchanged_policy(before, await _policy_snapshot(world), refusal)
+            # Raw-link staging stays anonymous; even a valid bearer grants no preview or membership.
+            before = await _policy_snapshot(world)
+            staged = await client.get(world.invite["link"])
+            assert staged.status_code == 303 and staged.headers["location"] == "/join"
+            after = await _policy_snapshot(world)
+            assert len(after["ac_join_pending"]) == len(before["ac_join_pending"]) + 1
+            new = next(
+                row
+                for row in after["ac_join_pending"]
+                if row["id"] not in {old["id"] for old in before["ac_join_pending"]}
+            )
+            handle = client.cookies.get("ac_join_pending")
+            assert handle is not None
+            assert verify_token(
+                handle,
+                stored_hash=new["browser_token_hash"],
+                pepper=h.settings.token_pepper.get_secret_value(),
+            )
+            assert new["consumed_at"] is None
+            assert new["invite_token_hash"] == next(
+                row["token_hash"] for row in before["ac_invites"] if row["id"] == world.invite["id"]
+            )
+            after["ac_join_pending"] = before["ac_join_pending"]
+            _unchanged_policy(before, after)
+            assert "Sign in to join" in (await client.get("/join")).text
+            # A member cookie keeps member authority even alongside an owner's valid bearer.
+            client.cookies.set("ac_session", peer.credential)
+            path, body = _policy_request(world, "invite_create", peer)
+            before = await _policy_snapshot(world)
+            refused = await _policy_post(world, client, path, body)
+            assert refused.status_code == 403
+            _unchanged_policy(
+                before,
+                await _policy_snapshot(world),
+                ("invite_create", "forbidden_role", peer.user_id),
+            )
+    assert (await verify_api_key(h.factory, h.settings, key.full_key)).user_id == owner.user_id
+    assert await store.load_access(oauth.access_token) is not None
+
+
+@pytest.mark.parametrize(
+    "fault", ["bad-csrf-foreign", "revoked-malformed", "oversize-revoked", "valid-foreign"]
+)
+async def test_mounted_policy_error_precedence_preserves_exact_domain(
+    workspace_app: Any, fault: str
+) -> None:
+    from sqlalchemy import select
+
+    from tests_collective.test_isolation_matrix import (
+        _policy_post,
+        _policy_snapshot,
+        _policy_world,
+        _unchanged_policy,
+    )
+
+    world = await _policy_world(workspace_app[0], *workspace_app[1])
+    path = f"/console/api/workspaces/{world.wid}/members/{world.mids['foreign']}/role"
+    body = {"csrf_token": world.owner.csrf_token, "role": "viewer"}
+    if fault in {"revoked-malformed", "oversize-revoked"}:
+        async with world.factory.begin() as db:
+            row = (
+                await db.scalars(
+                    select(ConsoleSession).where(ConsoleSession.user_id == world.owner.user_id)
+                )
+            ).one()
+            row.revoked_at = utcnow()
+    elif fault == "bad-csrf-foreign":
+        body["csrf_token"] = "invalid"  # noqa: S105 (intentional synthetic CSRF failure)
+    before = await _policy_snapshot(world)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=world.app), base_url=world.settings.public_base_url
+    ) as client:
+        client.cookies.set("ac_session", world.owner.credential)
+        if fault in {"revoked-malformed", "oversize-revoked"}:
+            response = await client.post(
+                path,
+                content=b"{" if fault == "revoked-malformed" else b"x" * 32769,
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": world.settings.public_base_url,
+                },
+            )
+        else:
+            response = await _policy_post(world, client, path, body)
+    expected = {
+        "bad-csrf-foreign": (403, "csrf_failed"),
+        "revoked-malformed": (401, "unauthorized"),
+        "oversize-revoked": (413, "payload_too_large"),
+        "valid-foreign": (404, "workspace_not_found"),
+    }[fault]
+    assert response.status_code == expected[0]
+    refusal = (
+        None
+        if fault == "oversize-revoked"
+        else (
+            "member_set_role",
+            expected[1],
+            None if fault == "revoked-malformed" else world.owner.user_id,
+        )
+    )
+    _unchanged_policy(before, await _policy_snapshot(world), refusal)

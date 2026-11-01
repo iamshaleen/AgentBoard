@@ -25,7 +25,15 @@ async def require_member(
     *,
     min_role: str = "viewer",
     for_write: bool = False,
+    lock_workspace: bool = False,
 ) -> tuple[Workspace, Member]:
+    if lock_workspace:
+        await db.scalar(
+            select(Workspace)
+            .where(Workspace.id == workspace_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     pair = await db.execute(
         select(Workspace, Member)
         .join(Member, Member.workspace_id == Workspace.id)
@@ -36,6 +44,7 @@ async def require_member(
             Member.left_at.is_(None),
             Member.revoked_at.is_(None),
         )
+        .execution_options(populate_existing=True)
     )
     row = pair.first()
     if row is None:

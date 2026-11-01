@@ -640,3 +640,10 @@ async def test_all_confirmed_sdk_events_normalize_before_rendering() -> None:
             assert value["message"] == message and value["count"] == 0
     finally:
         set_request_id(None)
+
+
+def test_encoded_join_paths_and_join_context_are_redacted() -> None:
+    from agents_collective.logging import redact
+
+    assert "selected" not in redact("/%6a%6f%69%6e/selected")
+    assert "abc" not in redact("/join?code=abc")

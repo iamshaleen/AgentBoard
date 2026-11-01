@@ -509,7 +509,7 @@ async def test_controlled_consume_cleanup_interleaving(
     release.set()
     results = await asyncio.wait_for(asyncio.gather(a, b), 10)
     consumed = results[0 if first == "consume" else 1]
-    assert consumed == (pending.verifier, "/login")
+    assert consumed == (pending.verifier, "/login", None)
     # Stop coordinating further calls; no callback can resurrect a consumed/deleted flow.
     monkeypatch.setattr(sessions, "_lock_admission", original)
     with pytest.raises(Unauthorized):
@@ -627,3 +627,153 @@ async def test_cleanup_issuance_order_preserves_caps(
     else:
         with pytest.raises(Unauthorized):
             await require_console_user(factory, settings, old.credential)
+
+
+@pytest.mark.parametrize("phase", ["in-flight", "login-expired", "join-expired", "issued"])
+async def test_join_login_cleanup_preserves_original_lifetime_and_capacity(  # noqa: PLR0915
+    key_store: Any, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    # Regression F2: only a live bound proof retains a consumed login.
+    from agents_collective.auth import sessions
+    from agents_collective.models import JoinPending
+    from agents_collective.security.tokens import generate_token
+
+    factory, settings, _, guest = key_store
+    settings = settings.model_copy(
+        update={"login_pending_ttl_seconds": 60 if phase == "login-expired" else 600}
+    )
+    handle = await sessions.stage_anonymous_join(
+        factory,
+        settings,
+        generate_token("aci", pepper=settings.token_pepper.get_secret_value()).full_key,
+    )
+    login = await create_pending(factory, settings, join_browser_token=handle)
+    _, _, continuation = await consume_pending(
+        factory, settings, login.browser_token, join_browser_token=handle
+    )
+    assert continuation is not None
+    async with factory() as db:
+        login_row = await db.get(LoginPending, continuation.login_pending_id)
+        join_row = await db.get(JoinPending, continuation.join_pending_id)
+        assert login_row is not None and join_row is not None
+        login_expiry, join_expiry = login_row.expires_at, join_row.expires_at
+        candidate = join_row.invite_token_hash
+    now = utcnow()
+    ordinary_id = str(uuid.uuid4())
+    async with factory.begin() as db:
+        db.add(
+            LoginPending(
+                id=ordinary_id,
+                browser_token_hash="ordinary-" + ordinary_id,
+                verifier_enc="unused",
+                return_path="/login",
+                created_at=now,
+                expires_at=now + timedelta(minutes=10),
+                consumed_at=now,
+            )
+        )
+    if phase == "issued":
+        principal = await issue_session(
+            factory, settings, guest, join_continuation=continuation, join_browser_token=handle
+        )
+        async with factory() as db:
+            _, row = await sessions.verify_console_session_in_transaction(
+                db, settings, principal.credential
+            )
+            assert row.pending_join_token_hash == candidate
+            assert row.pending_join_expires_at == join_expiry
+    elif phase.endswith("expired"):
+        now = login_expiry if phase == "login-expired" else join_expiry
+        monkeypatch.setattr(sessions, "utcnow", lambda: now)
+    async with factory.begin() as db:
+        await sessions._lock_admission(db)
+        removed, _ = await cleanup_auth_state(db, now=now)
+    async with factory() as db:
+        assert await db.get(LoginPending, ordinary_id) is None
+        retained_login = await db.get(LoginPending, continuation.login_pending_id)
+        retained_join = await db.get(JoinPending, continuation.join_pending_id)
+        if phase == "in-flight":
+            assert removed == 1
+            assert retained_login is not None and retained_join is not None
+            assert retained_login.expires_at == login_expiry
+            assert retained_join.expires_at == join_expiry
+            assert retained_login.join_pending_id == retained_join.id
+        else:
+            assert removed == 2
+            assert retained_login is None
+            assert (retained_join is not None) == (phase == "login-expired")
+    if phase == "in-flight":
+        with pytest.raises(CollectiveError) as capacity:
+            await create_pending(factory, settings.model_copy(update={"login_pending_max": 1}))
+        assert capacity.value.status == 429
+        await issue_session(
+            factory, settings, guest, join_continuation=continuation, join_browser_token=handle
+        )
+    with pytest.raises(Unauthorized):
+        await consume_pending(factory, settings, login.browser_token, join_browser_token=handle)
+    with pytest.raises(Unauthorized):
+        await issue_session(
+            factory, settings, guest, join_continuation=continuation, join_browser_token=handle
+        )
+
+
+@pytest.mark.parametrize("join_terminal", ["expired", "consumed"])
+@pytest.mark.parametrize("expired_logins", [False, True])
+async def test_cleanup_never_nulls_referenced_join_even_across_bounded_batches(
+    isolated_auth_engine: AsyncEngine, join_terminal: str, expired_logins: bool
+) -> None:
+    # Regression F2: SET NULL must not downgrade selected proof to return-only login.
+    from agents_collective.auth.sessions import _lock_admission
+    from agents_collective.models import JoinPending
+
+    await upgrade_to_head_async(isolated_auth_engine)
+    factory = async_sessionmaker(isolated_auth_engine)
+    now = utcnow()
+    join_id = str(uuid.uuid4())
+    async with factory.begin() as db:
+        db.add(
+            JoinPending(
+                id=join_id,
+                browser_token_hash="a" * 64,
+                invite_token_hash="b" * 64,
+                created_at=now - timedelta(minutes=10),
+                expires_at=now - timedelta(seconds=1)
+                if join_terminal == "expired"
+                else now + timedelta(minutes=5),
+                consumed_at=now if join_terminal == "consumed" else None,
+            )
+        )
+        await db.flush()
+        for i in range(101):
+            db.add(
+                LoginPending(
+                    id=str(uuid.uuid4()),
+                    browser_token_hash=f"reference-{i}",
+                    verifier_enc="unused",
+                    return_path="/join",
+                    join_pending_id=join_id,
+                    created_at=now - timedelta(minutes=10),
+                    expires_at=now - timedelta(seconds=1)
+                    if expired_logins
+                    else now + timedelta(minutes=5),
+                )
+            )
+    async with factory.begin() as db:
+        await _lock_admission(db)
+        assert (await cleanup_auth_state(db, now=now))[0] == (100 if expired_logins else 0)
+    async with factory() as db:
+        assert await db.get(JoinPending, join_id) is not None
+        rows = (await db.scalars(select(LoginPending))).all()
+        assert len(rows) == (1 if expired_logins else 101)
+        assert all(row.join_pending_id == join_id for row in rows)
+    async with factory.begin() as db:
+        await _lock_admission(db)
+        later = now if expired_logins else now + timedelta(minutes=6)
+        assert (await cleanup_auth_state(db, now=later))[0] == (1 if expired_logins else 100)
+    if not expired_logins:
+        async with factory.begin() as db:
+            await _lock_admission(db)
+            assert (await cleanup_auth_state(db, now=later))[0] == 1
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(LoginPending)) == 0
+        assert await db.get(JoinPending, join_id) is None
