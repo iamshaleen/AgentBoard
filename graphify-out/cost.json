@@ -270,6 +270,51 @@
         "communities": 1196
       },
       "note": "UNKNOWN semantic usage excluded from numeric arithmetic. Prior20 runs and nonrun fields preserved. Disjoint review candidate only; stock baseline shrink guard refused; no publication."
+    },
+    {
+      "date": "2026-11-01T13:54:32.514618+00:00",
+      "source_commit": "1678af18a816445f6279c74bdcbd304e4611d589",
+      "input_digest_sha256": "0f5d4df6faed526e43dc23b6c21f215bb011ddd886500fa3edff54cf21a15844",
+      "files": 1048,
+      "changed_files": 37,
+      "input_tokens": null,
+      "output_tokens": null,
+      "usage_status": "UNKNOWN",
+      "totals_incomplete": true,
+      "totals_complete": false,
+      "structural": {
+        "source_files": 31,
+        "nodes": 796,
+        "edges": 3089,
+        "raw_edges": 3092,
+        "source_proven_false_super_loops_excluded": 3,
+        "explicit_recursions_retained": 4,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "basis": "Deterministic installed AST extraction; no LLM. Semantic transport zeros not usage."
+      },
+      "semantic": {
+        "source_files": 6,
+        "chunks": 3,
+        "nodes": 222,
+        "edges": 192,
+        "hyperedges": 2,
+        "approved_claims": 416,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "requested_model": "gpt-6-luna",
+        "actual_host_model": null,
+        "usage_status": "UNKNOWN"
+      },
+      "artifact_output": {
+        "nodes": 15951,
+        "edges": 43204,
+        "hyperedges": 88,
+        "self_loops": 48,
+        "communities": 1212
+      },
+      "note": "All21old rows/nonrun fields preserved. UNKNOWN semantic usage excluded from numeric arithmetic; totals incomplete. Private review candidate, not published."
     }
   ],
   "total_input_tokens": 0,
