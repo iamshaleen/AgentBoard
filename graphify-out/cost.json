@@ -315,17 +315,50 @@
         "communities": 1212
       },
       "note": "All21old rows/nonrun fields preserved. UNKNOWN semantic usage excluded from numeric arithmetic; totals incomplete. Private review candidate, not published."
+    },
+    {
+      "date": "2026-11-02T07:41:25.810325+00:00",
+      "source_commit": "be903b3999659803a546df8054e303d022b734e5",
+      "changed_files": [
+        "docs/collective/PROGRESS.md",
+        "agent-logs/checkpoint-collective-a2a-first-2026-11-02.md"
+      ],
+      "files": 2,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "requested_model": "gpt-6.1-sol",
+      "actual_host_model": null,
+      "semantic": {
+        "source_files": 2,
+        "nodes": 103,
+        "edges": 68,
+        "hyperedges": 1,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "usage_status": "UNKNOWN"
+      },
+      "artifact_output": {
+        "nodes": 15975,
+        "edges": 43228,
+        "hyperedges": 88,
+        "self_loops": 48,
+        "communities": 1214
+      },
+      "note": "Approved checkpoint step5: docs-only incremental semantic extraction in host; no provider calls. Library integer transport zeros are placeholders, not usage. Original22 rows preserved exactly; no source re-extraction or held-source refresh."
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 1,
+  "unreported_token_runs": 2,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Current semantic usage UNKNOWN; legacy numeric totals remain INCOMPLETE historical subtotals and exclude this unknown run."
+  "current_run_usage_note": "Run23 semantic usage/cost UNKNOWN/null; numeric historical subtotals unchanged and incomplete, excluding this run."
 }

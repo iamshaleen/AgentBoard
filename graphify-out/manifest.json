@@ -4908,10 +4908,10 @@
     "semantic_hash": "e248be4225316681826351e6bd3b2387"
   },
   "docs/collective/PROGRESS.md": {
-    "mtime": 1793538624.0437834,
-    "seen": 1793541272.509779,
+    "mtime": 1793603119.5727906,
+    "seen": 1793605285.801558,
     "ast_hash": "5a3107901adb9280b83ff60d6349d80d",
-    "semantic_hash": "5a3107901adb9280b83ff60d6349d80d"
+    "semantic_hash": "d2c492ea48ac1e6686a1553ef49cd13f"
   },
   "docs/collective/README.md": {
     "mtime": 1793538624.0439703,
@@ -6676,5 +6676,11 @@
     "seen": 1793541272.509778,
     "ast_hash": "557312f56e46a62f24e234e8c81c6729",
     "semantic_hash": "557312f56e46a62f24e234e8c81c6729"
+  },
+  "agent-logs/checkpoint-collective-a2a-first-2026-11-02.md": {
+    "mtime": 1793603119.5730798,
+    "seen": 1793605285.8015602,
+    "ast_hash": "",
+    "semantic_hash": "4af9794bcd9ae3eeef2b1da8b8cb3019"
   }
 }
