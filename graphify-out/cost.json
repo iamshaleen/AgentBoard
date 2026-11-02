@@ -348,17 +348,88 @@
         "communities": 1214
       },
       "note": "Approved checkpoint step5: docs-only incremental semantic extraction in host; no provider calls. Library integer transport zeros are placeholders, not usage. Original22 rows preserved exactly; no source re-extraction or held-source refresh."
+    },
+    {
+      "date": "2026-11-02T10:34:11.191658+00:00",
+      "source_commit": "3074f40bc309396493bdda1ee6c288fe8fed52ba",
+      "files": 32,
+      "changed_files": [
+        "agent-logs/implementation-collective-a2a.md",
+        "docs/collective/ARCHITECTURE.md",
+        "docs/collective/PROGRESS.md",
+        "docs/collective/README.md",
+        "pyproject.toml",
+        "src/agents_collective/a2a/__init__.py",
+        "src/agents_collective/a2a/card.py",
+        "src/agents_collective/a2a/handler.py",
+        "src/agents_collective/api/console_agents.py",
+        "src/agents_collective/api/operations.py",
+        "src/agents_collective/api/schemas.py",
+        "src/agents_collective/app.py",
+        "src/agents_collective/auth/api_keys.py",
+        "src/agents_collective/logging.py",
+        "src/agents_collective/mcp_server/__init__.py",
+        "src/agents_collective/migrations/versions/0012_a2a_messaging.py",
+        "src/agents_collective/models/__init__.py",
+        "src/agents_collective/models/messaging.py",
+        "src/agents_collective/security/rate_limit.py",
+        "src/agents_collective/services/messaging_service.py",
+        "tests_collective/_boundary_probe.py",
+        "tests_collective/test_a2a_mcp.py",
+        "tests_collective/test_a2a_migrations.py",
+        "tests_collective/test_a2a_protocol.py",
+        "tests_collective/test_a2a_service.py",
+        "tests_collective/test_agent_migrations.py",
+        "tests_collective/test_app_edge.py",
+        "tests_collective/test_boundary_subprocess.py",
+        "tests_collective/test_invite_migrations.py",
+        "tests_collective/test_messaging_grants.py",
+        "tests_collective/test_migrations.py",
+        "tests_collective/test_workspace_api.py"
+      ],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "requested_model": "gpt-6.1-sol",
+      "actual_host_model": null,
+      "structural": {
+        "source_files": 28,
+        "nodes": 657,
+        "edges": 2161,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "basis": "Deterministic installed AST; no LLM; one source-proven false super self-loop excluded by accepted rule."
+      },
+      "semantic": {
+        "source_files": 4,
+        "nodes": 288,
+        "edges": 231,
+        "hyperedges": 2,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "usage_status": "UNKNOWN"
+      },
+      "artifact_output": {
+        "nodes": 16243,
+        "edges": 43656,
+        "hyperedges": 89,
+        "self_loops": 48,
+        "communities": 1199
+      },
+      "note": "Approved A2A implementation step12 and checkpoint step5: incremental AST+semantic. Original23 cost rows preserved exactly. Integer library transport zeros are placeholders, not semantic usage. Held/excluded sources not read or rebuilt. TOML12 missing-dependency-node rows omitted by installed build and disclosed."
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 2,
+  "unreported_token_runs": 3,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Run23 semantic usage/cost UNKNOWN/null; numeric historical subtotals unchanged and incomplete, excluding this run."
+  "current_run_usage_note": "Run24 semantic usage/cost UNKNOWN/null; numeric historical subtotals unchanged and incomplete, excluding this run."
 }
