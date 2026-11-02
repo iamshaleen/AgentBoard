@@ -1,0 +1,146 @@
+"""MCP adaptations share the exact stored exchange and remain opt-in."""
+
+# ruff: noqa: F811, PLR2004
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+
+from agents_collective.mcp_server import build_server
+from agents_collective.models import A2ATask, Audit, Event
+from tests_collective.test_a2a_service import exchange  # noqa: F401
+from tests_collective.test_agents import agent_world  # noqa: F401
+from tests_collective.test_oauth_flow import mounted_flow, token_pair  # noqa: F401
+
+
+async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
+    x = exchange
+    settings = x.w.h.settings
+    enabled = build_server(settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter)
+    names = {tool.name for tool in await enabled.list_tools()}
+    assert names == {
+        "whoami",
+        "workspace_get",
+        "a2a_participants",
+        "a2a_send",
+        "a2a_inbox",
+        "a2a_reply",
+        "a2a_get",
+        "a2a_cancel",
+    }
+    disabled = build_server(
+        settings.model_copy(update={"a2a_enabled": False}),
+        x.w.h.app.state.oauth_store,
+        x.w.h.app.state.workspace_limiter,
+    )
+    assert {tool.name for tool in await disabled.list_tools()} == {"whoami", "workspace_get"}
+
+
+@pytest.mark.parametrize("text", ["MCP text", "é" * 4096], ids=["ascii", "max-utf8"])
+async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, text: str) -> None:
+    from uuid import uuid4
+
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.types import CallToolResult, JSONRPCResponse
+
+    from agents_collective.mcp_server import _RESPONSE_LIMIT
+
+    x = exchange
+    server = build_server(
+        x.w.h.settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter
+    )
+
+    async def counts() -> tuple[int, ...]:
+        async with x.w.h.factory() as db:
+            return tuple(
+                [
+                    (await db.scalar(select(func.count()).select_from(model))) or 0
+                    for model in (A2ATask, Audit, Event)
+                ]
+            )
+
+    before = await counts()
+
+    async def call(pair: Any, name: str, **arguments: Any) -> Any:
+        access = await x.w.h.app.state.oauth_store.load_access(pair["access_token"])
+        assert access is not None
+        marker = auth_context_var.set(AuthenticatedUser(access))
+        try:
+            result = await server.call_tool(name, arguments)
+            assert isinstance(result, CallToolResult)
+            assert not result.is_error, result
+            wire = JSONRPCResponse(
+                jsonrpc="2.0",
+                id=1,
+                result=result.model_dump(mode="json", by_alias=True, exclude_none=True),
+            )
+            assert len(wire.model_dump_json().encode("utf-8")) < _RESPONSE_LIMIT
+            return result.structured_content
+        finally:
+            auth_context_var.reset(marker)
+
+    peers = await call(x.w.pair, "a2a_participants", workspace_id=x.w.wid)
+    assert {i["tenant"] for i in peers["items"]} == {x.tenant, x.w.wid + "/" + x.w.aid}
+    request_id, reply_id = str(uuid4()), str(uuid4())
+    sent = await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text)
+    assert (await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text))[
+        "result"
+    ]["id"] == sent["result"]["id"]
+    inbox = await call(x.bpair, "a2a_inbox", tenant=x.tenant)
+    assert inbox["result"]["tasks"][0]["id"] == sent["result"]["id"]
+    replied = await call(
+        x.bpair,
+        "a2a_reply",
+        tenant=x.tenant,
+        task_id=sent["result"]["id"],
+        message_id=reply_id,
+        text=text,
+    )
+    assert replied["result"]["artifacts"][0]["parts"][0]["text"] == text
+    completed_counts = await counts()
+    assert completed_counts == (before[0] + 1, before[1] + 2, before[2])
+    assert (
+        await call(
+            x.bpair,
+            "a2a_reply",
+            tenant=x.tenant,
+            task_id=sent["result"]["id"],
+            message_id=reply_id,
+            text=text,
+        )
+    ) == replied
+    inbox = await call(x.bpair, "a2a_inbox", tenant=x.tenant)
+    assert inbox["result"]["tasks"][0]["artifacts"][0]["parts"][0]["text"] == text
+    got = await call(x.w.pair, "a2a_get", tenant=x.tenant, task_id=sent["result"]["id"])
+    assert got["result"]["artifacts"][0]["parts"][0]["text"] == text
+    assert got["untrusted_fields"]
+    assert [m["parts"][0]["text"] for m in got["result"]["history"]] == [text, text]
+    assert (await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text))[
+        "result"
+    ]["id"] == sent["result"]["id"]
+    assert await counts() == completed_counts
+
+
+async def test_truly_oversized_mcp_result_still_rejected(
+    exchange: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a2a.types import Message, Part, Task
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from agents_collective.a2a.handler import CollectiveRequestHandler
+
+    x = exchange
+    server = build_server(
+        x.w.h.settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter
+    )
+
+    async def oversized(self: Any, operation: str, params: Any, context: Any) -> Task:
+        # Fault-inject an oversized SDK result; real service input limits stay unchanged.
+        return Task(history=[Message(parts=[Part(text="é" * (32 * 1024))])])
+
+    monkeypatch.setattr(CollectiveRequestHandler, "_run", oversized)
+    with pytest.raises(ToolError, match="MCP response limit"):
+        await server.call_tool("a2a_get", {"tenant": x.tenant, "task_id": "synthetic"})

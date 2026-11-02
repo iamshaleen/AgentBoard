@@ -1,6 +1,60 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-11-02: live0011 manual checks recorded; A2A first
+## Current checkpoint — 2026-11-02: A2A source built and independently reviewed APPROVE
+
+Independent Sol finished-work/security review is **APPROVE** for the33-file source
+candidate (`/private/tmp/collective-a2a-build/REVIEW-r2.md`); F1 is closed.
+The initial review found one P2 in the MCP byte counter: default ASCII
+JSON escaping falsely rejected accepted8KiB Unicode exchanges after reply commit.
+The single production predicate now measures `ensure_ascii=False` JSON encoded as
+UTF-8, preserving the60KiB adapter allowance and64KiB final wire cap. No auth,
+validation, storage, migration or architecture changed.
+
+Focused MCP regression: maximal8KiB non-ASCII send/recipient reply/inbox/default get
+and same-ID retries succeed as actual SDK tool results; encoded wire sizes fit the
+existing cap and durable counts show no duplicate tasks/Audits or new Events.
+Genuinely oversized SDK results still reject. **Affected MCP module:4 passed/4 PG
+parameter skips**; scoped Ruff/format/strict mypy on2 files pass. Broader3131-pass
+SQLite/actualPG17.11 and3755-pass legacy runs below are retained pre-counter-delta
+source evidence, not fresh reruns. No full suites, live operations, commit or graph
+refresh were performed for this correction. Source review is approved; the separately
+authorized runtime0011→0012 handoff and manual A2A acceptance remain pending.
+Shared-task product work stays gated on explicit user A2A validation. Exact commands
+and receipts: [implementation log](../../agent-logs/implementation-collective-a2a.md).
+
+
+Approved numbered plan and separate Astra REVIEW-r3 APPROVE were consumed. Slice A
+(explicit consent/discovery) preceded Slice B (SDK request/pull/reply/get/cancel and
+six MCP adaptations). Changes are uncommitted from632800b. Independent finished-work
+Sol/security review is APPROVE; runtime0011→0012 handoff and manual A/B A2A
+acceptance remain pending. No live app operation, browser automation or shared-task
+product was performed. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+
+The bounded implementation and manual instructions are in [README](README.md) and
+the current [architecture override](ARCHITECTURE.md). MCP remains2.3/stateless JSON;
+read consent and messaging consent are independent. Opted-in registered agents use
+agent tenants, not member inboxes. Protocol Task is storage/transport progress, not
+agent cognition or shared-task execution. No messaging Events/schema changes occur.
+Human controls show escaped workspace labels next to messaging revoke forms.
+
+| Actual evidence | Result/status |
+|---|---|
+| Full initial SQLite Collective | 1904 passed/1217 expected PG skips/3 exact inventory failures;93.56% coverage. Failures corrected by adding approved routes/policies, without relaxing fences. |
+| Affected revalidation after inventory/card/timestamp fixes | 45 passed/41 expected PG skips. |
+| Key-verifier stale locator regression | Reproduced failure, then passes after forced ORM refresh. |
+| Intermediate full actual PostgreSQL17.11 | 3129 passed/no skips,93.61% coverage; owned container/volumes removed. Started before the refresh fix; not final source acceptance. |
+| Retained full Collective before Unicode-counter fix, both backend variants | **3131 passed/no skips/93.65% coverage**,914.61s; actual PostgreSQL17.11; exact owned container and anonymous volumes verified removed. |
+| Unchanged AgentBoard under HTTPX0.28.1 | 3755 passed/17 skipped,96.50% coverage,6 warnings. Initial restricted socket/setup-failure run retained separately and excluded. |
+| Static/protection/dependencies | Canonical Ruff/format/strict mypy371 pass; exact canonical U2 exit0; frozen dependency audit: no known vulnerabilities. |
+
+All fixtures/credentials are synthetic or ephemeral and privately isolated. Actual
+PostgreSQL17.11, ownership labels, loopback-only binding and exact owned cleanup are
+recorded without database URLs/passwords in the
+[implementation log](../../agent-logs/implementation-collective-a2a.md). No parent model
+identity is self-attested; this session could not select/verify the requested parent
+model. No subagents/CLI reviewers were spawned. Graph stale; dedicated runner only.
+
+## Previous checkpoint — 2026-11-02: live0011 manual checks recorded; A2A first
 
 **Live0011 migration is parent-reported completed with backup only; selected
 cross-account and shared-grant checks are user-reported manual verification.

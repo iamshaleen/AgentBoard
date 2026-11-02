@@ -659,6 +659,8 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
         ("/console/api/agents/{agent_id}/disable", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/grant", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/revoke", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/messaging/grant", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/messaging/revoke", ("POST",)),
         ("/console/workspaces", ("GET",)),
         ("/console/workspaces/{workspace_id}", ("GET",)),
         ("/console/api/workspaces", ("GET",)),

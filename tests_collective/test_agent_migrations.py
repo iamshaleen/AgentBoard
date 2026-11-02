@@ -12,7 +12,12 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agents_collective.db import Base, utcnow
-from agents_collective.migrations import alembic_config, current_revision, upgrade_to_head_async
+from agents_collective.migrations import (
+    alembic_config,
+    current_revision,
+    head_revision,
+    upgrade_to_head_async,
+)
 from agents_collective.models import Agent, AgentWorkspace, Audit, User
 
 
@@ -36,7 +41,7 @@ async def test_populated_0010_additive_upgrade(isolated_auth_engine: AsyncEngine
         )
         before = (await conn.execute(select(User.__table__))).mappings().all()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0011"
+    assert await current_revision(engine) == head_revision()
     async with engine.connect() as conn:
         assert (await conn.execute(select(User.__table__))).mappings().all() == before
         assert (await conn.scalars(select(Audit.id))).all() == ["preserved-audit"]

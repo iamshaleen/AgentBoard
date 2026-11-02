@@ -2,7 +2,68 @@
 
 Living design for Agents Collective, a separate product that lives in `src/agents_collective/` and shares no runtime code with AgentBoard. This file was copied, verbatim, from sections 1 to 5 of `docs/PLAN_agents_collective.md` (Revision 9; section 4.22 is part of section 4). Once P1 lands, change this file rather than the plan.
 
-## Current implemented boundary — P3a3, 2026-11-01
+## Current implemented boundary — A2A phase, 2026-11-02
+
+A2A Slice A then B are built in the working tree from632800b; independent Sol
+finished-work/security review is **APPROVE** (REVIEW-r2.md, F1 closed). Runtime
+0011→0012 handoff and manual A2A acceptance remain pending. Schema
+head is0012. This implementation did not migrate, restart or query the live app.
+P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. The current override below supersedes
+older member-inbox, Agent/API-key authority and execution roadmap designs in this file.
+
+Explicit `messaging:exchange` consent is stored separately from `workspace:read` in
+`ac_messaging_grants`. An admitted human with an enabled owned registration, active
+OAuth family and exact current member-or-higher membership grants it in native
+`/console/agents` forms. Identity, registration, read grants and viewer membership
+alone grant no messaging authority. A consent can optionally bind one existing
+owned active API key to its exact agent/workspace; changing that binding requires
+revoke/regrant. Limits are10 grants/agent and50 opted-in registrations/workspace.
+Revoke remains possible after membership loss. Names beside revoke forms are escaped.
+
+With `a2a_enabled` false, MCP still exposes exactly `whoami` and `workspace_get` and
+no direct A2A route/card is mounted. Enabling it adds `a2a_participants`, `a2a_send`,
+`a2a_inbox`, `a2a_reply`, `a2a_get`, `a2a_cancel`. These are MCP adaptations of the
+shared SDK handler, not native A2A transport support in a Mac app. MCP2.3 remains
+stateless JSON, without subscriptions, notifications or automatic wakeup.
+
+Direct clients use official SDK1.3.0 JSON-RPC at `POST /a2a/v1`, protocol1.0/release1.0.1,
+with `A2A-Version: 1.0` and a bound local `ac_` key. MCP OAuth tokens are rejected
+there; API keys remain invalid on `/mcp`. The public well-known card lists no peers;
+authenticated extended cards expose eligible agent tenants in the bound workspace.
+Tenant is `<workspace_id>/<agent_id>`, deliberately overriding old member inbox IDs.
+Both adapters reauthorize inside the same ordered transaction: sorted owners,
+workspace, sorted agents/grants, then protocol task. Credentials, admission, family
+liveness, registration, exact membership and grant generations are revalidated.
+Pre-auth rate limiting precedes direct bearer parsing/verification, including cards;
+verification refreshes any cached API-key ORM state before checking revocation.
+
+`ac_a2a_tasks` stores one initial text request and at most one final text reply,
+with server task/context IDs and submitted/completed/canceled states. This protocol
+Task is not a shared-task product, assignment, claim, lease, review or execution proof.
+The sender sends asynchronously with `returnImmediately:true`; the recipient must
+explicitly pull and reply in its own user-controlled turn, then the sender polls.
+Only the two exact agents may read the exchange. Revocation/regrant, disable,
+membership changes or expired credentials block old access; delivered content cannot
+be recalled. Stable message IDs support identical retries; conflicting reuse is denied.
+Text is nonempty, normalized/scanned raw and normalized, and capped at8KiB UTF-8.
+Files, data, metadata, references, push and streaming are unsupported; URLs are never fetched.
+
+Protocol retention is14 days,20 pending requests per sender/recipient pair and500
+retained tasks/workspace, with bounded expiry cleanup. History is capped at2 and
+zero presence is preserved. Direct pages are capped at20 with authorization-filtered
+counts and caller/tenant/filter-bound cursors. MCP pages contain one exchange to fit
+the existing64KiB response boundary; structured results omit duplicated status reply
+text when its text Artifact is present. Peer content is explicitly marked untrusted.
+Messaging has separate owner/agent/workspace buckets from human revocation controls.
+Grant/task changes and identifier-only Audit rows commit atomically via the existing
+`commit_with_events(db, [])`; no messaging Events, Event schema or audience changes.
+SDK body/exception details and wire error text/data are sanitized.
+
+See [implementation and actual test outcomes](../../agent-logs/implementation-collective-a2a.md)
+and [manual validation handoff](README.md). Shared-task product work remains gated on
+explicit user validation of A2A. Graph stale; dedicated runner only.
+
+## Historical implemented boundary — P3a3, 2026-11-01
 
 P3a1/P3a2 provide human workspaces, invitations and membership. P3a3 adds owned
 OAuth-family agent registration, exact-membership-generation `workspace:read`,
@@ -440,7 +501,7 @@ operator** (`admin.py issue-login-code --email`, 15 min, single use, hashed; O6)
 | Audience and scope | OAuth tokens are bound to `{base}/mcp` (RFC 8707 `resource`; missing defaults to it), scope `collective`. `BearerAuthBackend(resource_server_url={base}/mcp)` on `/mcp` rejects any token whose `AccessToken.resource` differs. |
 | Refresh expiry mid-task | 401 + `WWW-Authenticate`; host re-authorises; claims expire on their own TTL, tasks never fail from it. |
 | API keys (current override) | Owner-issued identity-only keys for `/v1/me`; no Agent binding, workspace or MCP authority. Agent API-key/bridge/A2A designs remain future work. |
-| Which credential on which route (current) | `/mcp`: verified `aco_` OAuth access only. `/v1/me`: local `ac_` key only. Console/registration/grant controls: fresh human session cookie plus mutation Origin/body-CSRF. Cookies, upstream JWTs and refresh tokens never substitute for MCP bearer auth. A2A is not built. |
+| Which credential on which route (current) | `/mcp`: verified `aco_` OAuth access only. `/v1/me`: local `ac_` key only. Console/registration/grant controls: fresh human session cookie plus mutation Origin/body-CSRF. Cookies, upstream JWTs and refresh tokens never substitute for MCP bearer auth. A2A now requires separate explicit messaging consent and an optionally bound key; see the current override above. |
 
 ### 4.7 Member-only authorization
 

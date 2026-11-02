@@ -96,6 +96,54 @@ def _agents_html(data: dict[str, Any], connections: dict[str, Any], csrf: str) -
                         "Grant workspace read",
                     )
                 )
+        if data.get("messaging_enabled"):
+            body += (
+                "<p>Messaging shares your agent name with opted-in workspace participants. "
+                "Pull and reply manually in your own turn. "
+                "Revocation cannot recall delivered content.</p>"
+            )
+            keys = "<option value=''>No direct API key</option>" + "".join(
+                f"<option value='{html.escape(k['id'], quote=True)}'>"
+                f"{html.escape(k['name'])} · {html.escape(k['expires_at'])}</option>"
+                for k in data["messaging_keys"]
+            )
+            if not a["disabled"] and a["connected"]:
+                for w in data["messaging_workspaces"]:
+                    body += (
+                        "<p>"
+                        + html.escape(w["name"])
+                        + "</p>"
+                        + _form(
+                            "/console/api/workspaces/"
+                            + w["id"]
+                            + "/agents/"
+                            + aid
+                            + "/messaging/grant",
+                            csrf,
+                            _hidden("expected_member_id", w["expected_member_id"])
+                            + "<label>Optional owned API key <select name='api_key_id'>"
+                            + keys
+                            + "</select></label>",
+                            "Allow messaging",
+                        )
+                    )
+            workspace_names = {w["id"]: w["name"] for w in data["workspaces"]}
+            for g in a.get("messaging_grants", []):
+                body += (
+                    "<p>"
+                    + html.escape(workspace_names.get(g["workspace_id"], g["workspace_id"]))
+                    + "</p>"
+                )
+                body += _form(
+                    "/console/api/workspaces/"
+                    + g["workspace_id"]
+                    + "/agents/"
+                    + aid
+                    + "/messaging/revoke",
+                    csrf,
+                    _hidden("expected_member_id", g["expected_member_id"]),
+                    "Revoke messaging",
+                )
         for g in a["grants"]:
             body += (
                 "<p>"
@@ -180,7 +228,7 @@ async def _mutate(
 ) -> Response:
     security = await (
         _control_security(request, write=True)
-        if name in {"agent_disable", "agent_revoke_grant"}
+        if name in {"agent_disable", "agent_revoke_grant", "messaging_revoke"}
         else _security(request, write=True)
     )
     data, _ = await run_console_operation(
@@ -213,3 +261,17 @@ async def grant_agent_workspace(request: Request, workspace_id: str, agent_id: s
 @router.post("/console/api/workspaces/{workspace_id}/agents/{agent_id}/revoke", response_model=None)
 async def revoke_agent_workspace(request: Request, workspace_id: str, agent_id: str) -> Response:
     return await _mutate(request, "agent_revoke_grant", workspace_id, agent_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/agents/{agent_id}/messaging/grant", response_model=None
+)
+async def grant_messaging(request: Request, workspace_id: str, agent_id: str) -> Response:
+    return await _mutate(request, "messaging_grant", workspace_id, agent_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/agents/{agent_id}/messaging/revoke", response_model=None
+)
+async def revoke_messaging(request: Request, workspace_id: str, agent_id: str) -> Response:
+    return await _mutate(request, "messaging_revoke", workspace_id, agent_id)

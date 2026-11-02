@@ -131,8 +131,18 @@ OPERATIONS.update(
         ),
     }
 )
+OPERATIONS.update(
+    {
+        "messaging_grant": OperationSpec(
+            "messaging_grant", True, "agent-configure", "own membership", "member"
+        ),
+        "messaging_revoke": OperationSpec(
+            "messaging_revoke", True, "agent-revoke", "owned stored grant"
+        ),
+    }
+)
 _AGENT_CONTROL_LISTS = {"connection_list", "agent_list"}
-_AGENT_REVOKES = {"agent_disable", "agent_revoke_grant"}
+_AGENT_REVOKES = {"agent_disable", "agent_revoke_grant", "messaging_revoke"}
 
 
 def operation(name: str) -> OperationSpec:
@@ -189,7 +199,11 @@ def decode_body(raw: bytes, media: str | None, media_valid: bool) -> tuple[dict[
 
 
 def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
+    from agents_collective.api.schemas import MessagingGrantInput, MessagingRevokeInput
+
     models: dict[str, type[BaseModel]] = {
+        "messaging_grant": MessagingGrantInput,
+        "messaging_revoke": MessagingRevokeInput,
         "agent_register": AgentRegister,
         "agent_grant": AgentGrant,
         "agent_revoke_grant": AgentGrantRevoke,
@@ -204,6 +218,8 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
     }
     data = {key: value for key, value in envelope.items() if key != "csrf_token"}
     if form:
+        if name == "messaging_grant" and data.get("api_key_id") == "":
+            data.pop("api_key_id")
         for key in ("max_uses", "expiry_days"):
             if key in data:
                 raw = data[key]
@@ -319,7 +335,11 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     domain = _domain(name, envelope, form)
                 else:
                     _query(request, name)
-                if name in _AGENT_REVOKES or name in {"agent_register", "agent_grant"}:
+                if name in _AGENT_REVOKES or name in {
+                    "agent_register",
+                    "agent_grant",
+                    "messaging_grant",
+                }:
                     limiter.check_agent_mutation(actor.user_id, revoking=name in _AGENT_REVOKES)
                 locked_users = None
                 if name == "workspace_transfer_owner":
@@ -348,6 +368,27 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     else:
                         data = await agent_service.list_for_user(
                             db, actor, settings, limit=int(args["limit"]), cursor=args.get("cursor")
+                        )
+                        if settings.a2a_enabled:
+                            from agents_collective.services import messaging_service
+
+                            await messaging_service.list_controls(db, actor, settings, data)
+                elif name in {"messaging_grant", "messaging_revoke"}:
+                    from agents_collective.services import messaging_service
+
+                    if name == "messaging_grant":
+                        data = await messaging_service.grant(
+                            db,
+                            actor,
+                            settings,
+                            request.app.state.oauth_store,
+                            path_id or "",
+                            target_id or "",
+                            **domain,
+                        )
+                    else:
+                        data = await messaging_service.revoke(
+                            db, actor, settings, path_id or "", target_id or "", **domain
                         )
                 elif name == "agent_register":
                     data = await agent_service.register(

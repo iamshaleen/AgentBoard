@@ -212,6 +212,8 @@ _SDK_EVENTS: Final = {
 
 
 def _sdk_event(record: logging.LogRecord) -> str | None:
+    if record.name == "a2a" or record.name.startswith("a2a."):
+        return "A2A SDK event"
     if record.name == "mcp.server.auth.handlers.authorize":
         return "OAuth authorization SDK event"
     if type(record.msg) is str:

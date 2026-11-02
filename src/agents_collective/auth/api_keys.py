@@ -275,40 +275,47 @@ async def revoke_api_key(
     await _run_credential_db(sessionmaker, work)
 
 
-async def verify_api_key(
-    sessionmaker: async_sessionmaker[AsyncSession], settings: CollectiveSettings, candidate: str
+async def verify_api_key_in_transaction(
+    db: AsyncSession, settings: CollectiveSettings, candidate: str
 ) -> VerifiedApiKey:
     prefix = extract_prefix(candidate, scheme="ac") if len(candidate) <= _MAX_TOKEN_LENGTH else None
     if not prefix:
         raise Unauthorized()
-
-    async def work(db: AsyncSession) -> VerifiedApiKey:
-        now = utcnow()
-        row = await db.scalar(select(ApiKey).where(ApiKey.key_prefix == prefix))
-        if row is None or not verify_token(
-            candidate, stored_hash=row.key_hash, pepper=settings.token_pepper.get_secret_value()
-        ):
-            raise Unauthorized()
-        if row.revoked_at is not None or now >= row.expires_at:
-            raise Unauthorized()
-        try:
-            await require_admitted_owner(db, settings, row.user_id)
-        except ForbiddenRole:
-            raise Unauthorized() from None
-        principal = VerifiedApiKey(row.user_id, row.id, row.name)
-        await db.execute(
-            update(ApiKey)
-            .where(
-                ApiKey.id == row.id,
-                ApiKey.revoked_at.is_(None),
-                ApiKey.expires_at > now,
-                (
-                    ApiKey.last_used_at.is_(None)
-                    | (ApiKey.last_used_at <= now - timedelta(seconds=_LAST_USE_SECONDS))
-                ),
-            )
-            .values(last_used_at=now)
+    now = utcnow()
+    row = await db.scalar(
+        select(ApiKey).where(ApiKey.key_prefix == prefix).execution_options(populate_existing=True)
+    )
+    if row is None or not verify_token(
+        candidate, stored_hash=row.key_hash, pepper=settings.token_pepper.get_secret_value()
+    ):
+        raise Unauthorized()
+    if row.revoked_at is not None or now >= row.expires_at:
+        raise Unauthorized()
+    try:
+        await require_admitted_owner(db, settings, row.user_id)
+    except ForbiddenRole:
+        raise Unauthorized() from None
+    principal = VerifiedApiKey(row.user_id, row.id, row.name)
+    await db.execute(
+        update(ApiKey)
+        .where(
+            ApiKey.id == row.id,
+            ApiKey.revoked_at.is_(None),
+            ApiKey.expires_at > now,
+            (
+                ApiKey.last_used_at.is_(None)
+                | (ApiKey.last_used_at <= now - timedelta(seconds=_LAST_USE_SECONDS))
+            ),
         )
-        return principal
+        .values(last_used_at=now)
+    )
+    return principal
+
+
+async def verify_api_key(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: CollectiveSettings, candidate: str
+) -> VerifiedApiKey:
+    async def work(db: AsyncSession) -> VerifiedApiKey:
+        return await verify_api_key_in_transaction(db, settings, candidate)
 
     return await _run_credential_db(sessionmaker, work)

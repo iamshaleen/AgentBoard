@@ -118,6 +118,17 @@ class Limiter:
         self._consume(f"agent-read-owner:{user_id}", 120)
         self._consume(f"agent-read-family:{family_id}", settings.rl_api_read_per_minute)
 
+    def check_messaging(
+        self, user_id: str, agent_id: str, workspace_id: str, *, write: bool
+    ) -> None:
+        action = "write" if write else "read"
+        for kind, identity, capacity in [
+            ("owner", user_id, 30 if write else 120),
+            ("agent", agent_id, 20 if write else 60),
+            ("workspace", workspace_id, 100 if write else 300),
+        ]:
+            self._consume(f"messaging-{action}-{kind}:{identity}", capacity)
+
     def check_workspace_create(self, user_id: str) -> None:
         check_rate_limit(
             self.store,

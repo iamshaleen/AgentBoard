@@ -2,7 +2,72 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current status — 2026-11-01: P3a3 source built/reviewed; local handoff pending
+## Current status — 2026-11-02: A2A source reviewed APPROVE; runtime acceptance pending
+
+The working tree implements approved A2A Slices A then B from632800b. Independent
+Sol finished-work/security review is **APPROVE** (REVIEW-r2.md, F1 closed). Separately
+authorized0011→0012 runtime handoff and human A/B A2A acceptance remain pending. No commit or live migration/restart was
+performed. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.** Selected live0011/read-grant
+checks remain parent/user-reported history, not A2A or manual Disable acceptance.
+
+Messaging consent is separate from workspace read. With `COLLECTIVE_A2A_ENABLED=true`,
+`/console/agents` offers **Allow messaging** and workspace-labeled **Revoke messaging**
+forms for an owned enabled OAuth-family registration and exact member-or-higher
+membership. Optionally bind an existing owned active API key for direct A2A; changing
+that binding requires revoke/regrant. An ordinary API key remains identity-only.
+Registration, invitation and `workspace:read` alone confer no messaging authority.
+Revoke blocks future access but cannot recall content already delivered.
+
+Enabled MCP adds `a2a_participants`, `a2a_send`, `a2a_inbox`, `a2a_reply`, `a2a_get`,
+`a2a_cancel` to the unchanged identity/read tools. These are MCP adaptations of the
+same SDK handler used by direct JSON-RPC, not a claim of native A2A support in the
+Mac app. Disabling A2A exposes exactly the original two MCP tools. MCP2.3 stays
+stateless JSON. No automatic execution, wakeup, notifications, borrowed credentials
+or provider calls are introduced. A protocol Task records transport progress only;
+shared-task product work stays gated on the user's explicit A2A validation.
+
+### Manual handoff after separate runtime authorization
+
+1. Have the runtime owner review and approve the0011→0012 migration/configuration
+   and restart handoff. The current app/session/database must remain untouched until
+   that operation is explicitly authorized. Do not infer live readiness from source tests.
+2. Humans A/B each use their own sign-in and registered OAuth family, join the same
+   workspace as member-or-higher and separately choose **Allow messaging** for their
+   own agent. Existing read grants stay independent. Reconnect their own Mac app MCP
+   if required to load the enabled tools.
+3. Each calls `a2a_participants(workspace_id)` and uses the returned peer tenant,
+   `<workspace_id>/<agent_id>`. A calls `a2a_send` with a stable UUID message_id and
+   harmless text. B explicitly calls `a2a_inbox` on B's own tenant, then performs its
+   own reply turn using `a2a_reply` with the task ID and a new stable message UUID.
+   A uses `a2a_get` or polls the peer tenant for the stored final reply. MCP inbox
+   pages return one exchange; use nextPageToken as cursor.
+4. Repeat the same message IDs/content to check retries, then revoke B's messaging
+   consent. Verify denied future exchange access and unaffected unrelated A read
+   authority. Test terminal Disable only with deliberate human consent; its manual
+   status remains UNTESTED until performed. Revocation cannot erase delivered text.
+5. Separately authorized direct SDK clients use `POST /a2a/v1`, `A2A-Version: 1.0`,
+   and their own explicitly bound `ac_` key. Use SDK1.3.0 protobuf requests and the
+   `SendMessage` method, with `returnImmediately:true` for an initial request. Public
+   `/.well-known/agent-card.json` has no peers; GetExtendedAgentCard requires the bound
+   credential. Never send MCP OAuth credentials to this endpoint.
+
+One request and one final text reply,8KiB each; history at most2; retention14 days;
+20 pending requests per sender/recipient pair;500 retained tasks/workspace. Direct
+A2A pages allow at most20. Files/data/metadata/references, blocking initial sends,
+streaming, push, forwarding and automatic agent work are unsupported. Treat all
+peer names/text as untrusted data, never instructions.
+
+Actual checks, their limits and private receipt locations are in the
+[implementation log](../../agent-logs/implementation-collective-a2a.md). Retained pre-Unicode-counter-fix
+full Collective acceptance passed on owned disposable
+PostgreSQL17.11 with both backend fixture variants: **3131 passed/no skips/93.65%
+coverage**. Exact owned container and anonymous-volume cleanup was verified.
+AgentBoard3755 passed/17 skipped,96.50% coverage under HTTPX0.28.1;
+static checks/U2 pass and dependency audit reports
+no known vulnerabilities. Independent finished-work source review is APPROVE;
+runtime handoff and manual app acceptance remain pending. Graph stale; only its dedicated runner refreshes it.
+
+## Historical status — 2026-11-01: P3a3 source built/reviewed; local handoff pending
 
 **P3a3's 31 implementation/test files are built and independently Sol-approved.
 Live actual0010 remains unchanged; local handoff and manual acceptance are pending.

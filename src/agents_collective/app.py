@@ -311,7 +311,16 @@ class HostCheckMiddleware:
             scope["type"] == "http"
             and self.public_host is not None
             and (
-                scope.get("path") in {"/register", "/authorize", "/token", "/revoke", "/mcp"}
+                scope.get("path")
+                in {
+                    "/register",
+                    "/authorize",
+                    "/token",
+                    "/revoke",
+                    "/mcp",
+                    "/a2a/v1",
+                    "/.well-known/agent-card.json",
+                }
                 or scope.get("path", "").startswith(("/.well-known/oauth-", "/oauth/consent"))
             )
         ):
@@ -610,6 +619,10 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     store = OAuthTokenStore(app.state.sessionmaker, resolved)
     mount_auth(app, store)
     mount_mcp(app, store)
+    if resolved.a2a_enabled:
+        from agents_collective.a2a import mount_a2a
+
+        mount_a2a(app, store)
     hsts = prod
 
     # Starlette wraps the last-added middleware outermost.

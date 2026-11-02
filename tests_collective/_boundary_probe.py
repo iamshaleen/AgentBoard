@@ -44,7 +44,9 @@ class _Inputs(HTMLParser):
             self.fields[str(values["name"])] = str(values["value"])
 
 
-async def _agent_read_probe(client: httpx.AsyncClient, origin: str, csrf: str, wid: str) -> None:
+async def _agent_read_probe(
+    client: httpx.AsyncClient, origin: str, csrf: str, wid: str, key_id: str, full_key: str
+) -> None:
     # Exercise synthetic OAuth issuance through the production HTTP flow, without test imports.
     headers = {"Origin": origin, "Host": urlsplit(origin).netloc}
     registration = await client.post(
@@ -140,6 +142,30 @@ async def _agent_read_probe(client: httpx.AsyncClient, origin: str, csrf: str, w
     if read.status_code != HTTP_OK or read.json().get("result", {}).get("isError"):
         raise SystemExit("credential-bound MCP workspace read failed")
 
+    messaging = await client.post(
+        f"/console/api/workspaces/{wid}/agents/{aid}/messaging/grant",
+        json={
+            "csrf_token": csrf,
+            "expected_member_id": members.json()["self_member_id"],
+            "api_key_id": key_id,
+        },
+        headers=headers,
+    )
+    if messaging.status_code != HTTP_OK:
+        raise SystemExit("explicit messaging consent failed")
+    extended = await client.post(
+        "/a2a/v1",
+        headers={**headers, "Authorization": "Bearer " + full_key, "A2A-Version": "1.0"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "GetExtendedAgentCard",
+            "params": {"tenant": wid + "/" + aid},
+        },
+    )
+    if extended.status_code != HTTP_OK or "result" not in extended.json():
+        raise SystemExit("SDK A2A authenticated card failed")
+
 
 class _Links(HTMLParser):
     def __init__(self, text: str) -> None:
@@ -202,7 +228,9 @@ async def _check_healthz() -> None:
             workspace_id = created.json()["id"]
             if (await client.get(f"/console/api/workspaces/{workspace_id}")).status_code != HTTP_OK:
                 raise SystemExit("authorized workspace read failed")
-            await _agent_read_probe(client, origin, session.csrf_token, workspace_id)
+            await _agent_read_probe(
+                client, origin, session.csrf_token, workspace_id, key.metadata.id, key.full_key
+            )
             other = await resolve_user(
                 app.state.sessionmaker,
                 app.state.settings,

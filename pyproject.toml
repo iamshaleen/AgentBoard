@@ -13,7 +13,7 @@ dependencies = [
     "pydantic>=2.9,<3",
     "pydantic-settings>=2.6,<3",
     "jinja2>=3.1,<4",
-    "httpx>=0.27,<0.28",
+    "httpx>=0.28.1,<0.29",
     "mcp>=2.3,<3",
     # Starlette is a transitive dependency of FastAPI/MCP; the floor is pinned explicitly so a
     # resolver can never fall back to a version with known advisories (pip-audit, DESIGN_ADDENDUM 7.6).
@@ -33,7 +33,7 @@ dev = [
 ]
 
 [project.optional-dependencies]
-collective = ["alembic>=1.14,<2", "pyjwt[crypto]>=2.10,<3"]
+collective = ["alembic>=1.14,<2", "pyjwt[crypto]>=2.10,<3", "a2a-sdk[http-server]==1.3.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -71,7 +71,7 @@ disallow_untyped_defs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["mcp.*", "mcp_types.*", "aiosqlite.*"]
+module = ["mcp.*", "mcp_types.*", "aiosqlite.*", "google.protobuf.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]

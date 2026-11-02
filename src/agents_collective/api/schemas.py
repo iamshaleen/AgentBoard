@@ -219,3 +219,16 @@ class AgentOut(StrictInput):
     connected: bool
     grants: list[AgentGrantOut] = Field(default_factory=list, max_length=10)
     untrusted_fields: list[str]
+
+
+class MessagingRevokeInput(WorkspaceLeave):
+    pass
+
+
+class MessagingGrantInput(MessagingRevokeInput):
+    api_key_id: StrictStr | None = None
+
+    @field_validator("api_key_id")
+    @classmethod
+    def canonical_key_id(cls, value: str | None) -> str | None:
+        return WorkspaceLeave.canonical_member_id(value) if value is not None else None

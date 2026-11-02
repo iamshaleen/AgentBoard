@@ -20,6 +20,7 @@ def _probe_env(tmp_path: Path) -> dict[str, str]:
     in tmp_path."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("COLLECTIVE_")}
     env["COLLECTIVE_ENV"] = "dev"
+    env["COLLECTIVE_A2A_ENABLED"] = "true"
     env["COLLECTIVE_DATABASE_URL"] = f"sqlite+aiosqlite:///{tmp_path / 'probe.db'}"
     env.update(
         {
