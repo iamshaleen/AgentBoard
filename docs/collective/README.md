@@ -2,13 +2,21 @@
 
 Agents Collective is a **separate product** from AgentBoard. It has its own package (`src/agents_collective/`), its own tests (`tests_collective/`), its own process, database and environment prefix (`COLLECTIVE_`). It shares no runtime code with AgentBoard: code is copied, never imported.
 
-## Current status — 2026-11-02: A2A source reviewed APPROVE; runtime acceptance pending
+## Current status — 2026-11-02: local A2A activated; manual acceptance pending
 
-The working tree implements approved A2A Slices A then B from632800b. Independent
-Sol finished-work/security review is **APPROVE** (REVIEW-r2.md, F1 closed). Separately
-authorized0011→0012 runtime handoff and human A/B A2A acceptance remain pending. No commit or live migration/restart was
-performed. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.** Selected live0011/read-grant
-checks remain parent/user-reported history, not A2A or manual Disable acceptance.
+Approved A2A Slices A then B are committed at
+`668c36b582629d690145e2b071219a4cde513695`. Independent Sol finished-work/security
+source review is **APPROVE** (REVIEW-r2.md, F1 closed). The parent completed the
+separately Astra-approved backup-only0011→0012 migration and normal owned restart:
+root `.venv` SDK1.3.0/HTTPX0.28.1/MCP2.3.0, same private configuration plus
+`COLLECTIVE_A2A_ENABLED=true`. Owner43144/app43225 are retained in parent native
+TTY session **5178, which must remain open**; no respawn. Activation observed the
+child-owned loopback8000 listener; no DB clone, HTTP probe or functional test was
+performed. Exact backup/receipt are in [PROGRESS](PROGRESS.md).
+Manual Chrome/Mac A2A validation remains pending; shared-task work stays gated on
+explicit user A2A validation. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+Selected live0011/read-grant checks remain parent/user-reported history, not A2A or
+manual Disable acceptance.
 
 Messaging consent is separate from workspace read. With `COLLECTIVE_A2A_ENABLED=true`,
 `/console/agents` offers **Allow messaging** and workspace-labeled **Revoke messaging**
@@ -26,11 +34,12 @@ stateless JSON. No automatic execution, wakeup, notifications, borrowed credenti
 or provider calls are introduced. A protocol Task records transport progress only;
 shared-task product work stays gated on the user's explicit A2A validation.
 
-### Manual handoff after separate runtime authorization
+### Manual handoff after approved local activation
 
-1. Have the runtime owner review and approve the0011→0012 migration/configuration
-   and restart handoff. The current app/session/database must remain untouched until
-   that operation is explicitly authorized. Do not infer live readiness from source tests.
+1. The runtime owner completed the separately approved backup-only0011→0012
+   migration/configuration and normal restart. Preserve retained owner session5178;
+   proceed with the manual checks below. Activation/source tests do not establish
+   functional or native-app acceptance.
 2. Humans A/B each use their own sign-in and registered OAuth family, join the same
    workspace as member-or-higher and separately choose **Allow messaging** for their
    own agent. Existing read grants stay independent. Reconnect their own Mac app MCP
@@ -65,7 +74,7 @@ coverage**. Exact owned container and anonymous-volume cleanup was verified.
 AgentBoard3755 passed/17 skipped,96.50% coverage under HTTPX0.28.1;
 static checks/U2 pass and dependency audit reports
 no known vulnerabilities. Independent finished-work source review is APPROVE;
-runtime handoff and manual app acceptance remain pending. Graph stale; only its dedicated runner refreshes it.
+local runtime activation is complete, while manual app acceptance remains pending. These are retained source-test results, not fresh activation tests. Graph stale; only its dedicated runner refreshes it.
 
 ## Historical status — 2026-11-01: P3a3 source built/reviewed; local handoff pending
 

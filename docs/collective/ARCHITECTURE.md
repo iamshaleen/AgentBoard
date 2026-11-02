@@ -4,12 +4,21 @@ Living design for Agents Collective, a separate product that lives in `src/agent
 
 ## Current implemented boundary — A2A phase, 2026-11-02
 
-A2A Slice A then B are built in the working tree from632800b; independent Sol
-finished-work/security review is **APPROVE** (REVIEW-r2.md, F1 closed). Runtime
-0011→0012 handoff and manual A2A acceptance remain pending. Schema
-head is0012. This implementation did not migrate, restart or query the live app.
-P1 CLOSED / P2 IN PROGRESS / MVP NOT READY. The current override below supersedes
-older member-inbox, Agent/API-key authority and execution roadmap designs in this file.
+A2A Slices A then B are committed at
+`668c36b582629d690145e2b071219a4cde513695`; independent Sol finished-work/security
+source review is **APPROVE** (REVIEW-r2.md, F1 closed). The parent completed the
+separately Astra-approved backup-only local0011→0012 migration and normal owned
+restart. Actual schema and source head are0012; root `.venv` has SDK1.3.0,
+HTTPX0.28.1 and MCP2.3.0. The same private configuration is used with explicit
+`COLLECTIVE_A2A_ENABLED=true`. Owner43144/app43225 remain attached to parent
+native TTY session **5178, which must remain open**; the owner does not respawn.
+The activation program observed the child-owned loopback8000 listener. No DB clone,
+HTTP probe or functional tests were performed; backup/receipt details are in
+[PROGRESS](PROGRESS.md). Manual Chrome/Mac A2A validation remains pending;
+shared-task work stays gated on explicit user A2A validation. Source/test evidence
+remains historical, separate from activation. P1 CLOSED / P2 IN PROGRESS / MVP NOT
+READY. The current override below supersedes older member-inbox, Agent/API-key
+authority and execution roadmap designs in this file.
 
 Explicit `messaging:exchange` consent is stored separately from `workspace:read` in
 `ac_messaging_grants`. An admitted human with an enabled owned registration, active

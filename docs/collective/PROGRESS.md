@@ -1,6 +1,33 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-11-02: A2A source built and independently reviewed APPROVE
+## Current checkpoint — 2026-11-02: local A2A activated; manual validation pending
+
+Source is committed at `668c36b582629d690145e2b071219a4cde513695`; independent
+finished-work/security source review remains **APPROVE**, F1 closed. The parent
+reports successful execution of the separately Astra-approved local activation
+program. Its private receipt is
+`/private/tmp/collective-a2a-activation-cu1m2b8f/runtime.json`.
+
+Root `.venv` now has A2A SDK **1.3.0**, HTTPX **0.28.1** and MCP **2.3.0**.
+Normal admin migration completed **0011→0012**, confirmed by one post-upgrade
+`alembic_version` read. Exactly one WAL-consistent backup was retained:
+`/Users/shaleen/Desktop/Claude-Workspace/AgentBoard/.claude/worktrees/plugin-idea-pivot-d74050/private-backups/agents_collective.db.pre0012.20261102T095959.297701Z.sqlite3`.
+This was backup-only: no DB clone/restore proof, HTTP probe or functional test.
+The earlier pre0011 backup remains untouched.
+
+Normal `agents_collective.main` restarted with the same private configuration plus
+explicit `COLLECTIVE_A2A_ENABLED=true`; the program observed the child-owned
+`127.0.0.1:8000` listener. Owner PID **43144**, app PID **43225**; parent-reported
+native TTY session **5178 must remain open**. The owner waits on that single child
+without respawn. These are activation-time receipt/parent facts, not fresh runtime
+probes by this documentation writer.
+
+**Manual Chrome/Mac A2A validation remains pending. Shared-task product work stays
+gated on explicit user A2A validation. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+No new browser automation or acceptance tests were run. Existing source/test
+results below remain historical evidence, separate from local activation.
+
+### Retained source review and test evidence — before local activation
 
 Independent Sol finished-work/security review is **APPROVE** for the33-file source
 candidate (`/private/tmp/collective-a2a-build/REVIEW-r2.md`); F1 is closed.
@@ -17,18 +44,19 @@ Genuinely oversized SDK results still reject. **Affected MCP module:4 passed/4 P
 parameter skips**; scoped Ruff/format/strict mypy on2 files pass. Broader3131-pass
 SQLite/actualPG17.11 and3755-pass legacy runs below are retained pre-counter-delta
 source evidence, not fresh reruns. No full suites, live operations, commit or graph
-refresh were performed for this correction. Source review is approved; the separately
-authorized runtime0011→0012 handoff and manual A2A acceptance remain pending.
+refresh were performed for this correction. That correction preceded the committed
+source and local activation recorded above; manual A2A acceptance remains pending.
 Shared-task product work stays gated on explicit user A2A validation. Exact commands
 and receipts: [implementation log](../../agent-logs/implementation-collective-a2a.md).
 
 
 Approved numbered plan and separate Astra REVIEW-r3 APPROVE were consumed. Slice A
 (explicit consent/discovery) preceded Slice B (SDK request/pull/reply/get/cancel and
-six MCP adaptations). Changes are uncommitted from632800b. Independent finished-work
-Sol/security review is APPROVE; runtime0011→0012 handoff and manual A/B A2A
-acceptance remain pending. No live app operation, browser automation or shared-task
-product was performed. **P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+six MCP adaptations). The source was subsequently committed at668c36b; independent
+finished-work Sol/security review is APPROVE. Source implementation itself performed
+no live app operation, browser automation or shared-task product work. The separate
+local activation is recorded above; manual A/B A2A acceptance remains pending.
+**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
 
 The bounded implementation and manual instructions are in [README](README.md) and
 the current [architecture override](ARCHITECTURE.md). MCP remains2.3/stateless JSON;
