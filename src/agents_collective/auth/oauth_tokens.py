@@ -326,6 +326,9 @@ class OAuthTokenStore:
         consent: OAuthConsent | None,
         now: datetime,
     ) -> None:
+        from agents_collective.services.task_grant_service import invalidate
+
+        await invalidate(db, family_id=family.id)
         family.revoked_at = family.revoked_at or now
         await db.execute(
             update(OAuthTokenPair)

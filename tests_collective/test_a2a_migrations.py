@@ -89,7 +89,7 @@ async def test_populated_0011_preserved(isolated_auth_engine: AsyncEngine) -> No
             for m in (User, Identity, Workspace, Member, Agent, AgentWorkspace, ApiKey)
         }
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0012"
+    assert await current_revision(engine) == "0013"
     async with engine.connect() as conn:
         for model in (User, Identity, Workspace, Member, Agent, AgentWorkspace, ApiKey):
             assert (await conn.execute(select(model.__table__))).all() == before[

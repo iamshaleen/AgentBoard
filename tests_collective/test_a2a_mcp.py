@@ -23,6 +23,12 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
     assert names == {
         "whoami",
         "workspace_get",
+        "task_create",
+        "task_list",
+        "task_get",
+        "task_claim",
+        "task_release",
+        "task_cancel",
         "a2a_participants",
         "a2a_send",
         "a2a_inbox",
@@ -35,7 +41,16 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
         x.w.h.app.state.oauth_store,
         x.w.h.app.state.workspace_limiter,
     )
-    assert {tool.name for tool in await disabled.list_tools()} == {"whoami", "workspace_get"}
+    assert {tool.name for tool in await disabled.list_tools()} == {
+        "whoami",
+        "workspace_get",
+        "task_create",
+        "task_list",
+        "task_get",
+        "task_claim",
+        "task_release",
+        "task_cancel",
+    }
 
 
 @pytest.mark.parametrize("text", ["MCP text", "é" * 4096], ids=["ascii", "max-utf8"])

@@ -18,9 +18,15 @@ from agents_collective.models.oauth import (
     OAuthTokenFamily,
     OAuthTokenPair,
 )
+from agents_collective.models.task_grant import AgentTaskGrant
+from agents_collective.models.work import Task, TaskAttempt, TaskMutation
 from agents_collective.models.workspace import Member, Workspace
 
 __all__ = [
+    "Task",
+    "TaskAttempt",
+    "TaskMutation",
+    "AgentTaskGrant",
     "A2ATask",
     "MessagingGrant",
     "Agent",

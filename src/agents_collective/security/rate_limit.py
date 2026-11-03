@@ -118,6 +118,10 @@ class Limiter:
         self._consume(f"agent-read-owner:{user_id}", 120)
         self._consume(f"agent-read-family:{family_id}", settings.rl_api_read_per_minute)
 
+    def check_task_mutation(self, user_id: str, workspace_id: str) -> None:
+        self._consume(f"task-write-owner:{user_id}", 60)
+        self._consume(f"task-write-workspace:{workspace_id}", 300)
+
     def check_messaging(
         self, user_id: str, agent_id: str, workspace_id: str, *, write: bool
     ) -> None:

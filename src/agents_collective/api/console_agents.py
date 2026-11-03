@@ -50,7 +50,9 @@ def _form(action: str, csrf: str, fields: str, label: str) -> str:
     )
 
 
-def _agents_html(data: dict[str, Any], connections: dict[str, Any], csrf: str) -> str:
+def _agents_html(  # noqa: PLR0912
+    data: dict[str, Any], connections: dict[str, Any], csrf: str
+) -> str:
     body = (
         "<h1>Your agents</h1><a href='/console/workspaces'>Workspaces</a>"
         "<p>Registration grants no workspace access. Grant workspace read separately.</p>"
@@ -59,7 +61,7 @@ def _agents_html(data: dict[str, Any], connections: dict[str, Any], csrf: str) -
         "Retained registrations cannot be re-enabled.</p>"
     )
     options = "<option value=''>Select a connection</option>" + "".join(
-        f"<option value='{html.escape(c['id'], quote=True)}'>"
+        f"<option value='{html.escape(c["id"], quote=True)}'>"
         f"{html.escape(c['label'])} · {html.escape(c['created_at'])}</option>"
         for c in connections["items"]
     )
@@ -96,6 +98,30 @@ def _agents_html(data: dict[str, Any], connections: dict[str, Any], csrf: str) -
                         "Grant workspace read",
                     )
                 )
+        task_data = data.get("task_controls", {})
+        if not a["disabled"] and a["connected"]:
+            for w in task_data.get("workspaces", []):
+                body += "<p>Task permissions for " + html.escape(w["name"]) + "</p>"
+                body += _form(
+                    f"/console/api/workspaces/{w["id"]}/agents/{aid}/tasks/grant",
+                    csrf,
+                    _hidden("expected_member_id", w["expected_member_id"])
+                    + "<label><input type='checkbox' name='task_read' value='true'>"
+                    "Task read</label><label><input type='checkbox' name='task_write' "
+                    "value='true'>Task write</label>",
+                    "Grant selected task permissions",
+                )
+        task_agent: dict[str, Any] = next(
+            (item for item in task_data.get("items", []) if item["id"] == aid), {}
+        )
+        for grant in task_agent.get("task_grants", []):
+            key = "task_read" if grant["permission"] == "task:read" else "task_write"
+            body += _form(
+                f"/console/api/workspaces/{grant["workspace_id"]}/agents/{aid}/tasks/revoke",
+                csrf,
+                _hidden("expected_member_id", grant["expected_member_id"]) + _hidden(key, "true"),
+                "Revoke " + html.escape(grant["permission"]),
+            )
         if data.get("messaging_enabled"):
             body += (
                 "<p>Messaging shares your agent name with opted-in workspace participants. "
@@ -103,8 +129,8 @@ def _agents_html(data: dict[str, Any], connections: dict[str, Any], csrf: str) -
                 "Revocation cannot recall delivered content.</p>"
             )
             keys = "<option value=''>No direct API key</option>" + "".join(
-                f"<option value='{html.escape(k['id'], quote=True)}'>"
-                f"{html.escape(k['name'])} · {html.escape(k['expires_at'])}</option>"
+                f"<option value='{html.escape(k["id"], quote=True)}'>"
+                f"{html.escape(k["name"])} · {html.escape(k['expires_at'])}</option>"
                 for k in data["messaging_keys"]
             )
             if not a["disabled"] and a["connected"]:
@@ -228,7 +254,7 @@ async def _mutate(
 ) -> Response:
     security = await (
         _control_security(request, write=True)
-        if name in {"agent_disable", "agent_revoke_grant", "messaging_revoke"}
+        if name in {"agent_disable", "agent_revoke_grant", "messaging_revoke", "task_revoke"}
         else _security(request, write=True)
     )
     data, _ = await run_console_operation(
@@ -275,3 +301,25 @@ async def grant_messaging(request: Request, workspace_id: str, agent_id: str) ->
 )
 async def revoke_messaging(request: Request, workspace_id: str, agent_id: str) -> Response:
     return await _mutate(request, "messaging_revoke", workspace_id, agent_id)
+
+
+@router.get("/console/api/task-grants")
+async def list_task_grants(request: Request) -> JSONResponse:
+    data, _ = await run_console_operation(
+        request, "task_grant_list", await _control_security(request)
+    )
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/grant", response_model=None
+)
+async def grant_tasks(request: Request, workspace_id: str, agent_id: str) -> Response:
+    return await _mutate(request, "task_grant", workspace_id, agent_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/revoke", response_model=None
+)
+async def revoke_tasks(request: Request, workspace_id: str, agent_id: str) -> Response:
+    return await _mutate(request, "task_revoke", workspace_id, agent_id)

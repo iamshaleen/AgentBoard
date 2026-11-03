@@ -267,6 +267,9 @@ async def disable(
     agent = await _owned(db, actor, agent_id)
     changed = agent.disabled_at is None
     if changed:
+        from agents_collective.services.task_grant_service import invalidate
+
+        await invalidate(db, agent_id=agent.id)
         agent.disabled_at = utcnow()
         member_service.audit(db, actor, "agent.disabled", agent.id)
     return {"id": agent.id, "changed": changed}

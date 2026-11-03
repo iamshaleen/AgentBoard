@@ -105,3 +105,19 @@ def test_agent_read_and_human_control_namespaces_are_disjoint(
         limiter.check_agent_mutation("owner", revoking=True)
     with pytest.raises(RateLimitExceeded):
         limiter.check_agent_mutation("owner", revoking=True)
+
+
+def test_task_mutation_limits_do_not_block_authority_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    limiter = Limiter(InMemoryBucketStore())
+    for _ in range(60):
+        limiter.check_task_mutation("owner", "workspace")
+    with pytest.raises(RateLimitExceeded):
+        limiter.check_task_mutation("owner", "workspace")
+    limiter.check_agent_mutation("owner", revoking=True)
+    limiter.check_agent_control_read("owner")

@@ -446,9 +446,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0012"
+    assert head_revision() == "0013"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0012"]
+    assert script.get_heads() == ["0013"]
+    assert script.get_revision("0013").down_revision == "0012"
     assert script.get_revision("0012").down_revision == "0011"
     assert script.get_revision("0011").down_revision == "0010"
     assert script.get_revision("0010").down_revision == "0009"
@@ -720,6 +721,7 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
         missing = {"ac_workspaces", "ac_members", "ac_events"}
     missing.update({"ac_workspaces", "ac_members", "ac_events"})
     missing.update({"ac_invites", "ac_invite_redemptions", "ac_join_pending"})
+    missing.update({"ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"})
     missing.update({"ac_agents", "ac_agent_workspaces", "ac_messaging_grants", "ac_a2a_tasks"})
     expected: list[Any] = []
     for name, columns in {
@@ -1463,7 +1465,7 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
     await _revision(engine, "0009")
     assert await _graph_snapshot(engine, metadata) == before
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0012"
+    assert await current_revision(engine) == "0013"
     assert await _drift(engine) == []
     at_head = await _graph_snapshot(engine, metadata)
     assert at_head[0] == before[0]

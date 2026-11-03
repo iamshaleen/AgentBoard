@@ -63,12 +63,15 @@ def audit(
     action: str,
     target: str | None,
     detail: dict[str, object] | None = None,
+    *,
+    actor_agent: str | None = None,
 ) -> None:
     db.add(
         Audit(
             id=str(uuid.uuid4()),
             at=utcnow(),
             actor_user=actor.user_id,
+            actor_agent=actor_agent,
             action=action,
             target=target,
             detail=detail,
@@ -189,6 +192,10 @@ async def set_role(
         raise ForbiddenRole()
     if target.role == role:
         return {"workspace_id": workspace_id, "member_id": target.id, "changed": False}
+    if role == "viewer":
+        from agents_collective.services.task_grant_service import invalidate
+
+        await invalidate(db, member_id=target.id, write_only=True)
     target.role = role
     return await _finish(db, actor, workspace_id, target, "member.role_changed", own.id)
 
@@ -211,6 +218,9 @@ async def revoke(
         raise ForbiddenRole()
     if target.revoked_at is not None:
         return {"workspace_id": workspace_id, "member_id": target.id, "changed": False}
+    from agents_collective.services.task_grant_service import invalidate
+
+    await invalidate(db, member_id=target.id)
     target.revoked_at, target.revoked_by = utcnow(), own.id
     return await _finish(db, actor, workspace_id, target, "member.revoked", own.id)
 
@@ -236,6 +246,9 @@ async def leave(
         raise WorkspaceNotFound()
     if own.role == "owner":
         raise ForbiddenRole()
+    from agents_collective.services.task_grant_service import invalidate
+
+    await invalidate(db, member_id=own.id)
     own.left_at = utcnow()
     return await _finish(db, actor, workspace_id, own, "member.left", own.id)
 

@@ -2,11 +2,23 @@
 
 ## Status and scope
 
-**PLANNING ONLY / NOT BUILT.** Approved for docs-only publication; implementation requires separate authorization. Date: 2026-11-03. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.
+**2026-11-03 implementation checkpoint: BUILT + SYNTHETICALLY VERIFIED + CODE REVIEWED. NOT OPERATIONALLY MIGRATED OR CHROME ACCEPTED. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.** First coordination slice only; source remains uncommitted at this checkpoint. Migration 0013 is ready in source/tests; local live application remains at 0012, untouched.
+
+Historical status at the earlier docs-only publication: **PLANNING ONLY / NOT BUILT**, with implementation then requiring separate authorization. That label is superseded by this dated implementation checkpoint following the user's later go-ahead and separately approved implementation plan; the original planning sections below remain historical architecture/proposals, not a fresh execution authorization.
 
 - Invited groups: friends, teams, or communities using their own agents. Runtime, credentials, private context, spend and approvals stay with each user.
 - First slice: create/list/get/claim/renew/release/cancel plus explicit human task-grant controls and a minimal human-readable task view. A claim records responsibility only: it proves no execution, completion, correctness or acceptance.
 - Compared with full submit/review/accept now, this slice gives useful exclusive allocation with a smaller authority and storage surface. It is an intentional partial P3a.7, not completion of P3a.7 or the MVP.
+
+## Implementation status and evidence — 2026-11-03
+
+- **Built scope:** Task/TaskAttempt/TaskMutation and separate AgentTaskGrant; create/list/get/claim (including renewal with current attempt ID)/release/cancel; explicit independent task read/write human controls; basic console and six MCP task tools. Claiming records allocation, never automatic execution or accepted output. Existing read/A2A authority remains independent. Submit/review/acceptance, dependencies, workers/providers and browser execution remain outside this slice.
+- **Synthetic verification PASS:** 3428 passed, zero failures/errors/skips, 93.58% coverage, using file-backed SQLite and actual isolated PostgreSQL. Exact CI lint/format/strict mypy PASS (385 files for format/types); canonical U2 PASS with unchanged fences/pins. [Verifier handoff](/private/tmp/p3a4-reverify-p5lf21bt/HANDOFF.md) and [final receipt](/private/tmp/p3a4-reverify-p5lf21bt/FINAL_RECEIPT.json) are local provenance; [repository verifier log](../../agent-logs/verifier-collective-p3a4-implementation.md) retains the stage record. These are attributed results, not reruns by this writer.
+- **Retained legacy evidence:** 3755 passed, 17 deferred BL-1 skips, 96.50% coverage; no rerun. The verifier confirmed 339 frozen legacy/dependency paths unchanged. This is retained compatibility evidence, not a new legacy run.
+- **Corrective history preserved:** original full verification recorded 3368 passed / 12 failed / 93.52% coverage and six mypy errors. [Original handoff](/private/tmp/p3a4-verifier-o1nlmsd7/HANDOFF_TO_CODER.md) remains historical. Shared `models/task_guards.py` enforces retained Task/Attempt/Mutation DELETE and immutable-update guards through both migration 0013 and complete model create_all, preserving durable receipt replay, empty DROP/recycle and refusal of populated downgrade; consent grants remain removable. Agents-page composition again charges two normal reads per page without raising/refunding budgets. Two missed exact MCP inventories and six strict test-typing issues were corrected with assertions/targets preserved. Current PASS supersedes their failed outcomes.
+- **Code review:** [Sol corrective re-review](/tmp/p3a4-implementation-e35gaqlg/CODE_REVIEW-r2.md) APPROVE closed all four groups; it bound the corrected 43-path manifest. The subsequent independent verifier PASS closes the full-suite/U2 gates still pending at the time of that review. Formal CSO helper was unavailable (`INVALID_SCHEMA`); bounded manual security review was performed, without a completed formal CSO audit or certification claim.
+- **Operational/manual boundary:** no local 0012 migration/restart, Chrome or Mac-app task acceptance is claimed. Future backup/migration/restart requires a concrete separate operational plan and Astra review. After that, user-owned Chrome/Mac-app checks must cover separate task grants, two-account create/read and exclusive claim, renew/release/reclaim/stale attempt, exact retry, creator/admin cancel, revoke and downgrade/archive denial, preserved read/A2A flows and no automatic execution. Record real outcomes and approved evidence without secrets; the checklist is pending. See the [current progress checkpoint](PROGRESS.md) for concrete steps.
+- **Documentation stage:** gstack `/document-release` applied to these two status/evidence documents under implementation-plan step 10. Separate Sol finished-document review and commit remain pending; graph stale, dedicated runner later. No runtime, database, browser, signals or graph operations performed here.
 
 ## Source baseline and roadmap mapping
 
@@ -91,10 +103,16 @@ Production paths below are relative to `src/agents_collective/`; `tests_collecti
 - Capacity intentionally stops new non-cancel task mutations when R+N=C, even if tasks remain claimed; authorized humans can still cancel each one. Terminal history/receipts stay bounded and retained; no automatic budget reset/purge or recycling. A later retention/reopening policy requires separate approval, so repeated claim/renew/release/create-cancel cannot grow history without bound. Attempts/expiry closures remain bounded by admitted claims; duplicate rejected requests add no durable task state.
 - No private content in ids-only events, audit detail, receipts or errors; public task text stays workspace-scoped and explicitly untrusted. Do not pull agent private files, secrets, messages or context into tasks. Reuse existing secret/text safeguards; no new scanner dependency.
 
-## Review provenance
+## Historical docs-only review provenance — 2026-11-03
 
 - Parent explicitly selected planner `gpt-6.1-sol` and separate reviewer `gpt-6-astra`; no self-attestation required. Planning used gstack `/plan-eng-review` and private-copy graphify; publication uses gstack `/document-release` proportionately.
 - Initial Astra review required post-lock lease timing and reserved cancellation capacity. Approved revised 88-line private plan SHA-256: `7e97c1a3925d7a7d7d085883e4c809b4fa217f02d1e71a7bed603dae40b1ef1d`.
 - Actual receipt `/tmp/collective-planning-khc2ivlw/REVIEW_SHARED_TASK_PLAN-r2.md`: **APPROVE for docs-only publication**; both findings closed. Private receipts document provenance, not a portable repository dependency.
 - Finished-document Sol review remains pending before any commit. No implementation, database migration, runtime operation or test execution is authorized or claimed.
 - Graph stale relative to documentation. Only a dedicated graphify runner may refresh after reviewed documentation commits under existing exclusion, integrity and cost safeguards.
+
+## Implementation review provenance — 2026-11-03
+
+The dated status/evidence above supersedes the historical docs-only statement that no implementation or tests were claimed. The earlier architecture baseline, numbered future plan and “No tests run now” wording describe that original planning stage; they do not override the current attributed implementation/verification record. Product defaults/deferred scope are unchanged.
+
+Parent explicitly dispatched Sol planning and separate Astra plan review; approved implementation plan SHA-256 `cb4049ab1793759d239e59e8490d3fd0dd843629454675baa22db2b84697eaac` ([plan](/tmp/p3a4-implementation-e35gaqlg/IMPLEMENTATION_PLAN.md), [Astra approval](/tmp/p3a4-implementation-e35gaqlg/PLAN_REVIEW-r2.md)). Corrective amendment SHA-256 `33f0a058ab1be0236bba3f17dfec41982c35de1eef31b35e7c6d2f96df0b626c` ([fix plan](/tmp/p3a4-implementation-e35gaqlg/FIX_PLAN.md), [Astra approval](/tmp/p3a4-implementation-e35gaqlg/FIX_PLAN_REVIEW.md)); subsequent Sol finished-code re-review APPROVE and independent verification PASS are linked above. These record parent dispatch and consumed evidence, not independent model self-attestation or live acceptance. Private receipts are local provenance, not portable repository dependencies. No formal CSO completion claim. Full P3a.7 and MVP remain incomplete.

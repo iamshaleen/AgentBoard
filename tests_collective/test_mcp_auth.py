@@ -123,7 +123,16 @@ async def test_canonical_post_schema_capabilities(
             json=rpc("tools/list", version=version),
         )
         tools = {t["name"]: t for t in listed.json()["result"]["tools"]}
-        assert set(tools) == {"whoami", "workspace_get"}
+        assert set(tools) == {
+            "whoami",
+            "workspace_get",
+            "task_create",
+            "task_list",
+            "task_get",
+            "task_claim",
+            "task_release",
+            "task_cancel",
+        }
         tool = tools["whoami"]
         assert tool["name"] == "whoami"
         assert tool["annotations"]["readOnlyHint"] is True

@@ -1,5 +1,46 @@
 # Agents Collective: progress report
 
+## Current checkpoint — 2026-11-03: P3a4 first coordination slice built and synthetically verified
+
+**BUILT + SYNTHETICALLY VERIFIED + CODE REVIEWED; NOT OPERATIONALLY MIGRATED OR CHROME ACCEPTED. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.** Source is still uncommitted at this checkpoint. This dated entry supersedes the earlier planning-only/not-authorized labels below for this first slice; those entries remain dated history, including the separate user-reported A2A gate.
+
+### Delivered scope and authority
+
+The first shared-task coordination slice implements create/list/get/claim, renewal through claim with the current attempt ID, release and cancel, plus separate explicit human-controlled `task:read` and `task:write` grants and basic console/MCP adapters. A claim records responsibility; it proves no execution, completion, correctness or acceptance. Write consent does not imply read consent. Existing workspace-read and A2A messaging authority remain independent. No automatic agent execution, provider/browser dispatch, submit/review/acceptance or task dependencies are included; full P3a.7 remains incomplete.
+
+Migration `0013_shared_tasks.py` and its synthetic migration tests are ready in source. The local live application remains at **0012, untouched**. No operational backup, migration, restart, Chrome or Mac-app task acceptance was performed by this documentation stage. A later operational change needs its own concrete plan and separate Astra review; it is not authorized by these test results.
+
+### Current evidence and corrective history
+
+| Gate | Attributed result |
+|---|---|
+| Full Collective, file-backed SQLite and actual isolated PostgreSQL | **3428 passed; zero failures/errors/skips; 93.58% coverage** |
+| Exact CI lint / format / strict mypy | **PASS**; format and mypy cover **385 files**, unchanged target sets |
+| Canonical U2 | **PASS**, unchanged fences/pins |
+| Legacy compatibility, retained evidence | **3755 passed / 17 deferred BL-1 skips / 96.50% coverage**; not rerun; 339 frozen legacy/dependency paths unchanged |
+| Independent corrective code review | Sol **APPROVE**; all four corrective groups closed |
+| Formal CSO helper | **Unavailable: INVALID_SCHEMA**; bounded manual security review performed, no formal certification or completed formal CSO claim |
+
+Evidence: [corrective verifier handoff](/private/tmp/p3a4-reverify-p5lf21bt/HANDOFF.md), [machine-readable receipt](/private/tmp/p3a4-reverify-p5lf21bt/FINAL_RECEIPT.json), [Sol corrective review](/tmp/p3a4-implementation-e35gaqlg/CODE_REVIEW-r2.md), and repository [verifier log](../../agent-logs/verifier-collective-p3a4-implementation.md) / [reviewer log](../../agent-logs/reviewer-collective-p3a4-implementation.md). Private paths are local provenance, not portable dependencies. This writer read those receipts; it did not rerun their checks. Review approval bound the corrected code; the later independent PASS closes the verification/U2 gates that were still pending when that review was written.
+
+The original **3368 passed / 12 failed / 93.52% coverage** run and **six strict mypy errors** remain preserved in [the original verifier handoff](/private/tmp/p3a4-verifier-o1nlmsd7/HANDOFF_TO_CODER.md). Corrections protected retained Task/TaskAttempt/TaskMutation history against SQL DELETE on both stores through shared migration/model-create_all guards, preserving durable idempotent replay, empty schema DROP/recycle and populated downgrade refusal. AgentTaskGrant remains deletable for consent removal. The agents page again spends two normal control-read tokens per load by attaching task controls to its existing authorized list; the 120/minute budget and 60-load regression were preserved. Two missed exact MCP inventories gained the six approved task tools; six test typing errors were fixed without weakening CI targets/assertions. The fresh PASS supersedes these failures, not their historical record.
+
+Implementation followed the separately Astra-approved numbered [implementation plan](/tmp/p3a4-implementation-e35gaqlg/IMPLEMENTATION_PLAN.md), SHA-256 `cb4049ab1793759d239e59e8490d3fd0dd843629454675baa22db2b84697eaac`, and [fix amendment](/tmp/p3a4-implementation-e35gaqlg/FIX_PLAN.md), SHA-256 `33f0a058ab1be0236bba3f17dfec41982c35de1eef31b35e7c6d2f96df0b626c`. Parent-dispatched Sol planning/finished-code review and separate Astra plan review are recorded provenance, without independent model self-attestation.
+
+### Pending user-owned Chrome and Mac-app checks — only after future approved migration
+
+1. After the separately planned backup/migration/restart, verify the intended local application/schema and sign in with two independent human accounts. In Chrome, inspect separate read/write task controls on each owned agent; verify viewer controls are read-only and write-only consent cannot read task text.
+2. Create and read a shared task from Chrome and the Mac-app MCP clients, checking title/description rendering and explicit workspace scope. Confirm discovery exposes task_create/list/get/claim/release/cancel alongside the existing independently authorized tools.
+3. Race the two agents' claims; observe one owner. Renew with the current attempt ID, release/reclaim with a fresh attempt, and check stale attempts cannot change the new claim. Retry an identical mutation and confirm the original receipt without duplicate work.
+4. Cancel as creator/admin; revoke task consent and retry; verify generation-fenced stale controls, downgrade/re-promotion requiring explicit write regrant, and archived read-only behavior. Confirm existing workspace-read/A2A flows still behave independently and no automatic execution occurs.
+5. Record actual results and user-approved screenshots/direct URLs without credentials; report failures explicitly. None of these task acceptance items is claimed complete now.
+
+Documentation receipt: approved IMPLEMENTATION_PLAN step 10; gstack `/document-release` applied proportionately to these two status/evidence documents only. Existing degraded-toolkit condition retained without repair. Reference/explanation and future manual how-to are covered here and in the task plan; no new tutorial, phase scope or diagram change is claimed. Separate Sol finished-document review, commit and dedicated graph-runner refresh remain later stages. **Graph stale**; no graph writes or runtime operations in this stage.
+
+---
+
+The following checkpoints are preserved historical text; current P3a4 implementation status is above.
+
 ## Current checkpoint — 2026-11-03: user-reported manual A2A gate complete; shared-task planning unblocked
 
 The user accepted the manual A2A gate as complete after the two-account Mac-app

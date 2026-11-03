@@ -84,7 +84,16 @@ async def test_sdk_discovery_pkce_transport_refresh_revoke(mounted_flow: Harness
                 init = await session.initialize()
                 assert init.server_info.name == "Agents Collective"
                 tools = await session.list_tools()
-                assert {tool.name for tool in tools.tools} == {"whoami", "workspace_get"}
+                assert {tool.name for tool in tools.tools} == {
+                    "whoami",
+                    "workspace_get",
+                    "task_create",
+                    "task_list",
+                    "task_get",
+                    "task_claim",
+                    "task_release",
+                    "task_cancel",
+                }
                 result = await session.call_tool("whoami", {})
                 assert not result.is_error
                 assert result.structured_content["scope"] == "collective"

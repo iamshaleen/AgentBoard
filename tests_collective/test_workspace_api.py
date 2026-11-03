@@ -46,7 +46,7 @@ async def test_console_workspace_json_form_and_bearer_isolation(workspace_app: A
             "untrusted_fields",
         }
         assert body["untrusted_fields"] == ["/name", "/brief"]
-        detail = await client.get(f"/console/api/workspaces/{body['id']}")
+        detail = await client.get(f"/console/api/workspaces/{body["id"]}")
         assert detail.status_code == 200 and detail.json()["role"] == "owner"
         assert set((await client.get("/console/api/workspaces")).json()) == {
             "items",
@@ -653,6 +653,40 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                 {"Authorization": "Bearer synthetic-upstream-JWT"} if state == "bearer" else {}
             )
             for operation, method, path in (
+                ("task_grant_list", "GET", "/console/api/task-grants"),
+                (
+                    "task_list",
+                    "GET",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/tasks",
+                ),
+                (
+                    "task_get",
+                    "GET",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/tasks/00000000-0000-0000-0000-000000000000",
+                ),
+                (
+                    "task_create",
+                    "POST",
+                    "/console/api/workspaces/00000000-0000-0000-0000-000000000000/tasks",
+                ),
+                *[
+                    (
+                        "task_" + action,
+                        "POST",
+                        "/console/api/workspaces/00000000-0000-0000-0000-000000000000/tasks/00000000-0000-0000-0000-000000000000/"
+                        + action,
+                    )
+                    for action in ("claim", "release", "cancel")
+                ],
+                *[
+                    (
+                        "task_" + action,
+                        "POST",
+                        "/console/api/workspaces/00000000-0000-0000-0000-000000000000/agents/00000000-0000-0000-0000-000000000000/tasks/"
+                        + action,
+                    )
+                    for action in ("grant", "revoke")
+                ],
                 ("connection_list", "GET", "/console/api/agent-connections"),
                 ("agent_list", "GET", "/console/api/agents"),
                 ("agent_register", "POST", "/console/api/agents"),
@@ -888,6 +922,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
 
     from agents_collective.api.console_agents import router as agents_router
     from agents_collective.api.console_members import router as members_router
+    from agents_collective.api.console_tasks import router as tasks_router
     from agents_collective.api.console_workspaces import router
     from agents_collective.api.join import router as join_router
     from agents_collective.api.operations import OPERATIONS
@@ -896,6 +931,15 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         key: (spec.policy, spec.min_role, spec.mutation, spec.rate_action)
         for key, spec in OPERATIONS.items()
     } == {
+        "task_list": ("task permission", "viewer", False, "read"),
+        "task_get": ("task permission", "viewer", False, "read"),
+        **{
+            name: ("task permission and action ownership", "member", True, "task-write")
+            for name in ("task_create", "task_claim", "task_release", "task_cancel")
+        },
+        "task_grant": ("own membership", "viewer", True, "agent-configure"),
+        "task_revoke": ("owned stored task grant", None, True, "agent-revoke"),
+        "task_grant_list": ("owned account", None, False, "agent-control-read"),
         "connection_list": ("owned account", None, False, "agent-control-read"),
         "agent_list": ("owned account", None, False, "agent-control-read"),
         "agent_register": ("owned account", None, True, "agent-configure"),
@@ -934,9 +978,21 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
             *members_router.routes,
             *join_router.routes,
             *agents_router.routes,
+            *tasks_router.routes,
         ]
         if isinstance(route, APIRoute)
     } == {
+        ("/console/api/task-grants", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/grant", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/revoke", ("POST",)),
+        ("/console/workspaces/{workspace_id}/tasks", ("GET",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/tasks", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/tasks", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/claim", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/release", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/cancel", ("POST",)),
         ("/console/agents", ("GET",)),
         ("/console/api/agents", ("GET",)),
         ("/console/api/agent-connections", ("GET",)),
@@ -972,6 +1028,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
     for source in (
         "src/agents_collective/api/console_workspaces.py",
         "src/agents_collective/api/console_agents.py",
+        "src/agents_collective/api/console_tasks.py",
         "src/agents_collective/api/console_members.py",
         "src/agents_collective/api/join.py",
     ):
@@ -1195,6 +1252,7 @@ async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> 
 
     from agents_collective.api.console_agents import router as agents_router
     from agents_collective.api.console_members import router as members_router
+    from agents_collective.api.console_tasks import router as tasks_router
     from agents_collective.api.console_workspaces import router
     from agents_collective.api.join import router as join_router
 
@@ -1206,6 +1264,7 @@ async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> 
             *members_router.routes,
             *join_router.routes,
             *agents_router.routes,
+            *tasks_router.routes,
         ]
         if isinstance(route, APIRoute)
         for method in route.methods or set()

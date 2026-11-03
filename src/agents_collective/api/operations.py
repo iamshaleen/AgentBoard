@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qsl
 
 from fastapi import Request
 from pydantic import BaseModel, ValidationError
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from agents_collective.api.schemas import (
     AgentGrant,
@@ -20,6 +21,11 @@ from agents_collective.api.schemas import (
     MemberNote,
     MemberRole,
     StrictInput,
+    TaskCancel,
+    TaskClaim,
+    TaskCreate,
+    TaskGrantInput,
+    TaskRelease,
     WorkspaceCreate,
     WorkspaceLeave,
     WorkspaceTransfer,
@@ -52,6 +58,10 @@ from agents_collective.services import (
     workspace_service,
 )
 from agents_collective.services.authz import HumanActor, require_member
+
+_TASK_TTL_DIGITS = 5
+_TASK_RETRIES = 3
+_T = TypeVar("_T")
 
 _MAX_PAGE_SIZE = 50
 _MAX_LIMIT_DIGITS = 2
@@ -141,8 +151,29 @@ OPERATIONS.update(
         ),
     }
 )
-_AGENT_CONTROL_LISTS = {"connection_list", "agent_list"}
-_AGENT_REVOKES = {"agent_disable", "agent_revoke_grant", "messaging_revoke"}
+OPERATIONS.update(
+    {
+        "task_list": OperationSpec("task_list", False, "read", "task permission", "viewer"),
+        "task_get": OperationSpec("task_get", False, "read", "task permission", "viewer"),
+        **{
+            name: OperationSpec(
+                name, True, "task-write", "task permission and action ownership", "member"
+            )
+            for name in ("task_create", "task_claim", "task_release", "task_cancel")
+        },
+        "task_grant": OperationSpec(
+            "task_grant", True, "agent-configure", "own membership", "viewer"
+        ),
+        "task_revoke": OperationSpec(
+            "task_revoke", True, "agent-revoke", "owned stored task grant"
+        ),
+        "task_grant_list": OperationSpec(
+            "task_grant_list", False, "agent-control-read", "owned account"
+        ),
+    }
+)
+_AGENT_CONTROL_LISTS = {"connection_list", "agent_list", "task_grant_list"}
+_AGENT_REVOKES = {"agent_disable", "agent_revoke_grant", "messaging_revoke", "task_revoke"}
 
 
 def operation(name: str) -> OperationSpec:
@@ -169,12 +200,27 @@ def _query(request: Request, operation_name: str) -> dict[str, str]:
         values[key] = value
     allowed = (
         {"limit", "cursor"}
-        if operation_name in {"workspace_list", "invite_list", "connection_list", "agent_list"}
+        if operation_name
+        in {
+            "workspace_list",
+            "invite_list",
+            "connection_list",
+            "agent_list",
+            "task_list",
+            "task_grant_list",
+        }
         else set()
     )
     if set(values) - allowed:
         bad_query()
-    if operation_name not in {"workspace_list", "invite_list", "connection_list", "agent_list"}:
+    if operation_name not in {
+        "workspace_list",
+        "invite_list",
+        "connection_list",
+        "agent_list",
+        "task_list",
+        "task_grant_list",
+    }:
         return {}
     limit_raw = values.get("limit", "20")
     if (
@@ -202,6 +248,12 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
     from agents_collective.api.schemas import MessagingGrantInput, MessagingRevokeInput
 
     models: dict[str, type[BaseModel]] = {
+        "task_create": TaskCreate,
+        "task_claim": TaskClaim,
+        "task_release": TaskRelease,
+        "task_cancel": TaskCancel,
+        "task_grant": TaskGrantInput,
+        "task_revoke": TaskGrantInput,
         "messaging_grant": MessagingGrantInput,
         "messaging_revoke": MessagingRevokeInput,
         "agent_register": AgentRegister,
@@ -218,6 +270,22 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
     }
     data = {key: value for key, value in envelope.items() if key != "csrf_token"}
     if form:
+        if name in {"task_grant", "task_revoke"}:
+            data["permissions"] = [
+                permission
+                for key, permission in (("task_read", "task:read"), ("task_write", "task:write"))
+                if data.pop(key, None) == "true"
+            ]
+        if name in {"task_create", "task_claim"} and "lease_seconds" in data:
+            raw_ttl = data["lease_seconds"]
+            if (
+                not isinstance(raw_ttl, str)
+                or not raw_ttl.isascii()
+                or not raw_ttl.isdecimal()
+                or len(raw_ttl) > _TASK_TTL_DIGITS
+            ):
+                raise ValidationFailed()
+            data["lease_seconds"] = int(raw_ttl)
         if name == "messaging_grant" and data.get("api_key_id") == "":
             data.pop("api_key_id")
         for key in ("max_uses", "expiry_days"):
@@ -274,11 +342,13 @@ async def _audit_refusal(request: Request, user_id: str | None, name: str, reaso
                     detail={"reason": reason},
                 )
             )
+    except DBAPIError:
+        raise
     except SQLAlchemyError:
         raise CredentialStoreUnavailable() from None
 
 
-async def run_console_operation(  # noqa: PLR0912, PLR0915
+async def _run_console_operation(  # noqa: PLR0912, PLR0915
     request: Request,
     name: str,
     security: WorkspaceSecurityInputs,
@@ -314,6 +384,17 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     )
                 await require_admitted_owner(db, settings, principal.user_id)
                 actor = HumanActor(principal.user_id)
+
+                async def revalidate() -> None:
+                    fresh, current_session = await verify_console_session_in_transaction(
+                        db, settings, security.credential
+                    )
+                    await require_admitted_owner(db, settings, fresh.user_id)
+                    if fresh.user_id != actor.user_id or current_session.id != session.id:
+                        from agents_collective.errors import Unauthorized
+
+                        raise Unauthorized()
+
                 if name in _AGENT_CONTROL_LISTS:
                     limiter.check_agent_control_read(principal.user_id)
                 elif name not in _AGENT_REVOKES:
@@ -339,6 +420,7 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     "agent_register",
                     "agent_grant",
                     "messaging_grant",
+                    "task_grant",
                 }:
                     limiter.check_agent_mutation(actor.user_id, revoking=name in _AGENT_REVOKES)
                 locked_users = None
@@ -354,7 +436,74 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     limiter.check_invite_preview(request, settings, actor.user_id)
                 elif name == "invite_redeem":
                     limiter.check_invite_guess(request, settings, actor.user_id)
-                if name in _AGENT_CONTROL_LISTS:
+                if name.startswith("task_"):
+                    from agents_collective.services import task_grant_service, task_service
+
+                    if name == "task_grant_list":
+                        data = await task_grant_service.list_controls(
+                            db,
+                            actor,
+                            settings,
+                            revalidate=revalidate,
+                            limit=int(_query(request, name)["limit"]),
+                            cursor=_query(request, name).get("cursor"),
+                        )
+                    elif name in {"task_grant", "task_revoke"}:
+                        if name == "task_grant":
+                            data = await task_grant_service.grant(
+                                db,
+                                actor,
+                                settings,
+                                request.app.state.oauth_store,
+                                path_id or "",
+                                target_id or "",
+                                revalidate=revalidate,
+                                **domain,
+                            )
+                        else:
+                            data = await task_grant_service.revoke(
+                                db,
+                                actor,
+                                settings,
+                                path_id or "",
+                                target_id or "",
+                                revalidate=revalidate,
+                                **domain,
+                            )
+                    else:
+                        if spec.mutation:
+                            limiter.check_task_mutation(actor.user_id, path_id or "")
+                        if name == "task_list":
+                            args = _query(request, name)
+                            data = await task_service.list_for_workspace(
+                                db,
+                                actor,
+                                settings,
+                                path_id or "",
+                                limit=int(args["limit"]),
+                                cursor=args.get("cursor"),
+                                revalidate=revalidate,
+                            )
+                        elif name == "task_get":
+                            data = await task_service.get(
+                                db,
+                                actor,
+                                settings,
+                                path_id or "",
+                                target_id or "",
+                                revalidate=revalidate,
+                            )
+                        else:
+                            fn = getattr(task_service, name.removeprefix("task_"))
+                            ids = (
+                                (path_id or "",)
+                                if name == "task_create"
+                                else (path_id or "", target_id or "")
+                            )
+                            data = await fn(
+                                db, actor, settings, *ids, revalidate=revalidate, **domain
+                            )
+                elif name in _AGENT_CONTROL_LISTS:
                     args = _query(request, name)
                     if name == "connection_list":
                         data = await agent_service.list_connections(
@@ -368,6 +517,11 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
                     else:
                         data = await agent_service.list_for_user(
                             db, actor, settings, limit=int(args["limit"]), cursor=args.get("cursor")
+                        )
+                        from agents_collective.services import task_grant_service
+
+                        data["task_controls"] = await task_grant_service.attach_controls(
+                            db, actor, settings, data, revalidate=revalidate
                         )
                         if settings.a2a_enabled:
                             from agents_collective.services import messaging_service
@@ -533,26 +687,145 @@ async def run_console_operation(  # noqa: PLR0912, PLR0915
         if name not in {"workspace_create", "workspace_list", "workspace_get"}:
             await _audit_refusal(request, actor.user_id if actor else None, name, exc.code)
         raise
+    except DBAPIError:
+        raise
     except SQLAlchemyError:
         raise CredentialStoreUnavailable() from None
 
 
-async def run_agent_operation(
-    store: OAuthTokenStore, limiter: Limiter, name: str, workspace_id: str
+async def _run_agent_operation(  # noqa: PLR0912
+    store: OAuthTokenStore,
+    limiter: Limiter,
+    name: str,
+    workspace_id: str,
+    *,
+    task_id: str | None = None,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # Generic viewer/read registry metadata must never authorize another agent operation.
-    if name != "workspace_get":
+    if name not in {
+        "workspace_get",
+        "task_create",
+        "task_list",
+        "task_get",
+        "task_claim",
+        "task_release",
+        "task_cancel",
+    }:
         raise ForbiddenRole()
     from mcp.server.auth.middleware.auth_context import get_access_token
 
     from agents_collective.auth.principal import principal_from_access_token
 
     try:
-        async with store.factory() as db, db.begin():
-            actor = await principal_from_access_token(db, store, get_access_token())
-            limiter.check_agent_read(actor.user_id, actor.family_id, store.settings)
-            return await agent_service.get_workspace(db, actor, workspace_id)
+        async with store.factory() as db:
+            await db.begin()
+            try:
+                token = get_access_token()
+                actor = await principal_from_access_token(db, store, token)
+
+                async def revalidate() -> None:
+                    if await principal_from_access_token(db, store, token) != actor:
+                        from agents_collective.errors import Unauthorized
+
+                        raise Unauthorized()
+
+                limiter.check_agent_read(actor.user_id, actor.family_id, store.settings)
+                if name == "workspace_get":
+                    data = await agent_service.get_workspace(db, actor, workspace_id)
+                else:
+                    from agents_collective.services import task_service
+
+                    values = payload or {}
+                    if name == "task_list":
+                        if set(values) - {"limit", "cursor"}:
+                            raise ValidationFailed()
+                        data = await task_service.list_for_workspace(
+                            db, actor, store.settings, workspace_id, revalidate=revalidate, **values
+                        )
+                    elif name == "task_get":
+                        if values:
+                            raise ValidationFailed()
+                        data = await task_service.get(
+                            db,
+                            actor,
+                            store.settings,
+                            workspace_id,
+                            task_id or "",
+                            revalidate=revalidate,
+                        )
+                    else:
+                        limiter.check_task_mutation(actor.user_id, workspace_id)
+                        fn = getattr(task_service, name.removeprefix("task_"))
+                        ids = (
+                            (workspace_id,)
+                            if name == "task_create"
+                            else (workspace_id, task_id or "")
+                        )
+                        data = await fn(
+                            db, actor, store.settings, *ids, revalidate=revalidate, **values
+                        )
+                if db.in_transaction():
+                    await db.commit()
+                return data
+            except Exception:
+                if db.in_transaction():
+                    await db.rollback()
+                raise
     except RateLimitExceeded as exc:
         raise RateLimited(retry_after_seconds=exc.retry_after_seconds) from None
+    except DBAPIError:
+        raise
     except SQLAlchemyError:
         raise CredentialStoreUnavailable() from None
+
+
+async def _retry_task(call: Callable[[], Awaitable[_T]], name: str) -> _T:
+    import asyncio
+
+    for attempt in range(_TASK_RETRIES):
+        try:
+            return await call()
+        except DBAPIError as exc:
+            original = exc.orig
+            retryable = getattr(original, "sqlite_errorcode", None) in (5, 6) or getattr(
+                original, "sqlstate", None
+            ) in {"40001", "40P01"}
+            if not name.startswith("task_") or not retryable or attempt == _TASK_RETRIES - 1:
+                raise CredentialStoreUnavailable() from None
+            await asyncio.sleep(0.01 * (attempt + 1))
+    raise CredentialStoreUnavailable()
+
+
+async def run_console_operation(
+    request: Request,
+    name: str,
+    security: WorkspaceSecurityInputs,
+    *,
+    raw_body: bytes | None = None,
+    path_id: str | None = None,
+    target_id: str | None = None,
+) -> tuple[dict[str, Any], str]:
+    return await _retry_task(
+        lambda: _run_console_operation(
+            request, name, security, raw_body=raw_body, path_id=path_id, target_id=target_id
+        ),
+        name,
+    )
+
+
+async def run_agent_operation(
+    store: OAuthTokenStore,
+    limiter: Limiter,
+    name: str,
+    workspace_id: str,
+    *,
+    task_id: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return await _retry_task(
+        lambda: _run_agent_operation(
+            store, limiter, name, workspace_id, task_id=task_id, payload=payload
+        ),
+        name,
+    )

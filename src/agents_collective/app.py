@@ -612,6 +612,9 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.include_router(account_router)
     app.include_router(console_keys_router)
     app.include_router(console_workspaces_router)
+    from agents_collective.api.console_tasks import router as console_tasks_router
+
+    app.include_router(console_tasks_router)
     app.include_router(console_agents_router)
     app.include_router(console_members_router)
     app.include_router(join_router)

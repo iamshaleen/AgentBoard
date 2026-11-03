@@ -647,6 +647,17 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
 
     # Captured from cd72d3b plus approved P3a1/P3a2 routes, including non-OpenAPI routes.
     expected = {
+        ("/console/api/task-grants", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/grant", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/revoke", ("POST",)),
+        ("/console/workspaces/{workspace_id}/tasks", ("GET",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/tasks", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/tasks", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}", ("GET",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/claim", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/release", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/cancel", ("POST",)),
         ("/openapi.json", ("GET", "HEAD")),
         ("/docs", ("GET", "HEAD")),
         ("/docs/oauth2-redirect", ("GET", "HEAD")),

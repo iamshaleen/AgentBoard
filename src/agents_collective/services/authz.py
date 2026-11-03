@@ -132,3 +132,77 @@ def visible_workspace_ids(actor: HumanActor) -> Select[tuple[str]]:
             Workspace.state != "deleting",
         )
     )
+
+
+async def require_agent_task(
+    db: AsyncSession, actor: AgentActor, workspace_id: str, *, permission: str
+) -> tuple[Workspace, Member]:
+    from agents_collective.models import AgentTaskGrant
+
+    if not isinstance(actor, AgentActor) or permission not in {"task:read", "task:write"}:
+        raise ForbiddenRole()
+    workspace = await db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    agent = await db.scalar(
+        select(Agent)
+        .where(Agent.id == actor.agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    grant = await db.get(
+        AgentTaskGrant,
+        (actor.agent_id, workspace_id, permission),
+        populate_existing=True,
+        with_for_update=True,
+    )
+    member = (
+        await db.get(Member, grant.member_id, populate_existing=True, with_for_update=True)
+        if grant
+        else None
+    )
+    owner = await db.get(User, actor.user_id, populate_existing=True)
+    if (
+        workspace is None
+        or workspace.state not in {"active", "archived"}
+        or (permission == "task:write" and workspace.state != "active")
+        or agent is None
+        or agent.user_id != actor.user_id
+        or agent.disabled_at is not None
+        or agent.oauth_family_id != actor.family_id
+        or owner is None
+        or owner.disabled_at is not None
+        or grant is None
+        or grant.oauth_family_id != actor.family_id
+        or member is None
+        or member.workspace_id != workspace_id
+        or member.user_id != actor.user_id
+        or member.left_at is not None
+        or member.revoked_at is not None
+        or member.role not in ROLE_ORDER
+        or (permission == "task:write" and ROLE_ORDER[member.role] < ROLE_ORDER["member"])
+    ):
+        raise WorkspaceNotFound()
+    return workspace, member
+
+
+async def require_task_actor(
+    db: AsyncSession, actor: HumanActor | AgentActor, workspace_id: str, *, write: bool
+) -> tuple[Workspace, Member]:
+    if isinstance(actor, AgentActor):
+        return await require_agent_task(
+            db, actor, workspace_id, permission="task:write" if write else "task:read"
+        )
+    workspace, member = await require_member(
+        db,
+        actor,
+        workspace_id,
+        min_role="member" if write else "viewer",
+        for_write=write,
+        lock_workspace=True,
+    )
+    await db.refresh(member, with_for_update=True)
+    return workspace, member

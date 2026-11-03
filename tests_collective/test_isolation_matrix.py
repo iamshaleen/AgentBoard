@@ -230,6 +230,7 @@ async def _policy_snapshot(world: Any) -> dict[str, list[dict[str, Any]]]:
 
     from agents_collective.models import (
         Agent,
+        AgentTaskGrant,
         AgentWorkspace,
         Audit,
         ConsoleSession,
@@ -246,6 +247,7 @@ async def _policy_snapshot(world: Any) -> dict[str, list[dict[str, Any]]]:
             Member,
             Agent,
             AgentWorkspace,
+            AgentTaskGrant,
             Invite,
             InviteRedemption,
             Event,

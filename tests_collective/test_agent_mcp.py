@@ -91,11 +91,33 @@ async def test_agent_runner_fences_operation_name(agent_world: Any) -> None:
     marker = auth_context_var.set(AuthenticatedUser(token))
     try:
         for name in OPERATIONS:
-            if name != "workspace_get":
+            if name not in {
+                "workspace_get",
+                "task_create",
+                "task_list",
+                "task_get",
+                "task_claim",
+                "task_release",
+                "task_cancel",
+            }:
                 with pytest.raises(ForbiddenRole):
                     await run_agent_operation(
                         w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, name, w.wid
                     )
+        from agents_collective.errors import CollectiveError
+
+        for name in (
+            "task_create",
+            "task_list",
+            "task_get",
+            "task_claim",
+            "task_release",
+            "task_cancel",
+        ):
+            with pytest.raises(CollectiveError):
+                await run_agent_operation(
+                    w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, name, w.wid
+                )
         assert (
             await run_agent_operation(
                 w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, "workspace_get", w.wid
@@ -320,7 +342,16 @@ async def test_workspace_get_profiles_schema_and_annotations(
     listed = await w.b.post("/mcp", headers=headers, json=rpc("tools/list", version=version))
     assert listed.status_code == 200
     tools = {t["name"]: t for t in listed.json()["result"]["tools"]}
-    assert set(tools) == {"whoami", "workspace_get"}
+    assert set(tools) == {
+        "whoami",
+        "workspace_get",
+        "task_create",
+        "task_list",
+        "task_get",
+        "task_claim",
+        "task_release",
+        "task_cancel",
+    }
     tool = tools["workspace_get"]
     assert set(tool["inputSchema"]["properties"]) == {"workspace_id"}
     assert tool["inputSchema"]["required"] == ["workspace_id"]

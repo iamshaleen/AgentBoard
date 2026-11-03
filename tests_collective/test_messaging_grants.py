@@ -153,3 +153,18 @@ async def test_cross_owner_key_and_stale_member_grants(agent_world: Any) -> None
         await db.execute(update(Member).where(Member.id == w.mid).values(left_at=utcnow()))
         db.add(Member(id=str(uuid4()), workspace_id=w.wid, user_id=w.actor.user_id, role="member"))
     assert (await w.post(path(w, "grant"), expected_member_id=w.mid)).status_code == 404
+
+
+async def test_task_permissions_do_not_enable_messaging(agent_world: Any) -> None:
+    from agents_collective.models import AgentTaskGrant
+    from tests_collective.test_task_mcp import grant
+
+    w = agent_world
+    w.h.settings.a2a_enabled = True
+    assert (await grant(w, ["task:read", "task:write"])).status_code == 200
+    async with w.h.factory() as db:
+        assert await db.scalar(select(func.count()).select_from(AgentTaskGrant)) == 2
+        assert await db.scalar(select(func.count()).select_from(MessagingGrant)) == 0
+        assert await db.scalar(select(func.count()).select_from(AgentWorkspace)) == 0
+        with pytest.raises(WorkspaceNotFound):
+            await messaging_service.list_participants(db, w.h.app.state.oauth_store, w.agent, w.wid)

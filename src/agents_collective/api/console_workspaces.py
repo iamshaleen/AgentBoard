@@ -193,7 +193,9 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
         + html.escape(data["id"], quote=True)
         + "/invites'>Invitations</a> · <a href='/console/workspaces/"
         + html.escape(data["id"], quote=True)
-        + "/members'>Members</a> · <a href='/console/agents'>Your agents</a></nav>"
+        + "/members'>Members</a> · <a href='/console/workspaces/"
+        + html.escape(data["id"], quote=True)
+        + "/tasks'>Tasks</a> · <a href='/console/agents'>Your agents</a></nav>"
         "<h2>Brief</h2><pre>"
         + html.escape(data["brief"])
         + "</pre><a href='/console/workspaces'>Back to workspaces</a>"

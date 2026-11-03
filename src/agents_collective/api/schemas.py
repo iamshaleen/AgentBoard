@@ -9,6 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from agents_collective.services.untrusted import peer_text
 
+_TASK_KEY_BYTES = 128
+_CONTROL_CHAR_BOUNDARY = 32
+_TASK_TITLE_CHARS = 200
+
 _MAX_NAME_CHARS = 80
 _MAX_BRIEF_BYTES = 8192
 
@@ -232,3 +236,101 @@ class MessagingGrantInput(MessagingRevokeInput):
     @classmethod
     def canonical_key_id(cls, value: str | None) -> str | None:
         return WorkspaceLeave.canonical_member_id(value) if value is not None else None
+
+
+class TaskKey(StrictInput):
+    idempotency_key: StrictStr = Field(min_length=1, max_length=128)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def key_bytes(cls, value: str) -> str:
+        if len(value.encode()) > _TASK_KEY_BYTES or any(
+            ord(c) < _CONTROL_CHAR_BOUNDARY for c in value
+        ):
+            raise ValueError("invalid key")
+        return value
+
+
+class TaskCreate(TaskKey):
+    title: StrictStr = Field(max_length=1024)
+    description: StrictStr = Field(default="", max_length=32768)
+    lease_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+    @field_validator("title")
+    @classmethod
+    def title_text(cls, value: str) -> str:
+        value = peer_text(value, name=True)
+        if not 1 <= len(value) <= _TASK_TITLE_CHARS:
+            raise ValueError("invalid title")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def description_text(cls, value: str) -> str:
+        value = peer_text(value)
+        if len(value.encode()) > _MAX_BRIEF_BYTES:
+            raise ValueError("invalid description")
+        return value
+
+
+class TaskClaim(TaskKey):
+    attempt_id: StrictStr | None = None
+    lease_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def attempt_uuid(cls, value: str | None) -> str | None:
+        return WorkspaceLeave.canonical_member_id(value) if value is not None else None
+
+
+class TaskRelease(TaskKey):
+    attempt_id: StrictStr
+
+    @field_validator("attempt_id")
+    @classmethod
+    def attempt_uuid(cls, value: str) -> str:
+        return WorkspaceLeave.canonical_member_id(value)
+
+
+class TaskCancel(TaskKey):
+    pass
+
+
+class TaskGrantInput(WorkspaceLeave):
+    permissions: list[Literal["task:read", "task:write"]] = Field(min_length=1, max_length=2)
+
+    @field_validator("permissions")
+    @classmethod
+    def distinct_permissions(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate permission")
+        return value
+
+
+class TaskMutationOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str
+    workspace_id: str
+    state: Literal["open", "claimed", "cancelled"]
+    version: int = Field(gt=0)
+    attempt_id: str | None
+    expires_at: str | None
+
+
+class TaskOut(TaskMutationOut):
+    title: str
+    description: str
+    brief_version: int
+    creator_member_id: str
+    creator_agent_id: str | None
+    claimant_member_id: str | None
+    claimant_agent_id: str | None
+    created_at: str
+    untrusted_fields: list[str]
+
+
+class TaskPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[TaskOut]
+    next_cursor: str | None
+    untrusted_fields: list[str]

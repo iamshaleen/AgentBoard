@@ -472,3 +472,9 @@ def test_api_ttl_default_cannot_exceed_max(collective_settings: Any) -> None:
 def test_invite_hard_caps(collective_settings: Any, field: str, value: int) -> None:
     with pytest.raises(ValueError):
         collective_settings(**{field: value})
+
+
+@pytest.mark.parametrize("ttl", [59, 86401])
+def test_task_default_lease_is_bounded(ttl: int) -> None:
+    with pytest.raises(ValidationError):
+        CollectiveSettings(_env_file=None, claim_ttl_default_seconds=ttl)

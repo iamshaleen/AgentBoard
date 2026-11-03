@@ -112,7 +112,7 @@ class CollectiveSettings(BaseSettings):
     mcp_wait_default_seconds: int = 20
     mcp_wait_max_seconds: int = Field(default=25, ge=5, le=50)
     rest_wait_max_seconds: int = 120
-    claim_ttl_default_seconds: int = 14400
+    claim_ttl_default_seconds: int = Field(default=14400, ge=60, le=86400)
     claim_ttl_min_seconds: int = 60
     claim_ttl_max_seconds: int = 86400
     reclaim_window_seconds: int = 86400
