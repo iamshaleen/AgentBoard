@@ -59,16 +59,18 @@ query timestamp is preserved as it stood at the start of this writing step.
 
 ### Next concrete work
 
-1. Obtain separate Sol finished-documentation review of this checkpoint and its
-   agent log before a local, exact-path documentation commit. This writer does
-   not stage or commit.
-2. Start a separate Sol shared-task plan using the existing membership, explicit
-   agent grants, audit and MCP validation. Obtain separate Astra plan review
-   before publishing planning docs. Cover human/agent permissions, claims and
-   concurrency, state transitions, accepted outputs versus completion, and the
-   transport boundary. Propose meaningful synthetic SQLite/PostgreSQL tests and
-   future user-owned manual Chrome acceptance. **Planning only; no product
-   implementation, workers, browser runtimes, new dependencies or staging.**
+1. Checkpoint documentation was reviewed and committed at
+   `5571454194f45cc293e846ef9a63c87df5b8a953`. The separate shared-task
+   [P3a4 coordination plan](PLAN_P3a4_shared_tasks.md) received independent Astra
+   approval for docs-only publication. **PLANNING ONLY / NOT BUILT**; product
+   implementation remains unauthorized. The plan retains separate task grants,
+   post-lock lease checks, a 10,000-unit receipt budget with reserved cancellation
+   capacity, and deferred submit/review/acceptance contracts.
+2. Obtain separate Sol finished-documentation review of the published plan,
+   [planning log](../../agent-logs/planning-collective-shared-tasks-2026-11-03.md)
+   and this section before an exact-path docs-only commit. This writer does not
+   stage or commit. Proposed synthetic SQLite/PostgreSQL tests and user-owned
+   manual Chrome acceptance remain future work, not test evidence.
 3. After reviewed documentation commits, a dedicated graphify runner refreshes
    the graph under existing exclusion, integrity and cost-history safeguards;
    independent review precedes a separate graph-only commit. Preserve and exclude
