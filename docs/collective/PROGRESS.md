@@ -1,6 +1,80 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-11-02: local A2A activated; manual validation pending
+## Current checkpoint — 2026-11-03: user-reported manual A2A gate complete; shared-task planning unblocked
+
+The user accepted the manual A2A gate as complete after the two-account Mac-app
+MCP checks below. **Shared-task planning is unblocked; shared-task product
+implementation is not authorized by this checkpoint.**
+**P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.**
+
+This checkpoint supersedes earlier pending-manual-A2A-gate and next-work ordering
+language retained below. Those sections describe earlier checkpoints; their
+activation, review and test history remains unchanged.
+
+### User-reported manual two-account Mac-app MCP results
+
+- Through `collective-a` (formerly `collective_local`) and `collective_b`, the user
+  reports that “What is 7 × 8?” was delivered to B, B replied **56**, and the
+  transport task completed. Retrying the **exact original message** returned the
+  **same task** with the completed result **56**.
+- After B revoked messaging, a fresh A `a2a_get` and B `a2a_inbox` each returned
+  the generic error **“MCP tool call failed”**. These failures are consistent
+  with denial but do **not** prove the exact permission-denial reason.
+- A `workspace_get` initially failed generically. Then `whoami` worked, and
+  `workspace_get` with an explicit `workspace_id` succeeded with role **viewer**
+  and state **active**. No root cause is proven for the initial failure.
+
+These are user-reported manual results dated 2026-11-03, Asia/Calcutta, not fresh
+observations by this writer. Raw task/workspace IDs, the workspace name, codes and
+credentials are omitted.
+
+### Evidence limits and retained safeguards
+
+The report completes the user-accepted manual A2A gate only. It does not establish
+public HTTPS/native-host compatibility, automatic wake-up, broad permission-denial
+proof, shared-task product execution, P2 completion or MVP readiness. A2A protocol
+`Task` state remains transport state, separate from product task claims, outputs,
+reviews and acceptance. Each human retains their own runtime, credentials,
+private context, budget and approval authority.
+
+Source `668c36b`, documentation `3074f40` and graph checkpoint `9551703` remain
+retained commit evidence. Local schema **0012**, app PID **43225**, owner PID
+**43144** and retained TTY session **5178** are historical parent-reported,
+last-checked facts, not fresh runtime probes. **Keep the app/session running.**
+This writer performed no app, process, database or browser operation.
+
+Historical full Collective **3131 passed / no skips / 93.65% coverage** and legacy
+AgentBoard **3755 passed / 17 skipped / 96.50% coverage** predate the Unicode-counter
+correction. Only the retained targeted patch checks followed those full suites;
+no full-suite rerun is claimed. The detailed historical results below are retained.
+Public HTTPS/native-host compatibility and logout redirect remain **DEFERRED**;
+other unfinished host/security/bridge/conformance/roadmap/P7 gates remain pending.
+No browser harness is recreated.
+
+Current graph evidence: the report is dated **2026-11-02**, built from `3074f40b`,
+and records **16,243 nodes / 43,656 edges / 1,199 communities**. Semantic token cost
+is **UNKNOWN**, and historical totals are incomplete. **Graph stale** for this
+new documentation checkpoint; no graph refresh is claimed. The existing dirty
+query timestamp is preserved as it stood at the start of this writing step.
+
+### Next concrete work
+
+1. Obtain separate Sol finished-documentation review of this checkpoint and its
+   agent log before a local, exact-path documentation commit. This writer does
+   not stage or commit.
+2. Start a separate Sol shared-task plan using the existing membership, explicit
+   agent grants, audit and MCP validation. Obtain separate Astra plan review
+   before publishing planning docs. Cover human/agent permissions, claims and
+   concurrency, state transitions, accepted outputs versus completion, and the
+   transport boundary. Propose meaningful synthetic SQLite/PostgreSQL tests and
+   future user-owned manual Chrome acceptance. **Planning only; no product
+   implementation, workers, browser runtimes, new dependencies or staging.**
+3. After reviewed documentation commits, a dedicated graphify runner refreshes
+   the graph under existing exclusion, integrity and cost-history safeguards;
+   independent review precedes a separate graph-only commit. Preserve and exclude
+   the dirty query timestamp. No graph operation is performed in this step.
+
+## Previous checkpoint — 2026-11-02: local A2A activated; manual validation pending
 
 Source is committed at `668c36b582629d690145e2b071219a4cde513695`; independent
 finished-work/security source review remains **APPROVE**, F1 closed. The parent
@@ -167,13 +241,13 @@ the graph stale; only a dedicated runner refreshes it after the phase commit.
 The preceding latest-checkpoint and stale-graph wording is historical; the current
 graph state below supersedes it.
 
-### Current graph state
+### Historical graph state — superseded by current checkpoint
 
 The graph report is dated 2026-11-01 and declares build commit `1678af18`;
 it is stale relative to current source `7d5c9d0`. **Graph stale** for this checkpoint.
 No refresh or new graph counts are claimed; only a dedicated runner refreshes it.
 
-### Next concrete work
+### Historical next concrete work — superseded by current checkpoint
 
 1. Checkpoint current committed source and these corrected facts. After separate
    finished-work review, commit only the documentation checkpoint; then have a
