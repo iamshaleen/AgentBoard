@@ -4908,10 +4908,10 @@
     "semantic_hash": "562ab0e383d397d1a162cff763fbd4db"
   },
   "docs/collective/PROGRESS.md": {
-    "mtime": 1793613743.7781403,
-    "seen": 1793615651.166176,
+    "mtime": 1793695365.2521515,
+    "seen": 1793695872.101145,
     "ast_hash": "5a3107901adb9280b83ff60d6349d80d",
-    "semantic_hash": "4c0128b0aff635bf5ed3be12ba703e68"
+    "semantic_hash": "0693ae81818ffc589ec616d203388082"
   },
   "docs/collective/README.md": {
     "mtime": 1793613777.6829379,
@@ -6754,5 +6754,23 @@
     "seen": 1793615651.166174,
     "ast_hash": "",
     "semantic_hash": "e14e61ed25b0fadfcccbcf0e47aee8d6"
+  },
+  "agent-logs/checkpoint-collective-a2a-manual-2026-11-03.md": {
+    "mtime": 1793694110.4908652,
+    "seen": 1793695872.101141,
+    "ast_hash": "",
+    "semantic_hash": "63d3a1b96ea9496baa7cf78bf3aadd90"
+  },
+  "agent-logs/planning-collective-shared-tasks-2026-11-03.md": {
+    "mtime": 1793695365.2520921,
+    "seen": 1793695872.1011431,
+    "ast_hash": "",
+    "semantic_hash": "b900704fb2bcad641ea7212f230385fb"
+  },
+  "docs/collective/PLAN_P3a4_shared_tasks.md": {
+    "mtime": 1793695390.3044913,
+    "seen": 1793695872.101144,
+    "ast_hash": "",
+    "semantic_hash": "070d076a940b56fa374dfa129e354bba"
   }
 }

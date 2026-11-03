@@ -419,17 +419,60 @@
         "communities": 1199
       },
       "note": "Approved A2A implementation step12 and checkpoint step5: incremental AST+semantic. Original23 cost rows preserved exactly. Integer library transport zeros are placeholders, not semantic usage. Held/excluded sources not read or rebuilt. TOML12 missing-dependency-node rows omitted by installed build and disclosed."
+    },
+    {
+      "date": "2026-11-03T08:51:12.112772+00:00",
+      "source_commit": "5c516de0ef0269e9904e246badfa4abd8eaca19c",
+      "files": 4,
+      "changed_files": [
+        "agent-logs/checkpoint-collective-a2a-manual-2026-11-03.md",
+        "agent-logs/planning-collective-shared-tasks-2026-11-03.md",
+        "docs/collective/PLAN_P3a4_shared_tasks.md",
+        "docs/collective/PROGRESS.md"
+      ],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "requested_model": "gpt-6.1-sol",
+      "actual_host_model": null,
+      "structural": {
+        "source_files": 0,
+        "nodes": 0,
+        "edges": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "basis": "No changed code input; empty structural phase; all existing AST retained without source reads or rebuild."
+      },
+      "semantic": {
+        "source_files": 4,
+        "nodes": 145,
+        "edges": 112,
+        "hyperedges": 1,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "usage_status": "UNKNOWN"
+      },
+      "artifact_output": {
+        "nodes": 16283,
+        "edges": 43696,
+        "hyperedges": 89,
+        "self_loops": 48,
+        "communities": 1213
+      },
+      "note": "Approved execution step6 incremental documentation refresh: empty structural input and inline semantic host extraction of4 Markdown files. Original24 cost rows preserved. Integer transport placeholders are not semantic measurements. Held/excluded sources not read. Prior12 TOML dangling rows remain omitted."
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 3,
+  "unreported_token_runs": 4,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Run24 semantic usage/cost UNKNOWN/null; numeric historical subtotals unchanged and incomplete, excluding this run."
+  "current_run_usage_note": "Run25 semantic usage/cost UNKNOWN/null; numeric historical subtotals unchanged and incomplete, excluding this run."
 }
