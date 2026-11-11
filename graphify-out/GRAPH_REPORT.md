@@ -1,17 +1,18 @@
-# Graph Report - plugin-idea-pivot-d74050  (2026-11-11)
+# Graph Report - plugin-idea-pivot-d74050  (2026-11-12)
 
 ## Incremental Input
-- 29 files · ~57,266 words
+- 1 files · ~12,719 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 16703 nodes · 45375 edges · 1222 communities (563 shown, 659 thin omitted)
+- 16706 nodes · 45378 edges · 1222 communities (563 shown, 659 thin omitted)
 - Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 3922 edges (avg confidence: 0.9)
 - Token cost: UNKNOWN input · UNKNOWN output. Inline semantic usage was unmeasured.
 
 ## Graph Freshness
-- Built from commit: `f515aa76`
-- Run `git rev-parse HEAD` and compare to check if the graph is stale.
+- Built from commit: `cce96541`
+- Incremental scope: `docs/collective/PROGRESS.md` at `cce9654`. This run leaves 29 other detected files outside scope.
+- Integrity: all edge and hyperedge endpoints resolve. The 49 pre-existing self-loops are unchanged.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
@@ -1257,15 +1258,15 @@
 
 ## Import Cycles
 - 3-file cycle: `tests/test_ui_stub/mail.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py`
-- 3-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 3-file cycle: `tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/consensus.py`
+- 3-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
 - 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 5-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
-- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
-- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/queues.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/agents.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/agents.py`
+- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/queues.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/status.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
+- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 
 ## Hyperedges (group relationships)
 - **Registration-scoped explicit workspace read** — docs_collective_progress_agent_registration, docs_collective_progress_oauth_family_binding, docs_collective_progress_explicit_workspace_read_grant, docs_collective_progress_exact_membership_generation, docs_collective_progress_workspace_get_tool, docs_collective_progress_transactional_fresh_authorization, docs_collective_progress_grant_revocation, docs_collective_progress_terminal_registration_disable [EXTRACTED 1.00]
@@ -1770,7 +1771,7 @@ Nodes (45): Session, User, account(), _agents(), agents_for(), api_key(), change
 
 ### Community 102 - "Agents Collective progress report"
 Cohesion: 0.02
-Nodes (80): Agents Collective progress report, Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, P3a4 first coordination slice BUILT: create/list/get/claimrenew/release/cancel; independent task read/write grants; no automatic execution or accepted output, HistoricalFAIL3368passed12failed93.52coverage and6mypy errors retained; corrected shared DELETE guards, composed2read budgets, inventories and typing now PASS, Retained legacy3755passed17BL1skips96.50coverage; not rerun;339frozen legacy/dependency paths unchanged, Live0012 untouched; migration0013 ready in source/tests; operational backup/migrate/restart and user Chrome/Mac task acceptance pending (+72 more)
+Nodes (83): Agents Collective progress report, Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, P3a4 first coordination slice BUILT: create/list/get/claimrenew/release/cancel; independent task read/write grants; no automatic execution or accepted output, HistoricalFAIL3368passed12failed93.52coverage and6mypy errors retained; corrected shared DELETE guards, composed2read budgets, inventories and typing now PASS, Retained legacy3755passed17BL1skips96.50coverage; not rerun;339frozen legacy/dependency paths unchanged, Live0012 untouched; migration0013 ready in source/tests; operational backup/migrate/restart and user Chrome/Mac task acceptance pending (+75 more)
 
 ### Community 103 - "agentboard/api/account.py"
 Cohesion: 0.10
@@ -3639,8 +3640,8 @@ Nodes (8): Result submission and human review implementation log, Migration 0014
   agent-logs/graphify-runner-t234-t237.md · relation: conceptually_related_to
 
 ## Knowledge Gaps
-- **1702 isolated node(s):** `_Control`, `Untrusted`, `Design docs in docs/`, `Development commands (pytest, ruff, mypy, pip-audit)`, `F-2 db.py BEGIN IMMEDIATE / pysqlite SAVEPOINT hardening` (+1697 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5684 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **1704 isolated node(s):** `_Control`, `Untrusted`, `Design docs in docs/`, `Development commands (pytest, ruff, mypy, pip-audit)`, `F-2 db.py BEGIN IMMEDIATE / pysqlite SAVEPOINT hardening` (+1699 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5686 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **659 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions

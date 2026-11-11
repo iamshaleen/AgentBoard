@@ -8813,7 +8813,10 @@
       "collective_0014_legacy",
       "collective_0014_gates",
       "collective_0014_live",
-      "collective_0014_privacy"
+      "collective_0014_privacy",
+      "docs_collective_progress_schema_0014_manual_acceptance",
+      "docs_collective_progress_schema_0014_local_health",
+      "docs_collective_progress_schema_0014_backup_integrity"
     ],
     "103": [
       "src_agentboard_errors_invalidemail",
@@ -19251,7 +19254,7 @@
     "99": 0.061979648473635525,
     "100": 0.06475485661424607,
     "101": 0.11655874190564293,
-    "102": 0.024691358024691357,
+    "102": 0.023809523809523808,
     "103": 0.09565217391304348,
     "104": 0.07053140096618357,
     "105": 0.08502415458937199,
