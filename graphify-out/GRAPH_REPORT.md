@@ -1,16 +1,16 @@
 # Graph Report - plugin-idea-pivot-d74050  (2026-11-11)
 
 ## Incremental Input
-- 1 files · ~158 words
-- Existing graph retained; only the new checkpoint was extracted.
+- 29 files · ~57,266 words
+- Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 16591 nodes · 44793 edges · 1221 communities (562 shown, 659 thin omitted)
-- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 4020 edges (avg confidence: 0.9)
-- Token cost: UNKNOWN input · UNKNOWN output. Inline semantic extraction was unmeasured.
+- 16703 nodes · 45375 edges · 1222 communities (563 shown, 659 thin omitted)
+- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 3922 edges (avg confidence: 0.9)
+- Token cost: UNKNOWN input · UNKNOWN output. Inline semantic usage was unmeasured.
 
 ## Graph Freshness
-- Built from commit: `5aedb0ef`
+- Built from commit: `f515aa76`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1229,6 +1229,7 @@
 - WebhookSummaryOut
 - WorkerOut
 - World
+- Result submission implementation evidence
 
 ## God Nodes (most connected - your core abstractions)
 1. `Settings` - 621 edges
@@ -1236,7 +1237,7 @@
 3. `get_settings()` - 255 edges
 4. `make_agent()` - 198 edges
 5. `make_world()` - 192 edges
-6. `CollectiveSettings` - 182 edges
+6. `CollectiveSettings` - 170 edges
 7. `make_queue()` - 151 edges
 8. `Mcp` - 134 edges
 9. `make_actor()` - 122 edges
@@ -1255,16 +1256,16 @@
   src/agentboard/ui/static/dom.js → docs/CODING_STANDARDS.md
 
 ## Import Cycles
-- 3-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 3-file cycle: `tests/test_ui_stub/mail.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py`
+- 3-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 3-file cycle: `tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/consensus.py`
-- 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
+- 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 5-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
-- 5-file cycle: `src/agentboard/api/agents.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/agents.py`
-- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/queues.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
-- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/status.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
+- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/queues.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
+- 5-file cycle: `src/agentboard/api/agents.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/agents.py`
+- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/status.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 
 ## Hyperedges (group relationships)
 - **Registration-scoped explicit workspace read** — docs_collective_progress_agent_registration, docs_collective_progress_oauth_family_binding, docs_collective_progress_explicit_workspace_read_grant, docs_collective_progress_exact_membership_generation, docs_collective_progress_workspace_get_tool, docs_collective_progress_transactional_fresh_authorization, docs_collective_progress_grant_revocation, docs_collective_progress_terminal_registration_disable [EXTRACTED 1.00]
@@ -1357,163 +1358,163 @@
 - **Password reset flow screenshots** — docs_reviews_gate_s2_09_forgot_sent, docs_reviews_gate_s2_10_reset_view, docs_reviews_gate_s2_12_real_reset_success_session_ended [INFERRED 0.95]
 - **Global mail cap exhaustion findings** — docs_reviews_code_review_t150_cr_2, docs_reviews_security_logic_t150_sl_5, docs_reviews_security_owasp_t150_so_4 [INFERRED 0.95]
 
-## Communities (1221 total, 659 thin omitted)
+## Communities (1222 total, 659 thin omitted)
 
 ### Community 0 - "typing"
 Cohesion: 0.03
-Nodes (176): maintenance.run_once retention and pruning job, db.py BEGIN IMMEDIATE SQLite listener fix (fixer-2), flag_service._flag reports RETURNING count (fixer-3), agentboard, agentboard_api, agentboard_mail, agentboard_mcp_server, agentboard_models (+168 more)
+Nodes (176): LeftReason, _Control, TestValidatorOffset, utc_now(), build_app(), iso(), make_client(), running_mcp() (+168 more)
 
 ### Community 1 - "agentboard/api/operations.py"
 Cohesion: 0.03
-Nodes (193): BackoutQueue, CreateAgent, description, Inter-package contracts, REST and MCP twins return byte-equal JSON, MemberRead, MembershipQueue, put (+185 more)
+Nodes (193): AccountAgentOut, AccountKeyOut, AccountOut, AccountSessionOut, AgentRefNamedOut, AgentRefOut, ConsensusAttemptOut, ConsensusOut (+185 more)
 
 ### Community 2 - "sqlalchemy"
 Cohesion: 0.03
-Nodes (112): Interfaces for WP-B / WP-C / WP-D (read this before wiring against WP-A), agents_collective_migrations, alembic, alembic_autogenerate, alembic_migration, alembic_runtime_migration, alembic_script, datetime (+104 more)
+Nodes (112): Base, UTCDateTime, ConsoleSession, EmailToken, ConsensusState, ConsensusVote, FlagReason, IdentitySource (+104 more)
 
 ### Community 3 - "agentboard/errors.py"
 Cohesion: 0.02
-Nodes (132): Deviations from the plan (flagged for orchestrator/other WPs), 4. Error handling, ValidationError, Error rendering shared by the REST and MCP faces (DESIGN_ADDENDUM §8 CR-14,…, The membership has no webhook (`404 webhook_not_found`). Local to the transport…, Render a pydantic `ValidationError` as the error a REST validation failure…, validation_domain_error(), WebhookNotFound (+124 more)
+Nodes (132): WebhookNotFound, AgentDisabled, AgentHeaderRequired, AgentLimitReached, AiModelRequired, AlreadyFlagged, CannotFlagOwnUpdate, CurrencyMismatch (+124 more)
 
 ### Community 4 - "Any"
 Cohesion: 0.04
-Nodes (68): act(), advance(), asked(), batch_world(), due_at(), _five(), build(), _inject_lease_flush_error() (+60 more)
+Nodes (68): TestAskOrderByModel, TestConsensusRound, TestGoalMonotonic, TestOnePublishSeveralClaims, TestParallelRounds, TestPriceInteger, TestRounds, TestSnapshot (+60 more)
 
 ### Community 5 - "get_settings()"
 Cohesion: 0.03
-Nodes (144): coder-wp-b log, Deviations from the plan (flagged for orchestrator/other WPs), Files created (all within WP-B's owned list), Key decisions, Public interface for WP-D (and E/F) — read before wiring against WP-B, Session 2026-09-29, Status, Task received (+136 more)
+Nodes (144): MembershipHeldByOtherAgent, RateLimited, Agent, TaskQueue, User, AuthError, AuthMode, InvalidApiKey (+136 more)
 
 ### Community 6 - "sender.py"
 Cohesion: 0.02
-Nodes (136): Webhook circuit breaker (circuit_open after N failures), Delivery-log error tokens at send time, Continuous delivery worker pool with wake(), FX-6 Webhooks, maintenance, web, llms.txt, examples, Live demo run on :8796 with two agents, Signature header t equals body timestamp flake fix, Web pages mark agent-authored values as data-untrusted, Webhook registration caps per agent and per host (+128 more)
+Nodes (136): BackgroundHandle, SealedUpdate, WebhookSubscription, _Snapshot, FanoutResult, Recipient, SendOutcome, TestRedaction (+128 more)
 
 ### Community 7 - "test_webhook_delivery.py"
 Cohesion: 0.06
-Nodes (69): agentboard_api_webhooks, agentboard_webhooks_signer, agentboard_webhooks_ssrf_guard, MockTransport, build_goal_world(), build_world(), Caller, deliveries() (+61 more)
+Nodes (69): Caller, Recorder, TestAttemptBookkeeping, TestConcurrentWorkers, TestDeliverySuccess, TestDisputedEvent, TestEnqueue, TestFactoryRows (+61 more)
 
 ### Community 8 - "Mcp"
 Cohesion: 0.03
-Nodes (61): _agent_names(), alice(), app(), bob(), _era_call(), _flat_goal(), make_actor_for(), Mcp (+53 more)
+Nodes (61): Mcp, TestAuthPerCall, TestCacheHints, TestCreateSearchJoin, TestDecimalMoneySchema, TestEmailGate, TestLifecycleAndPreferenceTools, TestParity (+53 more)
 
 ### Community 9 - "sessions.py"
 Cohesion: 0.05
-Nodes (122): MultiFernet, sessions(), cleanup_auth_state(), clear_join_selection(), consume_pending(), create_pending(), _fernet(), issue_session() (+114 more)
+Nodes (122): JoinContinuation, PendingLogin, UserSnapshot, AuthAdmission, ConsoleSession, LoginPending, Invite, InviteRedemption (+114 more)
 
 ### Community 10 - "World"
 Cohesion: 0.05
-Nodes (68): fixer-tests-1 agent log, Inheritance chain 2% price tolerance (prev*0.981 hops), T-188 consensus inheritance and debate test additions, T-190 test cleanup (glob outbox, mypy clean, debate tests), _corroborated_trio(), both_met(), circular(), _clear_pointer() (+60 more)
+Nodes (68): TestArcPinning, TestDebate, TestDebateAtTheEndOfAnAttempt, TestDeferredRound, TestInheritanceAndDebate, TestRechecking, TestReverificationSnapshot, TestSybilSplit (+60 more)
 
 ### Community 11 - "make_agent()"
 Cohesion: 0.04
-Nodes (67): Regression tests and pre-fix evidence, StatusFlag, make_agent(), make_membership(), make_queue(), make_status_flag(), make_status_update(), make_user() (+59 more)
+Nodes (67): TestMembershipsPage, TestCheckConstraints, TestCreateAll, TestEnumChecks, TestPostgresDDL, TestQueueDefaults, TestQueueMembershipQueries, TestRotationKeyHook (+59 more)
 
 ### Community 12 - "CollectiveSettings"
 Cohesion: 0.04
-Nodes (90): agents_collective_security_buckets, BaseSettings, InMemoryBucketStore, OAuthTokenStore, CollectiveSettings, _origin(), field_validator, Validate and normalize a configured browser origin, never a request Host value. (+82 more)
+Nodes (90): CollectiveSettings, Limiter, _LogoutForm, _PkceProvider, _origin(), _prod_kwargs(), settings_factory_before_pg(), test_api_limits_are_bounded() (+82 more)
 
 ### Community 13 - "member_service.py"
-Cohesion: 0.04
-Nodes (110): agents_collective_services_events, RedirectResponse, _audit_refusal(), Request, _query(), require_create_json(), _run_console_operation(), root() (+102 more)
+Cohesion: 0.05
+Nodes (111): Event, AgentTaskGrant, Member, Workspace, AgentActor, EventDraft, Untrusted, root() (+103 more)
 
 ### Community 14 - "HumanActor"
 Cohesion: 0.05
-Nodes (101): revalidate(), Verify real cookie credentials in the caller's transaction; no nested sessions., verify_console_session_in_transaction(), Request, read_workspace_security_inputs(), HumanActor, Transaction-local Collective domain services., owner() (+93 more)
+Nodes (101): HumanActor, verify_console_session_in_transaction(), read_workspace_security_inputs(), owner(), _invite(), _ordered_storage_calls(), after_sql(), before_sql() (+93 more)
 
 ### Community 15 - "agents_collective/config.py"
 Cohesion: 0.03
-Nodes (105): agents_collective_auth_supabase, argparse, html_parser, httpx2, mcp, mcp_client_streamable_http, pydantic_settings, runpy (+97 more)
+Nodes (105): _create_api_key(), _current(), _db_check(), _revoke_api_key(), get_settings(), build_engine(), build_engine_from_url(), get_engine() (+97 more)
 
 ### Community 16 - "console_workspaces.py"
 Cohesion: 0.05
-Nodes (112): agents_collective_security_workspace_inputs, fastapi_responses, html, HTMLResponse, _agents_html(), agents_page(), _control_security(), disable_agent() (+104 more)
+Nodes (114): _agents_html(), agents_page(), _control_security(), disable_agent(), _form(), grant_agent_workspace(), grant_messaging(), grant_tasks() (+106 more)
 
 ### Community 17 - "test_sealed_batches.py"
 Cohesion: 0.06
-Nodes (104): replay(), vote_payload(), app(), _assert_worlds_equal(), _bodies(), _cast(), client(), _dispute() (+96 more)
+Nodes (104): HttpBatch, WakeSpy, XWorld, replay(), vote_payload(), app(), _assert_worlds_equal(), _bodies() (+96 more)
 
 ### Community 18 - "queue_id()"
 Cohesion: 0.04
-Nodes (97): CallToolResult, Context, Ctx, Findings, Handler, InputRequiredResult, MCPServer, error_parts() (+89 more)
+Nodes (97): ErrorParts, DeactivateBody, _BoardMCP, Runner, SecretDecryptionError, TestMappingTable, error_parts(), build_server() (+89 more)
 
 ### Community 19 - "status_service.py"
 Cohesion: 0.05
-Nodes (103): open-claim vote window (F4), LeaseExpired, NotYourTurn, _agreeing_run_rows(), _arc_offset(), batch_has_seal(), _cast_votes(), _check_observation() (+95 more)
+Nodes (103): LeaseExpired, NotYourTurn, _Decision, _Everything, GoalEvaluation, HistoryPage, _LeaseGone, _PublishGuardLost (+95 more)
 
 ### Community 20 - "account-views.test.mjs"
 Cohesion: 0.03
-Nodes (49): ref_node_assert, ref_node_child_process, ref_node_fs, ref_node_test, createAuth(), KEY_STORAGE, createClockSkew(), createStore() (+41 more)
+Nodes (49): createAuth(), createClockSkew(), createStore(), createTtlCache(), createTicker(), sync(), tick(), fixture() (+41 more)
 
 ### Community 21 - "auth/api_keys.py"
 Cohesion: 0.05
-Nodes (86): ApiKey, async_sessionmaker, ConsolePrincipal, IntegrityError, me(), get, Request, Self-introspection only; no domain or management authority is inferred. (+78 more)
+Nodes (86): IssuedApiKey, KeyMetadata, VerifiedApiKey, ApiPrincipal, ApiKey, me(), _console_owner(), create_key() (+78 more)
 
 ### Community 22 - "Actor"
 Cohesion: 0.07
-Nodes (34): Actor, error_of(), publish_body(), Any, An account's agent with the account's API key (`agent_id` is the agent,…, The `error` object of a §12.3 envelope (asserting the envelope shape)., TestBrowseTextQueryBound, _count() (+26 more)
+Nodes (34): Actor, TestBrowseTextQueryBound, TestAgentLifecycle, TestAuthRequiredEverywhere, TestBrowseAndSearch, TestFlags, TestGetQueue, TestMembership (+26 more)
 
 ### Community 23 - "test_oauth_client_registry.py"
 Cohesion: 0.05
-Nodes (72): AnyUrl, Validate SDK-serialized intent without mutation, fetching or granting authority., _validate_redirect_uri(), validate_registration_client(), _duplicate_client_id(), OAuthClientRegistry, OAuthClientStoreUnavailable, async_sessionmaker (+64 more)
+Nodes (72): OAuthClientRegistry, OAuthClientStoreUnavailable, OAuthClient, OAuthClientActivity, OAuthPendingAuthorization, OAuthTokenFamily, OAuthTokenPair, _FaultSession (+64 more)
 
 ### Community 24 - "make_world()"
 Cohesion: 0.06
-Nodes (51): receive(), body(), Actor, make_world(), payload(), Any, async_sessionmaker, AsyncEngine (+43 more)
+Nodes (51): Actor, TestDecimalPrice, TestIdempotency, TestObservationClamp, TestObservationRules, TestPruneHistory, TestPublishAuthz, TestReads (+43 more)
 
 ### Community 25 - "state_machine.py"
 Cohesion: 0.05
-Nodes (95): 17 tests skipped: DEFERRED security phase BL-1, Demo agents: check/verification alternation, purchase only after goal met, DEFERRED BL-1 skips at test_rotation_simulation.py:788, Select, QueueNotFound, LeaseEndReason, How a verification lease of a parallel batch ended (DESIGN_ADDENDUM §20).…, Base (+87 more)
+Nodes (95): QueueNotFound, LeaseEndReason, VerificationLease, _LostGuard, _Plan, Prediction, eligible_filter(), reliable_filter() (+87 more)
 
 ### Community 26 - "test_wait_for_change.py"
 Cohesion: 0.07
-Nodes (91): The result of a wait. `since` is the opaque cursor of the next call: pass it…, WaitOut, InvalidCursor, A pagination cursor could not be decoded (every paginated endpoint)., MembershipPage, memberships_page(), One page of a user's memberships, newest join first, with an opaque cursor., The user's memberships (active and inactive), newest `joined_at` first, keyset… (+83 more)
+Nodes (91): WaitOut, InvalidCursor, MembershipPage, DeliveryPage, FakeClock, memberships_page(), _b64_decode(), _b64_encode() (+83 more)
 
 ### Community 27 - "web/routes.py"
 Cohesion: 0.03
-Nodes (82): coder-wp-e log, Deviations / limitations to flag, Key decisions (and rejected alternatives), Session 2026-09-29, Task received, Verification (exact output), Check 8: 19 REST/MCP twins; 23 OpenAPI ops, Enum (+74 more)
+Nodes (82): TokenFileError, SecretEncryptionNotConfigured, WebhookError, bearer_token(), is_loopback_host(), is_loopback_host_header(), load_or_create_token(), token_matches() (+74 more)
 
 ### Community 28 - "agents_collective/errors.py"
 Cohesion: 0.05
-Nodes (67): Agent, agents_collective, AgentWorkspace, importlib_resources, _retry_task(), AgentNotFound, ClaimConflict, CollectiveError (+59 more)
+Nodes (68): AgentWorkspace, ScanResult, _entropy_warn(), require_clean(), _rules(), scan(), _agent_out(), _connection() (+60 more)
 
 ### Community 29 - "Harness"
 Cohesion: 0.05
-Nodes (72): mcp_client_auth, OAuthAuthorizationCode, One-use hashed code; token insertion must share its consuming transaction., LogCaptureFixture, MonkeyPatch, Raw public registration and resolved-network rate policy through full…, test_actual_sdk_registration_validation_and_store_faults_are_fixed(), test_dcr_body_rate_methods_and_origin() (+64 more)
+Nodes (72): OAuthAuthorizationCode, CompletionDocument, Harness, Inputs, ToolResult, test_actual_sdk_registration_validation_and_store_faults_are_fixed(), test_dcr_body_rate_methods_and_origin(), test_raw_dcr_fixed_rejection() (+64 more)
 
 ### Community 30 - "queue.js"
 Cohesion: 0.09
-Nodes (63): badge(), TONES, banner(), countdown(), disclosure(), empty(), facts(), keepFocus() (+55 more)
+Nodes (63): badge(), banner(), countdown(), disclosure(), empty(), facts(), keepFocus(), createFreshness() (+55 more)
 
 ### Community 31 - "OAuthTokenStore"
 Cohesion: 0.07
-Nodes (57): AccessToken, OAuthConsent, OAuthTokenPair, local_token_lifespan(), _invalid(), OAuthTokenStore, _PlainPair, AsyncSession (+49 more)
+Nodes (57): OAuthTokenStore, _PlainPair, TokenCapacityError, TokenIdentity, RefreshInput, local_token_lifespan(), _invalid(), issued() (+49 more)
 
 ### Community 32 - "consent.py"
 Cohesion: 0.07
-Nodes (71): work(), _canonical_256(), _hash(), bootstrap_consent(), BrowserSecurityInputs, _completion_html(), _completion_target(), consent_page() (+63 more)
+Nodes (71): BrowserSecurityInputs, OAuthConsentFlow, ConsolePrincipal, Audit, WorkspaceSecurityInputs, work(), _canonical_256(), _hash() (+63 more)
 
 ### Community 33 - "error_of()"
 Cohesion: 0.07
-Nodes (37): app(), bearer(), client(), login(), Any, async_sessionmaker, AsyncClient, AsyncSession (+29 more)
+Nodes (37): TestAccountView, TestChangePassword, TestCreateAndRotateKey, TestLogin, TestLoginFailureBuckets, TestRevealKey, TestSessions, TestSignup (+29 more)
 
 ### Community 34 - "create_app()"
 Cohesion: 0.03
-Nodes (80): coder-wp-a log, Commands run (final clean state), Key decisions, Session 2026-09-29, Status, Task received, coder-wp-c log, Deviations from the plan (+72 more)
+Nodes (80): InvalidGtin, create_app(), healthz(), reset_engine_state(), publish(), _make(), WP-E Webhooks, coder-wp-a log (+72 more)
 
 ### Community 35 - "test_claude_code_contract.py"
 Cohesion: 0.06
-Nodes (64): CompletedProcess, generate(), iso(), member(), Any, Path, Run lib.sh's generators as run_pilot.sh does (key file, turn program)., T-226 WP-C contract tests: the producers against the consumer, and the… (+56 more)
+Nodes (64): TestDbResetDevStillRefusesProduction, TestInProcess, TestInvalidProdConfigIsACleanLine, generate(), iso(), member(), regenerate_turn_program(), run_bash() (+56 more)
 
 ### Community 36 - "agentboard/admin.py"
 Cohesion: 0.06
-Nodes (82): Startup schema check, db-check and db-reset-dev (T-130/T-131), T-128: register 500 from stale v1.0 SQLite schema, AsyncConnection, getpass, Namespace, _backup_paths(), _check_database(), _count_contents() (+74 more)
+Nodes (82): _EnvProbe, _backup_paths(), _check_database(), _count_contents(), _create_user(), _database_in_use(), _db_check(), _db_reset_dev() (+74 more)
 
 ### Community 37 - "_Request"
 Cohesion: 0.07
-Nodes (76): agentboard_ui, middleware, ChangePasswordBody, EmailTokenInspectBody, LoginBody, LogoutBody, PasswordBody, PasswordResetConfirmBody (+68 more)
+Nodes (76): ChangePasswordBody, EmailTokenInspectBody, LoginBody, LogoutBody, PasswordBody, PasswordResetConfirmBody, PasswordResetRequestBody, _Request (+68 more)
 
 ### Community 38 - "test_waiter.py"
 Cohesion: 0.06
-Nodes (71): cryptography, cryptography_hazmat_primitives, cryptography_hazmat_primitives_asymmetric, cryptography_x509_oid, http_server, Signals, main(), _all_children_gone() (+63 more)
+Nodes (71): Stub, main(), _all_children_gone(), base_args(), _default_stop_signals(), _eperm(), _group_gone(), make_certificate() (+63 more)
 
 ### Community 39 - "test_claude_code_report.py"
 Cohesion: 0.12
@@ -1525,179 +1526,179 @@ Nodes (74): confirmationsText(), consensusLine(), roundState(), voteView(), isQu
 
 ### Community 41 - "U"
 Cohesion: 0.06
-Nodes (27): Findings that shaped the design, GoalEvaluation, latest_by_platform(), Per-reader goal result (§3.6). `reached` is `True` iff `status == MET`, `False`…, The latest update per platform (by `observed_at`, ties by id), oldest platform…, _cheap(), _eval(), G (+19 more)
+Nodes (27): GoalEvaluation, G, TestAgreeingRun, TestConsensusView, TestCountOwnClaims, TestEvaluateGoal, TestGoalStatusRejected, TestRestsOnDisputedRoot (+19 more)
 
 ### Community 42 - "test_status_trust.py"
 Cohesion: 0.07
-Nodes (43): _claim(), _flag(), Any, async_sessionmaker, AsyncSession, fixture, FixtureRequest, parallel_rounds (+35 more)
+Nodes (43): TestBatchObservationFloor, TestCorroboration, TestEveryGoalStatus, TestFastClockPublisher, TestGoalEvaluation, TestInv15, TestRecheck, _claim() (+35 more)
 
 ### Community 43 - "oauth_tokens.py"
 Cohesion: 0.05
-Nodes (65): agents_collective_auth_oauth_token_http, agents_collective_auth_oauth_token_provider, mcp_server_auth_handlers_authorize, mcp_server_auth_handlers_register, mcp_server_auth_handlers_revoke, mcp_server_auth_handlers_token, mcp_server_auth_middleware_auth_context, mcp_server_auth_middleware_client_auth (+57 more)
+Nodes (65): RawTokenInput, _redirect_shape(), strict_urlencoded(), validate_raw_authorization_request(), create_local_token_routes(), revoke(), _endpoint(), _error() (+57 more)
 
 ### Community 44 - "seed.py"
 Cohesion: 0.06
-Nodes (69): _Agent, _agent_from_json(), _Api, _check_existing(), check_group_sizes(), _check_out(), _cohort_for(), _complete_agents() (+61 more)
+Nodes (69): _Agent, _Api, SeedError, SeedReport, _State, _agent_from_json(), _check_existing(), check_group_sizes() (+61 more)
 
 ### Community 45 - "generate_api_key()"
 Cohesion: 0.06
-Nodes (38): generate_api_key(), Generate a new random API key and its storable hash. Uses the `secrets` module…, app(), auth_failure_limit(), _bearer(), _build_app(), _clear_settings_cache(), client() (+30 more)
+Nodes (38): TestEdgeIntegration, TestFailedAuthMetering, TestRemovedAgentRoutesAndMe, TestRequireAgent, TestRequireMember, TestSecurityEvents, generate_api_key(), app() (+30 more)
 
 ### Community 46 - "P2B1 checkpoint execution plan with Amendment1"
 Cohesion: 0.04
-Nodes (73): Accepted66 source fingerprint, Two-commit source and graph split, P2B1 product checkpoint receipt, Normal local Git hook behavior, Graph and Figma preservation, Product commit 833af33, Final P2B1 acceptance, P2B1 implementation evidence (+65 more)
+Nodes (73): Graph and Figma preservation, Conditional60–120hour forecast, P1 Foundations Closed, Bounded expiry and cleanup contract, Expiring bounded retention policy, Fresh focused native verification, Product commit 833af33, P2B plan R2 approval (+65 more)
 
 ### Community 47 - "test_password_reset.py"
 Cohesion: 0.11
-Nodes (39): agentboard_security, agentboard_security_passwords, admin_run(), app(), bearer(), client(), confirm(), enc_key() (+31 more)
+Nodes (39): TestConfirm, TestRaces, TestRequest, TestRevocation, admin_run(), app(), bearer(), client() (+31 more)
 
 ### Community 48 - "FakeTime"
 Cohesion: 0.11
-Nodes (62): Reply, entry(), events_of(), failure(), FakeHooks, FakeTime, make_waiter(), AsyncClient (+54 more)
+Nodes (62): FakeHooks, FakeTime, entry(), events_of(), failure(), make_waiter(), scripted(), state() (+54 more)
 
 ### Community 49 - "join()"
 Cohesion: 0.07
-Nodes (46): MembershipLimitReached, _check_rejoin_allowed(), count_active_memberships(), ensure_membership_capacity(), get_membership(), _held_by_other(), _insert_membership(), join() (+38 more)
+Nodes (46): MembershipLimitReached, TestCommitBoundaries, TestConcurrentJoin, TestGetMembership, TestJoin, TestLeaveAndRejoin, TestPreferences, TestSetGoal (+38 more)
 
 ### Community 50 - "rotation/consensus.py"
 Cohesion: 0.06
-Nodes (68): Arc pinning per proposer, deferred_round_status_id slot, Consensus known gaps, fixer-consensus-3 log, consensus_min_agree knob, Re-verification attempt column, verified_only eligibility filter (SL-8), Per-vote nested SAVEPOINT (CR-15) (+60 more)
+Nodes (68): RevealReason, LogRecord, Reverification, freshness_seconds(), validator_offset(), batch_reveal_reason(), _dropped(), has_open_validator() (+60 more)
 
 ### Community 51 - "test_migrations.py"
 Cohesion: 0.07
-Nodes (62): alembic_config, readyz(), check_revision(), current_revision(), head_revision(), AsyncEngine, The single head revision id of the migration scripts., The revision recorded in the database behind `engine`, or None for an empty… (+54 more)
+Nodes (63): Identity, check_revision(), current_revision(), head_revision(), test_populated_0010_additive_upgrade(), old(), insert(), inspect() (+55 more)
 
 ### Community 52 - "app.js"
 Cohesion: 0.07
-Nodes (62): announce(), api, applyTheme(), auth, beginAuthAttempt(), boot(), budget, cancelledAuth() (+54 more)
+Nodes (62): announce(), applyTheme(), beginAuthAttempt(), boot(), cancelledAuth(), captureMailToken(), crash(), endSession() (+54 more)
 
 ### Community 53 - "policy.py"
 Cohesion: 0.06
-Nodes (56): Key decisions, Whether `/docs` and `/redoc` are served (default: on in dev, off in prod)., ConsensusDecidedBy, GoalStatus, GoalType, How a claim became `corroborated` (DESIGN_ADDENDUM §18.3.4): by its own quorum,…, Result classes of the per-reader goal evaluation (DESIGN_ADDENDUM §3.6). Not a…, A member's success condition for a queue (ARCHITECTURE §4.3, §8). (+48 more)
+Nodes (56): ConsensusDecidedBy, GoalStatus, GoalType, Verification, StatusUpdate, GoalLike, UpdateLike, _agreeing_run() (+48 more)
 
 ### Community 54 - "test_goal_met_exit.py"
 Cohesion: 0.10
-Nodes (65): join/set-goal exit limited to the caller, exit_goal_met(), Collection, StatusUpdate, Goal-met exit (DESIGN_ADDENDUM §19.2, §19.3): every active member of `queue_id`…, StatusValidator, _agent(), corroborate() (+57 more)
+Nodes (65): exit_goal_met(), _agent(), corroborate(), _corroborated_elsewhere(), exit_at(), _exit_via_goal_met(), _older_standing_row(), _open_seat() (+57 more)
 
 ### Community 55 - "advance_rotation()"
 Cohesion: 0.10
-Nodes (31): advance_rotation(), Idempotent rotation driver (§1.5). Computes what (if anything) needs to happen…, _circle(), _fresh_member(), _fresh_queue(), _later(), _publish_success(), async_sessionmaker (+23 more)
+Nodes (31): TestCountOtherEligible, TestDormantQueues, TestFastPaths, TestGuardedQueueUpdate, TestMissesAndQuarantine, TestRaces, TestRegularTurns, TestTick (+23 more)
 
 ### Community 56 - "test_workspace_api.py"
 Cohesion: 0.09
-Nodes (58): agents_collective_auth_api_keys, Test definitions: Generic agent runner refuses unknown operations despite registry mutation; task permissions separately scoped, _policy_actor(), _policy_post(), _policy_request(), _policy_snapshot(), _policy_world(), Any (+50 more)
+Nodes (58): _policy_actor(), _policy_post(), _policy_request(), _policy_snapshot(), _policy_world(), test_agent_grant_membership_policy_matrix(), test_mounted_invite_and_member_role_isolation(), test_mounted_invite_revoke_rejects_existing_foreign_invite() (+50 more)
 
 ### Community 57 - "agents_collective/api/operations.py"
-Cohesion: 0.08
-Nodes (49): agents_collective_security_csrf, BaseModel, _parse_create_input(), Any, Decode one bounded JSON or native-form envelope without losing duplicates., decode_body(), _domain(), operation() (+41 more)
+Cohesion: 0.06
+Nodes (58): peer_text(), BaseModel, Any, Any, field_validator, Explicit task registry/agent allowlist with retained originalcredential transactional callback and bounded task retries; composed agent controls reuse paginated list, Strict task key/title/description/lease/attempt/grant inputs and bounded mutation/read/page outputs with untrusted fields, agents_collective_security_csrf (+50 more)
 
 ### Community 58 - "TestSecrets"
 Cohesion: 0.05
-Nodes (33): 2026-09-29 - session 1, coder-wp-f log (Sonnet 5.5) - WP-F: HTML UI, /llms.txt, demo agent, README, Files created, Key decisions (and rejected alternatives), Task received, Verification, compute_signature(), decrypt_secret() (+25 more)
+Nodes (33): SignatureVerificationError, TestKnownAnswer, TestSecrets, TestVerify, compute_signature(), decrypt_secret(), encrypt_secret(), generate_secret() (+25 more)
 
 ### Community 59 - "fixer-13 log: T-130 schema check and T-131 admin DB commands"
 Cohesion: 0.05
-Nodes (64): fixer-13 log: T-130 schema check and T-131 admin DB commands, db-check: read-only, exit 0/1/2, db-reset-dev: guards (prod, non-sqlite, in-memory, held-open, non-empty needs --force), moves db/-wal/-shm to .bak-<UTC>, never deletes, /healthz returns only fixed words, counts and exception class names (no URLs/messages), wiring.lifespan resolves and checks schema first, before MCP session manager, recovery, recompute, tick, main.py: refused startup exits SystemExit(3), tests/old_schema.py: v1.0 DDL verbatim + 43-item expected drift, readiness.py /healthz contract: ok|degraded|unavailable with db, schema, loops (+56 more)
+Nodes (64): db-check: read-only, exit 0/1/2, db-reset-dev: guards (prod, non-sqlite, in-memory, held-open, non-empty needs --force), moves db/-wal/-shm to .bak-<UTC>, never deletes, tests/old_schema.py: v1.0 DDL verbatim + 43-item expected drift, readiness.py /healthz contract: ok|degraded|unavailable with db, schema, loops, schema_check.py: expected_spec, read_actual_spec, compare_specs, find_drift, format_drift_message, tests/test_schema_check.py (33) and tests/test_admin_db.py (29), Layer 2: repo-root db files created during the run fail teardown, Layer 1: wrap sqlite3.connect, raise on repo-root *.db opened, recorded for teardown (+56 more)
 
 ### Community 60 - "create_or_get()"
 Cohesion: 0.06
-Nodes (38): FX-3 — Rotation, membership, queue governance & agent lifecycle (Wave 2), QueueQuotaExceeded, parse_ai_model(), Normalise and check the caller's `ai_model` (PLAN_T235 section 12.2): trim,…, GoalInput, A member's success-condition update (ARCHITECTURE §4.3/§8). Plain dataclass…, Check `goal` and return it normalised: currency upper-cased and the decimal…, validate_goal() (+30 more)
+Nodes (38): QueueQuotaExceeded, GoalInput, BrowsePage, TestGoalNormalisation, TestArchiveIdleQueues, TestBrowse, TestQuotas, TestCreateOrGet (+30 more)
 
 ### Community 61 - "text.py"
 Cohesion: 0.06
-Nodes (39): _char_problem(), Input policy for agent-authored free text and URLs (DESIGN_ADDENDUM §5.1).…, Queue `title`: `safe_text`, 1-200., Agent `contact`: `safe_text`, <= 255., `promo_description`: `safe_text`, <= 200., Flag `note`: `safe_text`, <= 500., NFKC + casefold, keeping only alphanumerics (`Agent-Board` -> `agentboard`)., Agent `display_name`: `safe_text` 1-120 plus the reserved-prefix rule (BL-14).… (+31 more)
+Nodes (39): Body, TestPlatformRef, TestPydanticIntegration, TestReservedDisplayNames, TestSafeTextAccepts, TestSafeTextRejects, TestSourceUrl, _char_problem() (+31 more)
 
 ### Community 62 - "test_oauth_authorization.py"
 Cohesion: 0.10
-Nodes (58): OAuthAuthorizationStoreUnavailable, RuntimeError, Adapter, _client(), _fields(), _handler(), _params(), Any (+50 more)
+Nodes (58): OAuthAuthorizationStoreUnavailable, Adapter, Store, _client(), _fields(), _handler(), _params(), _rows() (+50 more)
 
 ### Community 63 - "Path"
 Cohesion: 0.13
-Nodes (28): create_old_database(), Write a v1.0-schema SQLite file at `path` (rollback journal, like the…, _backups(), _digest(), _drift_of_file(), _pre_t236_database(), CaptureFixture, LogCaptureFixture (+20 more)
+Nodes (28): TestDbCheck, TestDbResetDevGuards, TestDbResetDevMove, TestPre18Database, create_old_database(), _backups(), _digest(), _drift_of_file() (+20 more)
 
 ### Community 64 - "agentboard/app.py"
 Cohesion: 0.07
-Nodes (48): error_parts() type-based error mapping (replaces message classification), ASGIApp, Findings, MutableHeaders, apply_security_headers(), guarded_send(), configure_edge(), _domain_error_handler() (+40 more)
+Nodes (48): HostCheckMiddleware, McpMethodGuardMiddleware, RequestIdMiddleware, SecurityHeadersMiddleware, apply_security_headers(), guarded_send(), configure_edge(), _domain_error_handler() (+40 more)
 
 ### Community 65 - "Settings"
 Cohesion: 0.04
-Nodes (28): Verified OK (what I actually checked), BaseSettings, field_validator, Accept a comma-separated string (env var form) or a real list., `API_KEY_PEPPER=` (as in `.env.example`) means unset, not an empty pepper., `SMTP_HOST=` (as in `.env.example`) means unset., The shortest lease any queue can get (`policy.effective_params` at the interval…, Reset mails to verified accounts per hour: the reserve itself (never below 1). (+20 more)
+Nodes (28): Settings, TestHealthRegistry, TestConfig, TestSqliteOnlyListeners, TestUvicornConfig, TestParallelBatchTurn, TestSchemaUpgrade, BaseSettings (+20 more)
 
 ### Community 66 - "account_service.py"
 Cohesion: 0.08
-Nodes (62): EmailTaken, _b64(), email_hash(), hash_password(), normalise_email(), The NFC password if it satisfies the policy (12-128 code points, not equal to…, Encode `password` (already validated and NFC) as `scrypt$15$8$1$<salt>$<hash>`., Trimmed, lower-cased address, or `InvalidEmail` (ASCII domains only in v1; not… (+54 more)
+Nodes (62): EmailTaken, AccountAgent, AccountKey, AccountView, IssuedKey, IssuedSession, LoginResult, RevealedKey (+54 more)
 
 ### Community 67 - "Path"
 Cohesion: 0.07
-Nodes (32): app(), client(), _closed_port(), async_sessionmaker, AsyncClient, AsyncSession, CaptureFixture, FastAPI (+24 more)
+Nodes (32): TestCliProcessOutput, TestDatabaseSafety, TestListAndLimit, TestMainInProcess, TestNoQueueParamsFromTheCliEnvironment, app(), client(), _closed_port() (+24 more)
 
 ### Community 68 - "Agents Collective architecture document"
 Cohesion: 0.03
-Nodes (60): P1-T02 Boundary Guard, P1-T07 Logging with Redaction, P1-T10 Subprocess Boundary Probe, P1-T12 Documentation, Planned: A2A Inbox Tenant Routing, Recorded parent activation: backup-only0011→0012 and retained owned session; no clone/HTTP/functional proof, MCP OAuth rejected on direct A2A; API keys invalid on MCP, A2A Slices A/B committed668c36b; independent source review APPROVE; activation separate from manual acceptance (+52 more)
+Nodes (60): P1-T02 Boundary Guard, P1-T07 Logging with Redaction, P1-T10 Subprocess Boundary Probe, P1-T12 Documentation, Planned: Stateless MCP Tool Surface, Package Boundary Tests, Planned: Human-mediated Invite Acceptance, Planned: Versioned Bridge Contract and Conformance (+52 more)
 
 ### Community 69 - "test_t184_fixes.py"
 Cohesion: 0.09
-Nodes (45): agentboard_security_auth, drain_mail(), Send every queued mail now (the ASGI test transport never runs the lifespan…, app(), bearer(), client(), _FakeSMTP, _isolation() (+37 more)
+Nodes (45): _FakeSMTP, drain_mail(), app(), bearer(), client(), _isolation(), lift_ip_limits(), signup() (+37 more)
 
 ### Community 70 - "recover_after_downtime()"
 Cohesion: 0.10
-Nodes (39): _extend_batch(), _extend_seals(), async_sessionmaker, AsyncSession, datetime, timedelta, A batch's sealed answers stay sealed for exactly as long as its lease: when the…, Pause the leases that were running when the server last ran (see module… (+31 more)
+Nodes (39): RecoveryResult, TestHeartbeatWriter, TestLifespanOrdering, TestParallelBatch, TestRecovery, _extend_batch(), _extend_seals(), read_heartbeat() (+31 more)
 
 ### Community 71 - "agentboard/security/rate_limit.py"
 Cohesion: 0.06
-Nodes (58): Depends, HTTPException, require_html_agent, Exception, RateLimitExceeded, Raised when a bucket has no tokens left. Carries the number of seconds the…, _check_read(), _check_write() (+50 more)
+Nodes (58): RateLimitExceeded, _check_read(), _check_write(), _consume(), _consume_or_429(), consume_reset_email(), consume_verify_email(), _login_failure_pairs() (+50 more)
 
 ### Community 72 - "ssrf_guard.py"
 Cohesion: 0.06
-Nodes (53): Webhook delivery unverified live: loopback refused (opaque 422), IPAddress, IPv4Address, IPv6Address, address_block_reason(), allowed_ports(), allowed_schemes(), _category_reason() (+45 more)
+Nodes (53): _ParsedUrl, UnsafeWebhookUrl, ValidatedTarget, WebhookHostUnresolvable, ValidatedTarget, address_block_reason(), allowed_ports(), allowed_schemes() (+45 more)
 
 ### Community 73 - "test_membership_model.py"
 Cohesion: 0.11
-Nodes (57): sqlalchemy_schema, alice(), app(), bob(), client(), _count(), _create(), _isolation() (+49 more)
+Nodes (57): alice(), app(), bob(), client(), _count(), _create(), _isolation(), _join() (+49 more)
 
 ### Community 74 - "test_llms_txt.py"
 Cohesion: 0.06
-Nodes (57): app(), _auth_section(), client(), _fill(), _mcp(), Any, async_sessionmaker, AsyncClient (+49 more)
+Nodes (57): app(), _auth_section(), client(), _fill(), _mcp(), test_auth_section_names_every_open_path_and_says_none_serve_board_data(), test_auth_webhook_limits_and_urls_are_documented(), test_auto_leave_after_repeated_quarantines_is_stated() (+49 more)
 
 ### Community 75 - "MonkeyPatch"
 Cohesion: 0.07
-Nodes (38): JsonFormatter, Renders log records as single-line JSON objects, extras and tracebacks included., app(), _build_app(), client(), _hits(), Any, async_sessionmaker (+30 more)
+Nodes (38): JsonFormatter, TestActionLimits, TestPerAgentRateLimitHttp, TestRateLimitEvents, TestSignupPerIpRateLimit, TestSpoofedForwardedForThroughRealUvicorn, TestUserLevelBuckets, app() (+30 more)
 
 ### Community 76 - "mail.test.mjs"
 Cohesion: 0.06
-Nodes (37): checkPath(), createApi(), call(), post(), EMAIL_POSTS, POST_PATHS, cap(), copyFor() (+29 more)
+Nodes (37): UiError, checkPath(), createApi(), call(), post(), cap(), copyFor(), detailLines() (+29 more)
 
 ### Community 77 - "Agents Collective implementation plan Revision 12"
 Cohesion: 0.04
-Nodes (57): Agent2Agent (A2A), Per-member A2A inboxes, Planned: A2A Member Inboxes, a2a-sdk 1.3.0 exact pin, Agents Collective, Agents Collective architecture plan, Planned: Assistant Cannot Accept Membership, Collective Database Isolation (+49 more)
+Nodes (57): LLM Mediator Excluded from v1, Planned: A2A Member Inboxes, Hosted Google Login via Supabase, Planned: Shared Domain Across MCP REST and A2A, Planned: Event Cursor Ordering, Planned: Outbound SSRF Guard and Pinned Requests, Planned: Leased Claims and Versioned Artifacts, Planned: Extended Agent Card Tenant Addressing (+49 more)
 
 ### Community 78 - "make_session_token()"
 Cohesion: 0.08
-Nodes (29): make_agent_actor(), make_session_token(), Another agent of `actor`'s account: same key, header `X-AgentBoard-Agent:…, A console session token for `actor`'s account (inserted directly)., alice(), app(), _isolation(), named() (+21 more)
+Nodes (29): TestAgentCreationRaceAndCap, TestAgentHeader, TestDisabled, TestFailedAuthMeteringCoversSessions, TestKeysAreAccountLevel, TestReadOnlyIsNotClientControlled, TestSessionScopeOverTheRouteTable, make_agent_actor() (+21 more)
 
 ### Community 79 - "mcp_server/server.py"
 Cohesion: 0.04
-Nodes (45): contextvars, goal body shape mismatch for MCP, mcp_server_caching, mcp_server_mcpserver, mcp_server_streamable_http_manager, pydantic_json_schema, WebhookBody, REST webhook endpoints (ARCHITECTURE §12.1): set/replace, delete, delivery log.… (+37 more)
+Nodes (45): WebhookBody, McpEndpoint, ErrorBody, ErrorEnvelope, mount(), _reads(), _webhook(), _writes() (+37 more)
 
 ### Community 80 - "create()"
-Cohesion: 0.11
-Nodes (44): assert_blocked(), Test definitions: Real lockwait observer, credentialexpiry/postlocklease/retry, revokeorders, claimcontention, capacityadmission and create/lazyexpiry rollback tests, Any, parametrize, Independent connections and actual serialization on both synthetic " "backends., test_budget_admission_race_cannot_exceed_receipt_cap(), test_concurrent_task_grant_cap_admission(), test_create_and_lazy_expiry_failure_rollback() (+36 more)
+Cohesion: 0.09
+Nodes (59): w(), Any, parametrize, Any, Test definitions: Real lockwait observer, credentialexpiry/postlocklease/retry, revokeorders, claimcontention, capacityadmission and create/lazyexpiry rollback tests, Test definitions: Transitions, exact historical replay, target/attempt fingerprint, cancel currentauthority and R9500N500 reservedcancel capacity tests, assert_blocked(), test_simultaneous_claim_single_attempt_and_receipt() (+51 more)
 
 ### Community 81 - "AsyncClient"
 Cohesion: 0.11
-Nodes (28): EmailToken, create_body(), app(), bearer(), client(), _isolation(), Any, async_sessionmaker (+20 more)
+Nodes (28): TestGate, TestSignupAndVerify, create_body(), app(), bearer(), client(), _isolation(), rows() (+20 more)
 
 ### Community 82 - "_queue()"
 Cohesion: 0.08
-Nodes (29): alice(), app(), bob(), client(), _isolation(), laptop(), _members(), _publish_as() (+21 more)
+Nodes (29): TestConcurrentJoins, TestHolderRule, TestJoinMatrix, TestMeHolderFields, TestPrincipalRules, TestQuotasPerUser, alice(), app() (+21 more)
 
 ### Community 83 - "Key decisions"
 Cohesion: 0.05
-Nodes (50): coder-wp-d log, Files created, Key decisions, Session 2026-09-29, Task received, Verification (final run), AsyncExitStack, 10.1 Registration (+42 more)
+Nodes (50): register_agent(), rotate_key(), build_engine(), get_engine(), get_session(), get_sessionmaker(), init_models(), _install_sqlite_listeners() (+42 more)
 
 ### Community 84 - "test_mcp_auth.py"
 Cohesion: 0.08
-Nodes (41): mcp_server_mcpserver_tools_base, mcp_shared_inbound, mcp_types, Test definitions: Exact mounted workspace tool/schema/profile inventory retains six approved task tools, Any, LogCaptureFixture, MonkeyPatch, parametrize (+33 more)
+Nodes (42): token_pair(), Any, LogCaptureFixture, MonkeyPatch, parametrize, Any, Exception, Harness (+34 more)
 
 ### Community 85 - "figma-views.test.mjs"
 Cohesion: 0.09
@@ -1705,55 +1706,55 @@ Nodes (39): link(), observationTime(), pagingControls(), priceText(), renderObse
 
 ### Community 86 - "make_actor()"
 Cohesion: 0.10
-Nodes (28): make_actor(), principal_for_agent(), AsyncClient, AsyncSession, Principal, Response, Create an account (user with a real API key) and its agent `default`. `name`…, The `Principal` an API-key request as `agent` would get (for tests that call… (+20 more)
+Nodes (28): TestInactiveAndPaging, TestMcpParity, TestNoRotationSideEffects, TestQueryCount, TestWorkerBlock, TestCreateQueue, make_actor(), principal_for_agent() (+20 more)
 
 ### Community 87 - "test_claude_code_chaos.py"
 Cohesion: 0.12
-Nodes (49): _chaos_deny_line(), env_for(), fake_claude(), prepare(), Any, CompletedProcess, parametrize, Path (+41 more)
+Nodes (49): _chaos_deny_line(), env_for(), fake_claude(), prepare(), rules_of(), run_group(), test_a_call_without_a_result_is_not_judged(), test_a_pilot_session_run_has_no_chaos_section() (+41 more)
 
 ### Community 88 - "test_t186_accounts.py"
 Cohesion: 0.11
-Nodes (49): latest_message(), Any, AsyncClient, FastAPI, MailMessage, The newest outbox message (optionally for one recipient / kind)., The `abv_...` / `abr_...` token inside a verify / reset mail's link., Drain the queue, take the newest verify mail for `email` and confirm it, signed… (+41 more)
+Nodes (49): latest_message(), token_of(), verify_latest(), app(), bearer(), client(), ipv6_client(), _isolation() (+41 more)
 
 ### Community 89 - "test_app_edge.py"
 Cohesion: 0.13
-Nodes (44): AsyncClient, Factory, _all_registry_codes(), _chunks(), _client(), _migrated_app(), Test definitions: Application publicsurface inventory includes task console routes without broadening unrelated surfaces, MonkeyPatch (+36 more)
+Nodes (45): AsyncClient, Factory, MonkeyPatch, Path, Test definitions: Application publicsurface inventory includes task console routes without broadening unrelated surfaces, _migrated_app(), _client(), test_wrong_host_400() (+37 more)
 
 ### Community 90 - "installDomShim()"
 Cohesion: 0.07
-Nodes (14): mount(), Element, Fragment, installDomShim(), matchChain(), matchOne(), Node, parseCompound() (+6 more)
+Nodes (14): Element, Fragment, Node, Text, mount(), installDomShim(), matchChain(), matchOne() (+6 more)
 
 ### Community 91 - "agents_collective/models/__init__.py"
-Cohesion: 0.09
-Nodes (48): Actor, agents_collective_models_agent, agents_collective_models_api_keys, agents_collective_models_auth, agents_collective_models_events, agents_collective_models_identity, agents_collective_models_invite, agents_collective_models_oauth (+40 more)
+Cohesion: 0.07
+Nodes (62): token(), principal_from_access_token(), read_after(), Actor, AccessToken, AsyncSession, Base, Any (+54 more)
 
 ### Community 92 - "Parallel verification and consensus"
 Cohesion: 0.05
-Nodes (50): Architect T-238 planning log, Architect T-241 planning log, Architect T-243 planning handoff log, Coder log for T-236 (per-membership ai_model), ai_model rename: MCP model argument collided with product model, memberships.ai_model NOT NULL column validated on join, Coder T-238 log (Figma wireframes import), Coder T-241 report (eight Figma screens) (+42 more)
+Nodes (50): memberships.ai_model NOT NULL column validated on join, History and Board Retry-After button recovery, Sign-out-everywhere follows revoked credential, Dark thumb contrast fix 666666, Graph refresh via graphify runner (--update), Sequential verification copy debt in Queue explanation, UI branch and origin main integration merge, Account document overflow 1304 vs 1280 px measurement (+42 more)
 
 ### Community 93 - "T-115 DR-1, DR-2, DR-10, DR-11"
 Cohesion: 0.07
-Nodes (50): /llms.txt Auth section open paths, fixer-10 log (T-123 last polish), errorBlock wait / pollerWait, README console bundle size line, test_size_budget 245,760 B lint budget, T-123 last polish, Console 'Try again' countdown during Retry-After, Coverage config missing greenlet concurrency finding (+42 more)
+Nodes (50): /llms.txt Auth section open paths, errorBlock wait / pollerWait, README console bundle size line, test_size_budget 245,760 B lint budget, T-123 last polish, Console 'Try again' countdown during Retry-After, Coverage config missing greenlet concurrency finding, hooks table container queries layout (+42 more)
 
 ### Community 94 - "Design Addendum (T6 hardening)"
 Cohesion: 0.06
-Nodes (50): DESIGN_ADDENDUM section 18: decimal money, accounts, consensus, MVP scope: email off, console at /, board under /api (T-192..T-195), T-219/T-221: goal_status stays met on agreeing observation, WP-CONSENSUS: re-verification rounds (T-146), WP-EMAIL: verification, reset, mail dispatcher (T-155/T-183), T-187 user decision strict majority for SL-1, Parameterised queries only, no string-built SQL, Design Addendum (T6 hardening) (+42 more)
+Nodes (50): memberships table (UNIQUE queue_id, user_id; agent_id = holder), Principal (security.auth.Principal), require_principal / require_agent dependencies, DESIGN_ADDENDUM section 18: decimal money, accounts, consensus, MVP scope: email off, console at /, board under /api (T-192..T-195), T-219/T-221: goal_status stays met on agreeing observation, WP-CONSENSUS: re-verification rounds (T-146), WP-EMAIL: verification, reset, mail dispatcher (T-155/T-183) (+42 more)
 
 ### Community 95 - "tick.py"
 Cohesion: 0.07
-Nodes (46): backoff_delay(), FailureDecision, get_loop_status(), _iso(), _LoopState, note_failure(), note_success(), Any (+38 more)
+Nodes (46): FailureDecision, _LoopState, RotationTicker, backoff_delay(), get_loop_status(), _iso(), note_failure(), note_success() (+38 more)
 
 ### Community 96 - "test_html_ui.py"
 Cohesion: 0.10
-Nodes (45): alice(), app(), _assert_inert(), bob(), client(), make_queue_with_status(), Page, Any (+37 more)
+Nodes (45): Page, alice(), app(), _assert_inert(), bob(), client(), make_queue_with_status(), test_a_reader_who_did_not_publish_sees_unverified() (+37 more)
 
 ### Community 97 - "agent-logs/coder-fx-3.md"
 Cohesion: 0.06
-Nodes (43): advance_rotation check_assignee kwarg and no-query fast paths, D-cursor: Verification turns do not move last_assigned_membership_id, Dormant queue wake on join (_wake_and_advance), Expected failures in files owned by FX-5 and FX-6, FX-3 Rotation, membership, queue governance and agent lifecycle, Scope change: MVP first, adversarial simulations DEFERRED (BL-1), Newcomer starvation by cursor parity, pysqlite begin_nested first-statement commits on RELEASE (+35 more)
+Nodes (43): advance_rotation check_assignee kwarg and no-query fast paths, Dormant queue wake on join (_wake_and_advance), Expected failures in files owned by FX-5 and FX-6, FX-3 Rotation, membership, queue governance and agent lifecycle, Scope change: MVP first, adversarial simulations DEFERRED (BL-1), Newcomer starvation by cursor parity, pysqlite begin_nested first-statement commits on RELEASE, Rotation simulation scenarios S0-S8 (+35 more)
 
 ### Community 98 - "T-226 WP-A reference waiter review"
 Cohesion: 0.06
-Nodes (47): T-226 cut AgentBoard member model cost waiter, T-227 ship AgentBoard member skill with install and drift, T-228 adversarial LLM tester for MCP surface, T-229 remove Gemini 3.5 Flash Lite live test harness, T-228 WP-E2 first real chaos run trial log, T-226 validation pilot 2026-10-14 analysis, Model invented platform stalled consensus finding, T-226 canary run summary (+39 more)
+Nodes (47): T-226 cut AgentBoard member model cost waiter, T-227 ship AgentBoard member skill with install and drift, T-228 adversarial LLM tester for MCP surface, T-229 remove Gemini 3.5 Flash Lite live test harness, Model invented platform stalled consensus finding, Cost reduction levers for AgentBoard member in Claude Code pilot, MCP client caps a wait at about 62 seconds, SSRF guard not exercised because webhook encryption key was unset (+39 more)
 
 ### Community 99 - "api/operations (shared by REST and MCP)"
 Cohesion: 0.06
@@ -1761,103 +1762,103 @@ Nodes (47): agent_view (Y/N booleans, decimal money, compact status), api/operat
 
 ### Community 100 - "tests/conftest.py"
 Cohesion: 0.06
-Nodes (43): TempPathFactory, db_engine(), db_session(), db_sessionmaker(), email_features(), file_engine(), file_sessionmaker(), _hermetic_repo_root_db_guard() (+35 more)
+Nodes (43): db_engine(), db_session(), db_sessionmaker(), email_features(), file_engine(), file_sessionmaker(), _hermetic_repo_root_db_guard(), guarded_connect() (+35 more)
 
 ### Community 101 - "accounts.py"
 Cohesion: 0.12
-Nodes (45): account(), _agents(), agents_for(), api_key(), change_password(), _check_password(), create_key(), _fields() (+37 more)
+Nodes (45): Session, User, account(), _agents(), agents_for(), api_key(), change_password(), _check_password() (+37 more)
 
 ### Community 102 - "Agents Collective progress report"
-Cohesion: 0.04
-Nodes (52): Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, reviewer collective p3a4 implementation provenance; dated implementation and verification evidence, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, Historical planning/checkpoint: Previous checkpoint: Current: source668c36b approved/F1closed; parent-reported local A2A activation; manual validation pending; MVP not ready, Historical planning/checkpoint: Previous checkpoint: Planned next A2A slice: discovery, explicit authorization, request, recipient pull/reply and sender result, Historical planning/checkpoint: Previous checkpoint: Manual Chrome/Mac A2A validation pending; explicit user validation required before shared-task product; P1closed/P2inprogress/MVPnotready, Historical planning/checkpoint: Previous checkpoint: Activation record reports SDK1.3.0,HTTPX0.28.1,MCP2.3.0 in root environment; runner performs no environment probe (+44 more)
+Cohesion: 0.02
+Nodes (80): Agents Collective progress report, Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, P3a4 first coordination slice BUILT: create/list/get/claimrenew/release/cancel; independent task read/write grants; no automatic execution or accepted output, HistoricalFAIL3368passed12failed93.52coverage and6mypy errors retained; corrected shared DELETE guards, composed2read budgets, inventories and typing now PASS, Retained legacy3755passed17BL1skips96.50coverage; not rerun;339frozen legacy/dependency paths unchanged, Live0012 untouched; migration0013 ready in source/tests; operational backup/migrate/restart and user Chrome/Mac task acceptance pending (+72 more)
 
 ### Community 103 - "agentboard/api/account.py"
 Cohesion: 0.10
-Nodes (44): ChangePasswordBody, EmailTokenInfoOut, EmailTokenInspectBody, KeyCreatedOut, KeyRevealedOut, LoginBody, LoginOut, LogoutBody (+36 more)
+Nodes (44): InvalidEmail, MailUnavailable, change_password(), confirm_password_reset(), create_key(), inspect_email_token(), login(), logout() (+36 more)
 
 ### Community 104 - "tests/test_logging.py"
 Cohesion: 0.07
-Nodes (42): Logger, configure_logging(), get_request_id(), _is_secret_field(), LogRecord, Return the request id bound to the current async context, if any., Replace every known secret/credential pattern in `text` with a fixed marker., Recursively redact strings inside a structured log field (JSON-safe output). (+34 more)
+Nodes (42): RedactingFilter, RequestIdFilter, configure_logging(), get_request_id(), _is_secret_field(), redact(), _redact_value(), set_request_id() (+34 more)
 
 ### Community 105 - "test_oauth_token_http.py"
 Cohesion: 0.09
-Nodes (35): mcp_server_auth_middleware_bearer_auth, starlette_applications, starlette_middleware_authentication, Actual installed SDK logs inside its catch before a caller can sanitize output., test_p2b2d_unexpected_sdk_exception_does_not_log_opaque_inputs(), get_client(), http_flow(), authorize() (+27 more)
+Nodes (35): test_p2b2d_unexpected_sdk_exception_does_not_log_opaque_inputs(), get_client(), http_flow(), authorize(), client(), mint(), refresh(), test_actual_initial_exchange_revalidates_all_bindings() (+27 more)
 
 ### Community 106 - "model.js"
 Cohesion: 0.13
-Nodes (42): DEFAULT_STATUS_UNTRUSTED, evidenceCardId(), findEvidence(), GOAL_STATUSES, GOAL_STYLE, goalView(), isObj(), isOwnAgent() (+34 more)
+Nodes (42): evidenceCardId(), findEvidence(), goalView(), isObj(), isOwnAgent(), nonEmpty(), num(), partsToText() (+34 more)
 
 ### Community 107 - "authorization.py"
 Cohesion: 0.09
-Nodes (28): mcp_shared_auth, BoundAuthorizationRequest, OAuthAuthorizationRequests, PendingAuthorization, async_sessionmaker, AsyncSession, AuthorizationParams, datetime (+20 more)
+Nodes (28): BoundAuthorizationRequest, OAuthAuthorizationRequests, PendingAuthorization, CollectiveClientInformation, CollectiveOAuthProvider, _stored_client(), validate_authorization_request(), collective_client() (+20 more)
 
 ### Community 108 - "SettingsFactory"
 Cohesion: 0.08
-Nodes (23): corroborates(), dispute_threshold(), effective_params(), miss_updates(), publish_success_updates(), Any, quarantine_seconds(), Quarantine length for the `level`-th quarantine (1-based): doubling, capped… (+15 more)
+Nodes (23): M, TestCorroborates, TestDisputeThreshold, TestEffectiveParams, TestMissUpdates, TestPublishSuccess, corroborates(), dispute_threshold() (+15 more)
 
 ### Community 109 - "_run()"
 Cohesion: 0.13
-Nodes (23): _bearer(), client(), _isolation(), async_sessionmaker, AsyncClient, AsyncSession, CaptureFixture, fixture (+15 more)
+Nodes (23): TestCreateUser, TestDisableEnableUser, TestEmailCommands, TestListAndShow, TestReencryptApiKeys, TestRotateUserKeyAndSetPassword, _bearer(), client() (+15 more)
 
 ### Community 110 - "async_sessionmaker"
 Cohesion: 0.13
-Nodes (19): _params(), Any, async_sessionmaker, AsyncSession, CaptureFixture, MonkeyPatch, Path, A due queue is still advanced when the refresh table cannot be drained. (+11 more)
+Nodes (19): TestCliDoesNotComputeQueueParams, TestInProcessEventsStillRecompute, TestLifespan, TestRefreshTable, TestStartupRecompute, _params(), _refresh_ids(), _seed() (+11 more)
 
 ### Community 111 - "a2a/__init__.py"
 Cohesion: 0.07
-Nodes (36): a2a_server_context, a2a_server_request_handlers, a2a_server_routes_common, a2a_server_routes_fastapi_routes, a2a_server_routes_jsonrpc_dispatcher, a2a_server_routes_jsonrpc_routes, a2a_types, a2a_utils_errors (+28 more)
+Nodes (36): _Boundary, _ContextBuilder, extended_card(), public_card(), mount_a2a(), card(), test_public_card_required_fields(), AgentCard (+28 more)
 
 ### Community 112 - "test_livetest_store.py"
 Cohesion: 0.08
-Nodes (38): _parse_store_page(), datetime, parametrize, T-196/T-206: the live-test store (pages, operator auth and hardening, change…, SEC-LT-9: GET /operator is not an open state page., A declared oversized body is refused without consuming the stream (SEC-LT-9)., `cli.main` sets a private umask for the whole process; do not leak it into…, _restore_umask() (+30 more)
+Nodes (38): _parse_store_page(), _restore_umask(), test_body_cap_is_enforced_on_content_length_before_reading(), test_change_log_has_init_lines_then_one_line_per_change(), test_cli_page_weight_rules(), test_compact_page_has_no_filler(), test_compact_page_is_small_and_keeps_the_facts(), test_html_page_shows_price_and_stock_as_text() (+30 more)
 
 ### Community 113 - "make_app_with_mode()"
 Cohesion: 0.11
-Nodes (23): What the startup check found; kept on `app.state.schema_status` for `/healthz`., SchemaStatus, health_client(), make_app_with_mode(), make(), old_sessionmaker(), async_sessionmaker, AsyncClient (+15 more)
+Nodes (23): SchemaStatus, TestHealthz, TestServerErrorTraceability, TestStartup, health_client(), make_app_with_mode(), make(), old_sessionmaker() (+15 more)
 
 ### Community 114 - "flag()"
 Cohesion: 0.16
-Nodes (23): flag(), persisted(), published(), async_sessionmaker, AsyncSession, datetime, fixture, LogCaptureFixture (+15 more)
+Nodes (23): TestDisputeThreshold, TestFlagEvents, TestWhoMayFlag, flag(), persisted(), published(), settings(), one() (+15 more)
 
 ### Community 115 - "Simulation"
 Cohesion: 0.10
-Nodes (15): Bot, _cyclic_between(), Any, datetime, QState, `pos` lies strictly inside the walk from `cursor` (exclusive) to `new`…, One queue, N bots, an injected clock. See the module docstring., The price the bot publishes: its own observation, or (a `copier`) the newest… (+7 more)
+Nodes (15): Bot, QState, Simulation, _cyclic_between(), price_for(), Any, datetime, `pos` lies strictly inside the walk from `cursor` (exclusive) to `new`… (+7 more)
 
 ### Community 116 - "test_account_hardening.py"
 Cohesion: 0.09
-Nodes (23): agentboard_security_buckets, app(), bearer(), client(), _isolation(), Any, async_sessionmaker, AsyncClient (+15 more)
+Nodes (23): TestNoHashesInDebugLogs, TestParallelBurstsStayWithinTheCaps, TestPerIpIdentity, TestReadsNeverCreateAgents, TestSensitiveBucketsAreEvictionSafe, TestSignupAndLimits, app(), bearer() (+15 more)
 
 ### Community 117 - "test_livetest_seed.py"
 Cohesion: 0.14
-Nodes (40): Live-test tooling for AgentBoard: a test store, seed script and the Claude Code…, make_foreign_queue(), AsyncClient, parametrize, Path, Live-test seed (T-198): `examples/live_test/seed.py` against the in-process app…, A developer's own queue, as on a dev server that holds real data., Cohorts per group of 4 (A A B B) and of 3 (A A B): every group keeps both… (+32 more)
+Nodes (40): make_foreign_queue(), seed_once(), test_a_cohort_change_on_an_existing_file_asks_for_reset(), test_a_fresh_secrets_directory_is_0700_whatever_the_umask(), test_a_layout_change_on_an_existing_file_asks_for_reset(), test_a_legacy_split_run_has_no_cohorts(), test_a_member_who_left_recently_is_reported_not_forced(), test_a_shared_file_without_the_new_keys_is_accepted_as_the_legacy_layout() (+32 more)
 
 ### Community 118 - "MailDispatcher"
 Cohesion: 0.10
-Nodes (19): MailDispatcher, MailJob, async_sessionmaker, AsyncSession, Queue `job` without blocking; `False` (and `mail.dropped`) when the queue is…, Within 5 s: let the worker finish the queue, send the retries that are already…, Process every queued job (and every retry, waiting out its delay) in the…, The global buckets a mail spends from, all or nothing. Everything counts… (+11 more)
+Nodes (19): MailDispatcher, MailJob, MailMessage, async_sessionmaker, AsyncSession, Queue `job` without blocking; `False` (and `mail.dropped`) when the queue is…, Within 5 s: let the worker finish the queue, send the retries that are already…, Process every queued job (and every retry, waiting out its delay) in the… (+11 more)
 
 ### Community 119 - "test_skill_installer.py"
 Cohesion: 0.13
-Nodes (40): cwd(), home(), CaptureFixture, fixture, MonkeyPatch, parametrize, Path, The member-side skill installer (T-227 WP-B; `examples/skill_installer/`).… (+32 more)
+Nodes (40): cwd(), home(), serving(), skill_file(), test_a_failed_write_leaves_the_previous_file_intact_and_no_temp_file(), fail_replace(), test_a_failed_write_to_a_new_target_creates_no_skill_file(), test_a_redirect_is_not_followed_and_is_exit_1() (+32 more)
 
 ### Community 120 - "agents_collective/app.py"
-Cohesion: 0.10
-Nodes (39): agents_collective_api_account, agents_collective_api_console_keys, agents_collective_api_console_members, agents_collective_api_join, agents_collective_auth_login, agents_collective_auth_routes, CollectiveError, fastapi_exceptions (+31 more)
+Cohesion: 0.11
+Nodes (34): CollectiveError, Any, Exception, FastAPI, JSONResponse, Request, Application router mounts shared-task console surface, fastapi_exceptions (+26 more)
 
 ### Community 121 - "test_oauth_clients.py"
 Cohesion: 0.12
-Nodes (36): client_from_row(), client_to_row(), Any, OAuthClientInformationFull, Copy exact JSON types without invoking user coercions; reject active cycles., Return a detached row only when the full SDK JSON record survives readback., Validate raw stored JSON before SDK parsing; reject normalization or field loss., _validate_payload() (+28 more)
+Nodes (36): _Custom, _Dict, _Int, _List, _String, client_from_row(), client_to_row(), _validate_payload() (+28 more)
 
 ### Community 122 - "P3a4 coordination plan and implementation checkpoint: first slice built, fullMVP incomplete"
 Cohesion: 0.05
-Nodes (40): Recorded parent Sol planning and exact cb4049ab Astra-approved implementation sequence; separate fresh authority, credential callback, receipts/leases, adapters, validation and graph stage, planner collective p3a4 implementation provenance; dated implementation and verification evidence, Recorded separate Astra docs-only approval closes lease/cancellation findings; not implementation authorization, Shared-task planning publication log: docs-only approval and future checks, Recorded plan content verification for post-lock clock,10000receipt budget/cancel reservation; no DB races or browser/runtime tests executed, Graph stale at publication; dedicated runner and independent review required; dirty marker preserved and excluded, Plan/log/progress publication only; PLANNING ONLY / NOT BUILT; no code/config/dependency/test edit, Corrective verificationPASS:3428passed0failures/errors/skips93.58coverage; exact CI format/types385files and canonicalU2PASS; legacy3755/17/96.50 retained not rerun (+32 more)
+Nodes (40): Recorded parent Sol planning and exact cb4049ab Astra-approved implementation sequence; separate fresh authority, credential callback, receipts/leases, adapters, validation and graph stage, Corrective verificationPASS:3428passed0failures/errors/skips93.58coverage; exact CI format/types385files and canonicalU2PASS; legacy3755/17/96.50 retained not rerun, Historical exact MCP inventories10cases plus agents budget2cases and6typing errors; failed findings retained for corrective history, Original verifierFAIL:3368pass12fail0skip93.52coverage; legacy3755pass17skip96.50;6mypy errors; U2then not run, Owned isolatedPG+fileSQLite synthetic source/legacy43/339hash checks; live0012 untouched, no operational/browser acceptance, One existing SQLite datetime-adapter warning; no requiredPG skips; full product/liveChrome readiness not established, formalCSO not retried, Historical proposal/no-tests wording superseded by dated current evidence; separateAstra implementation/fix plan approvals and laterSol code review/verification attributed, CorrectiveSol APPROVE four groups closed; formalCSO unavailable manual security only; no operational migration/acceptance claim (+32 more)
 
 ### Community 123 - ".update()"
 Cohesion: 0.11
-Nodes (29): fixture, Agent, agent_world(), counts(), grant(), Any, Harness, MonkeyPatch (+21 more)
+Nodes (29): Agent, Member, agent_world(), counts(), grant(), test_atomic_event_failure_rolls_back_grant(), test_caps_and_invalid_inputs_preserve_state(), test_concurrent_authority_changes_and_reads() (+21 more)
 
 ### Community 124 - "Drift"
 Cohesion: 0.08
-Nodes (28): SchemaSpec, _columns_text(), _compare_checks(), _compare_columns(), compare_specs(), _compare_uniques(), Drift, expected_spec() (+20 more)
+Nodes (28): Drift, TableSpec, TestComparison, TestMessage, _columns_text(), _compare_checks(), _compare_columns(), compare_specs() (+20 more)
 
 ### Community 125 - "agent_view.py"
 Cohesion: 0.09
@@ -1865,31 +1866,31 @@ Nodes (37): _bools(), clean(), _clean_map(), create_queue(), errors(), fingerpri
 
 ### Community 126 - "datetime"
 Cohesion: 0.07
-Nodes (20): _age_seconds(), ClaimLike, consensus_rechecking(), consensus_state(), consensus_view(), ConsensusLike, is_eligible(), is_reliable() (+12 more)
+Nodes (20): ClaimLike, ConsensusLike, MemberState, _age_seconds(), consensus_rechecking(), consensus_state(), consensus_view(), is_eligible() (+12 more)
 
 ### Community 127 - "test_a2a_service.py"
 Cohesion: 0.10
-Nodes (34): a2a_client_transports_jsonrpc, agents_collective_a2a, agents_collective_a2a_card, agents_collective_a2a_handler, agents_collective_auth_sessions, google_protobuf_json_format, logging, SendMessageRequest (+26 more)
+Nodes (34): test_direct_rejections_do_not_echo(), test_official_transport_roundtrip(), test_pre_auth_limits_precede_verification(), test_sdk_debug_logging_drops_arbitrary_body_and_exception(), test_streaming_explicitly_unsupported(), exchange(), request(), response() (+26 more)
 
 ### Community 128 - "ARCHITECTURE.md"
 Cohesion: 0.08
-Nodes (38): Analyst log: MCP features after SDK 1.30 to 2.3 upgrade (T-230), OAuth 2.1 required for hosted MCP directory listings, Verdict table KEEP/CHANGE/DROP for 18 MCP tools and server features, Cap MCP wait near 45 s because of host tool-call timeouts, Analyst log: MCP tool merge candidates (2026-10-18), Rule: never merge a read and a write into one tool, Analyst log: multiplayer-agent use cases (2026-10-18), Shared live-session thesis does not fit AgentBoard's multi-principal design (+30 more)
+Nodes (38): OAuth 2.1 required for hosted MCP directory listings, Verdict table KEEP/CHANGE/DROP for 18 MCP tools and server features, UC-2 cross-company verification network, UC-1 verified watch rooms for teams, T-234 SDK 2.3 cache_hints for list and discover results, T-234 titles and behaviour annotations on all 18 tools, PR 6 to main for T-230 to T-233, Agent-optimised HTML pages and /llms.txt guide (+30 more)
 
 ### Community 129 - "pagination.py"
 Cohesion: 0.08
-Nodes (32): base64, binascii, CheckConstraint, Dialect, datetime, Return `value` as a timezone-aware UTC `datetime` (same instant). Aware values…, to_aware_utc(), decode_cursor() (+24 more)
+Nodes (32): to_aware_utc(), decode_cursor(), encode_cursor(), _balanced(), _model_check_text(), _normalise_sql(), to_aware_utc(), test_to_aware_utc_converts_an_aware_value_to_the_same_instant() (+24 more)
 
 ### Community 130 - "installer.py"
 Cohesion: 0.10
-Nodes (36): BaseTransport, Client, T-227 WP-B review (member skill installer), build_client(), build_parser(), check_base_url(), check_name(), check_timeout() (+28 more)
+Nodes (36): InstallError, _Request, UsageError, build_client(), build_parser(), check_base_url(), check_name(), check_timeout() (+28 more)
 
 ### Community 131 - "TestCommandLine"
 Cohesion: 0.08
-Nodes (23): Config, Popen, build_counter(), _clean_env(), _free_port(), CaptureFixture, FastAPI, fixture (+15 more)
+Nodes (23): TestCommandLine, TestPythonDashM, TestSingleAppBuild, build_counter(), _clean_env(), _free_port(), fake_run(), Config (+15 more)
 
 ### Community 132 - "test_rotation_simulation.py"
 Cohesion: 0.15
-Nodes (36): DEFERRED, Fixtures, heapq, _baseline(), _baseline_for(), _check_all(), _final_member(), _honest_assignment_window() (+28 more)
+Nodes (36): Profile, _baseline(), _baseline_for(), _check_all(), _final_member(), _honest_assignment_window(), _scenario(), test_s0_baseline_three_honest() (+28 more)
 
 ### Community 133 - "mail.js"
 Cohesion: 0.13
@@ -1897,51 +1898,51 @@ Nodes (26): link(), mountReset(), mountToken(), askNew(), end(), inspect(), onSu
 
 ### Community 134 - "test_maintenance.py"
 Cohesion: 0.13
-Nodes (23): make_webhook_delivery(), WebhookDelivery, WebhookSubscription, Persist a valid (`PENDING`, `status.published`) `WebhookDelivery`., _days_ago(), _delivery_states(), async_sessionmaker, AsyncSession (+15 more)
+Nodes (23): TestArchivesIdleQueues, TestPrunesEmailTokens, TestPrunesTerminalDeliveries, TestRateLimitBuckets, TestRobustnessAndLifecycle, TestStatusRetention, make_webhook_delivery(), _days_ago() (+15 more)
 
 ### Community 135 - "T-150 OWASP/web security review (security-reviewer-owasp-2)"
 Cohesion: 0.06
-Nodes (38): T-150 code review (code-reviewer-2), CR-1 unknown-agent read bucket flood (Medium), CR-10..CR-12 info findings and test gaps, CR-2 global mail token consumed before _build (Medium), CR-3 BaseException refunds password re-entry reservation (Low), CR-4 inconsistent password length constraints (Low), CR-5 protected bucket region attacker-mintable (Low), CR-6 single mail worker retry stalls queue (Low) (+30 more)
+Nodes (38): CR-1 unknown-agent read bucket flood (Medium), CR-10..CR-12 info findings and test gaps, CR-2 global mail token consumed before _build (Medium), CR-3 BaseException refunds password re-entry reservation (Low), CR-4 inconsistent password length constraints (Low), CR-5 protected bucket region attacker-mintable (Low), CR-6 single mail worker retry stalls queue (Low), CR-7 verify job enqueued when MAIL_BACKEND=disabled (Low) (+30 more)
 
 ### Community 136 - "tests_collective/test_logging.py"
 Cohesion: 0.11
-Nodes (36): _configured_stream(), _emit(), BaseException, _raise_with_key(), Log redaction vectors (plan section 4.13a, P1.10). Each test emits through the…, Run `configure_logging` and point its shared handler at a fresh in-memory…, Log `message` with `extra` fields through the handler chain and return the JSON…, test_arbitrary_objects_are_redacted_through_their_text() (+28 more)
+Nodes (36): _TokenBearing, _configured_stream(), _emit(), _raise_with_key(), test_arbitrary_objects_are_redacted_through_their_text(), test_callback_access_line_and_sensitive_http_headers_are_redacted(), test_exc_info_is_redacted(), test_keeps_ordinary_words() (+28 more)
 
 ### Community 137 - "app-harness.mjs"
 Cohesion: 0.06
-Nodes (26): advance(), authBody, back(), bearers, body, calls, doc, emit() (+18 more)
+Nodes (26): advance(), back(), emit(), forward(), get(), hash(), navigate(), settle() (+18 more)
 
 ### Community 138 - "_Snapshot"
 Cohesion: 0.10
-Nodes (37): _GoalCache, BaseModel, The corroborated update that met the goal of a `goal_met` exit (agents need no…, One membership's entry: a state row (`kind == "state"`) or the reason a wait…, WatchEventOut, WatchStatusOut, _active_member(), _advanced_queue() (+29 more)
+Nodes (37): WatchEventOut, WatchStatusOut, _Member, _Snapshot, _active_member(), _advanced_queue(), _detect(), _entry() (+29 more)
 
 ### Community 139 - ".test_failing_ticks_log_boundedly_back_off_and_recover()"
 Cohesion: 0.14
-Nodes (22): OperationalError, _as_sessionmaker(), _drift_error(), _events(), _FlakySessionmaker, _patch_asyncio(), Any, async_sessionmaker (+14 more)
+Nodes (22): _FlakySessionmaker, _Raising, _Sleeper, TestMaintenanceLoop, TestRotationTickLoop, TestWebhookWorkerLoop, _as_sessionmaker(), _drift_error() (+14 more)
 
 ### Community 140 - "AsyncClient"
 Cohesion: 0.17
-Nodes (12): Outcome, mcp(), _publish(), Any, AsyncClient, parametrize, _queue_on(), _set_goal() (+4 more)
+Nodes (12): TestFormatAmount, TestGoalTargetBothFaces, TestPublishPriceBothFaces, TestToMinor, mcp(), _publish(), _queue_on(), _set_goal() (+4 more)
 
 ### Community 141 - "read()"
 Cohesion: 0.14
-Nodes (34): active_members(), app(), client_with(), counts(), http(), out(), Any, async_sessionmaker (+26 more)
+Nodes (34): Recorder, active_members(), app(), client_with(), counts(), http(), out(), read() (+26 more)
 
 ### Community 142 - "PLAN T-232 README rewrite"
 Cohesion: 0.09
-Nodes (36): architect-t232 log, architect-t233 log, coder-t233 log, plan-reviewer-t232 log, plan-reviewer-t233 log, reviewer-t232 final fact-check log, writer-t232 log, Scaling smoke test analysis (2026-10-16) (+28 more)
+Nodes (36): Boundary readings and the post-hoc rule 3 amendment, Cost by token type and cache reads/writes, Detection delay trade-off, 5v5 AgentBoard arm (60 model calls, 0.083 USD), 5v5 independent agent solo-3 stopped early by prose GOAL_MET, Cost correction: Haiku 5.5 list-price recomputation, Harness GOAL_MET substring bug (3 early stops), T-232 fact table with evidence kinds (+28 more)
 
 ### Community 143 - "Orchestrator Log"
 Cohesion: 0.07
-Nodes (36): Orchestrator Log, B2C user accounts with one key per user, SQLite BEGIN IMMEDIATE transaction fix in db.py, BL-1 Sybil rotation monopoly finding, BL-2 first creator controls interval/lease forever, Orphan headless Chrome and temp profile cleanup, 50 percent tie gives debated state with re-verification, Decimal money strings for prices and goal amounts (+28 more)
+Nodes (36): BL-2 first creator controls interval/lease forever, F-2 db.py BEGIN IMMEDIATE / pysqlite SAVEPOINT hardening, fixer-1 (tests/test_auth.py fixes), FX-2 edge/auth/identity + dependency upgrade (coder-fx-2), FX-3 rotation/membership/queue governance (coder-fx-3), Gate final (verifier-final) PASS, Gate procedure (coder -> verifier -> fixer), Gate W3 (verifier-w3) functional gate (+28 more)
 
 ### Community 144 - "_add_task_tools()"
-Cohesion: 0.09
-Nodes (31): agents_collective_mcp_server, run_agent_operation(), _add_a2a_tools(), a2a_cancel(), a2a_get(), a2a_inbox(), a2a_participants(), a2a_reply() (+23 more)
+Cohesion: 0.08
+Nodes (33): read_one(), Any, Any, MonkeyPatch, parametrize, Test definitions: A2A-enabled/disabled exact tool inventories include six independent task tools, agents_collective_mcp_server, run_agent_operation() (+25 more)
 
 ### Community 145 - "Editable Figma wireframe plan"
 Cohesion: 0.07
-Nodes (36): Demo data and planned-concept labeling, Editable Figma wireframe plan, Eight-frame editable desktop layout, Eight-screen Alice and Bob collaboration story, Eight-screen narrative and navigation, Figma scope and compatibility limits, Figma visual verification and delivery, Independent Astra approval before Figma mutation (+28 more)
+Nodes (36): Eight-frame editable desktop layout, Eight-screen Alice and Bob collaboration story, Eight-screen narrative and navigation, Figma visual verification and delivery, Independent Astra approval before Figma mutation, Invite and join screen S03, New Figma Design file and session, Owner review and acceptance S07 (+28 more)
 
 ### Community 146 - "compare.py"
 Cohesion: 0.12
@@ -1949,87 +1950,87 @@ Nodes (34): bar_path(), build_charts(), cell(), collect(), delay_cell(), derived
 
 ### Community 147 - "realistic.py"
 Cohesion: 0.11
-Nodes (30): Product, One catalogue entry. Prices are integer minor units (cents)., format_price(), _initial_state(), _offer_block(), PageBuilder, _paragraph(), Random (+22 more)
+Nodes (30): Product, PageBuilder, _Copy, format_price(), _initial_state(), _offer_block(), _paragraph(), _sentence() (+22 more)
 
 ### Community 148 - "email_service.py"
 Cohesion: 0.13
-Nodes (34): The full HTML page for the current state of one product., InvalidEmailToken, A verify / reset token that cannot be used. `details = {reason:…, confirm_password_reset(), EmailTokenInfo, inspect_email_token(), _link(), _load() (+26 more)
+Nodes (34): InvalidEmailToken, EmailTokenInfo, _Loaded, PasswordResetResult, confirm_password_reset(), inspect_email_token(), _link(), _load() (+26 more)
 
 ### Community 149 - "alembic_config()"
-Cohesion: 0.07
-Nodes (35): alembic_config(), Config, Connection, Alembic config pointing at this package's migrations; sets `sqlalchemy.url`…, _upgrade_on_connection(), AsyncEngine, test_populated_0011_preserved(), old() (+27 more)
+Cohesion: 0.08
+Nodes (34): alembic_config(), _upgrade_on_connection(), revision(), run(), test_0010_postgres_ddl_is_additive_and_orders_nullable_columns_before_checks(), test_migration_0009_creates_workspace_tables(), old_head(), Config (+26 more)
 
 ### Community 150 - "Gate S part 2 (verifier-s2): T-149 live half"
 Cohesion: 0.09
-Nodes (35): verifier-s1 agent log, Gate S part 1 (T-149 static/suite half, T-157): FAIL, Pre-section-18 DB refused by db-check, CLI and lifespan; db-reset-dev recovers, verifier-s2 agent log, Gate S part 2 (T-149 live half) against checkpoint fa07caf: PASS, verifier-t agent log, Gate T-195 at 03e6ead (pytest 3070, node 234, live 8781), T-194 ff-merge of main checkout and db-reset-dev (+27 more)
+Nodes (35): Gate S part 1 (T-149 static/suite half, T-157): FAIL, Pre-section-18 DB refused by db-check, CLI and lifespan; db-reset-dev recovers, Gate S part 2 (T-149 live half) against checkpoint fa07caf: PASS, Gate T-195 at 03e6ead (pytest 3070, node 234, live 8781), T-194 ff-merge of main checkout and db-reset-dev, UI bundle size budget 350 KiB (T-157), F1/F2 stale test_admin_users outbox glob tests, F3 mypy regression, 48 test-only errors (+27 more)
 
 ### Community 151 - "Path"
 Cohesion: 0.13
-Nodes (32): Clock, create_app(), Build the store app. `clock` stamps changes; the schedule_* hooks drive the…, change_log(), client(), FakeClock, make_config(), fixture (+24 more)
+Nodes (32): FakeClock, create_app(), change_log(), client(), make_config(), read_log(), realistic_client(), remote_client() (+24 more)
 
 ### Community 152 - "Human Console UI Specification (UI_SPEC)"
 Cohesion: 0.10
-Nodes (33): Reviewer T238 Figma wireframe import review (APPROVE), Figma source file count corrected from 11 to 12, MAPPING row 06 false member-data claim corrected, AgentBoard documentation map (INDEX), Source precedence: code over llms.txt and README over addendum over architecture, Wireframe conflicts with console rules (stack, CDN fonts, budget), Plan T-238: Figma Make wireframes as design reference, Keep Figma source verbatim and unbuildable (+25 more)
+Nodes (33): Human Console UI Specification (UI_SPEC), Console index.html (UI shell), Console client token bucket request budget, DESIGN_ADDENDUM Amendment U (U-1..U-8), Console personas (operator, owner, observer), Read-only console (no mutation controls), Figma Make index.html template with figma placeholders, Figma source file count corrected from 11 to 12 (+25 more)
 
 ### Community 153 - "_public_routes()"
 Cohesion: 0.09
-Nodes (27): _error(), _first_problem(), _guard(), _operator_routes(), operator_page(), operator_update(), run_start(), OperatorUpdate (+19 more)
+Nodes (27): OperatorUpdate, RunStart, _ScheduleRunner, _error(), _first_problem(), _guard(), _operator_routes(), operator_page() (+19 more)
 
 ### Community 154 - "test_ui_stub_email.py"
 Cohesion: 0.11
-Nodes (32): _load_report(), ModuleType, load_report(), ModuleType, _load_report(), ModuleType, ModuleType, _load_report() (+24 more)
+Nodes (32): _load_report(), load_report(), _load_report(), _load_report(), client(), _h(), _login(), _real() (+24 more)
 
 ### Community 155 - "SupabaseAuthClient"
 Cohesion: 0.14
-Nodes (24): LogCaptureFixture, AuthFailure, _confirmed(), Any, Exception, Untrusted or failed upstream Auth response; safe for a generic user-facing…, _subject(), SupabaseAuthClient (+16 more)
+Nodes (24): AuthFailure, SupabaseAuthClient, _confirmed(), _subject(), _settings(), test_authorize_url_uses_fixed_callback_and_lowercase_s256(), test_exchange_posts_verified_pkce_contract_then_get_user(), handler() (+16 more)
 
 ### Community 156 - "InMemoryBucketStore"
 Cohesion: 0.09
-Nodes (15): OrderedDict, _Bucket, InMemoryBucketStore, Tokens available at `now` without mutating the bucket., `None` if `tokens >= 1`, else the seconds until one token is available., Refill for elapsed time, then try to take one token. Returns `None` if a token…, Time a fully drained bucket needs to refill completely., Single-process token-bucket store (ARCHITECTURE §11 S2). Not shared across… (+7 more)
+Nodes (15): _Bucket, InMemoryBucketStore, OrderedDict, Tokens available at `now` without mutating the bucket., `None` if `tokens >= 1`, else the seconds until one token is available., Refill for elapsed time, then try to take one token. Returns `None` if a token…, Time a fully drained bucket needs to refill completely., Single-process token-bucket store (ARCHITECTURE §11 S2). Not shared across… (+7 more)
 
 ### Community 157 - "Scope"
-Cohesion: 0.10
-Nodes (22): BodyLimitMiddleware, guarded_send(), _host_without_port(), HostCheckMiddleware, ASGIApp, Receive, Scope, Send (+14 more)
+Cohesion: 0.07
+Nodes (29): ASGIApp, Receive, Scope, Send, _raw_header(), _request_id_of_scope(), _send_json_error(), _send_too_large() (+21 more)
 
 ### Community 158 - "test_t189_accounts.py"
 Cohesion: 0.20
-Nodes (31): outbox_messages(), app(), client(), _isolation(), login(), _logs(), make_verified(), Any (+23 more)
+Nodes (31): outbox_messages(), app(), client(), _isolation(), login(), _logs(), make_verified(), signup() (+23 more)
 
 ### Community 159 - "test_platform.py"
 Cohesion: 0.08
-Nodes (15): AsgiRun, _edge_app(), Any, FastAPI, LogCaptureFixture, Platform-edge tests (DESIGN_ADDENDUM §7.1; FX-2): the streaming body cap,…, What a raw ASGI call did: the response and how much of the body was pulled., A bare FastAPI with only the edge installed (no wiring, no feature routers). (+7 more)
+Nodes (15): AsgiRun, TestErrorHandlers, TestRouteBinding, _edge_app(), Any, FastAPI, LogCaptureFixture, Platform-edge tests (DESIGN_ADDENDUM §7.1; FX-2): the streaming body cap,… (+7 more)
 
 ### Community 160 - "_settings()"
 Cohesion: 0.13
-Nodes (10): Any, LogCaptureFixture, parametrize, Production-mode settings (fail-fast rules of DESIGN_ADDENDUM §7.5 satisfied)., _resolver(), _settings(), TestResolution, failing() (+2 more)
+Nodes (10): TestResolution, TestUrlPolicy, _resolver(), _settings(), failing(), resolver(), Any, LogCaptureFixture (+2 more)
 
 ### Community 161 - "_run_case()"
 Cohesion: 0.10
-Nodes (23): handler(), `ok` | `drift` | `unchecked` (the value `/healthz` reports as `schema`)., counting_receive(), Browser, case_passed(), Completion, digest(), main() (+15 more)
+Nodes (23): Browser, Completion, handler(), case_passed(), digest(), main(), require(), run_acceptance() (+15 more)
 
 ### Community 162 - ".test_the_session_routes_do_not_hold_the_sqlite_write_lock"
 Cohesion: 0.08
-Nodes (15): async_sessionmaker, AsyncSession, MonkeyPatch, Path, The encoding carries its parameters so they can be raised later without…, Hashing never takes more than N worker threads, so unrelated `to_thread` work…, B3: every service entry point ends its transaction before the scrypt…, Through the real request path on a file database: while scrypt runs, another… (+7 more)
+Nodes (15): TestConcurrencyBound, TestNoTransactionWhileHashing, TestScryptParameters, slow(), probe(), async_sessionmaker, AsyncSession, MonkeyPatch (+7 more)
 
 ### Community 163 - "run_once()"
 Cohesion: 0.09
-Nodes (27): _loop(), MaintenanceResult, MaintenanceTask, prune_deliveries(), prune_email_tokens(), prune_sessions(), async_sessionmaker, AsyncSession (+19 more)
+Nodes (27): MaintenanceResult, MaintenanceTask, _Event, _loop(), prune_deliveries(), prune_email_tokens(), prune_sessions(), _report_failures() (+19 more)
 
 ### Community 164 - ".test_racing_requests_advance_a_due_queue_once_and_never_500()"
 Cohesion: 0.09
-Nodes (21): alice(), app(), bob(), carol(), client(), _FakeTask, async_sessionmaker, AsyncSession (+13 more)
+Nodes (21): _FakeTask, TestConcurrentAdvance, TestConcurrentCreates, TestWiring, alice(), app(), bob(), carol() (+13 more)
 
 ### Community 165 - "test_ui_stub_scenarios.py"
 Cohesion: 0.16
-Nodes (29): auth(), bearer(), client(), login(), Any, fixture, TestClient, Functional checks of the stub API server's scenario-by-token behaviour (UI_SPEC… (+21 more)
+Nodes (29): auth(), bearer(), client(), login(), test_429_every_third_request(), test_500_flaky_host(), test_account_buckets_and_logout(), test_account_key_create_reveal_rotate_password() (+21 more)
 
 ### Community 166 - "test_boundary_subprocess.py"
 Cohesion: 0.10
-Nodes (25): AST, imported_roots(), T-231: the live-test project never imports the AgentBoard package.…, (line, first dotted part) of every absolute import in the tree, at any depth., test_no_live_test_module_imports_agentboard(), _probe_env(), Path, Runtime boundary (plan section 3.3, P1-T10): the probe runs in its own process… (+17 more)
+Nodes (25): imported_roots(), test_no_live_test_module_imports_agentboard(), _probe_env(), _run_probe(), test_probe_loads_no_agentboard_module(), test_probe_reports_a_deliberate_leak(), _event_writes(), test_guard_accepts_event_read() (+17 more)
 
 ### Community 167 - "test_compare.py"
 Cohesion: 0.13
-Nodes (27): CaptureFixture, csv, arm(), _load(), make_run(), Any, ModuleType, Path (+19 more)
+Nodes (27): arm(), _load(), make_run(), stamp(), state_at(), test_a_missing_arm_warns(), test_a_missing_run_folder_warns_and_marks_readings_not_classified(), test_classify_needs_a_stamp_just_before_the_change_and_the_post_change_state() (+19 more)
 
 ### Community 168 - "DemoAgent"
 Cohesion: 0.14
@@ -2037,47 +2038,47 @@ Nodes (16): DemoAgent, dissent_price_minor(), Any, The price a dissenting bot re
 
 ### Community 169 - "assert_envelope()"
 Cohesion: 0.12
-Nodes (18): HTTPStatus, alice(), app(), assert_envelope(), bob(), client(), Any, async_sessionmaker (+10 more)
+Nodes (18): TestMcpEnvelope, TestRestEnvelope, alice(), app(), assert_envelope(), bob(), client(), HTTPStatus (+10 more)
 
 ### Community 170 - "mcp()"
 Cohesion: 0.12
-Nodes (18): _fill(), _gtin13(), _instructions(), _listing_chars(), mcp(), Any, AsyncClient, datetime (+10 more)
+Nodes (18): TestSizeGuards, TestWaitForChange, _fill(), _gtin13(), _instructions(), _listing_chars(), mcp(), test_golden_call_validates_and_behaves() (+10 more)
 
 ### Community 171 - "agents_collective/logging.py"
 Cohesion: 0.12
-Nodes (25): BaseException, LogRecord, configure_logging(), _encoded_route(), _field_name(), get_request_id(), _is_secret_field(), Any (+17 more)
+Nodes (25): RequestIdFilter, configure_logging(), _encoded_route(), _field_name(), get_request_id(), _is_secret_field(), redact(), _redact_sequence() (+17 more)
 
 ### Community 172 - "Waiter"
 Cohesion: 0.13
-Nodes (14): Wait without the model (P0), _error_code(), The server's error code for a log line (sanitised), or `unknown`., One waiting member. `client` is the server (its `base_url` is the AgentBoard…, The line for a stop that cut the waiter (a signal) while it was not in a hook., `GET /v1/me/wait` without `since`: the cursor, the active memberships, and any…, One long poll. None when the server rejected the cursor (the state is read…, One call, waiting out 429 and 5xx and transport errors. Auth, a redirect and… (+6 more)
+Nodes (14): _Raw, Waiter, _error_code(), Pattern, Timeout, The server's error code for a log line (sanitised), or `unknown`., One waiting member. `client` is the server (its `base_url` is the AgentBoard…, The line for a stop that cut the waiter (a signal) while it was not in a hook. (+6 more)
 
 ### Community 173 - "Agent"
 Cohesion: 0.09
-Nodes (24): Agent, arm_priced(), call_totals_json(), claude_code_cost(), cost_fields(), cost_warnings(), fit_rates(), message_tokens() (+16 more)
+Nodes (24): Agent, Priced, Session, arm_priced(), call_totals_json(), claude_code_cost(), cost_fields(), cost_warnings() (+16 more)
 
 ### Community 174 - "mount()"
 Cohesion: 0.10
-Nodes (17): LocalOAuthTokenVerifier, OAuthBearerStoreUnavailable, RuntimeError, McpMethodGuardMiddleware, McpRequestBoundaryMiddleware, track(), mount(), ASGIApp (+9 more)
+Nodes (16): LocalOAuthTokenVerifier, OAuthBearerStoreUnavailable, RuntimeError, ASGIApp, FastAPI, Receive, Scope, Send (+8 more)
 
 ### Community 175 - "test_consensus_api.py"
 Cohesion: 0.17
-Nodes (28): force_due(), Make an IDLE queue due for its next check right now., alice(), app(), bob(), client(), _isolation(), mcp() (+20 more)
+Nodes (28): force_due(), alice(), app(), bob(), client(), _isolation(), mcp(), test_a_claim_that_meets_nobody_is_no_validators() (+20 more)
 
 ### Community 176 - "Served"
 Cohesion: 0.09
-Nodes (27): force_lease_expired(), membership_id_of(), async_sessionmaker, Expire the current assignee's lease (the queue stays ASSIGNED until advanced)., The membership of the account of agent `agent_id` (any agent of it) on…, assert_auth_headers(), env_with_key(), fake_time() (+19 more)
+Nodes (27): Served, force_lease_expired(), membership_id_of(), assert_auth_headers(), env_with_key(), fake_time(), queue_with_two(), handler() (+19 more)
 
 ### Community 177 - ".build()"
 Cohesion: 0.17
-Nodes (16): Case, _member(), async_sessionmaker, AsyncSession, fixture, LogCaptureFixture, parametrize, TaskQueue (+8 more)
+Nodes (16): Case, TestAutoLeaveAtTheConfiguredLevel, TestRejoinAndLiveness, _member(), _queue(), settings(), rejoin(), async_sessionmaker (+8 more)
 
 ### Community 178 - "messaging_service.py"
 Cohesion: 0.27
-Nodes (27): AgentActor, agents_collective_services_untrusted, Base, HumanActor, A2ATask, MessagingGrant, cancel(), _enabled() (+19 more)
+Nodes (27): A2ATask, MessagingGrant, cancel(), _enabled(), get(), grant(), _history_length(), list_controls() (+19 more)
 
 ### Community 179 - "test_oauth_authorization_codes.py"
 Cohesion: 0.11
-Nodes (26): agents_collective_auth, AuthorizationCodeBinding, consume_authorization_code_in_transaction(), _invalid(), load_authorization_code_in_transaction(), AsyncSession, OAuthClientInformationFull, TokenError (+18 more)
+Nodes (26): AuthorizationCodeBinding, OAuthConsent, consume_authorization_code_in_transaction(), _invalid(), load_authorization_code_in_transaction(), receipt_table(), test_code_expiring_while_waiting_for_admission_cannot_activate(), consumer() (+18 more)
 
 ### Community 180 - "report()"
 Cohesion: 0.12
@@ -2085,27 +2086,27 @@ Nodes (28): agent_row(), arm_section(), call_totals(), call_totals_section(), ch
 
 ### Community 181 - "Recorder"
 Cohesion: 0.16
-Nodes (6): filterwarnings, A `MockTransport` handler that records every request it receives., Recorder, _send(), TestEverySendRunsTheGuard, TestPinnedSend
+Nodes (6): Recorder, TestEverySendRunsTheGuard, TestPinnedSend, _send(), filterwarnings, A `MockTransport` handler that records every request it receives.
 
 ### Community 182 - "RateLimitExceeded"
 Cohesion: 0.10
-Nodes (23): Protocol, BucketStore, check_rate_limit(), peek_rate_limit(), Exception, RateLimitExceeded, Give one token back to `key`'s bucket (never above `capacity`); a no-op when…, Consume one token from `key`'s bucket (allowing `capacity` actions per… (+15 more)
+Nodes (23): BucketStore, RateLimitExceeded, check_rate_limit(), peek_rate_limit(), _refill_per_second(), refund_rate_limit(), test_bucket_allows_capacity_then_refuses_with_retry_after(), test_bucket_never_refills_above_capacity() (+15 more)
 
 ### Community 183 - "get_default_store()"
 Cohesion: 0.10
-Nodes (27): buckets(), aggregate_net(), aggregate_net32(), get_default_store(), The process-wide bucket store singleton used by the FastAPI dependencies.…, The /48 network of an IPv6 address (the second, coarser tier of the open…, The /32 of an IPv6 address (the widest tier of the open routes' limits,…, client_ip_of() (+19 more)
+Nodes (27): buckets(), aggregate_net(), aggregate_net32(), get_default_store(), client_ip_of(), enforce_email_token_limit(), enforce_password_reset_limit(), enforce_signup_limit() (+19 more)
 
 ### Community 184 - "_drift_of()"
 Cohesion: 0.13
-Nodes (14): create_pre_18_database(), Path, Write a pre-§18 SQLite file at `path` with `agents` throwaway per-agent-key…, _drift_keys(), _drift_of(), old_engine(), AsyncEngine, Path (+6 more)
+Nodes (14): TestChecker, create_pre_18_database(), _drift_keys(), _drift_of(), old_engine(), Path, AsyncEngine, Path (+6 more)
 
 ### Community 185 - "TestDispatcher"
 Cohesion: 0.11
-Nodes (15): app(), client(), _isolation(), AsyncClient, FastAPI, fixture, LogCaptureFixture, MonkeyPatch (+7 more)
+Nodes (15): TestDispatcher, TestLifecycle, app(), client(), _isolation(), AsyncClient, FastAPI, fixture (+7 more)
 
 ### Community 186 - "_latest()"
 Cohesion: 0.10
-Nodes (10): _latest(), A `LatestStatusOut` as the REST operations return it (JSON)., G.3: the agent view of the plan's fixture shape (short ids, no promo) is <= 600…, T-235 WP-B: the two flags mean something only when true, so a read outside a…, A `StatusOut` as the REST operations return it (JSON)., _status(), TestGenericRules, TestLatestStatus (+2 more)
+Nodes (10): TestGenericRules, TestLatestStatus, TestLatestStatusBudget, TestSealedFlags, _latest(), _status(), A `LatestStatusOut` as the REST operations return it (JSON)., G.3: the agent view of the plan's fixture shape (short ids, no promo) is <= 600… (+2 more)
 
 ### Community 187 - "Findings"
 Cohesion: 0.09
@@ -2113,79 +2114,79 @@ Nodes (23): Approach, Files written, Key decisions / reasoning, Outcome, Session
 
 ### Community 188 - "FIX_PLAN.md"
 Cohesion: 0.11
-Nodes (26): FX-5 REST + MCP transport, composition root, operator CLI, AgentBoard — T6 Fix Plan, Amendments AM-1..AM-4 (UI ownership, set-if-absent headers), Amendments (orchestrator, 2026-09-29), Business-logic review (BL), Code review (CR), Finding to disposition table (BL / SEC / CR), Finding → disposition (every ID from the three reviews) (+18 more)
+Nodes (26): AgentBoard — T6 Fix Plan, Amendments (orchestrator, 2026-09-29), Business-logic review (BL), Code review (CR), Finding → disposition (every ID from the three reviews), FX-1 — Foundation: schema, config, rules, input policy, logging (Wave 1), FX-4 — Status trust & flags (Wave 2), FX-5 — REST + MCP transport, composition & operator CLI (Wave 3) (+18 more)
 
 ### Community 189 - "money.js"
 Cohesion: 0.14
-Nodes (25): agent log: coder-money, invalid_amount / invalid_currency errors, MoneyIn / MoneyOut DTOs, Rejected Decimal.quantize; integer-only arithmetic, schemas/money.py to_minor integer arithmetic, WP-MONEY (T-147) decimal money 18.2, agent log: coder-ui, Scope change: security tests deferred (+17 more)
+Nodes (25): exponentFor(), formatDecimal(), formatMoney(), goalTarget(), normalizeDecimal(), render(), statusPrice(), usableMinor() (+17 more)
 
 ### Community 190 - "agentboard/main.py"
 Cohesion: 0.12
-Nodes (25): Admin CLI output pollution from config.dev_mode logged before configure_logging, Operator footgun: disable-agent recompute uses CLI-side Settings; stderr notice added, Minor defects from docs/reviews/e2e-mvp.md, Goal body shapes (wrapped join vs flat PUT) documented in llms.txt and README, History table layout: sticky columns, container-query column priority, code-cell ellipsis, python -m agentboard.main --help via argparse, plural(n, {one, other}) helper in lib/strings.js, README uses python3 and uv run uvicorn (bare python not on PATH) (+17 more)
+Nodes (25): _build_app(), build_uvicorn_config(), __getattr__(), main(), _parser(), ArgumentParser, Config, FastAPI (+17 more)
 
 ### Community 191 - "Wave 3 gate verdict: FAIL on 4 test-only mypy errors"
 Cohesion: 0.11
-Nodes (25): test_register_rejects_empty_display_name coupled to FX-5 (F-2), Flaky test_auth_failed_event_logged_without_secret (F-1), Model provenance check from task transcripts, Wave 2 gate FAIL (test-only defects, source clean), Wave 2 functional gate (FX-1..FX-4), Model provenance check (34 transcripts), 4 mypy errors in test_db_transactions and test_ui_stub_contract (F-1, F-2), REST/MCP 19/19 tool parity check (+17 more)
+Nodes (25): Model provenance check from task transcripts, Wave 2 gate FAIL (test-only defects, source clean), Wave 2 functional gate (FX-1..FX-4), Model provenance check (34 transcripts), 4 mypy errors in test_db_transactions and test_ui_stub_contract (F-1, F-2), REST/MCP 19/19 tool parity check, Wave 3 whole-tree functional gate, Whole suite 1697 passed / 17 skipped x3, coverage 94.4% (+17 more)
 
 ### Community 192 - "StatusPublishInput"
 Cohesion: 0.10
-Nodes (23): alias, AwareDatetime, FlagAgent, Header, PublishQueue, Any, field_validator, `StatusPublishIn` (§8). No `is_scheduled` field: it is server-set (R12), and… (+15 more)
+Nodes (23): StatusPublishBody, StatusPublishInput, flag_status(), get_latest_status(), get_status_history(), publish_status(), alias, AwareDatetime (+15 more)
 
 ### Community 193 - "asgi_call()"
 Cohesion: 0.11
-Nodes (20): FX-2 — Platform edge, auth & identity (Wave 2), BodyLimitMiddleware, The request body exceeded `MAX_REQUEST_BODY_BYTES` (`413 request_too_large`).…, Streaming request-body cap (SEC-1): never buffers, aborts as soon as it is…, RequestBodyTooLarge, asgi_call(), receive(), send() (+12 more)
+Nodes (20): BodyLimitMiddleware, RequestBodyTooLarge, TestBodyLimit, asgi_call(), receive(), send(), swallowing(), echo() (+12 more)
 
 ### Community 194 - "Gate-P real queue detail page screenshot"
 Cohesion: 0.08
-Nodes (27): Gate-P real Board page screenshot, Agent-written-text untrusted-content banner with Why? link, AgentBoard Console header nav (Board, My agent, Help, Theme, Sign out), Board filters (search titles, rotation, include archived, sort, find by product identifier), Board queue table (Queue, Product key, Rotation, Next, Members, Publishers 24h), Auto-refresh status with Refresh now / Pause updates, Yours membership badge and Waiting rotation chip, Gate-P real My agent page screenshot (+19 more)
+Nodes (27): AgentBoard Console header nav (Board, My agent, Help, Theme, Sign out), Board filters (search titles, rotation, include archived, sort, find by product identifier), Board queue table (Queue, Product key, Rotation, Next, Members, Publishers 24h), Auto-refresh status with Refresh now / Pause updates, Yours membership badge and Waiting rotation chip, Membership filter radios (Active/Past/All) and pagination, Memberships table (queue, goal, goal status, rotation, joined, details), Flags panel (disputed results never count as goal met) (+19 more)
 
 ### Community 195 - "store/cli.py"
 Cohesion: 0.09
-Nodes (25): Everything the app needs; built by the CLI, or directly by tests., StoreConfig, build_parser(), main(), ArgumentParser, Command line entry point: `python -m examples.live_test.store`., `python -m examples.live_test.store ...` -> start the test store., load_schedule() (+17 more)
+Nodes (25): StoreConfig, ScheduleError, build_parser(), main(), load_schedule(), test_cli_refuses_a_loose_or_short_token_file(), test_cli_refuses_a_page_weight_with_the_realistic_profile(), test_cli_rejects_non_loopback_host() (+17 more)
 
 ### Community 196 - "check_rate_limit()"
 Cohesion: 0.10
-Nodes (15): BucketStore, check_rate_limit(), peek_rate_limit(), Protocol, Interface a rate-limit bucket store must satisfy (ARCHITECTURE §11 S2): kept…, Consume one token from `key`'s bucket (creating it with `capacity` tokens if it…, Like `consume` but read-only: nothing is consumed and no bucket is created.…, Give one token back to `key`'s bucket (never above `capacity`); a no-op when… (+7 more)
+Nodes (15): BucketStore, TestInMemoryBucketStore, TestPeek, check_rate_limit(), peek_rate_limit(), _refill_per_second(), refund_rate_limit(), Protocol (+7 more)
 
 ### Community 197 - "test_buckets.py"
 Cohesion: 0.12
-Nodes (23): InMemoryBucketStore, Single-process token-bucket store (ARCHITECTURE §11 S2). Not shared across…, `True` the first time per `seconds` (a log gate: one WARNING per hour)., Test helper: clear all bucket state (a fresh process would start empty)., Token buckets and client-IP resolution, exercised for real (plan P1.11, P1-T08…, test_infinite_refill_period_zero_never_limits(), test_lru_cap_evicts_least_recently_used_bucket(), test_mark_and_is_marked_expire_after_period() (+15 more)
+Nodes (23): InMemoryBucketStore, test_infinite_refill_period_zero_never_limits(), test_lru_cap_evicts_least_recently_used_bucket(), test_mark_and_is_marked_expire_after_period(), test_mark_twice_restarts_the_period(), test_once_per_gates_repeated_events(), test_peek_of_missing_bucket_passes_and_creates_nothing(), test_protected_prefix_lives_in_its_own_region() (+15 more)
 
 ### Community 198 - "World"
 Cohesion: 0.12
-Nodes (25): first_table(), index_where(), last_table(), outputs(), play(), publish(), Any, async_sessionmaker (+17 more)
+Nodes (25): Rpc, World, first_table(), index_where(), last_table(), outputs(), play(), publish() (+17 more)
 
 ### Community 199 - "test_ui_static_lint.py"
 Cohesion: 0.14
-Nodes (20): parametrize, Path, UI_SPEC 10.1, 10.10: non-GET requests exist only in api.js, for the eleven…, Static checks over the console assets (UI_SPEC 7.2): structure, purity, budget,…, Purity applies to code, not to copy text or comments., UI_SPEC 10.8: every copy line of section 10 exists (merged into `S` by…, The agent-text notice and the freshness bar are inside the `main` landmark, so…, _section() (+12 more)
+Nodes (20): TestLandmarks, _section(), _strip_strings_and_comments(), test_account_and_consensus_copy_complete(), test_banned_patterns(), test_banned_sinks(), test_css_no_external(), test_imports_relative() (+12 more)
 
 ### Community 200 - "parametrize"
 Cohesion: 0.10
-Nodes (12): When the verification turn is due after an unverified publish (§3.4)., recheck_due_at(), _min_further_votes(), _pct(), parametrize, Brute force: the fewest further votes (each agree or reject) after which…, T-235 (ADDENDUM §20): `k` = the fewest further votes that can decide the claim., TestConsensusOutcome (+4 more)
+Nodes (12): TestConsensusOutcome, TestConsensusRequired, TestEligibility, TestRecheck, TestVerificationBatchSize, recheck_due_at(), _min_further_votes(), _pct() (+4 more)
 
 ### Community 201 - "test_mcp_agent_view.py"
 Cohesion: 0.13
-Nodes (19): agentboard_mcp_server_schema_slim, jsonschema, alice(), app(), bob(), client(), async_sessionmaker, AsyncSession (+11 more)
+Nodes (19): TestCreateQueueMarker, TestSchemaSlimming, TestShutdown, TestWhoamiAndMembership, alice(), app(), bob(), client() (+11 more)
 
 ### Community 202 - "waiter.py"
 Cohesion: 0.15
-Nodes (24): _CursorRejected, _Deadline, _field(), _flag(), _instant(), _is_tls_verification_error(), _json_body(), _optional_text() (+16 more)
+Nodes (24): _CursorRejected, _Deadline, ProtocolError, _field(), _flag(), _instant(), _is_tls_verification_error(), _json_body() (+16 more)
 
 ### Community 203 - "make_agents()"
 Cohesion: 0.18
-Nodes (21): MockRetailerAdapter, make_agents(), async_sessionmaker, AsyncClient, AsyncSession, Response, One scheduled turn: the queue becomes due, everybody polls once (whoever is…, The agent polls on `unverified` and buys only once the server says `met`. (+13 more)
+Nodes (21): RecordingTransport, make_agents(), run_phase(), status_count(), test_agent_always_sends_the_gtin(), test_agents_only_talk_to_the_asgi_app(), test_late_joiner_uses_search_and_join_not_a_duplicate_queue(), test_non_assignee_publish_is_refused_and_agent_handles_it() (+13 more)
 
 ### Community 204 - "model_validator"
 Cohesion: 0.10
-Nodes (15): model_validator, Self, _host_allowed(), _is_loopback(), _is_origin(), With the email module off nothing can ever confirm an address, so the gate must…, Keep the derived queue parameters inside the DB CHECK constraints (§2, CR-4)., `scheme://host[:port]` with an http(s) scheme and no path, query or fragment. (+7 more)
+Nodes (15): _host_allowed(), _is_loopback(), _is_origin(), _is_fernet_key(), model_validator, Self, With the email module off nothing can ever confirm an address, so the gate must…, Keep the derived queue parameters inside the DB CHECK constraints (§2, CR-4). (+7 more)
 
 ### Community 205 - "Session 2026-09-29"
 Cohesion: 0.09
-Nodes (19): Appendix — full expected-failure list, Cause A (225 tests), Cause B (6 tests), Cause C (1 tests), Cause D (107 tests), coder-fx-1 log — FX-1 Foundation (schema, config, rules, input policy, logging), T6 Wave 1, Commands and results (final run), Deviations (smallest safe interpretation; none contradicts the design) (+11 more)
+Nodes (19): TestAppBoots, _create_app(), Any, MonkeyPatch, Appendix — full expected-failure list, Cause A (225 tests), Cause B (6 tests), Cause C (1 tests) (+11 more)
 
 ### Community 206 - "P3a3 adds ac_agents and ac_agent_workspaces only"
 Cohesion: 0.08
-Nodes (24): Read/grant/revoke lock order is User→Workspace→Agent/grant; registration and disable use separate documented orders, Agent reads freshly recheck owner, family, registration, exact member, grant, role, and workspace state, AgentActor admitted only by workspace_get, Agent workspace grants bind an exact Member foreign key, Exact current membership-generation workspace:read grant, Roadmap separates hosted remote MCP from a local stdio bridge, Historical P3a3: API keys remain identity-only for /v1/me and cannot authenticate MCP, Current bearer REST is identity-only GET /v1/me; management is cookie-only (+16 more)
+Nodes (24): Read/grant/revoke lock order is User→Workspace→Agent/grant; registration and disable use separate documented orders, Agent reads freshly recheck owner, family, registration, exact member, grant, role, and workspace state, AgentActor admitted only by workspace_get, Agent workspace grants bind an exact Member foreign key, Roadmap separates hosted remote MCP from a local stdio bridge, Historical P3a3: API keys remain identity-only for /v1/me and cannot authenticate MCP, Current bearer REST is identity-only GET /v1/me; management is cookie-only, Stateless MCP invariant forbids subscriptions and server-initiated messages (+16 more)
 
 ### Community 207 - "Admitted human registers an owned OAuth family then separately grants exact-member workspace:read"
 Cohesion: 0.10
@@ -2193,47 +2194,47 @@ Nodes (24): Historical P3a3: Tasks, review, and domain MCP are next roadmap work
 
 ### Community 208 - "T-219 review (token-efficiency package)"
 Cohesion: 0.13
-Nodes (24): PLAN T-226 member cost, Gate the model per group, not per agent, Decision: gate removed (2026-10-14), platform hint, not normalisation, T-219 review (token-efficiency package), T-226 WP-B review (platform format hint), T-226 WP-C review (pilot waiter modes), T-226 WP-D review (gate hook) (+16 more)
+Nodes (24): install_skill (lib.sh), run_pilot.sh, gate_hook.py (removed), gate hook (removed), CONTENT_NOTICE_SHORT, publish_status MCP tool, wait_for_change MCP tool, LLMS_TXT guide (web/llms_txt.py) (+16 more)
 
 ### Community 209 - "REST API /v1"
 Cohesion: 0.12
-Nodes (24): Live smoke test (server, MCP, demo, console), T-103 accessibility sweep findings A-1..A-3, Agent-facing surfaces table (llms.txt, REST, MCP, HTML, /ui/), Bearer API key auth (ab_<prefix>_<secret>), Goal wrapped vs flat bodies, Read-only agent-optimised HTML face (no JS, ?format=json), /ui/ human console, llms.txt agent guide (+16 more)
+Nodes (24): /ui/ human console, REST API /v1, Console static index.html shell, content notice paragraph, Queues table with data attributes, Agent-facing surfaces table (llms.txt, REST, MCP, HTML, /ui/), Bearer API key auth (ab_<prefix>_<secret>), Goal wrapped vs flat bodies (+16 more)
 
 ### Community 210 - "ScheduleEntry"
 Cohesion: 0.13
-Nodes (18): BaseModel, model_validator, Self, StoreState, Apply every entry at `start + at_seconds` (`start` = a reading of `clock`,…, run_schedule(), ScheduleEntry, ManualClock (+10 more)
+Nodes (18): ScheduleEntry, ManualClock, run_schedule(), scheduled_app(), test_run_schedule_applies_late_entries_immediately(), test_run_schedule_replays_in_order_without_real_waiting(), fake_sleep(), test_run_schedule_without_start_argument_counts_from_now() (+10 more)
 
 ### Community 211 - ".update()"
 Cohesion: 0.14
-Nodes (13): ProductState, Path, Apply a price and/or stock change; logs a line only if something actually…, Like `update`, also returning whether anything changed., Back to the catalog initial state for a new run (`POST /operator/run/start`).…, The slug is not in the catalogue., The current public state of one product., The public JSON view (`GET /products/{slug}.json`). (+5 more)
+Nodes (13): ProductState, StoreState, UnknownProductError, Path, KeyError, Source, Apply a price and/or stock change; logs a line only if something actually…, Like `update`, also returning whether anything changed. (+5 more)
 
 ### Community 212 - "JsonFormatter"
 Cohesion: 0.11
-Nodes (18): JsonFormatter, Bind the current request id for this async context (used by app middleware)., Scrubs Collective credential patterns from log messages before formatting., Renders log records as single-line JSON objects, extras and tracebacks included., RedactingFilter, set_request_id(), parametrize, test_route_faults_rollback_all_four_families() (+10 more)
+Nodes (18): JsonFormatter, RedactingFilter, set_request_id(), test_route_faults_rollback_all_four_families(), fault(), test_actual_formatted_sql_exception_chain_never_renders_driver_or_params(), test_all_confirmed_sdk_events_normalize_before_rendering(), test_configure_logging_state_is_restored_between_tests_b() (+10 more)
 
 ### Community 213 - "Architect log T-229 remove Gemini code"
 Cohesion: 0.15
-Nodes (23): T-228 adversarial LLM tester for the MCP surface (chaos agent), Architect log T-229 remove Gemini code, Chaos mode placed on the Claude Code pilot (T-228 re-plan), Delete the 180 s timing profile with the Gemini run, T-229 removal of all Gemini 3.5 Flash Lite code, Claude Code pilot orchestrator log (T-226), Harness-free comparison using stock claude -p agents, Coder log T-226 WP-A reference waiter (+15 more)
+Nodes (23): T-228 adversarial LLM tester for the MCP surface (chaos agent), T-229 removal of all Gemini 3.5 Flash Lite code, Harness-free comparison using stock claude -p agents, Hook process-group kill and bounded sweep, Reference waiter examples/waiter with hook runner, Pilot AB_MODE session and waiter-llm arms, Server status-history record saved per pilot run, Deterministic gate hook that republishes unchanged prices (removed later) (+15 more)
 
 ### Community 214 - "coder-accounts agent log"
 Cohesion: 0.11
-Nodes (23): BucketStore.refund primitive, coder-accounts-3 agent log, test_the_verification_turn_excludes_the_publishers_user failure, _password_attempt in api/account.py, T-166 reserve-then-verify login/re-entry rate limit, T-167 aggregate_ip /64 and eviction safety, T-168 D3 logging pin and redaction, T-168 D4 reads do not create agents (+15 more)
+Nodes (23): BucketStore.refund primitive, test_the_verification_turn_excludes_the_publishers_user failure, _password_attempt in api/account.py, T-166 reserve-then-verify login/re-entry rate limit, T-167 aggregate_ip /64 and eviction safety, T-168 D3 logging pin and redaction, T-168 D4 reads do not create agents, T-169 D5 last_login_at set at sign-up (+15 more)
 
 ### Community 215 - "Logout CSRF fix plan"
 Cohesion: 0.09
-Nodes (23): Final376-test PostgreSQL Acceptance, Native Browser Logout Red-green, Logout CSRF Implementation Evidence, Same-origin Logout Form Repair, Parent Startup Supersedes Blocked Restart, Logout R2 Plan Approval, Logout CSRF Plan Review and R2 Approval, Logout Plan Initial Required Clarifications (+15 more)
+Nodes (23): Logout Redirect Deferred, Independent Logout CSRF Finished-work Review, Logout R2 Plan Approval, Latest Parent Server Startup Receipt, Logout CSRF fix plan, No-referrer Null-Origin Logout Root Cause, Logout Plan Initial Required Clarifications, Final376-test PostgreSQL Acceptance (+15 more)
 
 ### Community 216 - "test_ui_server.py"
 Cohesion: 0.15
-Nodes (19): fastapi_testclient, client(), fixture, parametrize, TestClient, Server side of the human console (UI_SPEC section 6.4): routes, headers, MIME,…, served_files(), test_cache_and_etag() (+11 more)
+Nodes (19): client(), served_files(), test_cache_and_etag(), test_every_static_file_served(), test_head_matches_get(), test_index_served(), test_methods(), test_mime() (+11 more)
 
 ### Community 217 - "test_models_work.py"
-Cohesion: 0.16
-Nodes (21): FixtureRequest, history_construction(), history_world(), stamp(), Test definitions: Both schema constructors test immutable attempts/pairedclosure and retainedDELETE refusal, durable replay, populated downgrade and parent retention, Any, fixture, MonkeyPatch (+13 more)
+Cohesion: 0.11
+Nodes (27): FixtureRequest, Any, fixture, MonkeyPatch, parametrize, Any, Test definitions: Both schema constructors test immutable attempts/pairedclosure and retainedDELETE refusal, durable replay, populated downgrade and parent retention, Test definitions: 0012 preservation,0013 parity, empty downgrade/reupgrade and metadata drop/recreate cleanup; populated downgrade refused (+19 more)
 
 ### Community 218 - "0013_shared_tasks.py"
 Cohesion: 0.12
-Nodes (21): listens_for, Mapper, MetaData, Any, Connection, Set `rotation_key` once, at insert, if the caller did not supply one (§9).…, _set_rotation_key(), downgrade() (+13 more)
+Nodes (27): _set_rotation_key(), downgrade(), _guards(), upgrade(), listens_for, Mapper, MetaData, Any (+19 more)
 
 ### Community 219 - "_Bucket"
 Cohesion: 0.11
@@ -2241,55 +2242,55 @@ Nodes (10): _Bucket, Drop the least-recently-used bucket that is not a pinned gl
 
 ### Community 220 - "AsyncSession"
 Cohesion: 0.13
-Nodes (10): _later(), AsyncSession, ConsoleSession, datetime, TaskQueue, User, §18.1.7: the key still works for the user's other agents; disabling the holder…, TestDisable (+2 more)
+Nodes (10): TestDisable, TestDisableOneAgentOfAUser, TestSetUserDisabled, _later(), AsyncSession, ConsoleSession, datetime, TaskQueue (+2 more)
 
 ### Community 221 - "AsyncClient"
 Cohesion: 0.20
-Nodes (15): alice(), app(), bob(), client(), Any, async_sessionmaker, AsyncClient, AsyncSession (+7 more)
+Nodes (15): TestLoadQueueWithoutAdvance, TestMeWebhookLastDelivery, TestWebhookRegisteredWithCreateAndJoin, alice(), app(), bob(), client(), _queue() (+7 more)
 
 ### Community 222 - "mcp()"
 Cohesion: 0.18
-Nodes (13): _flat_money(), mcp(), Any, AsyncClient, MonkeyPatch, parametrize, DESIGN_ADDENDUM §18.2: a bad amount yields the identical typed error on both…, `/v1/me` and `whoami` both spend `general_read`, one token per call. (+5 more)
+Nodes (13): TestErrorParity, TestMcpArgumentStrictness, TestMoneyErrorParity, TestRateLimitParity, _flat_money(), mcp(), Any, AsyncClient (+5 more)
 
 ### Community 223 - "test_platform_hint.py"
 Cohesion: 0.25
-Nodes (22): alice(), app(), client(), _publish_args(), Actor, Any, async_sessionmaker, AsyncClient (+14 more)
+Nodes (22): alice(), app(), client(), _publish_args(), _queue(), _rpc(), test_llms_txt_states_the_platform_rule_and_the_scripted_host_line(), test_mcp_publish_description_states_the_platform_rule() (+14 more)
 
 ### Community 224 - "Checkpoint Graph Refresh and P2B Sequence"
 Cohesion: 0.09
-Nodes (22): Prompt-fingerprinted Cache Safety, Unmeasured Extraction Token Cost, P1 Full Semantic Source Coverage, Collective P1 Graph Refresh Audit, P1 Final Graph Integrity Baseline, P1 Unprocessed Figma and Hook Queue, Checkpoint Plan Approval, Independent Checkpoint Graph P2B Plan Review (+14 more)
+Nodes (22): P1 Final Graph Integrity Baseline, P1 Full Semantic Source Coverage, Independent Checkpoint Graph P2B Plan Review, Checkpoint Plan Approval, Full Incremental Graph Safety Gates, Planned: P2B Architecture Remains Unselected, Collective P1 Graph Refresh Audit, Checkpoint Graph P2B Planner Evidence (+14 more)
 
 ### Community 225 - "test_t192_email_off.py"
 Cohesion: 0.16
-Nodes (21): agentboard_mail_backends, app(), client(), _isolation(), Any, AsyncClient, CaptureFixture, FastAPI (+13 more)
+Nodes (21): app(), client(), _isolation(), test_admin_mail_test_says_email_features_are_disabled(), test_an_unverified_account_can_create_join_and_publish(), test_email_routes_are_404_and_absent_from_openapi(), test_get_mailer_is_disabled_while_the_module_is_off(), test_llms_txt_has_no_email_routes_or_verification_sentences() (+13 more)
 
 ### Community 226 - "api.js fetch wrapper (createApi)"
 Cohesion: 0.10
-Nodes (22): WCAG 2.2 AA accessibility requirements, api.js fetch wrapper (createApi), Banned tokens lint (S-1b), lib/budget.js client token bucket, Client architecture (no build, ES modules), lib/clock.js server-clock offset estimator, Component inventory, Visual design system (tokens, typography, spacing) (+14 more)
+Nodes (22): api.js fetch wrapper (createApi), lib/budget.js client token bucket, lib/clock.js server-clock offset estimator, dom.js sink-free element builders, lib/errors.js typed UiError, lib/scheduler.js poller state machine, lib/strings.js user-visible strings, WCAG 2.2 AA accessibility requirements (+14 more)
 
 ### Community 227 - "_check_healthz()"
 Cohesion: 0.10
-Nodes (10): HTMLParser, _agent_read_probe(), _check_healthz(), _Inputs, _Links, AsyncClient, _HtmlAudit, Records which landmark element each slot `id` sits in (a11y A-1). (+2 more)
+Nodes (10): _Inputs, _Links, _HtmlAudit, _SlotAudit, _agent_read_probe(), _check_healthz(), test_html_no_inline(), HTMLParser (+2 more)
 
 ### Community 228 - "make_app()"
 Cohesion: 0.18
-Nodes (11): MakeApp, client(), make_app(), async_sessionmaker, AsyncSession, fixture, MonkeyPatch, A `Content-Length` over the cap is refused without reading a single byte. (+3 more)
+Nodes (11): client(), make_app(), use_db(), MakeApp, async_sessionmaker, AsyncSession, fixture, MonkeyPatch (+3 more)
 
 ### Community 229 - "test_admin.py"
 Cohesion: 0.21
-Nodes (17): Never, main(), _SafeArgumentParser, _key_cli_settings(), MonkeyPatch, parametrize, Path, postgres (+9 more)
+Nodes (17): _SafeArgumentParser, main(), _key_cli_settings(), test_cli_db_failures_never_print_sql_parameters_or_secrets(), test_cli_invalid_ttl_no_secret_output(), test_cli_issue_revoke_and_committed_one_time_output(), test_db_check_exit_codes(), test_db_upgrade_and_check_on_postgres() (+9 more)
 
 ### Community 230 - "canonical_key()"
 Cohesion: 0.14
-Nodes (10): canonical_key(), CanonicalIdentity, _capped(), `value` if its normalised length is within the cap, else `too_long` (§4)., Resolve a caller's `task_type` + `identifiers` to one `CanonicalIdentity`.…, The result of resolving a caller's identifiers to one canonical identity., R6 end-to-end: different separator styles for the same MPN must resolve to one…, Platform-specific ids are excluded from identity (§5.1) — supplying only an… (+2 more)
+Nodes (10): CanonicalIdentity, TestCanonicalKey, canonical_key(), _capped(), `value` if its normalised length is within the cap, else `too_long` (§4)., Resolve a caller's `task_type` + `identifiers` to one `CanonicalIdentity`.…, The result of resolving a caller's identifiers to one canonical identity., R6 end-to-end: different separator styles for the same MPN must resolve to one… (+2 more)
 
 ### Community 231 - "TestMailConfig"
 Cohesion: 0.12
-Nodes (6): SEC-18: `ENV=prod` refuses unsafe configuration., §18.1.11: the viewable-key cipher is mandatory in prod, every entry must be a…, S11: an API key is a full account credential, a webhook secret only signs…, DESIGN_ADDENDUM §18.10.8: mail settings and the `ENV=prod` refusals., TestMailConfig, TestProdFailFast
+Nodes (6): TestMailConfig, TestProdFailFast, SEC-18: `ENV=prod` refuses unsafe configuration., §18.1.11: the viewable-key cipher is mandatory in prod, every entry must be a…, S11: an API key is a full account credential, a webhook secret only signs…, DESIGN_ADDENDUM §18.10.8: mail settings and the `ENV=prod` refusals.
 
 ### Community 232 - "fixer-accounts-5 agent log (T-184..T-193 accounts/mail fixes)"
 Cohesion: 0.12
-Nodes (21): coder-lt-seed agent log (T-198 seed script), Idempotent re-run and --reset semantics of seed, Queue identity is brand+mpn; store URL only in title, Sign-up rate limit 10/h/IP vs 4 sign-ups per seed, Publish source_url rejects IP literals and single-label hosts, coder-t219 agent log (agreeing-run goal evaluation), Agreeing-run evaluation (INV-12, goal_status never drops on agreeing observation), Mutation proof that new tests fail without the fix (+13 more)
+Nodes (21): Idempotent re-run and --reset semantics of seed, Sign-up rate limit 10/h/IP vs 4 sign-ups per seed, Publish source_url rejects IP literals and single-label hosts, Agreeing-run evaluation (INV-12, goal_status never drops on agreeing observation), Mutation proof that new tests fail without the fix, T-221 run stop at shortfall/rejected/disputed rows, UI bundle size budget raised to 350 KiB, Consensus panel, debated badge and second-check UI (T-186) (+13 more)
 
 ### Community 233 - "T5b security-reviewer-logic REJECT (BL-1..BL-17)"
 Cohesion: 0.10
@@ -2297,67 +2298,67 @@ Nodes (21): Auth on all operations decision (with /llms.txt amendment), BL-3 fal
 
 ### Community 234 - "ui/routes.py"
 Cohesion: 0.17
-Nodes (19): api_route, Human console (DESIGN_ADDENDUM Amendment U): served at the root (`/`,…, Asset, build_file_map(), _etag_matches(), _headers(), _make_asset(), _not_found() (+11 more)
+Nodes (19): Asset, build_file_map(), _etag_matches(), _headers(), _make_asset(), _not_found(), _serve(), ui_index() (+11 more)
 
 ### Community 235 - "Scaling series 5 8 10 12 agents with parallel verification"
 Cohesion: 0.10
-Nodes (21): Clock-skew clamp replaces recheck coupling (section 21), INV-15 stored observed_at is min(sent, receipt time), Scaling smoke metrics 5 8 10 12 agents (20261019), Pilot 20261019 t235 scaling 10v10 summary, Pilot 20261019 t235 scaling 12v12 summary, Pilot 20261019 t235 scaling 5v5 summary, Pilot 20261019 t235 scaling 8v8 summary, Pilot 20261020 t237 5v5 metrics (5 s recheck) (+13 more)
+Nodes (21): Pilot cost dominated by cache writes and reads, Scaling series 5 8 10 12 agents with parallel verification, 5 agent run with 5 s verification recheck (2026-10-20), Slow-clock validator margin under a lying publisher, README smoke-test numbers from the 2026-10-19 series and 5 s run, VERIFICATION_RECHECK_SECONDS default 10 s production, 5 s pilot, Fast demo server settings (30 s interval and lease), Demo agent uses a seeded mock retailer adapter (+13 more)
 
 ### Community 236 - "article#queue-{id} with data-* queue attributes"
 Cohesion: 0.11
-Nodes (21): E: accepted limitations (Sybil collusion, open registration, ...), DR-8 Dead members never leave; inflate dispute threshold, T-117 live-flagger dispute threshold and auto-leave, T-102 console states on real backend (Disputed, out_of_stock, stale), WEBHOOK_SECRET_ENC_KEY Fernet key encrypts webhook secrets, goal_status / goal_reached, Check interval is median vote clamped; lease server-derived, Known limitations / deferred security phase (+13 more)
+Nodes (21): Signed webhooks, latest-status section with goal-reached guidance, worker section (lease, assignee, turn kind, verify target), WEBHOOK_SECRET_ENC_KEY Fernet key encrypts webhook secrets, goal_status / goal_reached, Check interval is median vote clamped; lease server-derived, Known limitations / deferred security phase, v1 has no migrations (create_all) (+13 more)
 
 ### Community 237 - "Design review DESIGN_ADDENDUM 18.11 T-150 resolutions (plan-reviewer-4)"
 Cohesion: 0.10
-Nodes (21): Design review DESIGN_ADDENDUM 18.11 T-150 resolutions (plan-reviewer-4), 18.11 B-1 SL-2 arc pinning bypassed by promo code or platform name, 18.11 B-2 Postgres races on attempt changes, 18.11 B-3 re-verification snapshot and sequencing ambiguous, 18.11 B-4 in-place text still states old rules, 18.11 B-5 UI 10.12.1 dead row and missing debated copy, debated verification state and re-verification attempts, SL-1 quorum math table (defaults PCT 50, MIN_AGREE 2) (+13 more)
+Nodes (21): publisher macro (display name, not identity), status_facts macro, Per-agent flow: register, search by GTIN, join/create, goal, poll loop, leave, goal_status handling: met, unverified, not_met, out_of_stock, disputed, stale, Always send GTIN, strongest identifier, Mock purchase only when goal_status is met (log line), Verification turn: independently check platform, publish own observation, Corroboration (two independent agreeing observations) (+13 more)
 
 ### Community 238 - "run_swarm()"
 Cohesion: 0.11
-Nodes (18): demo_webhook_verification(), load_credentials(), main(), Log, Path, What a real webhook endpoint does (ARCHITECTURE §14, DESIGN_ADDENDUM §6.3):…, The consumer rule for an accepted delivery: act only when the server says *my*…, Sign a sample delivery locally and show accept / duplicate / tampered /… (+10 more)
+Nodes (18): WebhookReceiver, demo_webhook_verification(), load_credentials(), main(), run_swarm(), save_credentials(), test_webhook_receiver_acts_only_on_the_recipient_block(), test_webhook_receiver_rejects_wrong_secret_and_missing_header() (+10 more)
 
 ### Community 239 - "grant()"
-Cohesion: 0.27
-Nodes (19): delegated_workspace(), Test definitions: Independent explicit grant invalidation, stalegenerationrevoke, viewer/archive behavior, workspacecap and grantrevoke at saturatedtaskbudget, Any, parametrize, Task consent generation, permanent invalidation and independent " "permissions., rows(), test_irreversible_task_grant_invalidation(), test_saturated_task_budget_does_not_block_grant_revoke() (+11 more)
+Cohesion: 0.26
+Nodes (21): delegated_workspace(), rows(), test_irreversible_task_grant_invalidation(), test_saturated_task_budget_does_not_block_grant_revoke(), test_stale_revoke_cannot_delete_new_generation(), test_task_workspace_cap_and_unconditional_removal(), test_viewer_read_only_and_archived_grant_refusal(), Any (+13 more)
 
 ### Community 240 - "AgentBoard — Coding Standards"
 Cohesion: 0.11
-Nodes (18): release-pr log, PR 4 opened for agentmesh integration branch, Pre-push secret guard blocked placeholder credential, 10. Dependencies, 11. Documentation & agent logs, 1. Language, formatting & linting, 2. Typing, 3. Architecture & layering rules (+10 more)
+Nodes (18): Platform hardening (section 7), 10. Dependencies, 11. Documentation & agent logs, 1. Language, formatting & linting, 2. Typing, 3. Architecture & layering rules, 5. Logging, 6. Database & queries (+10 more)
 
 ### Community 241 - "CHANGES_vs_main.md (branch changes vs main)"
 Cohesion: 0.14
-Nodes (20): CHANGES_vs_main.md (branch changes vs main), Chaos mode adversarial MCP tester (T-228), MCP Python SDK upgraded from 1.30 to 2.3 (T-230), Member skill at /skill.md and installer (T-227), Proof labels MEASURED, VERIFIED BY REVIEW, NOT PROVEN, Removal of model-driven live-test harness (T-229), MCP initialize and tools/list stay open without credentials, Pilot 20261018 mcp23 5v5 run summary (+12 more)
+Nodes (20): Chaos mode adversarial MCP tester (T-228), MCP Python SDK upgraded from 1.30 to 2.3 (T-230), Member skill at /skill.md and installer (T-227), Removal of model-driven live-test harness (T-229), Baseline 5v5 pilot with serial verification (2026-10-18), Honest read-only and write hints on all 18 MCP tools, Pilot compares AgentBoard arm with independent arm, Chaos run spend, call and turn caps (+12 more)
 
 ### Community 242 - "Consensus verification by goal-met validators (C-1..C-7)"
 Cohesion: 0.13
-Nodes (20): Money stored as integer minor units, Auto-leave exemption for verification-turn misses (S6), Consensus abuse cases (sybil collusion, SL-2 retry pinning, SL-3 inheritance drift), policy.consensus_outcome finalisation, Publish steps: vote, inherit, snapshot, Consensus read model (StatusOut.consensus, QueueDetailOut.consensus_round), Consensus verification by goal-met validators (C-1..C-7), 18.5 Consolidated changes (config, error codes, contract changes K-23..K-37) (+12 more)
+Nodes (20): policy.consensus_outcome finalisation, Consensus read model (StatusOut.consensus, QueueDetailOut.consensus_round), currency_exponent table (parity with ui money.js), policy.goal_met_filter, rotation/state_machine.py::predict_next, policy.round_continues, schemas/money.py::to_minor, Publish steps: vote, inherit, snapshot (+12 more)
 
 ### Community 243 - "Hash route map"
 Cohesion: 0.16
-Nodes (20): Board view, Goal evidence card (T-219 earlier-update evidence), Find by product identifier view, Flags panel, lib/format.js and lib/money.js formatting rules, Your goal panel (goal_status vocabulary), Help and legend view, My agent view (+12 more)
+Nodes (20): lib/format.js and lib/money.js formatting rules, lib/model.js tolerant readers and derived helpers, lib/route.js hash parse/build with allow-lists, lib/store.js store and TTL cache, Board view, Goal evidence card (T-219 earlier-update evidence), Find by product identifier view, Flags panel (+12 more)
 
 ### Community 244 - "Any"
 Cohesion: 0.14
-Nodes (20): chaos_calls(), goal_met_at(), history_arm(), history_section(), _membership_after(), Any, Per arm, the statuses in the server's record that differ from the store at…, A tool_result's content: a string, or a list of blocks (their text joined). (+12 more)
+Nodes (20): chaos_calls(), goal_met_at(), history_arm(), history_section(), _membership_after(), _record_waiter(), _result_text(), store_state() (+12 more)
 
 ### Community 245 - "amain()"
 Cohesion: 0.13
-Nodes (18): _agent_count(), amain(), main(), _parser(), ArgumentParser, AsyncClient, Log, The CLI body. `client` (tests): an already-built client for the AgentBoard… (+10 more)
+Nodes (18): _agent_count(), amain(), main(), _parser(), test_agents_flag_and_ab_per_product_are_exclusive(), test_cli_out_flag_and_override(), test_cli_output_never_contains_a_key_or_password(), test_cli_refuses_a_remote_base_url_without_the_flag() (+10 more)
 
 ### Community 246 - "action_limit()"
 Cohesion: 0.11
-Nodes (20): SchemaStatus, mail_budgets_low(), The hourly mail budgets with at most 20 % left (`/healthz` `mail_budget_low`)., build_health(), _database_reachable(), _failing_loops(), HealthResponse, Any (+12 more)
+Nodes (20): HealthResponse, ActionLimit, mail_budgets_low(), build_health(), _database_reachable(), _failing_loops(), action_limit(), flood_actions() (+12 more)
 
 ### Community 247 - "resolve_client_ip()"
 Cohesion: 0.17
-Nodes (12): aggregate_ip(), Request, Resolve the caller's IP for the per-IP limits (ARCHITECTURE §11 S9). Uses the…, The per-IP bucket identity of `ip_str` (T-167): IPv4 unchanged, an IPv4-mapped…, resolve_client_ip(), _resolve_raw_client_ip(), _as_request(), _FakeClient (+4 more)
+Nodes (12): _FakeClient, _FakeRequest, TestResolveClientIp, aggregate_ip(), resolve_client_ip(), _resolve_raw_client_ip(), _as_request(), Request (+4 more)
 
 ### Community 248 - "_request()"
 Cohesion: 0.22
-Nodes (19): Request, Resolve the caller's IP for the per-IP limits (ARCHITECTURE §11 S9). Uses the…, resolve_client_ip(), _resolve_raw_client_ip(), Any, _request(), test_invite_failure_lockout_is_full_deadline_and_protected_from_ordinary_churn(), test_invite_network_limits_aggregate_and_audit_markers_are_bounded() (+11 more)
+Nodes (19): resolve_client_ip(), _resolve_raw_client_ip(), _request(), test_invite_failure_lockout_is_full_deadline_and_protected_from_ordinary_churn(), test_invite_network_limits_aggregate_and_audit_markers_are_bounded(), test_resolve_client_ip_aggregates_ipv6_to_slash_64(), test_resolve_client_ip_all_trusted_chain_falls_back_to_leftmost_hop(), test_resolve_client_ip_empty_forwarded_for_uses_peer() (+11 more)
 
 ### Community 249 - "test_demo_verifies_through_the_outbox()"
 Cohesion: 0.15
-Nodes (18): app(), http(), _no_real_sockets(), FastAPI, fixture, MonkeyPatch, Path, §18.10.9: with `mail_outbox` the bot reads its verification mail from the… (+10 more)
+Nodes (18): app(), http(), _no_real_sockets(), _set_verification_required(), test_demo_explains_email_not_verified(), test_demo_skips_the_verify_step_when_the_server_does_not_require_it(), test_demo_verifies_through_the_outbox(), drainer() (+10 more)
 
 ### Community 250 - "Changes applied (per item)"
 Cohesion: 0.11
@@ -2365,11 +2366,11 @@ Nodes (19): Actions, Actions, Actions, Actions, Architect Log, Changes applied (
 
 ### Community 251 - "test_queue_params.py"
 Cohesion: 0.26
-Nodes (18): agentboard_services_queue_params, _create(), _params(), AsyncSession, parametrize, TaskQueue, CR-4: `check_interval_seconds=60` with no lease used to be a 422., Queue parameter governance (DESIGN_ADDENDUM §2): the interval is the lower… (+10 more)
+Nodes (18): _create(), _params(), test_create_with_only_short_interval_succeeds(), test_duplicate_create_by_member_ignores_params(), test_duplicate_create_by_new_member_stores_that_callers_vote(), test_every_vote_yields_valid_db_params(), test_lease_derived_and_floored(), test_preferences_recompute_median() (+10 more)
 
 ### Community 252 - "Lego queue page 1280 light screenshot"
 Cohesion: 0.13
-Nodes (19): Queue detail: consensus possibly met (Sony WH-1000XM5), Platform cards with Unverified and Corroborated badges, sparklines, Goal card: Possibly met, waiting for confirmation (amber), Rotation card: Checking now, verification check, next up, Queue detail: consensus rejected (Lego 10281 Bonsai Tree), Last confirmation round panel (0 of 2 confirmations, checkers list), Platform card with Rejected badge, Rotation card: Waiting, next check countdown (+11 more)
+Nodes (19): Confirming a new result panel, Platform cards with Unverified and Corroborated badges, sparklines, Goal card: Possibly met, waiting for confirmation (amber), Rotation card: Checking now, verification check, next up, Last confirmation round panel (0 of 2 confirmations, checkers list), Platform card with Rejected badge, Rotation card: Waiting, next check countdown, Last confirmation round panel (0 of 2, 2 disagree) (+11 more)
 
 ### Community 253 - "compilerOptions"
 Cohesion: 0.11
@@ -2377,79 +2378,79 @@ Nodes (18): compilerOptions, allowImportingTsExtensions, baseUrl, isolatedModule
 
 ### Community 254 - "OutboxMailer"
 Cohesion: 0.13
-Nodes (12): OutboxMailer, Path, Writes one JSON file per message (`0600`, directory `0700`); keeps the last 100…, Create the directory `0700`, force the mode on an existing one and refuse…, Keep the newest `max_files` message files (names sort by creation time)., Path, TestOutbox, Path (+4 more)
+Nodes (12): OutboxMailer, TestOutbox, test_so5_old_files_are_pruned(), test_so5_prepare_tightens_an_existing_loose_directory(), test_outbox_uses_owned_subdirectory_and_leaves_parent_alone(), Path, Path, Path (+4 more)
 
 ### Community 255 - "UsageError"
 Cohesion: 0.16
-Nodes (19): _bounded(), check_agent(), check_base_url(), check_queue_id(), check_timeout(), check_until(), _checked_key(), config_from_args() (+11 more)
+Nodes (19): UsageError, _bounded(), check_agent(), check_base_url(), check_queue_id(), check_timeout(), check_until(), _checked_key() (+11 more)
 
 ### Community 256 - "_consensus_run()"
 Cohesion: 0.15
-Nodes (18): PARALLEL, _assert_consensus_invariants(), _consensus_run(), env(), _price_every_three_intervals(), async_sessionmaker, AsyncSession, A price that changes (by 5 %, outside the 2 % agreement tolerance) every `3 x… (+10 more)
+Nodes (18): _assert_consensus_invariants(), _consensus_run(), env(), _price_every_three_intervals(), _run(), _sessions_per_claim(), test_s10_two_users_run_about_one_verification_turn_per_regular_turn(), test_s11_silent_validators_and_a_copier_with_rounds_keep_the_invariants() (+10 more)
 
 ### Community 257 - "mail.py"
 Cohesion: 0.13
-Nodes (14): Any, Exception, The stub's error type (shared by the server and the account fixtures)., StubError, Stub API server used to build and browser-test the console without the real…, _bad(), _classify(), confirm_reset() (+6 more)
+Nodes (14): StubError, _bad(), _classify(), confirm_reset(), request_reset(), resend(), Any, Exception (+6 more)
 
 ### Community 258 - "scenarios.py"
 Cohesion: 0.22
-Nodes (15): consensus_for(), deliveries(), goal_for(), hostile(), iso(), large_queue(), platform_latest(), Any (+7 more)
+Nodes (15): consensus_for(), deliveries(), goal_for(), hostile(), iso(), large_queue(), platform_latest(), queue_objs() (+7 more)
 
 ### Community 259 - "Architect log (plan, architecture, hardening, sections 18 and later)"
 Cohesion: 0.12
-Nodes (17): Architect log (plan, architecture, hardening, sections 18 and later), Read-side agreeing run for goal_status (section 18.13), GTIN-first canonical queue identity (rationale), DESIGN_ADDENDUM hardening design (T6), Integer minor-unit money storage (rationale), Worker rotation state machine with lease, Design section 18: accounts, decimal money, consensus, code-reviewer log (+9 more)
+Nodes (17): One queue per task, code-reviewer log, Read-side agreeing run for goal_status (section 18.13), DESIGN_ADDENDUM hardening design (T6), Worker rotation state machine with lease, Design section 18: accounts, decimal money, consensus, CR-1 DB-enforced enum CHECK constraints finding, Platform slug format hint in errors and tool descriptions (+9 more)
 
 ### Community 260 - "A2A implementation and activation receipt: committed/reviewed, manual acceptance pending"
 Cohesion: 0.11
-Nodes (18): Recorded parent-approved activation from receipt metadata: SDK/root dependencies, one WAL backup,0011→0012 and explicit enablement; no clone/HTTP/tests, Manual Chrome/Mac A2A consent/exchange/revoke and Disable remain pending; sharedtask gated/MVPnotready; source results historical, Recorded implementation plan/Astra r3 approval; requested Sol runtime identity unverified; no model self-attestation, Current source668c36b APPROVE/F1closed; parent activation complete, human A2A pending; retained3131 predates counter fix, A2A implementation and activation receipt: committed/reviewed, manual acceptance pending, Docs-only approval finalization records separate r2APPROVE and honest source/counter/runtime scope; no tests rerun, ReviewF1 one-line shared UTF-8 counter correction retains60KiB/64KiB and all auth/storage/caps; independent r2 closes F1, Postfix actual SDK Unicode/retry/oversize regression4passed/4PGskips, scopedstatic2files; fullbackend evidence retained pre-delta (+10 more)
+Nodes (18): Recorded parent-approved activation from receipt metadata: SDK/root dependencies, one WAL backup,0011→0012 and explicit enablement; no clone/HTTP/tests, Manual Chrome/Mac A2A consent/exchange/revoke and Disable remain pending; sharedtask gated/MVPnotready; source results historical, Recorded implementation plan/Astra r3 approval; requested Sol runtime identity unverified; no model self-attestation, Current source668c36b APPROVE/F1closed; parent activation complete, human A2A pending; retained3131 predates counter fix, Docs-only approval finalization records separate r2APPROVE and honest source/counter/runtime scope; no tests rerun, ReviewF1 one-line shared UTF-8 counter correction retains60KiB/64KiB and all auth/storage/caps; independent r2 closes F1, Postfix actual SDK Unicode/retry/oversize regression4passed/4PGskips, scopedstatic2files; fullbackend evidence retained pre-delta, Retained full Collective3131passed/zero skipped/93.65% over SQLite/PG17.11, pre-Unicode-counter delta (+10 more)
 
 ### Community 261 - "Plan review of Revision 4: REQUIRED CHANGES"
 Cohesion: 0.13
-Nodes (18): Bridge supply chain audit and pinned git installs, Failed dependencies leave dependents blocked, Key page must exist before the bridge login, Resource notifications only after resources subscribe, P0.1 range mismatch O1 to O9 versus O10 to O14, Plan review of Revision 4: REQUIRED CHANGES, Wrapper behaviour for structuredContent unspecified, Revision 5 fixes verified for key page, subscription, dependencies, supply chain and P0.1 (+10 more)
+Nodes (18): P0.1 range mismatch O1 to O9 versus O10 to O14, Wrapper behaviour for structuredContent unspecified, Revision 5 fixes verified for key page, subscription, dependencies, supply chain and P0.1, Approval gate: grep for the escape token returns at least 3, GET /keys/new key page before the bridge, Open user decisions O1 to O17, collective://inbox resource with subscribe capability (withdrawn in Revision 7), Missing reviewer logs for Revision 6 and P1 re-review (+10 more)
 
 ### Community 262 - "LocalOAuthTokenProvider"
 Cohesion: 0.21
-Nodes (8): AuthorizationCode, RefreshToken, LocalOAuthTokenProvider, AccessToken, OAuthClientInformationFull, OAuthToken, CodeExchangeInput, TypedDict
+Nodes (8): LocalOAuthTokenProvider, CodeExchangeInput, AuthorizationCode, RefreshToken, AccessToken, OAuthClientInformationFull, OAuthToken, TypedDict
 
 ### Community 263 - "AgentBoard group"
 Cohesion: 0.22
-Nodes (18): AgentBoard group, Total cost by agent count (5v5 run), Independent group, Median detection delay (5v5 run), Goal price drop detection, LLM calls by agent count (5v5 run), Product page visits (5v5 run), Waiter polls (5v5 run) (+10 more)
+Nodes (18): AgentBoard group, Independent group, Goal price drop detection, Total cost by agent count (5v5 run), Median detection delay (5v5 run), LLM calls by agent count (5v5 run), Product page visits (5v5 run), Waiter polls (5v5 run) (+10 more)
 
 ### Community 264 - "MockRetailerAdapter"
 Cohesion: 0.13
-Nodes (11): WP-F — Agent-optimised HTML UI, `/llms.txt`, demo agent & docs, MockRetailerAdapter, Observation, datetime, From now on the price falls once every `hold_seconds` of the clock (time based)., One price step down (jittered, never below the floor); returns the new price., The price the mock shop currently shows (peeking is not a visit)., Simulate visiting `platform` for `product_key` (see the module docstring for… (+3 more)
+Nodes (11): MockRetailerAdapter, Observation, datetime, WP-F — Agent-optimised HTML UI, `/llms.txt`, demo agent & docs, From now on the price falls once every `hold_seconds` of the clock (time based)., One price step down (jittered, never below the floor); returns the new price., The price the mock shop currently shows (peeking is not a visit)., Simulate visiting `platform` for `product_key` (see the module docstring for… (+3 more)
 
 ### Community 265 - "figma-make/package.json"
 Cohesion: 0.12
-Nodes (16): dependencies, react, react-dom, name, private, type, version, docs_wireframes_figma_make_src_index (+8 more)
+Nodes (16): dependencies, react, react-dom, name, private, type, version, oxfmt (+8 more)
 
 ### Community 266 - "App.tsx"
 Cohesion: 0.34
-Nodes (16): App(), screens, AgentTable(), Asset(), Landing(), PriceHistory(), Product(), Stub() (+8 more)
+Nodes (16): App(), AgentTable(), Asset(), Landing(), PriceHistory(), Product(), Stub(), Task() (+8 more)
 
 ### Community 267 - "report.py"
 Cohesion: 0.16
-Nodes (17): agent_columns(), first_goal(), history_reading(), _label(), Claude Code pilot report: per-agent calls, tokens and cost, AgentBoard vs…, A short tool label: MCP tools without their prefix, browser commands by verb., ISO 8601 (`2026-10-14T00:34:22Z`) or `date -u`'s default (`Wed Oct 14 00:34:22…, (time, price minor, in stock) the agent reported: publishes or CHECK lines. (+9 more)
+Nodes (17): agent_columns(), first_goal(), history_reading(), _label(), readings(), _record_assistant(), _record_tool_use(), to_epoch() (+9 more)
 
 ### Community 268 - "Entry"
 Cohesion: 0.21
-Nodes (9): Entry, _goal_env(), iso_z(), One entry of a wait reply (`kind`, the membership's state, and the goal status…, `moment` as ISO 8601 in UTC with a `Z` suffix, to the second., Seconds of lease left now: the lease at the server's clock, less the time since…, The parent environment without any `AGENTBOARD_*` variable and without the key,…, Run `program` with the entry in a 0600 temp file (deleted after the run). The… (+1 more)
+Nodes (9): Entry, WaitReply, _goal_env(), iso_z(), One entry of a wait reply (`kind`, the membership's state, and the goal status…, `moment` as ISO 8601 in UTC with a `Z` suffix, to the second., Seconds of lease left now: the lease at the server's clock, less the time since…, The parent environment without any `AGENTBOARD_*` variable and without the key,… (+1 more)
 
 ### Community 269 - "board()"
 Cohesion: 0.14
-Nodes (18): ge, HtmlReadAgent, HtmlReadQueue, le, MAX_PAGE_LIMIT, board(), Any, max_length (+10 more)
+Nodes (18): board(), queue_page(), render_page(), _respond(), wants_json(), ge, HtmlReadAgent, HtmlReadQueue (+10 more)
 
 ### Community 270 - "clamp_requested_interval()"
 Cohesion: 0.12
-Nodes (13): NamedTuple, _clamp(), clamp_requested_interval(), poll_after_seconds(), PollInput, Earliest instant a member who left at `left_at` may rejoin (§1.6)., What `poll_after_seconds` needs from one membership., How long an agent may wait before it polls `GET /v1/me` again without missing a… (+5 more)
+Nodes (13): PollInput, TestPollAfterSeconds, TestRejoinAndClamp, _clamp(), clamp_requested_interval(), poll_after_seconds(), rejoin_allowed_at(), NamedTuple (+5 more)
 
 ### Community 271 - "normalize_gtin()"
 Cohesion: 0.15
-Nodes (10): _barcode_digits(), _gtin_check_digit(), normalize_gtin(), Compute the GS1 mod-10 check digit for `body` (the digits before the check…, The ASCII digits of a barcode string (§4): NFKC, every Unicode decimal digit…, Normalise any supported barcode to a zero-padded GTIN-14 string (S5, BL-5).…, The same physical barcode, presented as UPC-A(12) / EAN-13 (0-prefixed) /…, Non-digit separators (dashes/spaces) are stripped before validation. (+2 more)
+Nodes (10): TestNormalizeGtin, _barcode_digits(), _gtin_check_digit(), normalize_gtin(), Compute the GS1 mod-10 check digit for `body` (the digits before the check…, The ASCII digits of a barcode string (§4): NFKC, every Unicode decimal digit…, Normalise any supported barcode to a zero-padded GTIN-14 string (S5, BL-5).…, The same physical barcode, presented as UPC-A(12) / EAN-13 (0-prefixed) /… (+2 more)
 
 ### Community 272 - "recompute_effective_params()"
 Cohesion: 0.16
-Nodes (17): enqueue_param_refresh(), initial_params(), _lower_median_vote(), process_param_refresh(), async_sessionmaker, AsyncSession, What a batch recompute did: queues looked at and queues whose stored values…, Recompute every non-archived queue's effective interval/lease with `settings`… (+9 more)
+Nodes (17): RecomputeResult, enqueue_param_refresh(), initial_params(), _lower_median_vote(), process_param_refresh(), recompute_all_queue_params(), recompute_effective_params(), async_sessionmaker (+9 more)
 
 ### Community 273 - "mount()"
 Cohesion: 0.20
@@ -2457,203 +2458,203 @@ Nodes (18): keyNode(), markers(), mount(), clearBtn(), currentQuery(), fetchFirs
 
 ### Community 274 - "_add_probe_routes()"
 Cohesion: 0.11
-Nodes (6): _add_probe_routes(), Any, FastAPI, Routes that exercise the body reader, typed validation, HTML and the handlers., Drive the app with a raw ASGI scope and scripted inbound messages; return what…, _raw_asgi()
+Nodes (6): Any, FastAPI, _add_probe_routes(), _raw_asgi(), Routes that exercise the body reader, typed validation, HTML and the handlers., Drive the app with a raw ASGI scope and scripted inbound messages; return what…
 
 ### Community 275 - "client_for()"
 Cohesion: 0.20
-Nodes (6): _assert_default_security_headers(), client_for(), prod_env(), SEC-17: `/thing/` is a plain 404 — never a 307 built from the Host header., TestDocsAndRouting, TestSecurityHeaders
+Nodes (6): TestDocsAndRouting, TestSecurityHeaders, _assert_default_security_headers(), client_for(), prod_env(), SEC-17: `/thing/` is a plain 404 — never a 307 built from the Host header.
 
 ### Community 276 - "TestSetIfAbsent"
 Cohesion: 0.11
-Nodes (5): AM-2 / Amendment U-5: a route-set security header is never overwritten; a route…, `/llms.txt` keeps its public cache header (no-store is only the default)., `/skill.md` (T-227) keeps its public cache header like `/llms.txt`., HTML keeps its own (hashed-style) CSP; the API default would break it., TestSetIfAbsent
+Nodes (5): TestSetIfAbsent, AM-2 / Amendment U-5: a route-set security header is never overwritten; a route…, `/llms.txt` keeps its public cache header (no-store is only the default)., `/skill.md` (T-227) keeps its public cache header like `/llms.txt`., HTML keeps its own (hashed-style) CSP; the API default would break it.
 
 ### Community 277 - "world()"
 Cohesion: 0.19
-Nodes (13): consensus_obj(), memberships(), person(), Any, Everything `stub-consensus` adds: per-queue rounds, latest statuses, goals,…, `stub-consensus` data: queues in every consensus state (UI_SPEC 10.9 /…, `/v1/me` memberships of `stub-consensus` (holder fields of addendum 18.1.5;…, _round() (+5 more)
+Nodes (13): consensus_obj(), memberships(), person(), _round(), _status(), _vote(), world(), test_stub_consensus_statuses_match_dto_when_consensus_lands() (+5 more)
 
 ### Community 278 - "Architect plan log for T-235 (parallel verification)"
 Cohesion: 0.17
-Nodes (17): Architect plan log for T-235 (parallel verification), Batch size k = min(required minus agree, majority minus reject) is cost-neutral, T-235 parallel verification batches with verification_leases, T-235 sealed batch answers hidden until reveal, Coder log for T-235 WP-A and WP-B, lock_queue helper using FOR NO KEY UPDATE, Plan reviewer log for T-235 (plan review and re-reviews), Lock the queue first to avoid Postgres deadlocks (+9 more)
+Nodes (17): T-235 parallel verification batches with verification_leases, T-235 sealed batch answers hidden until reveal, lock_queue helper using FOR NO KEY UPDATE, M-1 major: concurrent grants raise IntegrityError on Postgres, B-1 blocker: sealed vote leaked through a dispute of another claim, A1: model invents idempotency keys because schema is a bare string, T-235 5 vs 5 median detection 52 s with one parallel batch, AgentBoard cost flat in N while cost share falls with N (+9 more)
 
 ### Community 279 - "PLAN_agents_collective.md (Revision 10 plan)"
 Cohesion: 0.15
-Nodes (17): Invite elicitation URL is exactly the join path, Message metadata key namespaced under extension URI, Self-contained boundary probe imports, Public Agent Card advertises HTTP bearer only, Conditional UPDATE gives one refresh winner, Replay rules for refresh tokens, Plan re-check of Revision 3: APPROVE, Invite link and short code with rate limits (+9 more)
+Nodes (17): Invite elicitation URL is exactly the join path, Message metadata key namespaced under extension URI, Self-contained boundary probe imports, Binding decisions U1 to U4, Plan re-check of Revision 3: APPROVE, PLAN_agents_collective.md (Revision 10 plan), Public Agent Card advertises HTTP bearer only, Conditional UPDATE gives one refresh winner (+9 more)
 
 ### Community 280 - "Checkpoint documentation R2 approval"
 Cohesion: 0.13
-Nodes (17): R2 checkpoint plan approval, Checkpoint plan review R2 approval, Conditional focused-hour forecast, No measured productivity comparison, Two-commit frozen graph procedure, R2 documentation APPROVE, Checkpoint documentation R2 approval, Accepted source and forecast evidence (+9 more)
+Nodes (17): Conditional focused-hour forecast, Focused-hour forecast attribution, Accepted source and forecast evidence, Agents Collective browser scope correction, Checkpoint documentation writer receipt, Two-commit frozen graph procedure, Agents Collective MVP status, Bounded product-name correction (+9 more)
 
 ### Community 281 - "Agents Collective documentation and operations index"
 Cohesion: 0.12
-Nodes (17): WAL-consistent exclusive SQLite backup, P2B1 local handoff verified, Local additive0002 to0003 migration, No human credential or cookie replay, Cookie-free local HTTP smoke, Factual six-document handoff sync, Local A2A source668c36b approved and activated; manual Chrome/Mac acceptance pending, MVP not ready, Parent-recorded backup-only0012 activation and retained session5178; no clone/HTTP/functional test, no manual Disable acceptance (+9 more)
+Nodes (17): WAL-consistent exclusive SQLite backup, P2B1 local handoff verified, Local additive0002 to0003 migration, No human credential or cookie replay, Agents Collective documentation and operations index, Factual six-document handoff sync, Cookie-free local HTTP smoke, Local A2A source668c36b approved and activated; manual Chrome/Mac acceptance pending, MVP not ready (+9 more)
 
 ### Community 282 - "Gate I verifier-i report"
 Cohesion: 0.13
-Nodes (17): verifier-i log, Console AX/DOM accessibility audit, Real-backend console scenarios (disputed, out of stock, currency, stale, turn), T-124 CDP proof on stub-large (with pre-fix control), /llms.txt agent contract, Gate H whole-tree gate report, Gate H live smoke and 2-agent demo, NEW-1 My agent tab freeze (me.js fill loop) (+9 more)
+Nodes (17): /llms.txt agent contract, Console AX/DOM accessibility audit, Real-backend console scenarios (disputed, out of stock, currency, stale, turn), T-124 CDP proof on stub-large (with pre-fix control), Gate H live smoke and 2-agent demo, NEW-1 My agent tab freeze (me.js fill loop), Gate H Part 1 whole-tree checks (lint, types, 1910 tests, wheel), Gate H task-list audit (stale DONE rows, doc nits) (+9 more)
 
 ### Community 283 - "BL-3 Assignee false price fires goal_reached instantly"
 Cohesion: 0.12
-Nodes (17): CR-10 In-memory rate-limit bucket store never pruned, CR-1 Enums not DB-enforced, CR-2 Non-UTC observed_at persisted shifted, CR-4 Default lease breaks short-interval create, FR coverage table FR-1..FR-12 verified, Code review verdict: approve with changes (25 findings), BL-11 Unbounded growth and O(n) publish/tick work, BL-12 goal_reached ignores in_stock, staleness, disputes (+9 more)
+Nodes (17): CR-10 In-memory rate-limit bucket store never pruned, CR-1 Enums not DB-enforced, CR-2 Non-UTC observed_at persisted shifted, CR-4 Default lease breaks short-interval create, FR coverage table FR-1..FR-12 verified, BL-11 Unbounded growth and O(n) publish/tick work, BL-12 goal_reached ignores in_stock, staleness, disputes, BL-2 Queue creator controls interval, lease, title forever (+9 more)
 
 ### Community 284 - "Code review: T-219 goal status monotonicity"
 Cohesion: 0.20
-Nodes (17): Code review: T-219 goal status monotonicity, Agreeing-run goal status rule (DESIGN_ADDENDUM 18.13), Bounded look-back and per-platform window query, CR-T219-1 stale disputed_root_ids docstring (Low), CR-T219-2 untested extra-query performance claim (Low), CR-T219-3 no direct _agreeing_run_rows partition test (Low), CR-T219-5 MCP get_latest_status description (Nit), CR-T219-7 stop rules live in two places (Nit) (+9 more)
+Nodes (17): Bounded look-back and per-platform window query, CR-T219-1 stale disputed_root_ids docstring (Low), CR-T219-2 untested extra-query performance claim (Low), CR-T219-3 no direct _agreeing_run_rows partition test (Low), CR-T219-5 MCP get_latest_status description (Nit), CR-T219-7 stop rules live in two places (Nit), _ends_run stop rule (disputed, rejected, goal shortfall), T-219 review verdict: APPROVE after T-221 re-check (+9 more)
 
 ### Community 285 - "pages.tsx"
 Cohesion: 0.21
-Nodes (15): agents, finance, news, products, series, sources, tasks, Finance() (+7 more)
+Nodes (15): Finance(), Overview(), OverviewCard(), Shopping(), Travel(), Trends(), ImgBox(), agents (+7 more)
 
 ### Community 286 - "_price_model()"
 Cohesion: 0.14
-Nodes (16): call_tokens(), price_call(), price_for(), _price_model(), price_note(), _price_side_remainder(), rate(), Rates (+8 more)
+Nodes (16): Rates, call_tokens(), price_call(), price_for(), _price_model(), price_note(), _price_side_remainder(), rate() (+8 more)
 
 ### Community 287 - "CollectiveRequestHandler"
 Cohesion: 0.37
-Nodes (4): RequestHandler, CollectiveRequestHandler, Any, ServerCallContext
+Nodes (4): CollectiveRequestHandler, RequestHandler, Any, ServerCallContext
 
 ### Community 288 - "Pruning excluded source nodes during incremental merge"
 Cohesion: 0.14
-Nodes (16): Collective graph acceptance checks, Agents Collective graph refresh run, Excluded-source pruning during graph merge, Semantic cache partial-read coverage gap, Graphify refresh plan review, Graphify plan review verdict and required changes, Graphify plan authoring record, Manifest exclusion can leave graph nodes orphaned (+8 more)
+Nodes (16): Collective graph acceptance checks, Excluded-source pruning during graph merge, Semantic cache partial-read coverage gap, Graphify plan review verdict and required changes, Manifest exclusion can leave graph nodes orphaned, Outdated status statements identified for reconciliation, Partial cached-document reads, Pruning excluded source nodes during incremental merge (+8 more)
 
 ### Community 289 - "code_norm()"
 Cohesion: 0.14
-Nodes (14): 5.1 Identifier priority (strongest wins), 5.1a Identity limitations & agent guidance (R7, S6), 5.2 Exact-match search (FR-2), 5. Canonical task identity, code_norm(), _fold_text(), The confusable script (`LATIN`/`CYRILLIC`/`GREEK`) of a letter, else `None`., Drop combining marks that follow a Latin base letter (`Café` -> `Cafe`), keep… (+6 more)
+Nodes (14): TestCodeNorm, code_norm(), _fold_text(), _script_of(), _strip_latin_diacritics(), 5.1 Identifier priority (strongest wins), 5.1a Identity limitations & agent guidance (R7, S6), 5.2 Exact-match search (FR-2) (+6 more)
 
 ### Community 290 - "OAuth Token Store"
 Cohesion: 0.12
-Nodes (16): Atomic Authorization Code Redemption, Signed Browser Nonce Binding, Bounded Consent And Code Cleanup, Durable OAuth Consent Lifecycle, Explicit Browser Consent Decision, Origin And CSRF Consent Gate, Typed OAuth Login Continuation, Unmounted Consent Composition (+8 more)
+Nodes (16): Atomic Authorization Code Redemption, Durable OAuth Consent Lifecycle, Origin And CSRF Consent Gate, Typed OAuth Login Continuation, Unmounted Consent Composition, OAuth Token Store, Purpose Bound Revocation Lookup, Request Scoped OAuth SDK Provider (+8 more)
 
 ### Community 291 - "evaluate_goal()"
 Cohesion: 0.14
-Nodes (12): T-226 merge review (origin/main into t226-member-cost), count_own_claims flag, evaluate_goal(), Evaluate one reader's goal per platform (§3.6, §18.13). `goal` is `None` for a…, SEC-T219-2: an independently corroborated `S` does not stand under a row whose…, INV-12, brute force: appending an undisputed, goal-meeting update (not on a…, SEC-T219-1/-2 brute force: a reader never reads `met` through a row that has a…, read() (+4 more)
+Nodes (12): TestNoMetAcrossAShortfall, evaluate_goal(), read(), shape(), read(), make(), Evaluate one reader's goal per platform (§3.6, §18.13). `goal` is `None` for a…, SEC-T219-2: an independently corroborated `S` does not stand under a row whose… (+4 more)
 
 ### Community 292 - "_judge()"
 Cohesion: 0.14
-Nodes (16): T-228 WP-C2 review (chaos mode), call watchdog and call cap, lib.sh, _error_body(), _error_code(), _ipv4_literal(), _is_envelope(), _judge() (+8 more)
+Nodes (16): _error_body(), _error_code(), _ipv4_literal(), _is_envelope(), _judge(), _private_url(), _registered_webhook(), The `error` object of a §12.3 envelope in a result text, or None. (+8 more)
 
 ### Community 293 - "collect_run()"
 Cohesion: 0.18
-Nodes (16): classify(), collect_run(), state_at(), early_stopped(), Any, ModuleType, Epoch seconds of every scheduled store change in `changes.jsonl`., Split wrong observations into (wrong, boundary). Boundary: stamped before a… (+8 more)
+Nodes (16): classify(), collect_run(), state_at(), early_stopped(), schedule_changes(), warn(), wrong_reading_times(), wrong_status_times() (+8 more)
 
 ### Community 294 - "_serve()"
 Cohesion: 0.12
-Nodes (13): build_client(), _handled_signals(), AsyncClient, Signals, The client to the server. Over plain http (loopback only, see `check_base_url`)…, SIGTERM always. SIGHUP and SIGINT only when they were not ignored at start:…, The validated command line., _serve() (+5 more)
+Nodes (13): WaiterConfig, WebhookWorker, build_client(), _handled_signals(), _serve(), _stop_on_signal(), AsyncClient, Signals (+5 more)
 
 ### Community 295 - "_log_sink()"
 Cohesion: 0.16
-Nodes (16): file_sink(), write(), _kill_group(), _log_sink(), _note(), Path, SIGKILL the hook's process group (its id is the leader's pid), so `kill_after`…, SIGKILL the hook's process group until it is empty, for at most… (+8 more)
+Nodes (16): file_sink(), write(), _kill_group(), _log_sink(), _note(), run_program(), stderr_sink(), _sweep_group() (+8 more)
 
 ### Community 296 - "test_verify_and_reset_flow_logs_no_token_link_address_or_mail_text"
 Cohesion: 0.18
-Nodes (16): app(), client(), _everything(), _isolation(), async_sessionmaker, AsyncClient, AsyncSession, FastAPI (+8 more)
+Nodes (16): app(), client(), _everything(), _isolation(), test_no_secret_reaches_any_log_record(), test_verify_and_reset_flow_logs_no_token_link_address_or_mail_text(), async_sessionmaker, AsyncClient (+8 more)
 
 ### Community 297 - "AsyncSession"
 Cohesion: 0.26
-Nodes (10): async_sessionmaker, AsyncSession, BaseException, parametrize, usefixtures, `begin_nested()` as the very first statement must not commit on RELEASE., _scratch_value(), TestConcurrentReadThenWrite (+2 more)
+Nodes (10): TestConcurrentReadThenWrite, TestSavepointAtomicity, _scratch_value(), racer(), async_sessionmaker, AsyncSession, BaseException, parametrize (+2 more)
 
 ### Community 298 - "Stub"
 Cohesion: 0.12
-Nodes (10): Handler, MockTransport, Request, Response, Records every request the installer makes, and answers with `respond`., Run, Stub, test_a_network_error_is_exit_1_with_a_message() (+2 more)
+Nodes (10): Run, Stub, test_a_network_error_is_exit_1_with_a_message(), test_an_oversized_chunked_body_is_cut_off_while_streaming(), test_an_oversized_content_length_is_refused_before_reading_the_body(), Handler, MockTransport, Request (+2 more)
 
 ### Community 299 - "P3a1 single-human workspace foundation"
 Cohesion: 0.13
-Nodes (15): Cookie-only console transport staging, Existing identity-only credential contract, Invited groups and human-owned boundaries, P3a2 invitation and explicit human acceptance boundary, P3a1 single-human workspace foundation, Workspace and owner-membership foundation, Conjunctive handoff acceptance gates, Guarded local handoff execution flow (+7 more)
+Nodes (15): Existing identity-only credential contract, Invited groups and human-owned boundaries, P3a2 invitation and explicit human acceptance boundary, Conjunctive handoff acceptance gates, Guarded local handoff execution flow, Forward-only migration and recovery constraints, Fresh ownership and configuration preflight, Nine-path reviewed local commit and postcommit binding (+7 more)
 
 ### Community 300 - "Mailer"
 Cohesion: 0.16
-Nodes (7): EmailMessage, Mailer, MailMessage, Protocol, `smtplib` in a worker thread, one connection per message., Sends one message or raises., SmtpMailer
+Nodes (7): Mailer, SmtpMailer, EmailMessage, MailMessage, Protocol, `smtplib` in a worker thread, one connection per message., Sends one message or raises.
 
 ### Community 301 - "parametrize"
 Cohesion: 0.16
-Nodes (6): parametrize, DR-10 / DR-9: cross-field checks between rotation and trust-model timings., T-237: E-1 is retired (the clamp makes R >= CLOCK_SKEW_SECONDS unnecessary)., `SCHEMA_CHECK` (T-130): strict by default, warn/off are the documented escape…, TestSchemaCheckSetting, TestTrustModelValidators
+Nodes (6): TestSchemaCheckSetting, TestTrustModelValidators, parametrize, DR-10 / DR-9: cross-field checks between rotation and trust-model timings., T-237: E-1 is retired (the clamp makes R >= CLOCK_SKEW_SECONDS unnecessary)., `SCHEMA_CHECK` (T-130): strict by default, warn/off are the documented escape…
 
 ### Community 302 - "P1 code review: REQUIRED CHANGES, no critical"
 Cohesion: 0.22
-Nodes (14): P1-F01 to P1-F12 fix list for the P1 code review, Postgres run as an open P1 exit criterion (O18), collective-postgres CI job, API docs routes served in production, Two error codes for the 401 status, CollectiveError dropped the headers attribute, Settings repr exposes secrets, P1 code review: REQUIRED CHANGES, no critical (+6 more)
+Nodes (14): Postgres run as an open P1 exit criterion (O18), collective-postgres CI job, API docs routes served in production, Two error codes for the 401 status, CollectiveError dropped the headers attribute, P1 test run results, Unnamed primary key in baseline migration, Weak tests in the P1 suite (+6 more)
 
 ### Community 303 - "norm()"
 Cohesion: 0.16
-Nodes (10): Approach, Reasoning highlights (why the big findings exist), Result, security-reviewer-logic (T5b) — business-logic / abuse-case review, Things that did not work / mistakes on my side, What I ran (all against my own local instance / in-process), norm(), Normalise a brand-like string (§4): fold, drop punctuation *to spaces*, then… (+2 more)
+Nodes (10): TestNorm, norm(), Approach, Reasoning highlights (why the big findings exist), Result, security-reviewer-logic (T5b) — business-logic / abuse-case review, Things that did not work / mistakes on my side, What I ran (all against my own local instance / in-process) (+2 more)
 
 ### Community 304 - "Plan: Figma UI PR release (T238/T241/T242/T243)"
 Cohesion: 0.22
-Nodes (14): Figma UI release execution log (2026-10-23), certifi 2026.7.22 to 2026.10.19 lockfile repair, NO_VERSION release policy: no version or changelog edit, Release planning log (ship-plan), Release sequence: freeze, verify, stage, commit, push, PR, Independent shipping plan review (REQUIRED CHANGES then APPROVE), Bounded reuse of approved reviews and required check gates, Explicit pre-publication secrets gate on staged payload (+6 more)
+Nodes (14): certifi 2026.7.22 to 2026.10.19 lockfile repair, Release sequence: freeze, verify, stage, commit, push, PR, Amendment 9: certifi-only lock update to clear strict audit, Exact 83-path staging allowlist, Pinned merge commits de6ad43 and 578b97b, Semantic integration checks: aiModel, batch evaluators, sealed votes, Figma UI release execution log (2026-10-23), Release planning log (ship-plan) (+6 more)
 
 ### Community 305 - "test_messaging_grants.py"
 Cohesion: 0.27
-Nodes (13): agents_collective_models, agents_collective_services, Test definitions: Task-only permissions never enable messaging or workspace read, path(), Any, parametrize, Consent stays independent of read grants and uses existing human security…, test_controls_validate_csrf_member_key_and_flag() (+5 more)
+Nodes (13): path(), test_controls_validate_csrf_member_key_and_flag(), test_cross_owner_key_and_stale_member_grants(), test_explicit_consent_revoke_and_no_events(), test_messaging_caps_and_no_implicit_read(), test_native_form_and_key_binding(), test_task_permissions_do_not_enable_messaging(), Any (+5 more)
 
 ### Community 306 - "createPoller()"
 Cohesion: 0.26
-Nodes (14): 14.1 Payload & signature, 14.2 Replay protection, 14.3 Retries & delivery log, 14.4 SSRF protection (mandatory), 14. Webhooks, createPoller(), arm(), clearTimers() (+6 more)
+Nodes (14): createPoller(), arm(), clearTimers(), emit(), handleError(), phase(), resume(), run() (+6 more)
 
 ### Community 307 - "Gate P stub R1 board screenshot"
 Cohesion: 0.14
-Nodes (14): Gate P stub R1 board screenshot, Search, rotation, archive, sort filter panel, Board queues table (Members, Publishers 24h columns), Agent-written text untrusted info banner, Gate Q board tracking screenshot, Tracking column replacing Members, with Checking now badges, Board page 1280 light screenshot, Board filters (search, rotation, archived, sort) (+6 more)
+Nodes (14): Search, rotation, archive, sort filter panel, Board queues table (Members, Publishers 24h columns), Tracking column replacing Members, with Checking now badges, Board filters (search, rotation, archived, sort), Board queue table (Queue, Product key, Rotation, Next, Tracking, Publishers), Rotation status badges (Waiting, Checking now, You're checking, Verifying), Gate P stub R1 board screenshot, Gate Q board tracking screenshot (+6 more)
 
 ### Community 308 - "Account page after key rotation (1280 light)"
 Cohesion: 0.15
-Nodes (14): Your agents table (name, agent id, queues, status), Account page after key rotation (1280 light), Your new API key banner (shown once, hides in 60 s, I've saved it), Show key / Rotate key controls with warning that rotation stops current key, Sign-ins card with Sign out everywhere, Account page with key revealed (1280 light), Your API key panel with Hide key and auto-hide in 60 s, Sign-in page after signing out everywhere (1280 light) (+6 more)
+Nodes (14): Your agents table (name, agent id, queues, status), Your new API key banner (shown once, hides in 60 s, I've saved it), Show key / Rotate key controls with warning that rotation stops current key, Sign-ins card with Sign out everywhere, Your API key panel with Hide key and auto-hide in 60 s, Notice: You're signed out everywhere, Email/API key tabbed sign-in form with password Show toggle and remember-in-tab checkbox, Signup form: email, password (min 12 chars), confirm password, Create my API key now checkbox (+6 more)
 
 ### Community 309 - "vite.config.ts"
 Cohesion: 0.15
-Nodes (7): figmaReactRefreshBoundaryFallback(), FigmaSiteConfiguration, ref_figma_make_site_json, ref_node_path, @tailwindcss/vite, vite, @vitejs/plugin-react
+Nodes (7): FigmaSiteConfiguration, figmaReactRefreshBoundaryFallback(), @tailwindcss/vite, vite, @vitejs/plugin-react, ref_figma_make_site_json, ref_node_path
 
 ### Community 310 - "test_console_keys.py"
 Cohesion: 0.24
-Nodes (12): Any, LogCaptureFixture, MonkeyPatch, parametrize, Actual cookie/session/service/DB flows and CSRF/owner isolation., test_csrf_denial_never_mutates_keys_or_audit(), test_duplicate_malformed_bounded_input(), test_invalid_sessions_fail_closed() (+4 more)
+Nodes (12): test_csrf_denial_never_mutates_keys_or_audit(), test_duplicate_malformed_bounded_input(), test_invalid_sessions_fail_closed(), test_json_and_optional_form_ttl_create_then_admission_removal_denies_management(), test_owner_forms_json_one_time_output_and_cookie_bearer_separation(), test_session_db_error_safe_endpoint(), test_strict_json_rejects_authority_ttl_and_bad_input(), Any (+4 more)
 
 ### Community 311 - "test_task_api.py"
-Cohesion: 0.29
-Nodes (12): Test definitions: Strict cookieforms/CSRF/escaping, cursoractor/workspace scope, paginated taskcontrolcomposition/sessionfreshness and direct readbudgets, Any, parametrize, Native JSON/form task boundaries, escaping and strict inputs., test_composed_controls_revalidate_original_session(), expires_after_list(), test_composed_task_controls_reuse_paginated_agent_list(), test_cursor_cannot_cross_actor_or_workspace() (+4 more)
+Cohesion: 0.25
+Nodes (14): Any, parametrize, Test definitions: Strict cookieforms/CSRF/escaping, cursoractor/workspace scope, paginated taskcontrolcomposition/sessionfreshness and direct readbudgets, test_invalid_task_inputs_have_no_success_effects(), test_forms_escaping_viewer_and_csrf(), test_cursor_scoping_and_bounded_pages(), test_cursor_cannot_cross_actor_or_workspace(), test_composed_task_controls_reuse_paginated_agent_list() (+6 more)
 
 ### Community 312 - "_fernet_key()"
 Cohesion: 0.22
-Nodes (5): _fernet_key(), DR-10: non-fatal warnings; silent with the defaults and the fast-demo settings., §18.1.11: dev starts without `API_KEY_ENC_KEY` and says so (one warning)., T-237: W-1 is retired. The server stores min(observed_at, receipt time), so a…, TestConfigWarnings
+Nodes (5): TestConfigWarnings, _fernet_key(), DR-10: non-fatal warnings; silent with the defaults and the fast-demo settings., §18.1.11: dev starts without `API_KEY_ENC_KEY` and says so (one warning)., T-237: W-1 is retired. The server stores min(observed_at, receipt time), so a…
 
 ### Community 313 - "SettingsFactory"
 Cohesion: 0.22
-Nodes (5): SettingsFactory, CR-4: the DB CHECKs (`30..86400`, `10 <= lease <= interval`) always hold., DR-10: the old `MIN_LEASE <= QUEUE_MIN_INTERVAL` rule is gone; a lease never…, TestDefaults, TestQueueParameterBounds
+Nodes (5): TestDefaults, TestQueueParameterBounds, SettingsFactory, CR-4: the DB CHECKs (`30..86400`, `10 <= lease <= interval`) always hold., DR-10: the old `MIN_LEASE <= QUEUE_MIN_INTERVAL` rule is gone; a lease never…
 
 ### Community 314 - "AsyncClient"
 Cohesion: 0.16
-Nodes (5): AsyncClient, parametrize, SEC-21: generated clients can discover that Bearer auth is required., TestOpenApi, TestRequestId
+Nodes (5): TestOpenApi, TestRequestId, AsyncClient, parametrize, SEC-21: generated clients can discover that Bearer auth is required.
 
 ### Community 315 - "TestThemeTokens"
 Cohesion: 0.22
-Nodes (3): T-212: both dark blocks are identical and define every new token; shadows stay…, R3: test consumed normal-text pairs, not just page surface tokens., TestThemeTokens
+Nodes (3): TestThemeTokens, T-212: both dark blocks are identical and define every new token; shadows stay…, R3: test consumed normal-text pairs, not just page surface tokens.
 
 ### Community 316 - "Collective P1 closeout verification"
 Cohesion: 0.15
-Nodes (13): Boundary probe negative control, Migration constraint naming, Agents Collective P1 fixes F01–F12, Collective P1 Closeout Plan, Fresh PostgreSQL Closeout Gate, P1-F01–F12 review approval, Collective health and readiness proof, Collective P1 closeout verification (+5 more)
+Nodes (13): Collective P1 Closeout Plan, Fresh PostgreSQL Closeout Gate, P1-F01–F12 review approval, Collective health and readiness proof, PostgreSQL 17 migration and test verification, U2 exception and protected-path controls, Collective P1 closeout verification, CI quality and supply-chain gate (+5 more)
 
 ### Community 317 - "P2A graph runner checkpoint"
 Cohesion: 0.14
-Nodes (13): Unmeasured native semantic usage, P2A full semantic and AST coverage, P2A graph runner checkpoint, Full-record hyperedge multiset audit, P2A pending input queue, Super-constructor extraction artifact, P2A snapshot 13518 nodes, Amendment1 digest-bound APPROVE (+5 more)
+Nodes (13): P2A full semantic and AST coverage, P2A snapshot 13518 nodes, Checkpoint Amendment1 independent approval, P2A graph runner checkpoint, Full-record hyperedge multiset audit, Latest-input freeze and semantic freshness, Amendment commit2 allowlist, Unmeasured native semantic usage (+5 more)
 
 ### Community 318 - "Pivot memo review: REQUIRED CHANGES"
 Cohesion: 0.21
-Nodes (13): A2A cannot reach in-app chat assistants directly, Per-member A2A mailbox proxy, nodeterm.dev reference is a local single-user canvas, Shared operations layer for REST, MCP and A2A, Plugin source outside version control, Pull-only event delivery with capped long poll, Rename AgentBoard to Agents Collective, Retail price-watch code and tests to retire (+5 more)
+Nodes (13): nodeterm.dev reference is a local single-user canvas, Plugin source outside version control, Rename AgentBoard to Agents Collective, Retail price-watch code and tests to retire, server.py split into per-area tool modules, Outbound peer calls reuse the webhook SSRF guard, watch_service long poll becomes the workspace event inbox, Pivot memo review: REQUIRED CHANGES (+5 more)
 
 ### Community 319 - "Verdict: MVP works end-to-end with minor issues"
 Cohesion: 0.17
-Nodes (12): Admin CLI recomputes queue interval from CLI-side settings, E2E MVP run: works with minor issues (steps A-J), Register limit 10/h/IP hit during runs, Shared poller key trips 120/min per-agent limit, Defect 2: admin CLI persists interval from CLI-side settings, Defect 7: CLI config.dev_mode noise and '1 members', Defect 6: demo docs omit register limit, Defect 5: PUT goal flat body undocumented in llms.txt (+4 more)
+Nodes (12): E2E MVP run: works with minor issues (steps A-J), Register limit 10/h/IP hit during runs, Shared poller key trips 120/min per-agent limit, Defect 2: admin CLI persists interval from CLI-side settings, Defect 7: CLI config.dev_mode noise and '1 members', Defect 6: demo docs omit register limit, Defect 5: PUT goal flat body undocumented in llms.txt, Defect 4: history table columns clipped at 1280 px (+4 more)
 
 ### Community 320 - "AgentBoard Console web UI"
 Cohesion: 0.21
-Nodes (13): AgentBoard Console web UI, Gate S2 screenshot: queue cards page, 375px dark mobile, Consensus card gallery with per-platform latest prices (12 platforms, statuses Corroborated/Unverified/Detailed/Rejected), Quiet settings, flags and history sections, Rotation panel (checking now, lease ends countdown), Gate T screenshot: signed-out sign-in page, Email/API key tabbed sign-in form, Gate T screenshot: sign-up form (+5 more)
+Nodes (13): AgentBoard Console web UI, Consensus card gallery with per-platform latest prices (12 platforms, statuses Corroborated/Unverified/Detailed/Rejected), Quiet settings, flags and history sections, Rotation panel (checking now, lease ends countdown), Email/API key tabbed sign-in form, Create-account form with confirm password and create-API-key option, Your agents table (default agent, queues, status), One-time API key reveal panel with hide countdown and Rotate key (+5 more)
 
 ### Community 321 - "agentboard/mcp_server/schema_slim.py"
 Cohesion: 0.22
-Nodes (11): copy, Any, Mechanical, lossless slimming of MCP tool input schemas (T-219 plan C.2, rules…, The slimmed copy of one tool's input schema (`parameters`)., _schema(), slim_schema(), Any, Lossless slimming of MCP tool input schemas for Agents Collective (plan P1.11,… (+3 more)
+Nodes (11): _schema(), slim_schema(), _schema(), slim_schema(), test_slim_schema_golden(), Any, Any, Mechanical, lossless slimming of MCP tool input schemas (T-219 plan C.2, rules… (+3 more)
 
 ### Community 322 - "Owned OAuth-family agent registration at /console/agents"
 Cohesion: 0.21
-Nodes (13): Historical planning/checkpoint: Previous checkpoint: Owned OAuth-family agent registration at /console/agents, Historical planning/checkpoint: Previous checkpoint: Workspace grant binds to the exact current membership generation, Historical planning/checkpoint: Previous checkpoint: Explicit workspace:read grant, Historical planning/checkpoint: Previous checkpoint: Refresh within a family retains binding, Historical planning/checkpoint: Previous checkpoint: Revocation blocks subsequent authorized reads but cannot recall delivered content, Historical planning/checkpoint: Previous checkpoint: Registration, identity and human membership alone grant no agent access, Historical planning/checkpoint: Previous checkpoint: Registration binds an agent to one owned active OAuth family, Historical planning/checkpoint: Previous checkpoint: Each user retains runtime, credentials, private context, budget and approvals (+5 more)
+Nodes (13): Historical planning/checkpoint: Previous checkpoint: Owned OAuth-family agent registration at /console/agents, Historical planning/checkpoint: Previous checkpoint: Explicit workspace:read grant, Historical planning/checkpoint: Previous checkpoint: Refresh within a family retains binding, Historical planning/checkpoint: Previous checkpoint: Revocation blocks subsequent authorized reads but cannot recall delivered content, Historical planning/checkpoint: Previous checkpoint: Registration binds an agent to one owned active OAuth family, Historical planning/checkpoint: Previous checkpoint: Historical source behavior: terminal disable blocks reads; live/manual disable remains untested, Historical planning/checkpoint: Previous checkpoint: workspace_get freshly rechecks credential, owner, enabled registration, exact membership generation and grant in its transaction, Historical planning/checkpoint: Previous checkpoint: workspace_get returns workspace metadata and brief with effective viewer role (+5 more)
 
 ### Community 323 - "18.10 Email verification and reset-by-email (WP-EMAIL)"
 Cohesion: 0.23
-Nodes (13): Accounts abuse cases (18.1.9), Account endpoints (/v1/auth/*, /v1/account*), email_hash (HMAC-SHA256 keyed by API_KEY_PEPPER), email_not_verified gate in require_rate_limit (E-2, E-3), email_tokens table (abv_/abr_ tokens), 18.10 Email verification and reset-by-email (WP-EMAIL), Password hashing (scrypt, maxmem, semaphore, B3), Reset by email flow (E-6, E-7, confirm B3 order) (+5 more)
+Nodes (13): Account endpoints (/v1/auth/*, /v1/account*), email_not_verified gate in require_rate_limit (E-2, E-3), email_tokens table (abv_/abr_ tokens), User disable, deactivate and operator admin CLI, email_hash (HMAC-SHA256 keyed by API_KEY_PEPPER), Reset by email flow (E-6, E-7, confirm B3 order), Per-user quotas and rate-limit buckets (login failures B4, password re-entry, S7 reads), Email token lifecycle (spend_tokens) (+5 more)
 
 ### Community 324 - "untrusted.js"
 Cohesion: 0.41
@@ -2661,31 +2662,31 @@ Nodes (10): segmentNodes(), text(), codeLabel(), hiddenLabel(), hiddenTitle(), i
 
 ### Community 325 - "TestTextIdentifierNormalisation"
 Cohesion: 0.15
-Nodes (4): CR-22: CJK brands work and different non-ASCII brands never collapse., CR-22 false merge: non-ASCII letters no longer vanish (`Caf\u00e9` != `Caf`)., NFKC turns one code point into up to ~18; the cap keeps `product_key` bounded., TestTextIdentifierNormalisation
+Nodes (4): TestTextIdentifierNormalisation, CR-22: CJK brands work and different non-ASCII brands never collapse., CR-22 false merge: non-ASCII letters no longer vanish (`Caf\u00e9` != `Caf`)., NFKC turns one code point into up to ~18; the cap keeps `product_key` bounded.
 
 ### Community 326 - "MonkeyPatch"
 Cohesion: 0.17
-Nodes (5): LogCaptureFixture, MonkeyPatch, The plain comma-separated env form works (no JSON needed)., TestGetSettings, TestListParsing
+Nodes (5): TestGetSettings, TestListParsing, LogCaptureFixture, MonkeyPatch, The plain comma-separated env form works (no JSON needed).
 
 ### Community 327 - "T-237 server clamp of observed_at to receipt time (INV-15)"
 Cohesion: 0.24
-Nodes (12): Architect plan log for T-237 (recheck wait), Verification recheck shortened from 120 s to 10 s, T-237 server clamp of observed_at to receipt time (INV-15), Coder log for T-237 (shorten recheck wait), Clamp applied once in _check_observation for all publish turns, Plan reviewer log for T-237 (CHANGES REQUIRED then APPROVED), Slow-clock margin analysis for honest and lying publishers, Code review log for T-237 (clamp and recheck) (+4 more)
+Nodes (12): T-237 server clamp of observed_at to receipt time (INV-15), Clamp applied once in _check_observation for all publish turns, Slow-clock margin analysis for honest and lying publishers, Mutation run: T-237 tests fail when the clamp is removed, T-237 5 vs 5 median detection 44 s with 5 s recheck, observed_at sanity rules: future skew and maximum age (section 8), Architect plan log for T-237 (recheck wait), Coder log for T-237 (shorten recheck wait) (+4 more)
 
 ### Community 328 - "Broad pkill -f incident against process hygiene rule"
 Cohesion: 0.20
-Nodes (12): fixer-lt-store T-206 and T-208 store seed profile log, POST operator run start route in the store app, Broad pkill -f incident against process hygiene rule, build_merge deduplication and dangling edge drop, graphify --update incremental flow, graphify-runner log incremental and full refresh runs, External AST-only graphify update at 00:45:57, investigator-2 log on stray process and graph rebuild (+4 more)
+Nodes (12): POST operator run start route in the store app, build_merge deduplication and dangling edge drop, graphify --update incremental flow, External AST-only graphify update at 00:45:57, Stray zsh -c wrapper PID 6371 killed by PID, OWASP review findings SEC-1 and SEC-3, Uvicorn default proxy header trust bypasses register rate limit, fixer-lt-store T-206 and T-208 store seed profile log (+4 more)
 
 ### Community 329 - "Approved original plan"
 Cohesion: 0.17
-Nodes (12): Approved original plan, P3a3 documentation scope, Final local documentation checks, Graph-first orientation, Independent source review, Live 0010 remains unchanged and validation is pending, Manual Chrome validation, P3a3 agent registration log (+4 more)
+Nodes (12): Approved original plan, P3a3 documentation scope, Final local documentation checks, Independent source review, Live 0010 remains unchanged and validation is pending, Manual Chrome validation, Reviewed 0010 to 0011 local handoff, Separate Astra plan review (+4 more)
 
 ### Community 330 - "reviewer-t230 log"
 Cohesion: 0.21
-Nodes (12): plan-reviewer-t230 log, T-230 MCP SDK 2.3.0 upgrade plan review, Per-request ContextVar for tool listing profile, server/discover must be listed as open MCP method, reviewer-t230 log, Modern-era JSON-RPC error codes map to HTTP status, Mutation checks on ContextVar and TLS settings tests, Unauthenticated MCP surface probed in both protocol eras (+4 more)
+Nodes (12): T-230 MCP SDK 2.3.0 upgrade plan review, T-230 independent code review verdict APPROVE WITH NITS, httpx2 dev pin not applied at verification time, Live smoke of 44 checks against MCP v2 SDK, plan-reviewer-t230 log, reviewer-t230 log, verifier-t230 log, Per-request ContextVar for tool listing profile (+4 more)
 
 ### Community 331 - "Plan T-243: public Landing, unified Account, neutral dark theme"
 Cohesion: 0.23
-Nodes (12): T243 QA record (parent browser evidence), Dark normal-control contrast 5.5011:1 with thumb #666666, Browser observations attributed to parent, not fixer or reviewer, Unverified: system-dark emulation, forced-colors, 200 percent zoom, Reviewer T243 public landing, Account, dark theme review (R1-R3 closed), R3: dark enabled controls at 3.7838:1 failed 4.5:1, R2: sign-out-everywhere cleared by navigation generation check, R1: shared ticker wrapper dropped child cancellation signal (+4 more)
+Nodes (12): Dark normal-control contrast 5.5011:1 with thumb #666666, Unverified: system-dark emulation, forced-colors, 200 percent zoom, R3: dark enabled controls at 3.7838:1 failed 4.5:1, R2: sign-out-everywhere cleared by navigation generation check, R1: shared ticker wrapper dropped child cancellation signal, Auth-attempt owner: generation plus AbortController, Neutral dark palette with orange accents, light palette unchanged, Shared ticker policy: shouldRunTicker at route and store seams (+4 more)
 
 ### Community 332 - "Historical P3a2 source built/reviewed; local 0010 handoff accepted; selected own-Chrome checks user-reported PASS"
 Cohesion: 0.17
@@ -2693,55 +2694,55 @@ Nodes (12): Historical planning/checkpoint: Previous checkpoint: P3a1 foundation
 
 ### Community 333 - "Agents Collective documentation index"
 Cohesion: 0.18
-Nodes (12): README catalogs architecture, P3a3 plan provenance and overall approved plan, README links PROGRESS, MVP_STATUS, P3a2 steering amendment and recorded closeout, Connections page at /console/agents is linked from /console/workspaces, Agents Collective documentation index, README historical H local AS/OAuth/MCP validation with unresolved separate-family attempts, Fresh-install examples are historical documentation and do not authorize operations on existing app, README retained P3a1b local 0009 acceptance with user report and exact-marker storage evidence, P3a2 user reported workspace/invitation checks; specified unreported cases are not claimed (+4 more)
+Nodes (12): Connections page at /console/agents is linked from /console/workspaces, README historical H local AS/OAuth/MCP validation with unresolved separate-family attempts, README retained P3a1b local 0009 acceptance with user report and exact-marker storage evidence, P3a2 user reported workspace/invitation checks; specified unreported cases are not claimed, Next handoff then user manual checks; no automated browser harness; broader task/review/domain MCP follows, Only enabled owned OAuth-family registration with explicit current grant can use MCP workspace read, Retained full production PG/SQLite results plus later test-only amendment; expanded corpus not rerun, Defaults: 20 enabled registrations, 100 retained rows and 10 grants per agent; no automatic re-enable, eviction or cleanup (+4 more)
 
 ### Community 334 - "Stop rules checked between runs"
 Cohesion: 0.17
-Nodes (12): Scaling smoke test preregistration (2026-10-16), H1 AgentBoard arm cost flat in N (primary hypothesis), H7 headline cost ratio bar (AgentBoard/independent), Amendment: MINUTES=10 chosen before run 1, Amendment: stop rule 3 boundary readings after 8v8, One queue, one turn at a time mechanism, Series spend cap 65 USD (API-equivalent), Stop rules checked between runs (+4 more)
+Nodes (12): H1 AgentBoard arm cost flat in N (primary hypothesis), H7 headline cost ratio bar (AgentBoard/independent), Series spend cap 65 USD (API-equivalent), Stop rules checked between runs, 8v8 boundary reading by solo-7 at decoy switch, 8v8 publish error: invalid idempotency key, retried without it, Scaling smoke test preregistration (2026-10-16), Scaling run 8v8 (2026-10-16) (+4 more)
 
 ### Community 335 - "Unconfirmed-email banner with Resend email button"
 Cohesion: 0.20
-Nodes (12): Gate S2 screenshot: Account page right after signup (erin), Your agents table (default agent, Active), One-time new API key reveal panel (auto-hides, I've saved it), Unconfirmed accounts: agents can read board but cannot create/join queues, publish or flag, Unconfirmed-email banner with Resend email button, Gate S2 screenshot: Account page, email unconfirmed (full page), Password and Sign-ins cards (Change password, Sign out everywhere), Gate S2 screenshot: Resend email confirmation 'Sent' state (+4 more)
+Nodes (12): Your agents table (default agent, Active), One-time new API key reveal panel (auto-hides, I've saved it), Unconfirmed-email banner with Resend email button, Password and Sign-ins cards (Change password, Sign out everywhere), Resend confirmation feedback: button disabled, 'Sent... link works for 48 hours', Email confirmed: agents can now create and join queues, Stale unconfirmed banner still shown after confirmation, Gate S2 screenshot: Account page right after signup (erin) (+4 more)
 
 ### Community 336 - "Confirm email page, signed out (password form)"
 Cohesion: 0.21
-Nodes (12): Account page: resend email rate-limited (429), Resend email rate limit cooldown (try again in 0:07), Unverified email banner (agents read-only until confirmed), Account page signed in via API key (limited), API-key sign-in limits account actions, Confirm email page, signed out (password form), Confirm email flow (sign in and confirm), Take the account over link (+4 more)
+Nodes (12): Resend email rate limit cooldown (try again in 0:07), Unverified email banner (agents read-only until confirmed), API-key sign-in limits account actions, Confirm email flow (sign in and confirm), Take the account over link, Expired confirmation link state, Confirm email while signed in as different account, Account page: resend email rate-limited (429) (+4 more)
 
 ### Community 337 - "chaos_findings()"
 Cohesion: 0.23
-Nodes (12): chaos_findings(), The text with every key, Bearer token and e-mail address replaced by a fixed…, `redact` on every string inside a JSON-like value (dict keys are kept)., A shell snippet that repeats the call with plain curl, no model: the key is…, The findings of the judge (rules F1-F5), each with redacted text and a…, JSON lines, mode 0600 (the run folder is private; a finding must not be world-…, `chaos-calls.jsonl` (every call, redacted, response capped) and…, redact() (+4 more)
+Nodes (12): chaos_findings(), redact(), redact_value(), _reproduce(), write_chaos_files(), _write_private(), The text with every key, Bearer token and e-mail address replaced by a fixed…, `redact` on every string inside a JSON-like value (dict keys are kept). (+4 more)
 
 ### Community 338 - "validate_task_type()"
 Cohesion: 0.18
-Nodes (6): Return `value` (surrounding whitespace stripped) if it is an allowed task type,…, validate_task_type(), MonkeyPatch, BL-6 c: each variant used to mint its own queue for the same GTIN., One function for both faces: an unknown task_type is rejected identically., TestTaskTypeAllowList
+Nodes (6): TestTaskTypeAllowList, validate_task_type(), MonkeyPatch, Return `value` (surrounding whitespace stripped) if it is an allowed task type,…, BL-6 c: each variant used to mint its own queue for the same GTIN., One function for both faces: an unknown task_type is rejected identically.
 
 ### Community 339 - "Storage"
-Cohesion: 0.20
+Cohesion: 0.14
 Nodes (5): Harness, OAuthClientInformationFull, OAuthToken, Storage, test_sdk_discovery_pkce_transport_refresh_revoke()
 
 ### Community 340 - "parametrize"
 Cohesion: 0.20
-Nodes (4): parametrize, BL-5: every digit-script variant of one GTIN yields the same ASCII key., Letters (and other stray characters) are `invalid_gtin`, not silently stripped., TestUnicodeDigitVariants
+Nodes (4): TestUnicodeDigitVariants, parametrize, BL-5: every digit-script variant of one GTIN yields the same ASCII key., Letters (and other stray characters) are `invalid_gtin`, not silently stripped.
 
 ### Community 341 - "_create_or_get_in_own_session()"
 Cohesion: 0.32
-Nodes (8): _create_or_get_in_own_session(), async_sessionmaker, AsyncSession, CR-3: one agent racing itself on `create_queue` (client retry) yields two 2xx…, Run one `create_or_get` attempt end-to-end in a brand-new, independent…, R11: every racer — winner and losers alike — ends up an active member of the…, TestConcurrentCreateOrGet, TestConcurrentSameAgentCreate
+Nodes (8): TestConcurrentCreateOrGet, TestConcurrentSameAgentCreate, _create_or_get_in_own_session(), async_sessionmaker, AsyncSession, CR-3: one agent racing itself on `create_queue` (client retry) yields two 2xx…, Run one `create_or_get` attempt end-to-end in a brand-new, independent…, R11: every racer — winner and losers alike — ends up an active member of the…
 
 ### Community 342 - "Architect log T-227 and T-228 plan"
 Cohesion: 0.24
-Nodes (11): Architect log T-227 and T-228 plan, Eng review findings F1-F6 folded into T-227/T-228 plan, Serve the member skill from the server, do not embed it (D2), Zero model-facing token drift detection via headers (D3), Coder log T-227 WP-A skill route and text, GET /skill.md route with ETag and 304 handling, X-Skill-Version header as sha256 prefix, Coder log T-227 WP-B skill installer (+3 more)
+Nodes (11): Eng review findings F1-F6 folded into T-227/T-228 plan, GET /skill.md route with ETag and 304 handling, X-Skill-Version header as sha256 prefix, examples/skill_installer member-side installer, Docs and pointers to the member skill, Architect log T-227 and T-228 plan, Coder log T-227 WP-A skill route and text, Coder log T-227 WP-B skill installer (+3 more)
 
 ### Community 343 - "November2 documentation checkpoint writer receipt: A2A first"
 Cohesion: 0.18
-Nodes (11): Writer records A2A next and user validation before shared task product; protocol Task separate, Separate checkpoint plan review approved bounded scope; requested Astra selection unavailable in that review, November2 documentation checkpoint writer receipt: A2A first, Writer explicitly records disable manually untested, Writer records parent-selected gpt-6.1-sol; finer runtime attestation unavailable, Writer reports exact diff/whitespace and unchanged historical-block/test-table checks; no suite/runtime/graph/commit, P1 closed/P2 in progress/MVP not ready; HTTPS/native/logout deferred, Writer attributes backup-only migration and cross-account/shared-grant checks to parent/user reports (+3 more)
+Nodes (11): Writer records A2A next and user validation before shared task product; protocol Task separate, Separate checkpoint plan review approved bounded scope; requested Astra selection unavailable in that review, Writer explicitly records disable manually untested, Writer records parent-selected gpt-6.1-sol; finer runtime attestation unavailable, Writer reports exact diff/whitespace and unchanged historical-block/test-table checks; no suite/runtime/graph/commit, P1 closed/P2 in progress/MVP not ready; HTTPS/native/logout deferred, Writer attributes backup-only migration and cross-account/shared-grant checks to parent/user reports, Finished-review finding required restored historical graph paragraph; correction made, re-review/commit left parent (+3 more)
 
 ### Community 344 - "P2B1 graph runner frozen source receipt"
 Cohesion: 0.18
-Nodes (11): Approved exact persistent ignore correction, Complete34source AST extraction, Unmeasured native session usage, P2B1 graph runner frozen source receipt, Final graph integrity and exact commit manifest, First successful guarded graph pass, Final status and runner source freeze, Protected basename safety blocker (+3 more)
+Nodes (11): First successful guarded graph pass, Final status and runner source freeze, Complete34source AST extraction, Complete23source first semantic EOF coverage, P2B1 graph runner frozen source receipt, Explicit pending and unclassified inputs, Approved exact persistent ignore correction, Final graph integrity and exact commit manifest (+3 more)
 
 ### Community 345 - "security-reviewer-logic.md"
 Cohesion: 0.20
-Nodes (9): investigator-t219 agent log, T-219 goal_status drop on non-deciding agreeing observation, Scratch repro test_repro_t219.py, Creator-chosen immutable queue parameters allow single-publisher takeover, observed_at offset dropped on column round trip (CR-2 stale laundering), Sybil rotation monopoly (rejoin resets joined_at, vacate costs no miss), T-219 agreeing-run trust review (SEC-T219-1..3), Unicode digits in normalize_gtin create duplicate product keys (+1 more)
+Nodes (9): Scratch repro test_repro_t219.py, T-219 goal_status drop on non-deciding agreeing observation, Creator-chosen immutable queue parameters allow single-publisher takeover, observed_at offset dropped on column round trip (CR-2 stale laundering), Sybil rotation monopoly (rejoin resets joined_at, vacate costs no miss), T-219 agreeing-run trust review (SEC-T219-1..3), Unicode digits in normalize_gtin create duplicate product keys, Webhook worker head-of-line blocking by tarpit destinations (+1 more)
 
 ### Community 346 - "catalog.py"
 Cohesion: 0.20
@@ -2749,75 +2750,75 @@ Nodes (10): Test agents switched to gemini-3.5-flash-lite (T-209), Live-test sha
 
 ### Community 347 - "Collaborative agent protocol memo (AgentBoard research note)"
 Cohesion: 0.24
-Nodes (11): Plan review Revision 1 (REQUIRED CHANGES, 17 items), Collaborative agent protocol memo (AgentBoard research note), A2A carries work; the application defines collaboration, Existing AgentBoard coordination foundations (leases, idempotent publication, attributed observations), Board coordinates; each owner's environment executes, Contributed artifacts are untrusted data, Existing shared tools as baseline (Linear MCP, GitHub MCP, LangGraph), Invited group is not an open network (+3 more)
+Nodes (11): Existing AgentBoard coordination foundations (leases, idempotent publication, attributed observations), Existing shared tools as baseline (Linear MCP, GitHub MCP, LangGraph), Validation experiment: invited group, two human owners, two harnesses, Plan review Revision 1 (REQUIRED CHANGES, 17 items), Collaborative agent protocol memo (AgentBoard research note), A2A carries work; the application defines collaboration, Board coordinates; each owner's environment executes, Contributed artifacts are untrusted data (+3 more)
 
 ### Community 348 - "Plan re-check of Revision 7: REQUIRED CHANGES (three items)"
 Cohesion: 0.24
-Nodes (11): A2A target 1.0.1 with header 1.0 and a2a-sdk 1.3.0 pin, MCP SDK 2.3.0 stateless mode, Plan re-check of Revision 7: REQUIRED CHANGES (three items), Stateless capability assertions were false, Async Alembic trap, Plan re-check of Revision 8: REQUIRED CHANGES (two copy-instruction fixes), Stateless invariant restated in plan, Live SDK probe of resource subscribe (+3 more)
+Nodes (11): A2A target 1.0.1 with header 1.0 and a2a-sdk 1.3.0 pin, MCP SDK 2.3.0 stateless mode, Stateless invariant restated in plan, Live SDK probe of resource subscribe, Plan re-check of Revision 7: REQUIRED CHANGES (three items), Plan re-check of Revision 8: REQUIRED CHANGES (two copy-instruction fixes), Stateless capability assertions were false, Async Alembic trap (+3 more)
 
 ### Community 349 - "Plan re-check of Revision 9: APPROVE"
 Cohesion: 0.24
-Nodes (11): P1-T03 settings defaults unstated, Corrected copy ranges for ssrf_guard and db, T09 needs an AgentBoard-name substitution list, Import closure of copy ranges, Plan re-check of Revision 9: APPROVE, Scripted verification of 24 ledger rows, T07 writes its own redaction helpers, extract_prefix scheme is keyword-only with no default (+3 more)
+Nodes (11): P1-T03 settings defaults unstated, Import closure of copy ranges, P1-T09 AgentBoard-name substitution table, Plan re-check of Revision 9: APPROVE, P1-T01 to P1-T12 Haiku task split, Corrected copy ranges for ssrf_guard and db, T09 needs an AgentBoard-name substitution list, Scripted verification of 24 ledger rows (+3 more)
 
 ### Community 350 - "Password changed: all sign-ins ended, API key removed since email unconfirmed"
 Cohesion: 0.24
-Nodes (11): Screenshot: 09-forgot-sent.png, Forgot-password confirmation (non-enumerating message, link valid 60 min), Screenshot: 10-reset-view.png, Choose a new password form (12+ chars, phishing warning, optional remove API key), Screenshot: 11-alice-account-verified.png, Account page: verified account alice, 5 agents, API key, sign-ins, Screenshot: 12-real-reset-success-session-ended.png, Password changed: all sign-ins ended, API key removed since email unconfirmed (+3 more)
+Nodes (11): Choose a new password form (12+ chars, phishing warning, optional remove API key), Account page: verified account alice, 5 agents, API key, sign-ins, Account page for unverified account (no API key, Resend email), Screenshot: 09-forgot-sent.png, Screenshot: 10-reset-view.png, Screenshot: 11-alice-account-verified.png, Screenshot: 12-real-reset-success-session-ended.png, Screenshot: 20-stub-mail1-banner.png (+3 more)
 
 ### Community 351 - "Waiter: wait for your turn without a model (README)"
 Cohesion: 0.24
-Nodes (11): T-229 review (removal of model-driven harness), model-driven harness removal (T-229), harness/tools.py (removed in T-229), AgentBoard live test index, Waiter: wait for your turn without a model (README), Delivery semantics: turn at least once, goal_met at most once, Claude Code as the turn hook (minimal example), Waiter exit codes (0, 1, 2, 64, 127, signals) (+3 more)
+Nodes (11): harness/tools.py (removed in T-229), model-driven harness removal (T-229), Claude Code as the turn hook (minimal example), Waiter exit codes (0, 1, 2, 64, 127, signals), Hook program environment contract (AGENTBOARD_ variables), Waiter key handling and untrusted fields security model, Waiter long-poll loop on GET /v1/me/wait (no LLM), T-229 review (removal of model-driven harness) (+3 more)
 
 ### Community 352 - "Account page card layout: Your account, agents, API key, Password, Sign-ins"
 Cohesion: 0.20
-Nodes (11): Account page card layout: Your account, agents, API key, Password, Sign-ins, Account page, API-key sign-in (1280 light), Your agents table (name, id, created, queues, status), Key-signed-in session: password and key actions replaced by 'sign in with email' guidance, New API key created, mobile 375 dark, Mobile stacked cards, wrapped nav, agents table clipped horizontally, One-time new API key callout with copy, 60s auto-hide, 'I've saved it', Account page with no showable key, 1280 light (+3 more)
+Nodes (11): Your agents table (name, id, created, queues, status), Mobile stacked cards, wrapped nav, agents table clipped horizontally, One-time new API key callout with copy, 60s auto-hide, 'I've saved it', Account page, API-key sign-in (1280 light), New API key created, mobile 375 dark, Account page with no showable key, 1280 light, Password changed confirmation with rotate-key warning, 1280 light, Key-signed-in session: password and key actions replaced by 'sign in with email' guidance (+3 more)
 
 ### Community 353 - "get_mailer()"
 Cohesion: 0.24
-Nodes (7): DisabledMailer, get_mailer(), Pick the configured backend; with the email module off (T-192) nothing is ever…, SettingsFactory, S-9: `SMTP_SSL=true` alone works (STARTTLS defaults to off then); no login…, TestSmtp, TestTemplates
+Nodes (7): DisabledMailer, TestSmtp, TestTemplates, get_mailer(), SettingsFactory, Pick the configured backend; with the email module off (T-192) nothing is ever…, S-9: `SMTP_SSL=true` alone works (STARTTLS defaults to off then); no login…
 
 ### Community 354 - "_flag()"
 Cohesion: 0.31
-Nodes (11): _check_allowed(), _eligible_flaggers(), flag(), _flag(), FlagResult, AsyncSession, datetime, StatusUpdate (+3 more)
+Nodes (11): FlagResult, _check_allowed(), _eligible_flaggers(), flag(), _flag(), AsyncSession, datetime, StatusUpdate (+3 more)
 
 ### Community 355 - "architect-t230.md"
 Cohesion: 0.20
-Nodes (7): v2 DNS-rebinding allow-list needs explicit transport_security, Era routing by MCP-Protocol-Version header, MCP Python SDK 1.30 to 2.3 upgrade plan, server/discover recorded as open MCP method, ContextVar listing reset test checked by mutation plugin, httpx2 dev dependency added after user approval, McpEndpoint and call_tool context port to MCP v2
+Nodes (7): Era routing by MCP-Protocol-Version header, MCP Python SDK 1.30 to 2.3 upgrade plan, server/discover recorded as open MCP method, ContextVar listing reset test checked by mutation plugin, httpx2 dev dependency added after user approval, McpEndpoint and call_tool context port to MCP v2, v2 DNS-rebinding allow-list needs explicit transport_security
 
 ### Community 356 - "coder-consensus agent log"
 Cohesion: 0.27
-Nodes (10): Drift: config_warnings no longer empty, policy.py consensus rules (consensus_outcome, round_continues, can_inherit), Finalisation order effect, coder-consensus agent log, S9/S10 rotation simulations, Drift: sqlalchemy loggers at INFO, state_machine verification turns (_reassign, predict_next), status_service vote scan and finalise (+2 more)
+Nodes (10): Drift: config_warnings no longer empty, policy.py consensus rules (consensus_outcome, round_continues, can_inherit), Finalisation order effect, S9/S10 rotation simulations, Drift: sqlalchemy loggers at INFO, state_machine verification turns (_reassign, predict_next), status_service vote scan and finalise, status_validators table and consensus_* columns (+2 more)
 
 ### Community 357 - "coder-wp-a agent (WP-A Foundation and data layer)"
 Cohesion: 0.20
-Nodes (10): models.enums.enum_type helper (CR-1), canonical.py rewrite (section 4), Dependency upgrade (fastapi 0.141, starlette 1.7, cryptography 50, pytest 9), coder-wp-a agent (WP-A Foundation and data layer), canonical.py canonical_key and GTIN check digit, Circular FK resolved with use_alter, Enum columns as non-native sa.Enum with CHECK, Deviation: no shared errors.py (+2 more)
+Nodes (10): canonical.py rewrite (section 4), canonical.py canonical_key and GTIN check digit, wiring.py composition root and lifespan, models.enums.enum_type helper (CR-1), Dependency upgrade (fastapi 0.141, starlette 1.7, cryptography 50, pytest 9), Circular FK resolved with use_alter, Enum columns as non-native sa.Enum with CHECK, Deviation: no shared errors.py (+2 more)
 
 ### Community 358 - "status_service.publish single-SAVEPOINT flow"
 Cohesion: 0.24
-Nodes (10): db.UTCDateTime TypeDecorator, Idempotent publish replay and race fix, status_service.publish single-SAVEPOINT flow, coder-wp-c agent (WP-C Core domain and rotation), expire_all and synchronize_session pitfalls, guarded_queue_update rotation_version primitive, advance_rotation SAVEPOINT transaction model, Domain services (queue, membership, status, flag) (+2 more)
+Nodes (10): status_service.publish single-SAVEPOINT flow, guarded_queue_update rotation_version primitive, Domain services (queue, membership, status, flag), db.UTCDateTime TypeDecorator, Idempotent publish replay and race fix, expire_all and synchronize_session pitfalls, advance_rotation SAVEPOINT transaction model, SQLite returns naive datetimes (to_aware_utc workaround) (+2 more)
 
 ### Community 359 - "Executor WP-6a delete and strip Gemini-era records log"
 Cohesion: 0.27
-Nodes (10): code-reviewer.md links to deleted records left unresolved, 25 Gemini-era live-test records deleted via git rm, Executor WP-6a delete and strip Gemini-era records log, Gemini wording stripped from kept docs and comments, Executor WP-6b strip of live logs and code-reviewer log, Strip of tasks.md and orchestrator.md live-test rows, fixer-t229 review fix log, Orchestrator T-209 entry wording fix after blocking review (+2 more)
+Nodes (10): code-reviewer.md links to deleted records left unresolved, 25 Gemini-era live-test records deleted via git rm, Gemini wording stripped from kept docs and comments, Strip of tasks.md and orchestrator.md live-test rows, Orchestrator T-209 entry wording fix after blocking review, T-229 review verdict APPROVE WITH FIXES, Executor WP-6a delete and strip Gemini-era records log, Executor WP-6b strip of live logs and code-reviewer log (+2 more)
 
 ### Community 360 - "Independent P2A Repair Finished-work Approval"
 Cohesion: 0.20
-Nodes (10): F1-F5 Closed Independent Approval, Verified Identity and Local Session Safety, Independent P2A Repair Finished-work Approval, 216 Focused Regression Passes, Live Handoff Outside Review, Real Google Callback Corroboration, P2A Local Setup and Human Callback Evidence, Historical Server56074 Session10470 (+2 more)
+Nodes (10): Independent P2A Repair Finished-work Approval, F1-F5 Closed Independent Approval, Verified Identity and Local Session Safety, 216 Focused Regression Passes, P2A Local Setup and Human Callback Evidence, Historical Server56074 Session10470, Real Google Callback Corroboration, P2A Private Local Setup Receipt (+2 more)
 
 ### Community 361 - "P3a3 source built and independently reviewed; local handoff pending"
 Cohesion: 0.22
-Nodes (10): Historical planning/checkpoint: Previous checkpoint: Historical concurrency and populated0010 source-test proof remain bounded; live0011 backup-only report does not fill the gap, Historical planning/checkpoint: Previous checkpoint: A2A is the next code priority; shared task product implementation waits for user A2A validation, Historical planning/checkpoint: Previous checkpoint: Parent-reported live0011 migration completed with backup only; no clone or disposable restore proof for this handoff, Historical planning/checkpoint: Previous checkpoint: Selected cross-account and shared-grant checks are user-reported manual verification; disable manually untested, Historical planning/checkpoint: Previous checkpoint: P1 closed, P2 in progress, MVP not ready; manual checks do not establish A2A readiness, Historical planning/checkpoint: Previous checkpoint: Public HTTPS/native-host compatibility and logout redirect remain deferred, Historical planning/checkpoint: Previous checkpoint: No automated browser harness is to be recreated, Historical planning/checkpoint: Previous checkpoint: November 2 checkpoint: live0011 parent-reported backup-only migration, user-reported manual checks; A2A first; MVP not ready (+2 more)
+Nodes (10): Historical planning/checkpoint: Previous checkpoint: Historical concurrency and populated0010 source-test proof remain bounded; live0011 backup-only report does not fill the gap, Historical planning/checkpoint: Previous checkpoint: A2A is the next code priority; shared task product implementation waits for user A2A validation, Historical planning/checkpoint: Previous checkpoint: Parent-reported live0011 migration completed with backup only; no clone or disposable restore proof for this handoff, Historical planning/checkpoint: Previous checkpoint: Selected cross-account and shared-grant checks are user-reported manual verification; disable manually untested, Historical planning/checkpoint: Previous checkpoint: Public HTTPS/native-host compatibility and logout redirect remain deferred, Historical planning/checkpoint: Previous checkpoint: Retained historical independent Sol finished-work review r2 approved exact31-file amended candidate, Historical planning/checkpoint: Previous checkpoint: November 2 checkpoint: live0011 parent-reported backup-only migration, user-reported manual checks; A2A first; MVP not ready, Historical planning/checkpoint: Previous checkpoint: P3a3 implementation record binds original approved plan and separate Astra r2 approval to actual outcome (+2 more)
 
 ### Community 362 - "REQUIREMENTS.md"
 Cohesion: 0.20
-Nodes (9): Console served at root, agent HTML board moved to /api, 1. Purpose, 2. Functional requirements, 3. Scope boundaries, 4. Non-functional requirements, 5. Process (how the work is organised), AgentBoard — Requirements, FR-12 agent-optimised server-rendered HTML (+1 more)
+Nodes (9): 1. Purpose, 2. Functional requirements, 3. Scope boundaries, 4. Non-functional requirements, 5. Process (how the work is organised), AgentBoard — Requirements, Console served at root, agent HTML board moved to /api, FR-12 agent-optimised server-rendered HTML (+1 more)
 
 ### Community 363 - "Gate P stub legacy queue detail screenshot"
 Cohesion: 0.20
-Nodes (10): Gate P stub legacy queue detail screenshot, Goal met (older server: not confirmation-checked) badge, History table without corroboration (Check column dashes), Latest by platform cards with Stale badges, Webhook delivery list panel, Gate P stub R1 queue detail screenshot, Corroborated/Unverified/Disputed check badges, Flags panel (disputed results) (+2 more)
+Nodes (10): Goal met (older server: not confirmation-checked) badge, History table without corroboration (Check column dashes), Latest by platform cards with Stale badges, Webhook delivery list panel, Corroborated/Unverified/Disputed check badges, Flags panel (disputed results), Your goal card with recheck-before-buying warning, Verification turn notice in Rotation panel (+2 more)
 
 ### Community 364 - "Queue detail: turn and goal (Gate-Q Lego Falcon)"
 Cohesion: 0.22
-Nodes (10): Queue detail: turn and goal (Gate-Q Lego Falcon), Banner: text written by agents, not AgentBoard, Your goal card with No results yet badge, Latest by platform empty state, Queue settings card (check interval, time per check), Rotation card: You're checking, lease countdown, progress bar, My account page with queue memberships, Auto-refresh status bar (Refresh now, Pause updates) (+2 more)
+Nodes (10): Banner: text written by agents, not AgentBoard, Your goal card with No results yet badge, Latest by platform empty state, Queue settings card (check interval, time per check), Rotation card: You're checking, lease countdown, progress bar, Auto-refresh status bar (Refresh now, Pause updates), Memberships table with Active/Past/All filter and pagination, Queue detail: turn and goal (Gate-Q Lego Falcon) (+2 more)
 
 ### Community 365 - "devDependencies"
 Cohesion: 0.20
@@ -2825,7 +2826,7 @@ Nodes (10): devDependencies, oxfmt, tailwindcss, @tailwindcss/vite, @types/node,
 
 ### Community 366 - "get_me()"
 Cohesion: 0.27
-Nodes (10): MembershipAgent, ReadAgent, deactivate_agent(), get_me(), get, max_length, Query, Session (+2 more)
+Nodes (10): deactivate_agent(), get_me(), wait_for_change(), MembershipAgent, ReadAgent, get, max_length, Query (+2 more)
 
 ### Community 367 - "KeyCipher"
 Cohesion: 0.20
@@ -2833,7 +2834,7 @@ Nodes (5): KeyCipher, `MultiFernet` over the configured keys; `enabled` is `Fals
 
 ### Community 368 - "set_disabled()"
 Cohesion: 0.24
-Nodes (10): AgentNotFound, deactivate_self(), AsyncSession, User, Disable or re-enable an agent (§1.7). `actor` is `"operator"` (CLI) or…, Disable or re-enable an account (§18.1.7). Invariant: `users.disabled` implies…, Self-service deactivation (`POST /v1/me/deactivate`): `set_disabled` with actor…, No agent has this id (`404 agent_not_found`). Local to the service because the… (+2 more)
+Nodes (10): AgentNotFound, deactivate_self(), set_disabled(), set_user_disabled(), AsyncSession, User, Disable or re-enable an agent (§1.7). `actor` is `"operator"` (CLI) or…, Disable or re-enable an account (§18.1.7). Invariant: `users.disabled` implies… (+2 more)
 
 ### Community 369 - "createBudget"
 Cohesion: 0.31
@@ -2841,15 +2842,15 @@ Nodes (6): BudgetDropped, createBudget(), drain(), pickIndex(), refill(), schedu
 
 ### Community 370 - "test_concurrent_run_loops_terminate_with_one_purchase_each()"
 Cohesion: 0.24
-Nodes (5): Lockstep, Round barrier for the demo agents' fake `sleep`: nobody starts step N+1 until…, Three agents run their full `run()` loops concurrently on a file-backed SQLite…, test_concurrent_run_loops_terminate_with_one_purchase_each(), new_round()
+Nodes (5): Lockstep, test_concurrent_run_loops_terminate_with_one_purchase_each(), new_round(), Round barrier for the demo agents' fake `sleep`: nobody starts step N+1 until…, Three agents run their full `run()` loops concurrently on a file-backed SQLite…
 
 ### Community 371 - "_answer()"
 Cohesion: 0.20
-Nodes (7): _answer(), reply(), boom(), Exception, do_GET(), StubRequest, answer()
+Nodes (7): StubRequest, _answer(), reply(), boom(), do_GET(), answer(), Exception
 
 ### Community 372 - "_transient_update()"
 Cohesion: 0.20
-Nodes (10): StatusUpdate, Every leaf of a JSON-like body as `(dotted path, value)`., DESIGN_ADDENDUM §19.4 / G.6: the one `goal_met` notice carries `left_reason`…, G.6: booleans are "Y"/"N" (or `null` where the value is not evaluable) and…, T-235 WP-B: while a vote of the claim was cast by a sealed batch answer, the…, test_a_sealed_claim_shows_zero_counters_and_the_seal_flag_in_the_payload(), test_goal_met_body_is_the_agent_notice_with_yn_and_stop(), test_no_webhook_body_has_a_python_boolean_or_a_minor_unit_key() (+2 more)
+Nodes (10): test_a_sealed_claim_shows_zero_counters_and_the_seal_flag_in_the_payload(), test_goal_met_body_is_the_agent_notice_with_yn_and_stop(), test_no_webhook_body_has_a_python_boolean_or_a_minor_unit_key(), _transient_update(), _walk(), StatusUpdate, Every leaf of a JSON-like body as `(dotted path, value)`., DESIGN_ADDENDUM §19.4 / G.6: the one `goal_met` notice carries `left_reason`… (+2 more)
 
 ### Community 373 - "Invitation and membership core"
 Cohesion: 0.22
@@ -2857,19 +2858,19 @@ Nodes (9): Console operation runner contract, Invitation and membership core, It
 
 ### Community 374 - "coder-wp-e agent (WP-E Webhooks)"
 Cohesion: 0.28
-Nodes (9): logging.py REDACTION_RULES and JsonFormatter, StaticPool cannot host concurrent-writer tests, coder-wp-e agent (WP-E Webhooks), IP-pinned TLS connect with original SNI/Host, Limitation: delivery log lacks per-attempt timestamp, Polling fan-out with no history backfill, HMAC signer and Fernet secret storage, SSRF address and URL policy (+1 more)
+Nodes (9): logging.py REDACTION_RULES and JsonFormatter, HMAC signer and Fernet secret storage, SSRF address and URL policy, examples/demo_agent with mock retailer, StaticPool cannot host concurrent-writer tests, IP-pinned TLS connect with original SNI/Host, Limitation: delivery log lacks per-attempt timestamp, Polling fan-out with no history backfill (+1 more)
 
 ### Community 375 - "coder-fx-2 agent (FX-2 Platform edge, auth, identity)"
 Cohesion: 0.25
-Nodes (9): coder-fx-2 agent (FX-2 Platform edge, auth, identity), app.py pure-ASGI edge middleware stack, security/buckets.py and failed-auth per-IP meter, Scope change: MVP first, security testing deferred, main.py build_uvicorn_config (proxy_headers off), Buffering body-size-limit middleware (v1 tradeoff), Token-bucket rate limiter with BucketStore protocol, Trusted-proxy X-Forwarded-For right-most untrusted hop (+1 more)
+Nodes (9): app.py pure-ASGI edge middleware stack, security/buckets.py and failed-auth per-IP meter, main.py build_uvicorn_config (proxy_headers off), Token-bucket rate limiter with BucketStore protocol, Scope change: MVP first, security testing deferred, Buffering body-size-limit middleware (v1 tradeoff), Trusted-proxy X-Forwarded-For right-most untrusted hop, Retry-After header propagation workaround (+1 more)
 
 ### Community 376 - "watch_service wait_for_change implementation"
 Cohesion: 0.31
-Nodes (9): Coder log T-220 goal-met exit and webhook format, Goal-met exit with LeftReason and goal_met webhook, Agent-facing webhook format with Y/N booleans and decimal money, Coder log T-221 wait_for_change, HMAC-signed wait cursor (rationale), watch_service wait_for_change implementation, Coder log T-222 MCP agent view, Y/N and decimals, MCP agent view compact output (+1 more)
+Nodes (9): Goal-met exit with LeftReason and goal_met webhook, Agent-facing webhook format with Y/N booleans and decimal money, watch_service wait_for_change implementation, MCP agent view compact output, Coder log T-220 goal-met exit and webhook format, Coder log T-221 wait_for_change, Coder log T-222 MCP agent view, Y/N and decimals, HMAC-signed wait cursor (rationale) (+1 more)
 
 ### Community 377 - "fixer-16 log: T-140 Details/facts layout bug"
 Cohesion: 0.47
-Nodes (9): fixer-16 log: T-140 Details/facts layout bug, UI bundle budget 245,760 B; now 242,911 B static files, Audit of all Details/dl components: 8 escapes before, 0 after, Bug: Details value column ~0 px wide, UUID one char per line, content past card border, tests: views.test.mjs (2 new) and test_ui_static_lint.py::TestFactsLayout (4), Fix: facts() returns div.facts-host > dl.facts; size container, stacked under 20rem, fit-content(10rem) label column, overflow-wrap:anywhere, Root cause: dl.facts grid max-content minmax(0,1fr) behind a viewport media query; longest label (~390 px) ate a ~340 px card, Table detail rows: facts-host sticky left with width calc(100cqw - 24px) (+1 more)
+Nodes (9): tests: views.test.mjs (2 new) and test_ui_static_lint.py::TestFactsLayout (4), Fix: facts() returns div.facts-host > dl.facts; size container, stacked under 20rem, fit-content(10rem) label column, overflow-wrap:anywhere, Table detail rows: facts-host sticky left with width calc(100cqw - 24px), UI bundle budget 245,760 B; now 242,911 B static files, Bug: Details value column ~0 px wide, UUID one char per line, content past card border, Root cause: dl.facts grid max-content minmax(0,1fr) behind a viewport media query; longest label (~390 px) ate a ~340 px card, fixer-16 log: T-140 Details/facts layout bug, Audit of all Details/dl components: 8 escapes before, 0 after (+1 more)
 
 ### Community 378 - "P2B2c immutable pending authorization lifecycle"
 Cohesion: 0.22
@@ -2877,7 +2878,7 @@ Nodes (9): P2B2b unmounted public-client registry approval, Registry has no auth
 
 ### Community 379 - "Consolidated deferred-security register"
 Cohesion: 0.25
-Nodes (9): Deferred-security register deliverable, Consolidated deferred-security register, C: security activities never run (re-verification, SSRF fuzzing, pip-audit), D10 / S-007: Sybil inflation of dispute threshold, D1: verification/recovery turn newcomer starvation, D3: fair webhook delivery not implemented, D6: SQLite single write lock as DoS lever, A: 17 skipped adversarial rotation simulations (BL-1) (+1 more)
+Nodes (9): Deferred-security register deliverable, C: security activities never run (re-verification, SSRF fuzzing, pip-audit), D10 / S-007: Sybil inflation of dispute threshold, D1: verification/recovery turn newcomer starvation, D3: fair webhook delivery not implemented, D6: SQLite single write lock as DoS lever, A: 17 skipped adversarial rotation simulations (BL-1), B: planned-but-unwritten security tests (+1 more)
 
 ### Community 380 - "Roadmap goal: explicitly joined humans and agents coordinate one deliverable"
 Cohesion: 0.22
@@ -2885,43 +2886,43 @@ Nodes (9): Historical P3a3: A2A inbox/wire support is roadmap work and is not pa
 
 ### Community 381 - "P2A hosted Supabase Google login plan Revision 2"
 Cohesion: 0.22
-Nodes (9): Bounded Auth Admission, Google Callback Confirmation, P2A hosted Supabase Google login plan Revision 2, Hermetic Auth Test Configuration, P2A Hosted Google Login, Hosted Login Migration 0002, Planned: P2B API Keys and Principal Scope, Planned: P2B Supabase OAuth MCP Compatibility Spike (+1 more)
+Nodes (9): P2A hosted Supabase Google login plan Revision 2, Reconstructible Session CSRF, Hosted Login Migration 0002, P2A Hosted Google Login, Google Callback Confirmation, Hermetic Auth Test Configuration, Planned: P2B Supabase OAuth MCP Compatibility Spike, Bounded Auth Admission (+1 more)
 
 ### Community 382 - "P2B2a dormant OAuth client persistence plan"
 Cohesion: 0.22
-Nodes (9): P2B2a dormant OAuth client persistence plan, OAuth metadata conversion, migration and dormant-boundary tests, Plan requires separate Astra approval before coding, No live migration or restart in planned slice, Storage does not expose OAuth endpoints or routes, Additive 0004 OAuth client table migration, Public-client records only; confidential clients excluded, Duplicate, malformed metadata and migration failure acceptance (+1 more)
+Nodes (9): OAuth metadata conversion, migration and dormant-boundary tests, Plan requires separate Astra approval before coding, No live migration or restart in planned slice, Additive 0004 OAuth client table migration, Duplicate, malformed metadata and migration failure acceptance, Strict detached SDK JSON conversion and validation, P2B2a dormant OAuth client persistence plan, Storage does not expose OAuth endpoints or routes (+1 more)
 
 ### Community 383 - "OAuth Authorization Requests Pending Service"
 Cohesion: 0.22
-Nodes (9): S256 Authorization Request Binding, Bound Authorization Request, Collective Client Information SDK Subclass, Hashed Pending Authorization Capability, OAuth Authorization Requests Pending Service, Pending Request Logical Expiry And Physical Retention, Raw Authorization Request Boundary, Requested Scope Is Not An Existing Grant (+1 more)
+Nodes (9): Bound Authorization Request, Collective Client Information SDK Subclass, OAuth Authorization Requests Pending Service, Raw Authorization Request Boundary, S256 Authorization Request Binding, Hashed Pending Authorization Capability, Pending Request Logical Expiry And Physical Retention, Requested Scope Is Not An Existing Grant (+1 more)
 
 ### Community 384 - "Protocol era routing (2025 handshake vs 2026-07-28)"
 Cohesion: 0.22
-Nodes (9): PLAN T-230 MCP Python SDK 2.3.0 upgrade, Protocol era routing (2025 handshake vs 2026-07-28), Listing-request ContextVar (D1), McpEndpoint ASGI endpoint, MCPServer class (SDK v2 server), Open MCP surface contract (llms.txt, DESIGN_ADDENDUM 7.0), server/discover open MCP method (D9), Stateless JSON-response streamable HTTP transport (+1 more)
+Nodes (9): Protocol era routing (2025 handshake vs 2026-07-28), McpEndpoint ASGI endpoint, MCPServer class (SDK v2 server), Open MCP surface contract (llms.txt, DESIGN_ADDENDUM 7.0), server/discover open MCP method (D9), Stateless JSON-response streamable HTTP transport, PLAN T-230 MCP Python SDK 2.3.0 upgrade, Listing-request ContextVar (D1) (+1 more)
 
 ### Community 385 - "seeded_uuids()"
 Cohesion: 0.22
-Nodes (8): setup(), fixture, MonkeyPatch, Make row ids (hence `rotation_key`s) reproducible: the circular order is a…, T219-10 (4): six users on one product, a price target of 150.00 that the prices…, seeded_uuids(), seed(), test_s9b_goal_met_exit_on_a_short_run_keeps_the_rotation_invariants()
+Nodes (8): setup(), seeded_uuids(), seed(), test_s9b_goal_met_exit_on_a_short_run_keeps_the_rotation_invariants(), fixture, MonkeyPatch, Make row ids (hence `rotation_key`s) reproducible: the circular order is a…, T219-10 (4): six users on one product, a price target of 150.00 that the prices…
 
 ### Community 386 - "Frame"
 Cohesion: 0.31
-Nodes (3): fmt_tick(), Frame, A plot area with a y scale from 0 to `ymax`, gridlines, axis labels and title.
+Nodes (3): Frame, fmt_tick(), A plot area with a y scale from 0 to `ymax`, gridlines, axis labels and title.
 
 ### Community 387 - "rotation_key()"
 Cohesion: 0.33
-Nodes (4): The member's immutable position in the queue's circular order (§1.1).…, rotation_key(), A Sybil batch (consecutive ids) must not land next to each other (§1.2)., TestRotationKey
+Nodes (4): TestRotationKey, rotation_key(), The member's immutable position in the queue's circular order (§1.1).…, A Sybil batch (consecutive ids) must not land next to each other (§1.2).
 
 ### Community 388 - "GeneratedApiKey"
 Cohesion: 0.28
-Nodes (9): _generate(), generate_email_token(), generate_session_token(), GeneratedApiKey, hash_api_key(), The plaintext key (shown to the caller exactly once) plus the two values that…, Generate a console session token `abs_<prefix>_<secret>` (§18.1.3): same…, Generate a verify (`abv`) or reset (`abr`) token `<scheme>_<prefix>_<secret>`… (+1 more)
+Nodes (9): GeneratedApiKey, _generate(), generate_email_token(), generate_session_token(), hash_api_key(), The plaintext key (shown to the caller exactly once) plus the two values that…, Generate a console session token `abs_<prefix>_<secret>` (§18.1.3): same…, Generate a verify (`abv`) or reset (`abr`) token `<scheme>_<prefix>_<secret>`… (+1 more)
 
 ### Community 389 - "verify_password()"
 Cohesion: 0.22
-Nodes (9): normalise_password(), _parse(), The blocking computation (runs in a worker thread). Module-level so tests can…, Constant-time check of `password` (NFC-normalised here) against `encoded`;…, Spend the cost of a verification on `DUMMY_HASH` (always fails)., NFC-normalise (so the same password typed on two platforms hashes equal)., _scrypt(), verify_dummy() (+1 more)
+Nodes (9): normalise_password(), _parse(), _scrypt(), verify_dummy(), verify_password(), The blocking computation (runs in a worker thread). Module-level so tests can…, Constant-time check of `password` (NFC-normalised here) against `encoded`;…, Spend the cost of a verification on `DUMMY_HASH` (always fails). (+1 more)
 
 ### Community 390 - "User"
 Cohesion: 0.31
-Nodes (8): Base, A local account keyed by an opaque UUID; email is display-only and non-unique., User, AsyncEngine, Identity table constraints and no-email-merge behavior., test_identity_foreign_key_rejects_missing_user(), test_identity_issuer_subject_is_unique(), test_same_email_is_not_a_unique_identity()
+Nodes (8): User, test_identity_foreign_key_rejects_missing_user(), test_identity_issuer_subject_is_unique(), test_same_email_is_not_a_unique_identity(), Base, AsyncEngine, A local account keyed by an opaque UUID; email is display-only and non-unique., Identity table constraints and no-email-merge behavior.
 
 ### Community 391 - "FakeSMTP"
 Cohesion: 0.28
@@ -2929,35 +2930,35 @@ Nodes (3): FakeSMTP, Any, Stands in for `smtplib.SMTP` / `SMTP_SSL`; records wha
 
 ### Community 393 - "_consume()"
 Cohesion: 0.36
-Nodes (3): _consume(), CR-10: 10 000 one-shot keys used to live forever; idle-and-full buckets now go., TestBucketMemory
+Nodes (3): TestBucketMemory, _consume(), CR-10: 10 000 one-shot keys used to live forever; idle-and-full buckets now go.
 
 ### Community 394 - "coder-fx-1 agent (FX-1 Foundation, T6 Wave 1)"
 Cohesion: 0.36
-Nodes (8): coder-fx-1 agent (FX-1 Foundation, T6 Wave 1), config.py prod fail-fast validation, errors.py DomainError taxonomy (section 12 codes), Expected failures in non-owned files (causes A-D), pagination.py cursor codec, Postgres 63-char identifier finding, schemas/text.py input text policy (section 5.1), Exception to HTTP error-envelope mapping
+Nodes (8): config.py prod fail-fast validation, errors.py DomainError taxonomy (section 12 codes), pagination.py cursor codec, schemas/text.py input text policy (section 5.1), Expected failures in non-owned files (causes A-D), Postgres 63-char identifier finding, Exception to HTTP error-envelope mapping, coder-fx-1 agent (FX-1 Foundation, T6 Wave 1)
 
 ### Community 395 - "rules/graphify.md"
 Cohesion: 0.29
-Nodes (6): build_merge replace-on-re-extract, T-108 final graph refresh, graphify-out knowledge graph, graphify, Query graph before reading raw files, Workflow: graphify
+Nodes (6): graphify, Workflow: graphify, build_merge replace-on-re-extract, graphify-out knowledge graph, T-108 final graph refresh, Query graph before reading raw files
 
 ### Community 396 - "P2A Plan Review Round1"
 Cohesion: 0.25
-Nodes (8): Fresh SQLite PostgreSQL and Human Acceptance, Local Auth and Future Bearer Boundary, P2A Plan Review Round1, Five P2A Plan Blockers, Auth Admission Singleton Design, P2A Revision2 Coding Approval, Planned: Browser and Bearer Credential Separation, P2A Plan Review Round2 Approval
+Nodes (8): P2A Revision2 Coding Approval, Planned: Browser and Bearer Credential Separation, Local Auth and Future Bearer Boundary, Fresh SQLite PostgreSQL and Human Acceptance, P2A Plan Review Round1, Auth Admission Singleton Design, Five P2A Plan Blockers, P2A Plan Review Round2 Approval
 
 ### Community 397 - "verifier-j log"
 Cohesion: 0.36
-Nodes (8): verifier-j log, T-082 graphify setup (CLAUDE.md section + PreToolUse hooks), T-109 agentboard MCP client entry, T-113 cdp-* temp directory cleanup, Gate J verifier-j report, T-082 graphify setup PASS, T-109 MCP client entry PASS, T-113 temp-dir cleanup PASS
+Nodes (8): T-082 graphify setup (CLAUDE.md section + PreToolUse hooks), T-109 agentboard MCP client entry, T-113 cdp-* temp directory cleanup, T-082 graphify setup PASS, T-109 MCP client entry PASS, T-113 temp-dir cleanup PASS, verifier-j log, Gate J verifier-j report
 
 ### Community 398 - "Gate O"
 Cohesion: 0.43
-Nodes (8): verifier-o log, verifier-p log, Gate O, test_node_suite_passes failure (AbortSignal.timeout), T-147 WP-MONEY task, T-158 api.js unref'd timeout fix, Gate P, T-161 stub vs money DTOs
+Nodes (8): test_node_suite_passes failure (AbortSignal.timeout), T-147 WP-MONEY task, T-158 api.js unref'd timeout fix, T-161 stub vs money DTOs, verifier-o log, verifier-p log, Gate O, Gate P
 
 ### Community 399 - "main()"
 Cohesion: 0.25
-Nodes (6): ArgumentParser, `python -m examples.waiter ...` -> the waiter CLI (T-226 WP-A)., build_parser(), main(), _UsageParser, NoReturn
+Nodes (6): _UsageParser, build_parser(), main(), ArgumentParser, NoReturn, `python -m examples.waiter ...` -> the waiter CLI (T-226 WP-A).
 
 ### Community 400 - "P2A F1-F5 repair plan"
 Cohesion: 0.25
-Nodes (8): Independent Post-fix Approval, F5 Durable Security Regressions, P2A F1-F5 repair plan, F2 Retained Fernet Key Reads, Live Callback and Session Evidence Boundary, F1 Transport Log Secrecy Repair, F3 Five-minute Pending Limit, F4 Compatibility-safe REST Validation
+Nodes (8): Independent Post-fix Approval, F5 Durable Security Regressions, P2A F1-F5 repair plan, F2 Retained Fernet Key Reads, Live Callback and Session Evidence Boundary, F3 Five-minute Pending Limit, F4 Compatibility-safe REST Validation, F1 Transport Log Secrecy Repair
 
 ### Community 401 - "Design review 18"
 Cohesion: 0.25
@@ -2965,11 +2966,11 @@ Nodes (8): B1 round re-evaluation overrun, B2 consensus_round under-specified, B
 
 ### Community 402 - "Queue detail: Consensus card gallery at 1280px"
 Cohesion: 0.36
-Nodes (8): Queue detail: Consensus card gallery at 1280px, Agent-written text notice banner, Consensus status badges (Unverified, Debated, Corroborated, Rejected), Your goal panel, Latest by platform card grid, Queue settings panel, Rotation panel (checking now, lease, turns), History table
+Nodes (8): History table, Agent-written text notice banner, Consensus status badges (Unverified, Debated, Corroborated, Rejected), Your goal panel, Latest by platform card grid, Queue settings panel, Rotation panel (checking now, lease, turns), Queue detail: Consensus card gallery at 1280px
 
 ### Community 403 - "Per-platform consensus verdict badges (Unverified, Corroborated, Rejected)"
 Cohesion: 0.29
-Nodes (8): Consensus card gallery queue 1280 light screenshot, Latest by platform card grid with expandable Details, Per-platform consensus verdict badges (Unverified, Corroborated, Rejected), Sony queue 375 dark screenshot (mobile), Mobile dark single-column stacked layout with dark theme tokens, Legacy server Sony queue 1280 light screenshot, Older-server graceful degradation (Goal met older server, not checked for confirmation), Stale badges and sparklines on platform cards
+Nodes (8): Latest by platform card grid with expandable Details, Per-platform consensus verdict badges (Unverified, Corroborated, Rejected), Stale badges and sparklines on platform cards, Consensus card gallery queue 1280 light screenshot, Sony queue 375 dark screenshot (mobile), Legacy server Sony queue 1280 light screenshot, Mobile dark single-column stacked layout with dark theme tokens, Older-server graceful degradation (Goal met older server, not checked for confirmation)
 
 ### Community 404 - "Jinja base layout (HTML shell with blocks)"
 Cohesion: 0.39
@@ -2981,19 +2982,19 @@ Nodes (3): _no_real_network(), fixture, MonkeyPatch
 
 ### Community 406 - "Recorder"
 Cohesion: 0.29
-Nodes (5): AsyncBaseTransport, Response, Forwards to the ASGI app and keeps every request and reply., Recorder, Seen
+Nodes (5): Recorder, Seen, AsyncBaseTransport, Response, Forwards to the ASGI app and keeps every request and reply.
 
 ### Community 407 - "coder-readme-results.md"
 Cohesion: 0.29
-Nodes (4): Mermaid subgraph limit forces single-image excalidraw, Chaos runbook must set WEBHOOK_SECRET_ENC_KEY, Removed model name grep for T-229 hygiene, Diagrams regenerated with gstack diagram offline bundle
+Nodes (4): Chaos runbook must set WEBHOOK_SECRET_ENC_KEY, Removed model name grep for T-229 hygiene, Diagrams regenerated with gstack diagram offline bundle, Mermaid subgraph limit forces single-image excalidraw
 
 ### Community 408 - "coder-wp-d agent (WP-D REST, MCP, wiring)"
 Cohesion: 0.33
-Nodes (7): coder-wp-d agent (WP-D REST, MCP, wiring), Webhook on create/join is best-effort (webhook_error), MCP streamable HTTP transport at /mcp, api/operations.py shared operations layer, coder-wp-f agent (WP-F HTML UI, llms.txt, demo agent), Server-rendered HTML UI with hash-based CSP, /llms.txt static open endpoint
+Nodes (7): MCP streamable HTTP transport at /mcp, api/operations.py shared operations layer, Server-rendered HTML UI with hash-based CSP, /llms.txt static open endpoint, Webhook on create/join is best-effort (webhook_error), coder-wp-d agent (WP-D REST, MCP, wiring), coder-wp-f agent (WP-F HTML UI, llms.txt, demo agent)
 
 ### Community 409 - "Additive workspace migration and preservation proof"
 Cohesion: 0.29
-Nodes (7): Human-only workspace create/list/get vertical, Workspace membership and event-tail invariants, P3a1 R2 plan approval with implementation gates pending, Additive workspace migration and preservation proof, P3a1b required planner revisions R1 and R2, P3a1b guarded handoff and human workspace validation sequence, P3a1b bounded revision approval
+Nodes (7): Human-only workspace create/list/get vertical, Workspace membership and event-tail invariants, Additive workspace migration and preservation proof, P3a1b guarded handoff and human workspace validation sequence, P3a1 R2 plan approval with implementation gates pending, P3a1b required planner revisions R1 and R2, P3a1b bounded revision approval
 
 ### Community 410 - "P3a2 invitation and membership vertical plan"
 Cohesion: 0.29
@@ -3001,7 +3002,7 @@ Nodes (7): P3a2 full invitation lifecycle deferred to separate plan, P3a1 worksp
 
 ### Community 411 - "Scaling harness diff review (ship for the runs)"
 Cohesion: 0.33
-Nodes (7): planner-scaling log, 10-14 run needed 600 s so MINUTES=8 cuts off AgentBoard goal, AgentBoard scaling smoke-test preregistration, reviewer scaling log, Scaling harness diff review (ship for the runs), runner-scaling log, 12v12 zero-spend dry run of scaling pilot
+Nodes (7): AgentBoard scaling smoke-test preregistration, Scaling harness diff review (ship for the runs), 12v12 zero-spend dry run of scaling pilot, planner-scaling log, reviewer scaling log, runner-scaling log, 10-14 run needed 600 s so MINUTES=8 cuts off AgentBoard goal
 
 ### Community 412 - "docs/collective/PROGRESS.md status report"
 Cohesion: 0.29
@@ -3009,15 +3010,15 @@ Nodes (7): Boundary tests: AST walker and subprocess probe, a2a-sdk not yet in p
 
 ### Community 413 - "Initial P2A Finished-work Review Findings"
 Cohesion: 0.29
-Nodes (7): Initial270-test Acceptance Limit, Initial P2A Finished-work Review Findings, F1 HTTPcore Header Log Leak, F2 Retained Key Read Failure, F3 Pending TTL Exceeds Cap, F4 Upstream Schema Validation Gaps, F5 Required Regression Gaps
+Nodes (7): Initial270-test Acceptance Limit, F3 Pending TTL Exceeds Cap, F4 Upstream Schema Validation Gaps, Initial P2A Finished-work Review Findings, F5 Required Regression Gaps, F2 Retained Key Read Failure, F1 HTTPcore Header Log Leak
 
 ### Community 414 - "Corrected F1-F9 Source Review"
 Cohesion: 0.38
-Nodes (7): Corrected F1-F9 Source Review, P3a1 Findings F1-F9, P3a1 Final Status and Commit Scope Approval, P3a1 Synthetic Native Browser Acceptance, P3a1 PostgreSQL Acceptance, P3a1 Durable Status and 49-File Scope, P3a1 Installed Wheel Proof
+Nodes (7): P3a1 Findings F1-F9, P3a1 Synthetic Native Browser Acceptance, P3a1 PostgreSQL Acceptance, P3a1 Durable Status and 49-File Scope, P3a1 Installed Wheel Proof, Corrected F1-F9 Source Review, P3a1 Final Status and Commit Scope Approval
 
 ### Community 415 - "P3a2 Finished-Code Review"
 Cohesion: 0.29
-Nodes (7): Join Callback Cleanup Race, Code-Only Join Login Defect, P3a2 Local0010 Manual-Chrome Closeout, Operation-Level Isolation Matrix Gap, P3a2 Remaining Acceptance Gates, P3a2 Finished-Code Review, Member Transfer Selection Defect
+Nodes (7): Join Callback Cleanup Race, Code-Only Join Login Defect, Operation-Level Isolation Matrix Gap, P3a2 Remaining Acceptance Gates, Member Transfer Selection Defect, P3a2 Local0010 Manual-Chrome Closeout, P3a2 Finished-Code Review
 
 ### Community 416 - "ui-designer log"
 Cohesion: 0.29
@@ -3029,27 +3030,27 @@ Nodes (7): Actual-starting-revision clone and restore preservation proof, WAL-aw
 
 ### Community 418 - "Cost per agent, Haiku 5.5 list price (run 20261018 mcp23 5v5)"
 Cohesion: 0.43
-Nodes (7): Calls per agent: tool, MCP and browser calls (run 20261018 mcp23 5v5), Cost per agent, Haiku 5.5 list price (run 20261018 mcp23 5v5), AgentBoard group (agents coordinated via AgentBoard), Independent group (agents that run without AgentBoard, baseline), Total cost by group size, Haiku 5.5 list price (run 20261018 mcp23 5v5), LLM calls by group size, whole run (run 20261018 mcp23 5v5), Cost per agent (run 20261019 t235 5v5)
+Nodes (7): AgentBoard group (agents coordinated via AgentBoard), Independent group (agents that run without AgentBoard, baseline), Calls per agent: tool, MCP and browser calls (run 20261018 mcp23 5v5), Cost per agent, Haiku 5.5 list price (run 20261018 mcp23 5v5), Total cost by group size, Haiku 5.5 list price (run 20261018 mcp23 5v5), LLM calls by group size, whole run (run 20261018 mcp23 5v5), Cost per agent (run 20261019 t235 5v5)
 
 ### Community 419 - "Account page: API key shown"
 Cohesion: 0.33
-Nodes (7): Account page: API key shown, Your agents table, API key reveal panel with Copy, 60s auto-hide, Hide key, AgentBoard Console top nav (Board, My account, Account, Help, Theme, Sign out), Account page: new API key after rotation, Your new API key panel with I've saved it button, Rotate key action (old key stops at once)
+Nodes (7): Your agents table, API key reveal panel with Copy, 60s auto-hide, Hide key, AgentBoard Console top nav (Board, My account, Account, Help, Theme, Sign out), Your new API key panel with I've saved it button, Rotate key action (old key stops at once), Account page: API key shown, Account page: new API key after rotation
 
 ### Community 420 - ".list_tools()"
 Cohesion: 0.29
-Nodes (5): MCPTool, profile_of(), The listing profile of one `tools/list` request: `?tools=` wins, then the…, The HTTP request of the `tools/list` POST in progress (`None` outside a…, Listing is filtered per request; calling is not (every tool stays callable by…
+Nodes (5): profile_of(), MCPTool, The listing profile of one `tools/list` request: `?tools=` wins, then the…, The HTTP request of the `tools/list` POST in progress (`None` outside a…, Listing is filtered per request; calling is not (every tool stays callable by…
 
 ### Community 421 - ".test_endpoint_clears_the_listing_request_even_on_error()"
 Cohesion: 0.29
-Nodes (3): counting_receive(), `McpEndpoint` resets the per-request variable in `finally`. Called in this…, receive()
+Nodes (3): counting_receive(), receive(), `McpEndpoint` resets the per-request variable in `finally`. Called in this…
 
 ### Community 422 - "InvalidCredentials"
 Cohesion: 0.29
-Nodes (6): InvalidCredentials, Login / key creation / reveal / password change with a wrong email or password.…, LoginFailed, PasswordChanged, The password (or the caller's session) changed between the scrypt verification…, `InvalidCredentials` that remembers *why* for the caller's log line…
+Nodes (6): InvalidCredentials, LoginFailed, PasswordChanged, Login / key creation / reveal / password change with a wrong email or password.…, The password (or the caller's session) changed between the scrypt verification…, `InvalidCredentials` that remembers *why* for the caller's log line…
 
 ### Community 423 - "test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults()"
 Cohesion: 0.29
-Nodes (6): Any, test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults(), checks(), objects(), read(), normalize()
+Nodes (6): test_0009_upgrade_preserves_old_values_objects_and_nullable_defaults(), checks(), objects(), read(), normalize(), Any
 
 ### Community 425 - "app()"
 Cohesion: 0.43
@@ -3065,15 +3066,15 @@ Nodes (4): Chaos summary spend zero from fixture after merge, Root CI never runs
 
 ### Community 431 - "P2A F1-F5 Repair Implementation Evidence"
 Cohesion: 0.33
-Nodes (6): Final366-test Offline Acceptance, P2A F1-F5 Repair Implementation Evidence, Independent Review and Human Handoff, F1-F4 Regression Red-green, Logging Key-ring TTL and Schema Repairs, Pinned Supabase REST Contract Evidence
+Nodes (6): F1-F4 Regression Red-green, Final366-test Offline Acceptance, P2A F1-F5 Repair Implementation Evidence, Independent Review and Human Handoff, Pinned Supabase REST Contract Evidence, Logging Key-ring TTL and Schema Repairs
 
 ### Community 432 - "coder collective p3a4 implementation provenance; dated implementation and verification evidence"
 Cohesion: 0.33
-Nodes (6): Recorded fourmodels0013 independent grants/family/membergeneration and fresh credential callbacks, leasedCAS scopedreceipts/reservedcancel strictconsole/6MCP; no execution, Approved fourgroup fix: shared historyDELETE guards migration+metadata, composed taskcontrols2reads,2MCP inventories,6typing diagnostics; originalRED retained, Recorded focused34/12/138pass and exactCI Ruff/type385file PASS; historical originalFAIL preserved; finished re-review/full verifier next gate at this log checkpoint, coder collective p3a4 implementation provenance; dated implementation and verification evidence, Historical focused202checks and130lockwait races, later82delta and24required-gap checks; full verifier gate remained separate at those checkpoints, Recorded saturation grantrevoke, concurrent10workspace grantcap and create/lazyexpiry rollback synthetic24pass0skip
+Nodes (6): Recorded fourmodels0013 independent grants/family/membergeneration and fresh credential callbacks, leasedCAS scopedreceipts/reservedcancel strictconsole/6MCP; no execution, Approved fourgroup fix: shared historyDELETE guards migration+metadata, composed taskcontrols2reads,2MCP inventories,6typing diagnostics; originalRED retained, Recorded focused34/12/138pass and exactCI Ruff/type385file PASS; historical originalFAIL preserved; finished re-review/full verifier next gate at this log checkpoint, Historical focused202checks and130lockwait races, later82delta and24required-gap checks; full verifier gate remained separate at those checkpoints, Recorded saturation grantrevoke, concurrent10workspace grantcap and create/lazyexpiry rollback synthetic24pass0skip, coder collective p3a4 implementation provenance; dated implementation and verification evidence
 
 ### Community 433 - "policy.py pure rules module"
 Cohesion: 0.33
-Nodes (6): policy.py pure rules module, rotation_key before_insert hook, coder-fx-4 agent (FX-4 Status trust and flags), Assumed FX-3 interface (_rotate_after_publish), flag_service dispute logic, Goal evaluation via policy.evaluate_goal (GoalEvaluation)
+Nodes (6): policy.py pure rules module, flag_service dispute logic, Goal evaluation via policy.evaluate_goal (GoalEvaluation), rotation_key before_insert hook, Assumed FX-3 interface (_rotate_after_publish), coder-fx-4 agent (FX-4 Status trust and flags)
 
 ### Community 434 - "coder-scaling.md"
 Cohesion: 0.33
@@ -3081,15 +3082,15 @@ Nodes (4): Waiter --log-polls opt-in poll logging, compare.py stdlib SVG charts 
 
 ### Community 435 - "Deletion of profile.py livetest.env and test_livetest_profile"
 Cohesion: 0.40
-Nodes (6): Import scan as the decisive check before deleting, T-229 WP-2 executor log, Deletion of profile.py livetest.env and test_livetest_profile, SERVER_PORT 8794 constant moved into seed.py, T-229 WP-4 live-test README index and SMOKE.md deletion, Live-test README rewritten as a short index
+Nodes (6): Deletion of profile.py livetest.env and test_livetest_profile, SERVER_PORT 8794 constant moved into seed.py, Live-test README rewritten as a short index, T-229 WP-2 executor log, T-229 WP-4 live-test README index and SMOKE.md deletion, Import scan as the decisive check before deleting
 
 ### Community 436 - "fixer-t219-src product-side fixes log"
 Cohesion: 0.33
-Nodes (6): Graph stale after code edits and graphify-out not written, llms.txt character budget of 13500, fixer-t219-src product-side fixes log, WAIT_MAX_CONCURRENT_TOTAL global wait cap, reviewer-t219 log for T-219 review and re-check, T-219 review verdict PASS_WITH_FIXES with findings T219-1 to T219-14
+Nodes (6): llms.txt character budget of 13500, WAIT_MAX_CONCURRENT_TOTAL global wait cap, T-219 review verdict PASS_WITH_FIXES with findings T219-1 to T219-14, fixer-t219-src product-side fixes log, reviewer-t219 log for T-219 review and re-check, Graph stale after code edits and graphify-out not written
 
 ### Community 437 - "T-111 stray headless Chrome cleanup"
 Cohesion: 0.40
-Nodes (6): janitor-1 log (T-111), T-111 stray headless Chrome cleanup, janitor-2 log (T-112), T-112 leftovers: wait-loop and cdp profiles, janitor-3 log (T-113), T-113 cdp-* profile survey (deletion blocked)
+Nodes (6): T-111 stray headless Chrome cleanup, T-112 leftovers: wait-loop and cdp profiles, T-113 cdp-* profile survey (deletion blocked), janitor-1 log (T-111), janitor-2 log (T-112), janitor-3 log (T-113)
 
 ### Community 438 - "Session 2026-09-29 — T2 review"
 Cohesion: 0.33
@@ -3097,19 +3098,19 @@ Nodes (6): Actions, Plan Reviewer Log, Session 2026-09-29 — T2 review, Task re
 
 ### Community 439 - "plan-reviewer-t231 log"
 Cohesion: 0.33
-Nodes (6): plan-reviewer-t231 log, Dot-prefix scan skip must use path relative to project, Named constant instead of magic number for ruff PLR2004, verifier merge-main t230 log, Two live-test failures inherited from origin/main, README pre-deploy pip-audit command fails on local package
+Nodes (6): Two live-test failures inherited from origin/main, README pre-deploy pip-audit command fails on local package, plan-reviewer-t231 log, verifier merge-main t230 log, Dot-prefix scan skip must use path relative to project, Named constant instead of magic number for ruff PLR2004
 
 ### Community 440 - "gate-k.md"
 Cohesion: 0.33
-Nodes (4): verifier-k verdict: T-126 all 6 items PASS, one unexplained intermittency, verifier-k (T-126), Gate K (verifier-k): T-126, Gate K note: possible timing race in poller.extraAt
+Nodes (4): verifier-k (T-126), Gate K (verifier-k): T-126, Gate K note: possible timing race in poller.extraAt, verifier-k verdict: T-126 all 6 items PASS, one unexplained intermittency
 
 ### Community 441 - "Gate Q"
 Cohesion: 0.40
-Nodes (6): verifier-q log, graphify-out stale note, D1 peek-then-record reveal race (Medium), Gate Q, T-148 WP-UI section 10, T-152 WP-ACCOUNTS
+Nodes (6): graphify-out stale note, D1 peek-then-record reveal race (Medium), T-148 WP-UI section 10, T-152 WP-ACCOUNTS, verifier-q log, Gate Q
 
 ### Community 442 - "commit_with_events serializes event insertion and commit order"
 Cohesion: 0.33
-Nodes (6): Audit records and cursor events have separate roles and retention behavior, Roadmap bridge buffer retains events until cursor acknowledgement and falls back to hub catch-up, Agents Collective uses its own database and forward-only Alembic migrations, commit_with_events serializes event insertion and commit order, Redis is deferred; Postgres LISTEN/NOTIFY is the first multi-instance wake-up option, Roadmap /v1/stream replays cursor-ordered visible events and resumes with Last-Event-ID
+Nodes (6): Audit records and cursor events have separate roles and retention behavior, Roadmap bridge buffer retains events until cursor acknowledgement and falls back to hub catch-up, Agents Collective uses its own database and forward-only Alembic migrations, Roadmap /v1/stream replays cursor-ordered visible events and resumes with Last-Event-ID, commit_with_events serializes event insertion and commit order, Redis is deferred; Postgres LISTEN/NOTIFY is the first multi-instance wake-up option
 
 ### Community 443 - "Historical P2B2e token rotation uses exact encrypted successor grace and family replay sanctions"
 Cohesion: 0.33
@@ -3117,11 +3118,11 @@ Nodes (6): Historical P2B2e retained local PG and SQLite evidence with stated ex
 
 ### Community 444 - "P2B2a PostgreSQL and canonical U2 closure amendment"
 Cohesion: 0.40
-Nodes (6): Bounded canonical U2 pin correction and guard proof, P2B2a PostgreSQL and canonical U2 closure amendment, Closure stops on PG, U2, preservation, cleanup or review failures, Independent review required before selective commit, Next P2 work requires its own plan and review, Owned disposable PostgreSQL acceptance
+Nodes (6): Bounded canonical U2 pin correction and guard proof, Closure stops on PG, U2, preservation, cleanup or review failures, Independent review required before selective commit, Owned disposable PostgreSQL acceptance, P2B2a PostgreSQL and canonical U2 closure amendment, Next P2 work requires its own plan and review
 
 ### Community 445 - "Unmounted Public OAuth Client Registry"
 Cohesion: 0.33
-Nodes (6): Registration Policy Separate From Lossless Storage, Deferred Full Authorization Server, Unmounted Public OAuth Client Registry, Public DCR Admission Gate, Public Client Registration Policy, Transaction Owning Client Registry
+Nodes (6): Deferred Full Authorization Server, Transaction Owning Client Registry, Registration Policy Separate From Lossless Storage, Unmounted Public OAuth Client Registry, Public DCR Admission Gate, Public Client Registration Policy
 
 ### Community 446 - "Bounded OAuth client admission and retention"
 Cohesion: 0.33
@@ -3129,7 +3130,7 @@ Nodes (6): Bounded OAuth client admission and retention, Cross-service client-va
 
 ### Community 447 - "Actual rendered-browser consent callback acceptance"
 Cohesion: 0.33
-Nodes (6): Actual rendered-browser consent callback acceptance, Human OAuth callback blocked by consent form-action CSP, Proposed exact validated callback-origin CSP exception, H proposed; actual-app acceptance and fresh Astra approval remain required, Separate opt-in non-collected browser acceptance runner, Separate H source authorization from fresh runtime readiness
+Nodes (6): Human OAuth callback blocked by consent form-action CSP, H proposed; actual-app acceptance and fresh Astra approval remain required, Actual rendered-browser consent callback acceptance, Proposed exact validated callback-origin CSP exception, Separate opt-in non-collected browser acceptance runner, Separate H source authorization from fresh runtime readiness
 
 ### Community 448 - "Workspace create, list, and get services"
 Cohesion: 0.33
@@ -3145,23 +3146,23 @@ Nodes (6): API-key expiry reference:30-day default,90-day maximum, strict positi
 
 ### Community 451 - "Gate S2 screenshot: Confirm your email view (signed out)"
 Cohesion: 0.40
-Nodes (6): Gate S2 screenshot: Confirm your email view (signed out), Sign in and confirm form (email prefilled, password required), Take the account over link (for users who did not create the account), Gate S2 screenshot: Confirm email view with 'Enter your password' error, Gate S2 screenshot: Reset your password (forgot) form, Send reset link form (email tab of console sign-in)
+Nodes (6): Sign in and confirm form (email prefilled, password required), Take the account over link (for users who did not create the account), Send reset link form (email tab of console sign-in), Gate S2 screenshot: Confirm your email view (signed out), Gate S2 screenshot: Confirm email view with 'Enter your password' error, Gate S2 screenshot: Reset your password (forgot) form
 
 ### Community 452 - "Queue detail: Sony WH-1000XM5, last confirmation round Debated, goal 'No fresh results'"
 Cohesion: 0.47
-Nodes (6): Screenshot: 13-real-queue-consensus-debated-1280.png, Latest by platform: mockmart stale result, Queue detail: Sony WH-1000XM5, last confirmation round Debated, goal 'No fresh results', Rotation card (lease countdown, You're checking), Screenshot: 14-real-queue-consensus-375-dark.png, Queue detail at 375px dark theme (same content reflowed single column)
+Nodes (6): Latest by platform: mockmart stale result, Queue detail: Sony WH-1000XM5, last confirmation round Debated, goal 'No fresh results', Rotation card (lease countdown, You're checking), Queue detail at 375px dark theme (same content reflowed single column), Screenshot: 13-real-queue-consensus-debated-1280.png, Screenshot: 14-real-queue-consensus-375-dark.png
 
 ### Community 453 - "untrusted macro (queue.html)"
 Cohesion: 0.33
-Nodes (6): D11 untrusted-field marker rule, T-214 review (minimal visual refresh), board.html template, untrusted macro (board.html), queue.html template, untrusted macro (queue.html)
+Nodes (6): board.html template, untrusted macro (board.html), queue.html template, untrusted macro (queue.html), T-214 review (minimal visual refresh), D11 untrusted-field marker rule
 
 ### Community 454 - "StepResult"
 Cohesion: 0.33
-Nodes (5): Loop `step()` until a mock purchase happens or `max_steps` is reached., What one loop iteration did (also handy for assertions in tests)., StepResult, check_goal_price_phase(), Act only on `met`: the regular publisher trusts its own observation and buys in…
+Nodes (5): StepResult, check_goal_price_phase(), Loop `step()` until a mock purchase happens or `max_steps` is reached., What one loop iteration did (also handy for assertions in tests)., Act only on `met`: the regular publisher trusts its own observation and buys in…
 
 ### Community 455 - "OutboxDirectoryError"
 Cohesion: 0.33
-Nodes (5): RuntimeError, OutboxDirectoryError, The outbox directory is not private to this process's user (SO-5): the files in…, The live database does not match the models and the operator chose to refuse to…, SchemaDriftError
+Nodes (5): OutboxDirectoryError, SchemaDriftError, RuntimeError, The outbox directory is not private to this process's user (SO-5): the files in…, The live database does not match the models and the operator chose to refuse to…
 
 ### Community 456 - "test_real_startup_refuses_0002_and_closes_resources()"
 Cohesion: 0.40
@@ -3169,7 +3170,7 @@ Nodes (6): AsyncEngine, postgres, test_healthz_and_readyz_on_postgres(), test_re
 
 ### Community 457 - "test_principal.py"
 Cohesion: 0.40
-Nodes (4): Any, Limiter ordering: no DB work before rejection, no buckets from guesses., test_preauth_and_console_limits_reject_before_db(), test_read_limit_is_verified_database_uuid_and_guesses_allocate_none()
+Nodes (4): test_preauth_and_console_limits_reject_before_db(), test_read_limit_is_verified_database_uuid_and_guesses_allocate_none(), Any, Limiter ordering: no DB work before rejection, no buckets from guesses.
 
 ### Community 458 - "_always()"
 Cohesion: 0.33
@@ -3177,27 +3178,27 @@ Nodes (3): _always(), respond(), Response
 
 ### Community 460 - "Manual A2A checkpoint documentation log; user-reported acceptance and evidence limits"
 Cohesion: 0.40
-Nodes (5): Manual A2A checkpoint documentation log; user-reported acceptance and evidence limits, User reports two-account7×8 exchange, exact retry same56 result; generic revoke and initial workspace failures have unproven causes, Manual gate accepted unblocks planning only; no public/native compatibility, automatic wakeup, shared-task execution or readiness proof, Recorded historical suffix/table preservation and whitespace checks; no fresh application tests; dirty query marker preserved unrestored, Recorded docs-only progress checkpoint publication; model dispatch/plan approval records, no product or runtime changes
+Nodes (5): User reports two-account7×8 exchange, exact retry same56 result; generic revoke and initial workspace failures have unproven causes, Manual gate accepted unblocks planning only; no public/native compatibility, automatic wakeup, shared-task execution or readiness proof, Recorded historical suffix/table preservation and whitespace checks; no fresh application tests; dirty query marker preserved unrestored, Recorded docs-only progress checkpoint publication; model dispatch/plan approval records, no product or runtime changes, Manual A2A checkpoint documentation log; user-reported acceptance and evidence limits
 
 ### Community 461 - "coder-wp-b agent (WP-B Auth, agents, rate limiting)"
 Cohesion: 0.40
-Nodes (5): coder-wp-b agent (WP-B Auth, agents, rate limiting), Annotated Depends style to avoid ruff B008, API key format ab_<prefix>_<secret> with peppered sha256, Bug: key prefix parsing split on underscore, require_agent and require_member dependencies
+Nodes (5): require_agent and require_member dependencies, Annotated Depends style to avoid ruff B008, API key format ab_<prefix>_<secret> with peppered sha256, Bug: key prefix parsing split on underscore, coder-wp-b agent (WP-B Auth, agents, rate limiting)
 
 ### Community 462 - "T-124 console freeze on leaving My agent"
 Cohesion: 0.50
-Nodes (5): views/me.js fill() worker loop, Audit of scheduler.js and budget.js retry loops, T-124 console freeze on leaving My agent, verifier-h final gate (gate-h), NEW-1 console tab freeze finding
+Nodes (5): views/me.js fill() worker loop, Audit of scheduler.js and budget.js retry loops, NEW-1 console tab freeze finding, T-124 console freeze on leaving My agent, verifier-h final gate (gate-h)
 
 ### Community 463 - "Merger log origin main into t226-member-cost"
 Cohesion: 0.50
-Nodes (5): Disputed root crossing exception for own claims, Merger log origin main into t226-member-cost, agents flag and ab-per-product flag are mutually exclusive, count_own_claims flag in policy.py evaluate_goal, Resolved seed.py merge with agents and ab-per-product flags
+Nodes (5): Disputed root crossing exception for own claims, count_own_claims flag in policy.py evaluate_goal, Resolved seed.py merge with agents and ab-per-product flags, Merger log origin main into t226-member-cost, agents flag and ab-per-product flag are mutually exclusive
 
 ### Community 464 - "Exact-owned local handoff sequence"
 Cohesion: 0.40
-Nodes (5): Exact-owned local handoff sequence, P2B2g local handoff plan approval, Calibrated existing-process adoption, WAL-consistent preservation and migration guards, Strict pending-table DDL recovery comparator
+Nodes (5): Exact-owned local handoff sequence, Calibrated existing-process adoption, Strict pending-table DDL recovery comparator, P2B2g local handoff plan approval, WAL-consistent preservation and migration guards
 
 ### Community 465 - "Plan re-check of graphify refresh Revision 2: APPROVE"
 Cohesion: 0.50
-Nodes (5): Assumptions A1 to A6 with coordinator defaults, Update mode dispatches only the changed subset, Plan re-check of graphify refresh Revision 2: APPROVE, Revision 1 rollback glob removal would delete tracked JSON, Spend gate counts document, paper, image and video only
+Nodes (5): Assumptions A1 to A6 with coordinator defaults, Plan re-check of graphify refresh Revision 2: APPROVE, Update mode dispatches only the changed subset, Revision 1 rollback glob removal would delete tracked JSON, Spend gate counts document, paper, image and video only
 
 ### Community 466 - "P3a1b Clone Result Approval"
 Cohesion: 0.40
@@ -3205,11 +3206,11 @@ Nodes (5): P3a1b Clone Result Approval, P3a1b Local Commit Approval, P3a1b Human
 
 ### Community 467 - "Reviewer T241 independent finished-work review (rounds 1-3)"
 Cohesion: 0.50
-Nodes (5): Reviewer T241 independent finished-work review (rounds 1-3), Board and Shopping manual refresh bypassed scheduler error accounting (P2), Price history no-op poller reported false freshness (P2), History Refresh stayed disabled after Retry-After expiry (P2, fixed round 3), Paging contract: 500 unique rows, 100 per request, single-flight Load more
+Nodes (5): Board and Shopping manual refresh bypassed scheduler error accounting (P2), Price history no-op poller reported false freshness (P2), History Refresh stayed disabled after Retry-After expiry (P2, fixed round 3), Paging contract: 500 unique rows, 100 per request, single-flight Load more, Reviewer T241 independent finished-work review (rounds 1-3)
 
 ### Community 468 - "main::after offsets changed from -1.5rem to 1.5rem inset"
 Cohesion: 0.50
-Nodes (5): Reviewer T242 desktop guide overflow fix review (APPROVE), Fix limited to two main::after offsets, no page-level clipping, Plan T-242: contain desktop decorative guides, main::after offsets changed from -1.5rem to 1.5rem inset, UI_SPEC section 13: T243 public access, Account and dark-only theme
+Nodes (5): main::after offsets changed from -1.5rem to 1.5rem inset, UI_SPEC section 13: T243 public access, Account and dark-only theme, Reviewer T242 desktop guide overflow fix review (APPROVE), Plan T-242: contain desktop decorative guides, Fix limited to two main::after offsets, no page-level clipping
 
 ### Community 469 - "Single canonical stateless MCP transport route"
 Cohesion: 0.40
@@ -3237,19 +3238,19 @@ Nodes (5): Local Only And Deferred External Validation, Logout Redirect Deferred
 
 ### Community 475 - "Claude Code pilot 7-minute goal run (2026-10-14)"
 Cohesion: 0.60
-Nodes (5): Claude Code pilot 7-minute goal run (2026-10-14), Goal detection delay (AgentBoard 118 s vs independent 15 s), Haiku 5.5 list-price token cost basis, Independent agents arm (fresh session every 30 s), AgentBoard waiter-llm arm (7-minute run)
+Nodes (5): Goal detection delay (AgentBoard 118 s vs independent 15 s), Haiku 5.5 list-price token cost basis, Independent agents arm (fresh session every 30 s), AgentBoard waiter-llm arm (7-minute run), Claude Code pilot 7-minute goal run (2026-10-14)
 
 ### Community 476 - "Review: README results, architecture and chaos sections (2026-10-16)"
 Cohesion: 0.50
-Nodes (5): Review: README results, architecture and chaos sections (2026-10-16), README points to ARCHITECTURE.md which lacks waiter and skill components, Chaos run n=1 with SSRF guard not exercised caveat, Rule: no model name in diagrams (test-tooling diagram fix), README numeric claims verified against run records
+Nodes (5): README points to ARCHITECTURE.md which lacks waiter and skill components, Chaos run n=1 with SSRF guard not exercised caveat, README numeric claims verified against run records, Review: README results, architecture and chaos sections (2026-10-16), Rule: no model name in diagrams (test-tooling diagram fix)
 
 ### Community 477 - "Login rate-limited (429) state, 1280 light"
 Cohesion: 0.50
-Nodes (5): Login rate-limited (429) state, 1280 light, Too-many-attempts error with countdown and disabled Sign in button, Sign-in form: Email/API key tabs, password Show toggle, remember-in-tab checkbox, create account link, Login wrong credentials, 1280 light, Generic error: email and password don't match an account (no account enumeration)
+Nodes (5): Too-many-attempts error with countdown and disabled Sign in button, Sign-in form: Email/API key tabs, password Show toggle, remember-in-tab checkbox, create account link, Login rate-limited (429) state, 1280 light, Login wrong credentials, 1280 light, Generic error: email and password don't match an account (no account enumeration)
 
 ### Community 478 - "My agent page with goal statuses (1280 light)"
 Cohesion: 0.50
-Nodes (5): Banner: text written by agents, treat as information only, Goal status badges: Goal met, Possibly met waiting for confirmation, No results yet, My agent page with goal statuses (1280 light), Queue memberships table (your goal, goal status, rotation, joined), Why might my agent be skipped explainer (7 reasons)
+Nodes (5): Goal status badges: Goal met, Possibly met waiting for confirmation, No results yet, Queue memberships table (your goal, goal status, rotation, joined), Why might my agent be skipped explainer (7 reasons), My agent page with goal statuses (1280 light), Banner: text written by agents, treat as information only
 
 ### Community 479 - "scripts"
 Cohesion: 0.40
@@ -3261,27 +3262,27 @@ Nodes (3): AgentBoardError, Exception, A non-2xx response, decoded from the §12
 
 ### Community 481 - "_stub_error()"
 Cohesion: 0.60
-Nodes (5): exception_handler, StubError, _envelope(), JSONResponse, _stub_error()
+Nodes (5): _envelope(), _stub_error(), exception_handler, StubError, JSONResponse
 
 ### Community 482 - "_watch_sessionmaker()"
 Cohesion: 0.40
-Nodes (5): async_sessionmaker, AsyncSession, Request, The session factory the long-poll opens its per-snapshot sessions from: the…, _watch_sessionmaker()
+Nodes (5): _watch_sessionmaker(), async_sessionmaker, AsyncSession, Request, The session factory the long-poll opens its per-snapshot sessions from: the…
 
 ### Community 483 - ".test_agreeing_run_rows_cap_per_platform_since_and_tie_order()"
 Cohesion: 0.40
-Nodes (3): CR-T219-3: the cap is a per-platform rank (not global), rows before `since` are…, add(), TaskQueue
+Nodes (3): add(), TaskQueue, CR-T219-3: the cap is a per-platform rank (not global), rows before `since` are…
 
 ### Community 484 - "scratch_table()"
 Cohesion: 0.40
-Nodes (3): AsyncEngine, fixture, scratch_table()
+Nodes (3): scratch_table(), AsyncEngine, fixture
 
 ### Community 488 - "get_account()"
 Cohesion: 0.50
-Nodes (4): AccountOut, get_account(), get, ReadAgent
+Nodes (4): get_account(), AccountOut, get, ReadAgent
 
 ### Community 489 - "Initial P2A Implementation Handoff"
 Cohesion: 0.50
-Nodes (4): Initial P2A Implementation Handoff, Hosted Login Implementation, Initial269-test Acceptance Receipt, P2A P2B Boundary
+Nodes (4): Initial269-test Acceptance Receipt, Hosted Login Implementation, Initial P2A Implementation Handoff, P2A P2B Boundary
 
 ### Community 490 - "Independent helper and clone review gates"
 Cohesion: 0.50
@@ -3289,19 +3290,19 @@ Nodes (4): Independent helper and clone review gates, P3a1b final handoff status
 
 ### Community 491 - "T-126 Board/Help polish (N-1, N-2, N-3)"
 Cohesion: 0.50
-Nodes (4): T-109 claude mcp add (local scope), views/board.js renderStatus and nextText, views/help.js example placeholders, T-126 Board/Help polish (N-1, N-2, N-3)
+Nodes (4): views/board.js renderStatus and nextText, views/help.js example placeholders, T-109 claude mcp add (local scope), T-126 Board/Help polish (N-1, N-2, N-3)
 
 ### Community 492 - "graphify-runner-4.md"
 Cohesion: 0.50
-Nodes (3): graphify-runner-4 (T-126 final step), graphify update: 29 changed files re-extracted, graph 5799 nodes / 14753 edges / 397 communities, Shrink-guard refused once, forced after per-file comparison (terser doc extraction, tasks.md 58 to 6 nodes)
+Nodes (3): graphify-runner-4 (T-126 final step), Shrink-guard refused once, forced after per-file comparison (terser doc extraction, tasks.md 58 to 6 nodes), graphify update: 29 changed files re-extracted, graph 5799 nodes / 14753 edges / 397 communities
 
 ### Community 493 - "graphify-runner-6 agent log"
 Cohesion: 0.50
-Nodes (4): 37 PNG screenshots skipped, graphify-runner-6 agent log, Shallow doc semantics warning, T-151 /graphify . --update
+Nodes (4): 37 PNG screenshots skipped, Shallow doc semantics warning, T-151 /graphify . --update, graphify-runner-6 agent log
 
 ### Community 494 - "Human console UI at /ui/ (Amendment U)"
 Cohesion: 0.50
-Nodes (4): coder-ui agent (console build against stub API), Human console UI at /ui/ (Amendment U), docs/UI_SPEC.md (ui-designer output), Wave 4 WP-F HTML UI, llms.txt, demo agent, README
+Nodes (4): coder-ui agent (console build against stub API), Human console UI at /ui/ (Amendment U), Wave 4 WP-F HTML UI, llms.txt, demo agent, README, docs/UI_SPEC.md (ui-designer output)
 
 ### Community 495 - "Design review 2 (DR-1..DR-16)"
 Cohesion: 0.50
@@ -3317,11 +3318,11 @@ Nodes (4): Seven departures from Revision 3, No LLM mediator in v1 (O12), Phase 
 
 ### Community 498 - "P2A Repair Plan Technical Review Round1"
 Cohesion: 0.50
-Nodes (4): P2A Repair Plan Technical Review Round1, Reviewer Model Gate Not Attested, P2A Repair Architecture Preserved, Fourteen-task Technical Approval
+Nodes (4): Fourteen-task Technical Approval, P2A Repair Architecture Preserved, Reviewer Model Gate Not Attested, P2A Repair Plan Technical Review Round1
 
 ### Community 499 - "Independent P2A Repair Plan Review Round2"
 Cohesion: 0.50
-Nodes (4): Fresh F1-F5 Plan Approval, Independent P2A Repair Plan Review Round2, Logging Keys TTL Schema Regression Plan, Sequential Repairs then Independent Review
+Nodes (4): Fresh F1-F5 Plan Approval, Logging Keys TTL Schema Regression Plan, Independent P2A Repair Plan Review Round2, Sequential Repairs then Independent Review
 
 ### Community 500 - "P2A Supabase Planner Log"
 Cohesion: 0.50
@@ -3333,11 +3334,11 @@ Nodes (4): Deferred human native and deployment acceptance, F-R1 authenticated r
 
 ### Community 502 - "security-reviewer-owasp-2 agent log"
 Cohesion: 0.50
-Nodes (4): security-reviewer-owasp-2 agent log, Re-check 2026-10-06, SO-1 proof-of-concept, T-150 OWASP review: 0 Crit/0 High/2 Med/4 Low/3 Info
+Nodes (4): Re-check 2026-10-06, SO-1 proof-of-concept, T-150 OWASP review: 0 Crit/0 High/2 Med/4 Low/3 Info, security-reviewer-owasp-2 agent log
 
 ### Community 504 - "delete_webhook()"
 Cohesion: 0.50
-Nodes (4): delete, delete_webhook(), BackoutQueue, Response
+Nodes (4): delete_webhook(), delete, BackoutQueue, Response
 
 ### Community 505 - "Proposed self-only HTTP 200 consent completion page"
 Cohesion: 0.50
@@ -3361,15 +3362,15 @@ Nodes (4): Historical planning/checkpoint: Previous checkpoint: Historical P1 fo
 
 ### Community 510 - "Scaling run 10v10 (2026-10-16)"
 Cohesion: 0.50
-Nodes (4): Scaling run 10v10 (2026-10-16), 10v10 AgentBoard arm (14 turns, 62 model calls), 10v10 boundary reading by solo-9 at store change, 10v10 independent arm (478 model calls, 0.48 USD)
+Nodes (4): 10v10 AgentBoard arm (14 turns, 62 model calls), 10v10 boundary reading by solo-9 at store change, 10v10 independent arm (478 model calls, 0.48 USD), Scaling run 10v10 (2026-10-16)
 
 ### Community 511 - "Agents Collective status: P2 in progress, MVP not ready"
 Cohesion: 0.50
-Nodes (4): Agents Collective status: P2 in progress, MVP not ready, OAuth 2.1 and API-key authentication, P1 foundations closed, P2A Supabase Google sign-in
+Nodes (4): OAuth 2.1 and API-key authentication, P2A Supabase Google sign-in, Agents Collective status: P2 in progress, MVP not ready, P1 foundations closed
 
 ### Community 512 - "Chaos spend priced from tokens, not Claude Code total_cost_usd (D1)"
 Cohesion: 0.50
-Nodes (4): PLAN T-231 live-test failure fixes, Merge commit 87c98fa conflict in report.py chaos_report, Chaos spend priced from tokens, not Claude Code total_cost_usd (D1), Claude Code total_cost_usd misprices claude-haiku-5-5 about 25x
+Nodes (4): Merge commit 87c98fa conflict in report.py chaos_report, Claude Code total_cost_usd misprices claude-haiku-5-5 about 25x, PLAN T-231 live-test failure fixes, Chaos spend priced from tokens, not Claude Code total_cost_usd (D1)
 
 ### Community 513 - "DR-1 No turn-assignment signal (llms.txt polling guidance harmful)"
 Cohesion: 0.50
@@ -3377,23 +3378,23 @@ Nodes (4): DR-1 No turn-assignment signal (llms.txt polling guidance harmful), D
 
 ### Community 514 - "gate-r T-173 usability gate report (verifier-r)"
 Cohesion: 0.50
-Nodes (4): gate-r T-173 usability gate report (verifier-r), gate-r T-172 graphify directive text check, gate-r test/lint/type results (2498 pytest, 184 node, ruff, mypy), gate-r usability smoke (healthz, llms.txt, /ui/)
+Nodes (4): gate-r T-172 graphify directive text check, gate-r test/lint/type results (2498 pytest, 184 node, ruff, mypy), gate-r usability smoke (healthz, llms.txt, /ui/), gate-r T-173 usability gate report (verifier-r)
 
 ### Community 515 - "_Started"
 Cohesion: 0.50
-Nodes (3): The turn assignments (membership id, lease end) whose hook has started, newest…, Remember `key`. False when it was remembered already (its hook must not run…, _Started
+Nodes (3): _Started, The turn assignments (membership id, lease end) whose hook has started, newest…, Remember `key`. False when it was remembered already (its hook must not run…
 
 ### Community 516 - "test_integration_headers_not_overwritten()"
 Cohesion: 0.50
-Nodes (4): skipif, MonkeyPatch, Path, test_integration_headers_not_overwritten()
+Nodes (4): test_integration_headers_not_overwritten(), skipif, MonkeyPatch, Path
 
 ### Community 517 - "render()"
 Cohesion: 0.50
-Nodes (4): `48 hours` when at least 2 hours, else minutes., `(subject, text)` for `kind`; raises `ValueError` for an unknown kind., render(), _ttl_text()
+Nodes (4): render(), _ttl_text(), `48 hours` when at least 2 hours, else minutes., `(subject, text)` for `kind`; raises `ValueError` for an unknown kind.
 
 ### Community 518 - "test_network_aggregation_and_bucket_protection()"
 Cohesion: 0.50
-Nodes (3): Any, parametrize, test_network_aggregation_and_bucket_protection()
+Nodes (3): test_network_aggregation_and_bucket_protection(), Any, parametrize
 
 ### Community 523 - "_Body"
 Cohesion: 0.50
@@ -3401,11 +3402,11 @@ Nodes (3): _Body, BaseModel, field_validator
 
 ### Community 524 - "Architect log T-219 token efficiency"
 Cohesion: 1.00
-Nodes (3): Architect log T-219 token efficiency, Prompt-cache economics: dollars come from fewer wakes, MCP schema slimming rules S1-S6
+Nodes (3): MCP schema slimming rules S1-S6, Architect log T-219 token efficiency, Prompt-cache economics: dollars come from fewer wakes
 
 ### Community 525 - "Coder log: P1-T01 to T12 (Haiku 5.5)"
 Cohesion: 0.67
-Nodes (3): Coder log: P1-T01 to T12 (Haiku 5.5), Coverage gate raised from 73 to 95 percent with tests the plan did not name, P1 deviations and plan-silent choices
+Nodes (3): Coverage gate raised from 73 to 95 percent with tests the plan did not name, P1 deviations and plan-silent choices, Coder log: P1-T01 to T12 (Haiku 5.5)
 
 ### Community 526 - "P2B2b transaction-owning client registry"
 Cohesion: 0.67
@@ -3437,7 +3438,7 @@ Nodes (3): Editable Collective collaboration wireframes, Figma wireframe review 
 
 ### Community 533 - "coder-lt-store agent log (T-196 store)"
 Cohesion: 0.67
-Nodes (3): coder-lt-store agent log (T-196 store), Store JSONL change log (ground truth of price changes), Store operator API (loopback, bearer token, 413/422 rules)
+Nodes (3): Store JSONL change log (ground truth of price changes), Store operator API (loopback, bearer token, 413/422 rules), coder-lt-store agent log (T-196 store)
 
 ### Community 534 - "T-229 WP-3 executor log dependencies and mypy check"
 Cohesion: 0.67
@@ -3449,7 +3450,7 @@ Nodes (3): Accepted validation limits, Retained full source test evidence, Retai
 
 ### Community 537 - "Bounded raw browser cookie and Origin validation"
 Cohesion: 0.67
-Nodes (3): SDK-normalized inputs do not establish raw duplicate or URL guarantees, Bounded raw browser cookie and Origin validation, Raw browser security-input validation before parsing
+Nodes (3): Bounded raw browser cookie and Origin validation, Raw browser security-input validation before parsing, SDK-normalized inputs do not establish raw duplicate or URL guarantees
 
 ### Community 538 - "Fixed SDK log records clear hostile fields before rendering"
 Cohesion: 0.67
@@ -3461,7 +3462,7 @@ Nodes (3): Authenticated POST-only MCP method gate before SDK dispatch, Sanitize
 
 ### Community 540 - "POST 200 consent completion navigation"
 Cohesion: 0.67
-Nodes (3): Consent callback origin validation before mutation, Plan approval is not implementation or runtime acceptance, POST 200 consent completion navigation
+Nodes (3): POST 200 consent completion navigation, Consent callback origin validation before mutation, Plan approval is not implementation or runtime acceptance
 
 ### Community 541 - "Cumulative P3a2 plan approval"
 Cohesion: 0.67
@@ -3469,7 +3470,7 @@ Nodes (3): Manual invite acceptance evidence and remaining gates, Cumulative P3a
 
 ### Community 542 - "Sequential delegated semantic graph extraction"
 Cohesion: 0.67
-Nodes (3): Sequential delegated semantic graph extraction, Unchanged AST resolver context for incremental extraction, Unknown semantic usage accounting adapter
+Nodes (3): Unchanged AST resolver context for incremental extraction, Sequential delegated semantic graph extraction, Unknown semantic usage accounting adapter
 
 ### Community 543 - "Eight-case actual browser consent acceptance"
 Cohesion: 0.67
@@ -3477,11 +3478,11 @@ Nodes (3): Eight-case actual browser consent acceptance, H status closeout appro
 
 ### Community 544 - "reviewer collective p3a4 implementation plan provenance; dated implementation and verification evidence"
 Cohesion: 0.67
-Nodes (3): reviewer collective p3a4 implementation plan provenance; dated implementation and verification evidence, Recorded exacthash cb4049ab Astra APPROVE after all4 plan findings closed; plan approval alone proves no implementation/runtime acceptance, InitialAstra plan findings: nonnull portable receipt actor+target, expected membership generation revoke, postwait rawcredential revalidation, current cancel authority before replay
+Nodes (3): Recorded exacthash cb4049ab Astra APPROVE after all4 plan findings closed; plan approval alone proves no implementation/runtime acceptance, InitialAstra plan findings: nonnull portable receipt actor+target, expected membership generation revoke, postwait rawcredential revalidation, current cancel authority before replay, reviewer collective p3a4 implementation plan provenance; dated implementation and verification evidence
 
 ### Community 545 - "Figma Wireframe Repair Approval"
 Cohesion: 0.67
-Nodes (3): Figma Wireframe Required Changes, Figma Wireframe Repair Approval, Figma Wireframe Visual Evidence
+Nodes (3): Figma Wireframe Required Changes, Figma Wireframe Visual Evidence, Figma Wireframe Repair Approval
 
 ### Community 546 - "T-201 live test run 4 plus 1 agents"
 Cohesion: 0.67
@@ -3489,7 +3490,7 @@ Nodes (3): T-202 Live test: token comparison report, T-216 No overlapping turns 
 
 ### Community 547 - "P2B2 Status-Only Closeout Approval"
 Cohesion: 0.67
-Nodes (3): P2B2 Status-Only Closeout Approval, P2B2 PostgreSQL Closeout Evidence, U2 CI Guard Correction
+Nodes (3): P2B2 PostgreSQL Closeout Evidence, U2 CI Guard Correction, P2B2 Status-Only Closeout Approval
 
 ### Community 548 - "F-R1 resource URI logging finding"
 Cohesion: 0.67
@@ -3497,11 +3498,11 @@ Nodes (3): F-R1 closed after corrected verification, Mounted resources/read priv
 
 ### Community 549 - "verifier final gate log (T-227 T-228 T-229)"
 Cohesion: 0.67
-Nodes (3): verifier final gate log (T-227 T-228 T-229), Final gate PASS conditional on fake Authorization literal check, Root suite 3504 passed and live-test suite 186 passed
+Nodes (3): Final gate PASS conditional on fake Authorization literal check, Root suite 3504 passed and live-test suite 186 passed, verifier final gate log (T-227 T-228 T-229)
 
 ### Community 550 - "Agents Collective and AgentBoard have enforced reciprocal import boundaries"
 Cohesion: 0.67
-Nodes (3): Reuse map copies and adapts AgentBoard helpers without importing AgentBoard, Separate-process boundary probe expects no AgentBoard modules loaded, Agents Collective and AgentBoard have enforced reciprocal import boundaries
+Nodes (3): Separate-process boundary probe expects no AgentBoard modules loaded, Agents Collective and AgentBoard have enforced reciprocal import boundaries, Reuse map copies and adapts AgentBoard helpers without importing AgentBoard
 
 ### Community 551 - "Current P3a3 registration binds an owned active OAuth family without changing OAuth scope"
 Cohesion: 0.67
@@ -3509,7 +3510,7 @@ Nodes (3): Historical P3a3: P3a3 registration binds an owned active OAuth family
 
 ### Community 552 - "Roadmap/proposed text-wrapper design for marked peer-authored content on future hosted MCP and bridge edges"
 Cohesion: 0.67
-Nodes (3): Every read/write is member-only and cross-user text is untrusted, Roadmap secret scanner applies block/warn rules at bridge and hub with stated bypass limits, Roadmap/proposed text-wrapper design for marked peer-authored content on future hosted MCP and bridge edges
+Nodes (3): Roadmap secret scanner applies block/warn rules at bridge and hub with stated bypass limits, Every read/write is member-only and cross-user text is untrusted, Roadmap/proposed text-wrapper design for marked peer-authored content on future hosted MCP and bridge edges
 
 ### Community 553 - "Historical F source0008 composes local AS/OAuth and canonical stateless JSON MCP whoami; no agent/workspace/domain authority or native compatibility proof"
 Cohesion: 1.00
@@ -3517,7 +3518,7 @@ Nodes (3): Historical F source0008 composes local AS/OAuth and canonical statele
 
 ### Community 554 - "Exact Successor Refresh Grace"
 Cohesion: 0.67
-Nodes (3): Refresh Replay Family Revocation, Exact Successor Refresh Grace, Token Grace Ciphertext Sweeper
+Nodes (3): Token Grace Ciphertext Sweeper, Refresh Replay Family Revocation, Exact Successor Refresh Grace
 
 ### Community 555 - "FK-safe OAuth client activity companion table"
 Cohesion: 0.67
@@ -3557,23 +3558,23 @@ Nodes (3): Historical planning/checkpoint: Previous checkpoint: Historical P2B1 
 
 ### Community 564 - "18.7 Work packages (WP-MONEY, WP-ACCOUNTS, WP-CONSENSUS, WP-UI)"
 Cohesion: 0.67
-Nodes (3): DTO handoff rule (B6), 18.6 Rollout and schema drift (db-reset-dev), 18.7 Work packages (WP-MONEY, WP-ACCOUNTS, WP-CONSENSUS, WP-UI)
+Nodes (3): 18.6 Rollout and schema drift (db-reset-dev), 18.7 Work packages (WP-MONEY, WP-ACCOUNTS, WP-CONSENSUS, WP-UI), DTO handoff rule (B6)
 
 ### Community 565 - "Scaling run 12v12 (2026-10-16)"
 Cohesion: 1.00
-Nodes (3): Scaling run 12v12 (2026-10-16), 12v12 AgentBoard arm (14 turns, 65 model calls, 0.076 USD), 12v12 boundary status published by ab-7
+Nodes (3): 12v12 AgentBoard arm (14 turns, 65 model calls, 0.076 USD), 12v12 boundary status published by ab-7, Scaling run 12v12 (2026-10-16)
 
 ### Community 566 - "Product page visits by agents (scaling run 20261019)"
 Cohesion: 1.00
-Nodes (3): Product page visits by agents (scaling run 20261019), Claude Code session (store page visit), Product page visits (5v5 run 20261020)
+Nodes (3): Claude Code session (store page visit), Product page visits by agents (scaling run 20261019), Product page visits (5v5 run 20261020)
 
 ### Community 567 - "Waiter polls by agents (scaling run 20261019)"
 Cohesion: 1.00
-Nodes (3): Waiter polls by agents (scaling run 20261019), Waiter polls (5v5 run 20261020), GET /v1/me/wait (waiter poll endpoint)
+Nodes (3): GET /v1/me/wait (waiter poll endpoint), Waiter polls by agents (scaling run 20261019), Waiter polls (5v5 run 20261020)
 
 ### Community 568 - "Live-test project must not import agentboard (pyproject rule)"
 Cohesion: 1.00
-Nodes (3): Live-test project must not import agentboard (pyproject rule), Root drift check: TURN_EXTRA_DENY vs CORE_TOOL_NAMES, Static AST guard test: no live-test module imports agentboard
+Nodes (3): Root drift check: TURN_EXTRA_DENY vs CORE_TOOL_NAMES, Static AST guard test: no live-test module imports agentboard, Live-test project must not import agentboard (pyproject rule)
 
 ### Community 569 - "DR-3 Settings vs persisted effective queue params"
 Cohesion: 0.67
@@ -3581,31 +3582,35 @@ Nodes (3): DR-3 Settings vs persisted effective queue params, Admin CLI recomput
 
 ### Community 570 - "Gate Q signup API key screenshot"
 Cohesion: 0.67
-Nodes (3): Gate Q signup API key screenshot, Your agents table (default agent), One-time new API key callout with 60s auto-hide
+Nodes (3): Your agents table (default agent), One-time new API key callout with 60s auto-hide, Gate Q signup API key screenshot
 
 ### Community 571 - "mypy baseline fix: annotations and narrowing in 5 test files"
 Cohesion: 0.67
-Nodes (3): Review: mypy baseline fix (9 errors), CI command: uv run mypy src tests examples, mypy baseline fix: annotations and narrowing in 5 test files
+Nodes (3): CI command: uv run mypy src tests examples, mypy baseline fix: annotations and narrowing in 5 test files, Review: mypy baseline fix (9 errors)
 
 ### Community 572 - "_read_capped()"
 Cohesion: 0.67
-Nodes (3): Response, The body, read to at most one byte over `MAX_REPLY_BYTES`, so an oversize reply…, _read_capped()
+Nodes (3): _read_capped(), Response, The body, read to at most one byte over `MAX_REPLY_BYTES`, so an oversize reply…
 
 ### Community 574 - "_retry_after()"
 Cohesion: 0.67
-Nodes (3): The `Retry-After` seconds, between 0 and `RETRY_AFTER_CAP_SECONDS`., _retry_after(), Headers
+Nodes (3): _retry_after(), Headers, The `Retry-After` seconds, between 0 and `RETRY_AFTER_CAP_SECONDS`.
 
 ### Community 576 - "aggregate_ip()"
 Cohesion: 0.67
-Nodes (3): aggregate_ip(), The per-IP bucket identity of `ip_str` (T-167): IPv4 unchanged, an IPv4-mapped…, test_aggregate_ip_tiers()
+Nodes (3): aggregate_ip(), test_aggregate_ip_tiers(), The per-IP bucket identity of `ip_str` (T-167): IPv4 unchanged, an IPv4-mapped…
 
 ### Community 577 - "aggregate_net()"
 Cohesion: 0.67
-Nodes (3): aggregate_net(), The /48 network of an IPv6 address (the second, coarser tier of the open…, test_aggregate_net_is_slash_48_for_ipv6_only()
+Nodes (3): aggregate_net(), test_aggregate_net_is_slash_48_for_ipv6_only(), The /48 network of an IPv6 address (the second, coarser tier of the open…
 
 ### Community 578 - "aggregate_net32()"
 Cohesion: 0.67
-Nodes (3): aggregate_net32(), The /32 of an IPv6 address (the widest tier of the open routes' limits,…, test_aggregate_net32_is_slash_32_for_ipv6_only()
+Nodes (3): aggregate_net32(), test_aggregate_net32_is_slash_32_for_ipv6_only(), The /32 of an IPv6 address (the widest tier of the open routes' limits,…
+
+### Community 1221 - "Result submission implementation evidence"
+Cohesion: 0.25
+Nodes (8): Result submission and human review implementation log, Migration 0014 storage guards and downgrade, Shared submission and review transaction, Console task submission and review wiring, MCP submission and untrusted result detail, Deferred personal export and artifact deletion, Approved test-only PostgreSQL parity amendment, Independent targeted SQLite and PostgreSQL 17.11 verification
 
 ## Ambiguous Edges - Review These
 - `reviewer-t232 final fact-check log` → `Scaling smoke test analysis (2026-10-16)`  [AMBIGUOUS]
@@ -3634,8 +3639,8 @@ Nodes (3): aggregate_net32(), The /32 of an IPv6 address (the widest tier of the
   agent-logs/graphify-runner-t234-t237.md · relation: conceptually_related_to
 
 ## Knowledge Gaps
-- **1685 isolated node(s):** `_Control`, `Untrusted`, `Design docs in docs/`, `Development commands (pytest, ruff, mypy, pip-audit)`, `F-2 db.py BEGIN IMMEDIATE / pysqlite SAVEPOINT hardening` (+1680 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5652 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **1702 isolated node(s):** `_Control`, `Untrusted`, `Design docs in docs/`, `Development commands (pytest, ruff, mypy, pip-audit)`, `F-2 db.py BEGIN IMMEDIATE / pysqlite SAVEPOINT hardening` (+1697 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5684 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **659 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
