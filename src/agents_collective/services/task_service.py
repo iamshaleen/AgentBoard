@@ -12,20 +12,43 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agents_collective.api.schemas import TaskCancel, TaskClaim, TaskCreate, TaskRelease
+from agents_collective.api.schemas import (
+    TaskCancel,
+    TaskClaim,
+    TaskCreate,
+    TaskRelease,
+    TaskReview,
+    TaskSubmit,
+)
 from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
 from agents_collective.errors import (
+    BriefVersionConflict,
     ClaimConflict,
+    CredentialStoreUnavailable,
     ForbiddenRole,
     IdempotencyConflict,
     QuotaExceeded,
     StaleAttempt,
     TaskStateInvalid,
     ValidationFailed,
+    VersionConflict,
+    VersionSuperseded,
     WorkspaceNotFound,
 )
-from agents_collective.models import Task, TaskAttempt, TaskMutation
+from agents_collective.models import (
+    ArtifactVersion,
+    Member,
+    Review,
+    Task,
+    TaskAttempt,
+    TaskMutation,
+)
+from agents_collective.models.task_guards import (
+    TASK_ACTIVE_CAP,
+    TASK_RECEIPT_CAP,
+    TASK_TERMINAL_STATES,
+)
 from agents_collective.security.secret_scan import require_clean
 from agents_collective.services import member_service, workspace_service
 from agents_collective.services.authz import AgentActor, HumanActor, require_task_actor
@@ -34,9 +57,10 @@ from agents_collective.services.task_grant_service import Revalidate
 
 _PAGE_CAP = 50
 _PAGE_WIRE_BYTES = 28000
-_RECEIPT_CAP = 10000
-_ACTIVE_CAP = 500
+_RECEIPT_CAP = TASK_RECEIPT_CAP
+_ACTIVE_CAP = TASK_ACTIVE_CAP
 _RECEIPT_BYTES = 1024
+_RECLAIM_PERIOD = timedelta(hours=24)
 
 Actor = HumanActor | AgentActor
 _MODELS: dict[str, type[BaseModel]] = {
@@ -44,6 +68,8 @@ _MODELS: dict[str, type[BaseModel]] = {
     "claim": TaskClaim,
     "release": TaskRelease,
     "cancel": TaskCancel,
+    "submit": TaskSubmit,
+    "review": TaskReview,
 }
 
 
@@ -64,21 +90,26 @@ async def _now(db: AsyncSession) -> datetime:
     return utcnow()
 
 
+def _live(task: Task, now: datetime) -> bool:
+    return task.state == "claimed" and task.expires_at is not None and task.expires_at > now
+
+
+def _reserved(task: Task, now: datetime) -> bool:
+    return task.reclaim_until is not None and task.reclaim_until > now
+
+
 def _receipt(task: Task, now: datetime, *, effective: bool = False) -> dict[str, Any]:
-    expired = (
-        effective
-        and task.state == "claimed"
-        and task.expires_at is not None
-        and task.expires_at <= now
-    )
+    state = task.state
+    if effective and state in {"claimed", "changes_requested"} and not _live(task, now):
+        state = "changes_requested" if _reserved(task, now) else "open"
     return dict(
         task_id=task.id,
         workspace_id=task.workspace_id,
-        state="open" if expired else task.state,
+        state=state,
         version=task.version,
-        attempt_id=None if expired else task.attempt_id,
+        attempt_id=task.attempt_id if state == "claimed" else None,
         expires_at=task.expires_at.isoformat()
-        if task.expires_at is not None and not expired
+        if task.expires_at is not None and state == "claimed"
         else None,
     )
 
@@ -123,10 +154,114 @@ async def get(
 ) -> dict[str, Any]:
     workspace_id = member_service.canonical_id(workspace_id)
     await revalidate()
-    await require_task_actor(db, actor, workspace_id, write=False)
+    workspace, member = await require_task_actor(db, actor, workspace_id, write=False)
     task = await _task(db, workspace_id, task_id)
     await revalidate()
-    return _out(task, await _now(db))
+    now = await _now(db)
+    data = _out(task, now)
+    latest = await _artifact(db, task, task.latest_version_no)
+    data.update(
+        latest_version_no=task.latest_version_no,
+        accepted_version_id=task.accepted_version_id,
+        accepted_brief_version=task.accepted_brief_version,
+        reclaim_member_id=task.reclaim_member_id if _reserved(task, now) else None,
+        reclaim_until=task.reclaim_until.isoformat()
+        if _reserved(task, now) and task.reclaim_until is not None
+        else None,
+        latest_artifact=None,
+    )
+    if latest is not None:
+        data["latest_artifact"] = await _artifact_detail(db, latest, data["untrusted_fields"])
+    if isinstance(actor, HumanActor):
+        writable = workspace.state == "active" and member.role != "viewer"
+        owns_claim = (
+            _live(task, now)
+            and task.claimant_member_id == member.id
+            and task.claimant_agent_id is None
+        )
+        can_manage = _can_manage(task, member)
+        data["console_actions"] = dict(
+            claim=writable
+            and (
+                data["state"] == "open"
+                or (data["state"] == "changes_requested" and task.reclaim_member_id == member.id)
+            ),
+            renew=writable and owns_claim,
+            release=writable and owns_claim,
+            submit=writable and owns_claim,
+            review=writable
+            and can_manage
+            and task.state == "submitted"
+            and latest is not None
+            and latest.author_user_id != actor.user_id
+            and latest.brief_version == workspace.brief_version,
+            cancel=writable and can_manage and task.state not in TASK_TERMINAL_STATES,
+        )
+        if owns_claim:
+            attempt = await db.get(TaskAttempt, task.attempt_id, populate_existing=True)
+            current_brief = attempt is not None and attempt.brief_version == workspace.brief_version
+            data["console_actions"].update(
+                renew=writable and current_brief, submit=writable and current_brief
+            )
+            if attempt is not None:
+                data["attempt_brief_version"] = attempt.brief_version
+    return data
+
+
+async def _artifact(db: AsyncSession, task: Task, version_no: int) -> ArtifactVersion | None:
+    if not version_no:
+        return None
+    artifacts = await db.scalars(
+        select(ArtifactVersion)
+        .where(
+            ArtifactVersion.task_id == task.id,
+            ArtifactVersion.workspace_id == task.workspace_id,
+            ArtifactVersion.version_no == version_no,
+        )
+        .execution_options(populate_existing=True)
+    )
+    return artifacts.first()
+
+
+async def _artifact_detail(
+    db: AsyncSession, artifact: ArtifactVersion, markers: list[str]
+) -> dict[str, Any]:
+    data: dict[str, Any] = dict(
+        id=artifact.id,
+        version_no=artifact.version_no,
+        brief_version=artifact.brief_version,
+        attempt_id=artifact.attempt_id,
+        author_member_id=artifact.author_member_id,
+        author_agent_id=artifact.author_agent_id,
+        sha256=artifact.sha256,
+        created_at=artifact.created_at.isoformat(),
+        tombstoned=artifact.tombstoned_at is not None,
+        review=None,
+    )
+    if artifact.result is not None:
+        data["result"] = artifact.result
+        markers.append("/latest_artifact/result")
+    review = await db.scalar(
+        select(Review)
+        .where(Review.artifact_version_id == artifact.id)
+        .execution_options(populate_existing=True)
+    )
+    if review is not None:
+        data["review"] = dict(
+            id=review.id,
+            decision=review.decision,
+            reviewer_member_id=review.reviewer_member_id,
+            created_at=review.created_at.isoformat(),
+            tombstoned=review.tombstoned_at is not None,
+        )
+        if review.feedback is not None:
+            data["review"]["feedback"] = review.feedback
+            markers.append("/latest_artifact/review/feedback")
+    return data
+
+
+def _can_manage(task: Task, member: Member) -> bool:
+    return task.creator_member_id == member.id or member.role in {"owner", "admin"}
 
 
 async def list_for_workspace(
@@ -187,7 +322,7 @@ async def _capacity(db: AsyncSession, workspace_id: str, operation: str) -> None
         await db.scalar(
             select(func.count())
             .select_from(Task)
-            .where(Task.workspace_id == workspace_id, Task.state != "cancelled")
+            .where(Task.workspace_id == workspace_id, Task.state.not_in(TASK_TERMINAL_STATES))
         )
         or 0
     )
@@ -198,6 +333,115 @@ async def _capacity(db: AsyncSession, workspace_id: str, operation: str) -> None
         operation == "create" and active >= _ACTIVE_CAP
     ):
         raise QuotaExceeded()
+
+
+_CLEAR_CLAIM = dict(
+    attempt_id=None, claimant_member_id=None, claimant_agent_id=None, expires_at=None
+)
+_CLEAR_RECLAIM = dict(reclaim_member_id=None, reclaim_until=None)
+
+
+async def _submit_result(
+    db: AsyncSession,
+    task: Task,
+    attempt: TaskAttempt,
+    member: Member,
+    actor: Actor,
+    brief_version: int,
+    normalized: dict[str, Any],
+    raw_result: str,
+    now: datetime,
+) -> ArtifactVersion:
+    if (
+        attempt.brief_version != brief_version
+        or normalized["expected_brief_version"] != brief_version
+    ):
+        raise BriefVersionConflict()
+    base = normalized["base_version_no"]
+    if base is not None and base != task.latest_version_no:
+        raise VersionConflict(details={"latest_version_no": task.latest_version_no})
+    await _capacity(db, task.workspace_id, "submit")
+    result = normalized["result"]
+    require_clean(raw_result, result)
+    artifact = ArtifactVersion(
+        id=str(uuid4()),
+        workspace_id=task.workspace_id,
+        task_id=task.id,
+        version_no=task.latest_version_no + 1,
+        attempt_id=attempt.id,
+        author_user_id=actor.user_id,
+        author_member_id=member.id,
+        author_agent_id=_agent(actor),
+        brief_version=brief_version,
+        result=result,
+        sha256=hashlib.sha256(result.encode()).hexdigest(),
+        created_at=now,
+    )
+    attempt.ended_at, attempt.end_reason = now, "submitted"
+    await db.flush()
+    db.add(artifact)
+    return artifact
+
+
+async def _review_result(
+    db: AsyncSession,
+    task: Task,
+    artifact: ArtifactVersion | None,
+    member: Member,
+    brief_version: int,
+    normalized: dict[str, Any],
+    raw_feedback: str | None,
+    now: datetime,
+) -> tuple[Review, dict[str, Any]]:
+    if task.latest_version_no and normalized["expected_version_no"] != task.latest_version_no:
+        latest = await _artifact(db, task, task.latest_version_no)
+        if latest is None:
+            raise CredentialStoreUnavailable()
+        raise VersionSuperseded(
+            details={
+                "latest_version_no": latest.version_no,
+                "latest_brief_version": latest.brief_version,
+                "latest_artifact_version_id": latest.id,
+            }
+        )
+    if task.state != "submitted" or artifact is None:
+        raise TaskStateInvalid()
+    if (
+        artifact.brief_version != brief_version
+        or normalized["expected_brief_version"] != brief_version
+    ):
+        raise BriefVersionConflict()
+    await _capacity(db, task.workspace_id, "review")
+    if raw_feedback is not None:
+        require_clean(raw_feedback, normalized["feedback"])
+    decision = normalized["decision"]
+    review = Review(
+        id=str(uuid4()),
+        workspace_id=task.workspace_id,
+        task_id=task.id,
+        artifact_version_id=artifact.id,
+        reviewer_user_id=member.user_id,
+        reviewer_member_id=member.id,
+        decision=decision,
+        feedback=normalized["feedback"],
+        created_at=now,
+    )
+    if decision == "approve":
+        values = dict(
+            state="accepted",
+            accepted_version_id=artifact.id,
+            accepted_brief_version=artifact.brief_version,
+        )
+    elif decision == "request_changes":
+        values = dict(
+            state="changes_requested",
+            reclaim_member_id=artifact.author_member_id,
+            reclaim_until=now + _RECLAIM_PERIOD,
+        )
+    else:
+        values = dict(state="rejected")
+    db.add(review)
+    return review, values
 
 
 async def _mutate(  # noqa: PLR0912, PLR0915
@@ -217,6 +461,8 @@ async def _mutate(  # noqa: PLR0912, PLR0915
         normalized = _MODELS[operation].model_validate(payload).model_dump()
     except ValidationError:
         raise ValidationFailed() from None
+    if operation == "review" and not isinstance(actor, HumanActor):
+        raise ForbiddenRole()
     if operation == "create":
         require_clean(
             str(payload.get("title", "")) + "\n" + str(payload.get("description", "")),
@@ -233,27 +479,29 @@ async def _mutate(  # noqa: PLR0912, PLR0915
     kind, identity = (
         ("agent", actor.agent_id) if isinstance(actor, AgentActor) else ("human", actor.user_id)
     )
+    named_artifact = (
+        await _artifact(db, task, normalized["expected_version_no"])
+        if task is not None and operation == "review"
+        else None
+    )
+    receipt_query = select(TaskMutation).where(
+        TaskMutation.workspace_id == workspace_id,
+        TaskMutation.operation == operation,
+        TaskMutation.member_id == member.id,
+        TaskMutation.actor_kind == kind,
+        TaskMutation.actor_id == identity,
+        TaskMutation.idempotency_key == normalized["idempotency_key"],
+    )
+    if operation == "submit":
+        receipt_query = receipt_query.where(TaskMutation.task_id == task_id)
     prior = await db.scalar(
-        select(TaskMutation)
-        .where(
-            TaskMutation.workspace_id == workspace_id,
-            TaskMutation.operation == operation,
-            TaskMutation.member_id == member.id,
-            TaskMutation.actor_kind == kind,
-            TaskMutation.actor_id == identity,
-            TaskMutation.idempotency_key == normalized["idempotency_key"],
-        )
-        .with_for_update()
-        .execution_options(populate_existing=True)
+        receipt_query.with_for_update().execution_options(populate_existing=True)
     )
     await revalidate()
     now = await _now(db)
-    if (
-        operation == "cancel"
-        and task is not None
-        and task.creator_member_id != member.id
-        and member.role not in {"owner", "admin"}
-    ):
+    if operation in {"cancel", "review"} and task is not None and not _can_manage(task, member):
+        raise ForbiddenRole()
+    if named_artifact is not None and named_artifact.author_user_id == actor.user_id:
         raise ForbiddenRole()
     semantic = {k: v for k, v in normalized.items() if k != "idempotency_key"}
     fingerprint = hashlib.sha256(
@@ -268,11 +516,14 @@ async def _mutate(  # noqa: PLR0912, PLR0915
         if prior.request_hash != fingerprint:
             raise IdempotencyConflict()
         return dict(json.loads(prior.result))
-    if task is not None and task.state == "cancelled":
+    if task is not None and task.state in TASK_TERMINAL_STATES and operation != "review":
         raise TaskStateInvalid()
-    await _capacity(db, workspace_id, operation)
+    if operation not in {"submit", "review"}:
+        await _capacity(db, workspace_id, operation)
     agent_id = _agent(actor)
     ttl = normalized.get("lease_seconds") or settings.claim_ttl_default_seconds
+    artifact = None
+    review = None
     if operation == "create":
         task = Task(
             id=str(uuid4()),
@@ -294,7 +545,8 @@ async def _mutate(  # noqa: PLR0912, PLR0915
         if task is None:
             raise WorkspaceNotFound()
         old_version, old_attempt, old_expiry = task.version, task.attempt_id, task.expires_at
-        live = task.state == "claimed" and task.expires_at is not None and task.expires_at > now
+        live = _live(task, now)
+        reserved = _reserved(task, now)
         values: dict[str, Any] = dict(version=old_version + 1, updated_at=now)
         supplied = normalized.get("attempt_id")
         owns = (
@@ -303,13 +555,55 @@ async def _mutate(  # noqa: PLR0912, PLR0915
             and task.claimant_member_id == member.id
             and task.claimant_agent_id == agent_id
         )
-        if operation == "claim":
+        if operation == "submit":
+            if (
+                not owns
+                or attempt is None
+                or attempt.ended_at is not None
+                or attempt.member_id != member.id
+                or attempt.agent_id != agent_id
+            ):
+                raise StaleAttempt()
+            artifact = await _submit_result(
+                db,
+                task,
+                attempt,
+                member,
+                actor,
+                workspace.brief_version,
+                normalized,
+                payload["result"],
+                now,
+            )
+            await db.flush()
+            values.update(
+                state="submitted",
+                latest_version_no=artifact.version_no,
+                **_CLEAR_CLAIM,
+                **_CLEAR_RECLAIM,
+            )
+        elif operation == "review":
+            review, decision_values = await _review_result(
+                db,
+                task,
+                named_artifact,
+                member,
+                workspace.brief_version,
+                normalized,
+                payload.get("feedback"),
+                now,
+            )
+            artifact = named_artifact
+            values.update(decision_values)
+        elif operation == "claim":
+            if task.state == "submitted":
+                raise TaskStateInvalid()
             if supplied is not None:
                 if not owns or attempt is None or attempt.brief_version != workspace.brief_version:
                     raise StaleAttempt()
                 values.update(expires_at=now + timedelta(seconds=ttl), lease_seconds=ttl)
             else:
-                if live:
+                if live or (reserved and task.reclaim_member_id != member.id):
                     raise ClaimConflict()
                 if attempt is not None:
                     attempt.ended_at, attempt.end_reason = now, "expired"
@@ -334,6 +628,8 @@ async def _mutate(  # noqa: PLR0912, PLR0915
                     expires_at=now + timedelta(seconds=ttl),
                     lease_seconds=ttl,
                 )
+                if not reserved:
+                    values.update(_CLEAR_RECLAIM)
         else:
             if operation == "release" and not owns:
                 raise StaleAttempt()
@@ -343,27 +639,34 @@ async def _mutate(  # noqa: PLR0912, PLR0915
                     "released" if operation == "release" else "cancelled",
                 )
             values.update(
-                state="open" if operation == "release" else "cancelled",
-                attempt_id=None,
-                claimant_member_id=None,
-                claimant_agent_id=None,
-                expires_at=None,
+                state=("changes_requested" if reserved else "open")
+                if operation == "release"
+                else "cancelled",
+                **_CLEAR_CLAIM,
             )
-        changed = await db.execute(
-            update(Task)
-            .where(
-                Task.id == task.id,
-                Task.version == old_version,
-                Task.attempt_id == old_attempt,
-                Task.expires_at == old_expiry,
-            )
-            .values(**values)
-            .returning(Task.id)
+            if operation == "cancel" or not reserved:
+                values.update(_CLEAR_RECLAIM)
+        cas = update(Task).where(
+            Task.id == task.id,
+            Task.version == old_version,
+            Task.attempt_id == old_attempt,
+            Task.expires_at == old_expiry,
         )
+        if operation == "review":
+            cas = cas.where(Task.latest_version_no == task.latest_version_no)
+        changed = await db.execute(cas.values(**values).returning(Task.id))
         if changed.scalar_one_or_none() is None:
             raise StaleAttempt()
         await db.refresh(task)
     result = _receipt(task, now)
+    if artifact is not None:
+        result.update(
+            artifact_version_id=artifact.id,
+            version_no=artifact.version_no,
+            brief_version=artifact.brief_version,
+        )
+    if review is not None:
+        result["review_id"] = review.id
     encoded = json.dumps(result, separators=(",", ":"), ensure_ascii=True)
     if len(encoded.encode()) > _RECEIPT_BYTES:
         raise ValidationFailed()
@@ -387,6 +690,10 @@ async def _mutate(  # noqa: PLR0912, PLR0915
     refs: dict[str, object] = dict(workspace_id=workspace_id, task_id=task.id)
     if task.attempt_id is not None:
         refs["attempt_id"] = task.attempt_id
+    if artifact is not None:
+        refs.update(artifact_version_id=artifact.id, attempt_id=artifact.attempt_id)
+    if review is not None:
+        refs["review_id"] = review.id
     action = "task." + operation
     member_service.audit(db, HumanActor(actor.user_id), action, task.id, refs, actor_agent=agent_id)
     await commit_with_events(
@@ -451,4 +758,34 @@ async def cancel(
 ) -> dict[str, Any]:
     return await _mutate(
         db, actor, settings, workspace_id, task_id, "cancel", payload, revalidate=revalidate
+    )
+
+
+async def submit(
+    db: AsyncSession,
+    actor: Actor,
+    settings: CollectiveSettings,
+    workspace_id: str,
+    task_id: str,
+    *,
+    revalidate: Revalidate,
+    **payload: Any,
+) -> dict[str, Any]:
+    return await _mutate(
+        db, actor, settings, workspace_id, task_id, "submit", payload, revalidate=revalidate
+    )
+
+
+async def review(
+    db: AsyncSession,
+    actor: Actor,
+    settings: CollectiveSettings,
+    workspace_id: str,
+    task_id: str,
+    *,
+    revalidate: Revalidate,
+    **payload: Any,
+) -> dict[str, Any]:
+    return await _mutate(
+        db, actor, settings, workspace_id, task_id, "review", payload, revalidate=revalidate
     )

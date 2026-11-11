@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any, cast
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import func, select, update
 
 from agents_collective.db import utcnow
@@ -192,6 +193,7 @@ async def test_cancel_replay_requires_current_action_authority(agent_world: Any)
 
 async def test_reserved_cancel_capacity_and_replay_at_saturation(agent_world: Any) -> None:
     from sqlalchemy import insert
+    from sqlalchemy.exc import IntegrityError
 
     from agents_collective.auth.api_keys import require_admitted_owner
     from agents_collective.auth.sessions import verify_console_session_in_transaction
@@ -227,6 +229,13 @@ async def test_reserved_cancel_capacity_and_replay_at_saturation(agent_world: An
         await db.execute(insert(TaskMutation), receipts)
     before = await counts(w)
     assert before[:3] == (500, 0, 9500)
+    with pytest.raises(IntegrityError, match="Task capacity exceeded"):
+        async with w.h.factory.begin() as db:
+            await db.execute(
+                insert(TaskMutation).values(
+                    template | {"id": str(uuid4()), "idempotency_key": "outside-cap"}
+                )
+            )
     for route, fields in ((path(w), dict(title="Full")), (path(w, t["task_id"], "claim"), {})):
         refused = await w.post(route, idempotency_key="full", **fields)
         assert refused.status_code == 409 and refused.json()["error"]["code"] == "quota_exceeded"
@@ -281,3 +290,323 @@ async def test_create_requires_two_budget_units(agent_world: Any) -> None:
     failed = await w.post(path(w), title="Needs two", idempotency_key="two")
     assert failed.status_code == 409 and failed.json()["error"]["code"] == "quota_exceeded"
     assert (await w.post(path(w, t["task_id"], "claim"), idempotency_key="one")).status_code == 200
+
+
+async def result_actor(w: Any, *, role: str = "admin") -> Any:
+    from agents_collective.models import User
+    from agents_collective.services.authz import HumanActor
+
+    actor = HumanActor(str(uuid4()))
+    async with w.h.factory.begin() as db:
+        db.add(User(id=actor.user_id, display_name="Synthetic peer"))
+        await db.flush()
+        db.add(Member(id=str(uuid4()), user_id=actor.user_id, workspace_id=w.wid, role=role))
+    return actor
+
+
+async def result_service(
+    w: Any, actor: Any, operation: str, task_id: str, **payload: Any
+) -> dict[str, Any]:
+    from agents_collective.services import task_service
+
+    async def revalidate() -> None:
+        pass
+
+    async with w.h.factory() as db:
+        return cast(
+            dict[str, Any],
+            await getattr(task_service, operation)(
+                db, actor, w.h.settings, w.wid, task_id, revalidate=revalidate, **payload
+            ),
+        )
+
+
+async def result_claim(w: Any, task_id: str, actor: Any = None) -> dict[str, Any]:
+    return await result_service(w, actor or w.actor, "claim", task_id, idempotency_key=str(uuid4()))
+
+
+def submission(attempt_id: str, **overrides: Any) -> dict[str, Any]:
+    return (
+        dict(
+            attempt_id=attempt_id,
+            expected_brief_version=1,
+            base_version_no=0,
+            result="Peer result canary",
+            idempotency_key="result-submit",
+        )
+        | overrides
+    )
+
+
+def decision(**overrides: Any) -> dict[str, Any]:
+    return (
+        dict(
+            expected_version_no=1,
+            expected_brief_version=1,
+            decision="approve",
+            feedback="Review feedback canary",
+            idempotency_key="result-review",
+        )
+        | overrides
+    )
+
+
+async def test_result_lifecycle_exact_replay_and_history(agent_world: Any) -> None:
+    from hashlib import sha256
+
+    from agents_collective.errors import (
+        ClaimConflict,
+        ForbiddenRole,
+        IdempotencyConflict,
+        TaskStateInvalid,
+        VersionSuperseded,
+    )
+    from agents_collective.models import ArtifactVersion, Review
+
+    w = agent_world
+    peer = await result_actor(w)
+    tid = (await create(w))["task_id"]
+    claimed = await result_claim(w, tid)
+    args = submission(claimed["attempt_id"])
+    first = await result_service(w, w.actor, "submit", tid, **args)
+    assert first["state"] == "submitted" and first["attempt_id"] is None
+    with pytest.raises(TaskStateInvalid):
+        await result_claim(w, tid)
+    with pytest.raises(ForbiddenRole):
+        await result_service(w, w.actor, "review", tid, **decision())
+    changes = decision(decision="request_changes")
+    requested = await result_service(w, peer, "review", tid, **changes)
+    assert requested["state"] == "changes_requested"
+    with pytest.raises(ClaimConflict):
+        await result_claim(w, tid, peer)
+    next_attempt = await result_claim(w, tid)
+    assert next_attempt["attempt_id"] != claimed["attempt_id"]
+    second = await result_service(
+        w,
+        w.actor,
+        "submit",
+        tid,
+        **submission(
+            next_attempt["attempt_id"],
+            base_version_no=1,
+            result="Second result",
+            idempotency_key="second-submit",
+        ),
+    )
+    assert second["version_no"] == 2
+    with pytest.raises(VersionSuperseded) as error:
+        await result_service(w, peer, "review", tid, **decision(idempotency_key="stale"))
+    assert error.value.details == {
+        "latest_version_no": 2,
+        "latest_brief_version": 1,
+        "latest_artifact_version_id": second["artifact_version_id"],
+    }
+    approved = await result_service(
+        w, peer, "review", tid, **decision(expected_version_no=2, idempotency_key="approve-second")
+    )
+    assert approved["state"] == "accepted"
+    before = await counts(w)
+    assert await result_service(w, peer, "review", tid, **changes) == requested
+    assert await result_service(w, w.actor, "submit", tid, **args) == first
+    with pytest.raises(IdempotencyConflict):
+        await result_service(w, w.actor, "submit", tid, **(args | {"result": "Different"}))
+    with pytest.raises(TaskStateInvalid):
+        await result_service(w, w.actor, "cancel", tid, idempotency_key="terminal")
+    assert await counts(w) == before
+    async with w.h.factory() as db:
+        task = await db.get(Task, tid)
+        artifacts = (
+            await db.scalars(select(ArtifactVersion).order_by(ArtifactVersion.version_no))
+        ).all()
+        reviews = (await db.scalars(select(Review))).all()
+        attempts = (await db.scalars(select(TaskAttempt))).all()
+        assert (task.accepted_version_id, task.latest_version_no, task.accepted_brief_version) == (
+            second["artifact_version_id"],
+            2,
+            1,
+        )
+        assert [(a.id, a.result, a.sha256) for a in artifacts] == [
+            (
+                first["artifact_version_id"],
+                args["result"],
+                sha256(args["result"].encode()).hexdigest(),
+            ),
+            (second["artifact_version_id"], "Second result", sha256(b"Second result").hexdigest()),
+        ]
+        assert {r.decision for r in reviews} == {"request_changes", "approve"}
+        assert {a.end_reason for a in attempts} == {"submitted"}
+        events = (
+            await db.scalars(select(Event).where(Event.kind.in_(["task.submit", "task.review"])))
+        ).all()
+        audits = (
+            await db.scalars(select(Audit).where(Audit.action.in_(["task.submit", "task.review"])))
+        ).all()
+        receipts = (
+            await db.scalars(
+                select(TaskMutation).where(TaskMutation.operation.in_(["submit", "review"]))
+            )
+        ).all()
+        for record in [
+            *(e.refs for e in events),
+            *(a.detail for a in audits),
+            *(r.result for r in receipts),
+        ]:
+            wire = json.dumps(record)
+            assert all(
+                token not in wire
+                for token in (args["result"], changes["feedback"], args["idempotency_key"])
+            )
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Member).where(Member.user_id == peer.user_id).values(role="member"))
+    with pytest.raises(ForbiddenRole):
+        await result_service(w, peer, "review", tid, **changes)
+    assert await counts(w) == before
+
+
+async def test_submit_exact_lease_actor_and_versions(agent_world: Any, monkeypatch: Any) -> None:
+    from agents_collective.errors import BriefVersionConflict, StaleAttempt, VersionConflict
+    from agents_collective.models import Workspace
+    from agents_collective.services import task_service
+    from tests_collective.test_task_mcp import grant
+
+    w = agent_world
+    peer = await result_actor(w)
+    assert (await grant(w, ["task:write"])).status_code == 200
+    tid = (await create(w))["task_id"]
+    original = await result_claim(w, tid)
+    args = submission(original["attempt_id"])
+    for actor in (peer, w.agent):
+        with pytest.raises(StaleAttempt):
+            await result_service(w, actor, "submit", tid, **args)
+    with pytest.raises(StaleAttempt):
+        await result_service(w, w.actor, "submit", tid, **(args | {"attempt_id": str(uuid4())}))
+    with pytest.raises(VersionConflict):
+        await result_service(w, w.actor, "submit", tid, **(args | {"base_version_no": 1}))
+    with pytest.raises(BriefVersionConflict):
+        await result_service(w, w.actor, "submit", tid, **(args | {"expected_brief_version": 2}))
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Workspace).where(Workspace.id == w.wid).values(brief_version=2))
+        task = await db.get(Task, tid)
+        expiry = task.expires_at
+    with pytest.raises(BriefVersionConflict):
+        await result_service(w, w.actor, "submit", tid, **(args | {"expected_brief_version": 2}))
+
+    async def at_expiry(_: Any) -> Any:
+        return expiry
+
+    monkeypatch.setattr(task_service, "_now", at_expiry)
+    with pytest.raises(StaleAttempt):
+        await result_service(w, w.actor, "submit", tid, **args)
+    current = await result_claim(w, tid)
+    with pytest.raises(StaleAttempt):
+        await result_service(w, w.actor, "submit", tid, **args)
+    submitted = await result_service(
+        w,
+        w.actor,
+        "submit",
+        tid,
+        **submission(current["attempt_id"], expected_brief_version=2, base_version_no=None),
+    )
+    assert submitted["brief_version"] == 2
+
+
+async def test_reclaim_boundary_and_terminal_reservation(
+    agent_world: Any, monkeypatch: Any
+) -> None:
+    from agents_collective.errors import ClaimConflict, QuotaExceeded
+    from agents_collective.services import task_service
+
+    w = agent_world
+    peer = await result_actor(w)
+    tid = (await create(w))["task_id"]
+    attempt = await result_claim(w, tid)
+    await result_service(w, w.actor, "submit", tid, **submission(attempt["attempt_id"]))
+    await result_service(w, peer, "review", tid, **decision(decision="request_changes"))
+    async with w.h.factory() as db:
+        deadline = (await db.get(Task, tid)).reclaim_until
+
+    now = deadline - timedelta(microseconds=1)
+
+    async def clock(_: Any) -> Any:
+        return now
+
+    monkeypatch.setattr(task_service, "_now", clock)
+    owner_retry = await result_claim(w, tid)
+    released = await result_service(
+        w,
+        w.actor,
+        "release",
+        tid,
+        idempotency_key="reclaim-release",
+        attempt_id=owner_retry["attempt_id"],
+    )
+    assert released["state"] == "changes_requested"
+    detail = await result_service(w, peer, "get", tid)
+    assert detail["state"] == "changes_requested" and not detail["console_actions"]["claim"]
+    with pytest.raises(ClaimConflict):
+        await result_claim(w, tid, peer)
+    now = deadline
+    detail = await result_service(w, peer, "get", tid)
+    assert detail["state"] == "open" and detail["console_actions"]["claim"]
+    peer_attempt = await result_claim(w, tid, peer)
+    await result_service(
+        w,
+        peer,
+        "submit",
+        tid,
+        **submission(peer_attempt["attempt_id"], base_version_no=1, idempotency_key="peer-submit"),
+    )
+    monkeypatch.setattr(task_service, "_ACTIVE_CAP", 1)
+    from agents_collective.services.authz import HumanActor
+
+    async def fresh() -> None:
+        pass
+
+    async def create_under_cap(actor: HumanActor) -> dict[str, Any]:
+        async with w.h.factory() as db:
+            return await task_service.create(
+                db,
+                actor,
+                w.h.settings,
+                w.wid,
+                title="After terminal",
+                idempotency_key="post-terminal",
+                revalidate=fresh,
+            )
+
+    with pytest.raises(QuotaExceeded):
+        await create_under_cap(w.actor)
+    rejected = await result_service(
+        w,
+        w.actor,
+        "review",
+        tid,
+        **decision(expected_version_no=2, decision="reject"),
+    )
+    assert rejected["state"] == "rejected"
+    assert (await create_under_cap(w.actor))["state"] == "open"
+
+
+async def test_agent_author_cannot_review_after_membership_generation_changes(
+    agent_world: Any,
+) -> None:
+    from agents_collective.errors import ForbiddenRole, StaleAttempt
+    from tests_collective.test_task_mcp import grant
+
+    w = agent_world
+    tid = (await create(w))["task_id"]
+    other = (await create(w))["task_id"]
+    assert (await grant(w, ["task:write"])).status_code == 200
+    claimed = await result_claim(w, tid, w.agent)
+    human_claim = await result_claim(w, other)
+    submitted = await result_service(w, w.agent, "submit", tid, **submission(claimed["attempt_id"]))
+    assert submitted["state"] == "submitted"
+    with pytest.raises(ForbiddenRole):
+        await result_service(w, w.agent, "review", tid, **decision())
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Member).where(Member.id == w.mid).values(left_at=utcnow()))
+        db.add(Member(id=str(uuid4()), user_id=w.actor.user_id, workspace_id=w.wid, role="owner"))
+    with pytest.raises(ForbiddenRole):
+        await result_service(w, w.actor, "review", tid, **decision())
+    with pytest.raises(StaleAttempt):
+        await result_service(w, w.actor, "submit", other, **submission(human_claim["attempt_id"]))

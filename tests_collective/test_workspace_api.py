@@ -676,7 +676,7 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                         "/console/api/workspaces/00000000-0000-0000-0000-000000000000/tasks/00000000-0000-0000-0000-000000000000/"
                         + action,
                     )
-                    for action in ("claim", "release", "cancel")
+                    for action in ("claim", "release", "cancel", "submit", "review")
                 ],
                 *[
                     (
@@ -935,8 +935,9 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         "task_get": ("task permission", "viewer", False, "read"),
         **{
             name: ("task permission and action ownership", "member", True, "task-write")
-            for name in ("task_create", "task_claim", "task_release", "task_cancel")
+            for name in ("task_create", "task_claim", "task_release", "task_cancel", "task_submit")
         },
+        "task_review": ("independent console reviewer", "member", True, "task-write"),
         "task_grant": ("own membership", "viewer", True, "agent-configure"),
         "task_revoke": ("owned stored task grant", None, True, "agent-revoke"),
         "task_grant_list": ("owned account", None, False, "agent-control-read"),
@@ -993,6 +994,8 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/claim", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/release", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/cancel", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/submit", ("POST",)),
+        ("/console/api/workspaces/{workspace_id}/tasks/{task_id}/review", ("POST",)),
         ("/console/agents", ("GET",)),
         ("/console/api/agents", ("GET",)),
         ("/console/api/agent-connections", ("GET",)),

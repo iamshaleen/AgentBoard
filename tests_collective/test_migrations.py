@@ -62,6 +62,12 @@ async def test_upgrade_head_matches_models_postgres(pg_engine: AsyncEngine) -> N
     assert await _drift(pg_engine) == []
 
 
+_SQLITE_ONLY_CHECKS = {
+    "ck_ac_artifact_versions_result_text_storage",
+    "ck_ac_reviews_feedback_text_storage",
+}
+
+
 def _model_constraint_names() -> set[str]:
     """Names of every named constraint and index across all tables in `Base.metadata`."""
     names: set[str] = set()
@@ -73,6 +79,7 @@ def _model_constraint_names() -> set[str]:
 
 async def test_constraint_names_match_model_sqlite(file_engine: AsyncEngine) -> None:
     await upgrade_to_head_async(file_engine)
+    assert _SQLITE_ONLY_CHECKS.issubset(_model_constraint_names())
     async with file_engine.connect() as conn:
         for table in Base.metadata.sorted_tables:
             row = (
@@ -114,7 +121,8 @@ async def test_constraint_names_match_model_postgres(pg_engine: AsyncEngine) -> 
     async with pg_engine.connect() as conn:
         database_names, audit_pk = await conn.run_sync(_database_constraint_names)
     assert audit_pk == "pk_ac_audit"
-    missing = _model_constraint_names() - database_names
+    assert database_names.isdisjoint(_SQLITE_ONLY_CHECKS)
+    missing = _model_constraint_names() - _SQLITE_ONLY_CHECKS - database_names
     assert not missing, sorted(missing)
 
 
@@ -446,9 +454,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0013"
+    assert head_revision() == "0014"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0013"]
+    assert script.get_heads() == ["0014"]
+    assert script.get_revision("0014").down_revision == "0013"
     assert script.get_revision("0013").down_revision == "0012"
     assert script.get_revision("0012").down_revision == "0011"
     assert script.get_revision("0011").down_revision == "0010"
@@ -722,6 +731,7 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
     missing.update({"ac_workspaces", "ac_members", "ac_events"})
     missing.update({"ac_invites", "ac_invite_redemptions", "ac_join_pending"})
     missing.update({"ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"})
+    missing.update({"ac_artifact_versions", "ac_reviews"})
     missing.update({"ac_agents", "ac_agent_workspaces", "ac_messaging_grants", "ac_a2a_tasks"})
     expected: list[Any] = []
     for name, columns in {
@@ -1465,7 +1475,7 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
     await _revision(engine, "0009")
     assert await _graph_snapshot(engine, metadata) == before
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0013"
+    assert await current_revision(engine) == "0014"
     assert await _drift(engine) == []
     at_head = await _graph_snapshot(engine, metadata)
     assert at_head[0] == before[0]

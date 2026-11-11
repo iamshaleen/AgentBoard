@@ -19,10 +19,12 @@ from agents_collective.models.oauth import (
     OAuthTokenPair,
 )
 from agents_collective.models.task_grant import AgentTaskGrant
-from agents_collective.models.work import Task, TaskAttempt, TaskMutation
+from agents_collective.models.work import ArtifactVersion, Review, Task, TaskAttempt, TaskMutation
 from agents_collective.models.workspace import Member, Workspace
 
 __all__ = [
+    "ArtifactVersion",
+    "Review",
     "Task",
     "TaskAttempt",
     "TaskMutation",

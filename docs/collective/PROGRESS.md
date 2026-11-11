@@ -1,5 +1,22 @@
 # Agents Collective: progress report
 
+## Current checkpoint — 2026-11-11 (Singapore) — Result submission and human review
+
+**Implemented, independently reviewed, and synthetically verified.** Migration `0014` adds bounded task results and independent human review. Claimants can submit through the console or MCP with a live attempt and matching brief version. Authorized humans can approve, request changes, or reject through the console. Results and review notes retain their history and metadata through one-way text redaction. Detail responses mark surviving peer text as untrusted.
+
+Independent review identified two SQLite storage gaps. The shared insert guards now reject replacement collisions on artifact and review identities, and both migrated and metadata-created schemas require SQLite text storage for present result and feedback. Mixed-backend testing also caught an accepted-artifact foreign key omitted when SQLite metadata creation followed PostgreSQL DDL in the same process. The correction and regression preserve the same composite foreign key.
+
+| Gate | Recorded evidence |
+|---|---|
+| Historical full mixed Collective run | 3,513 passed, 1 failed, 6 expected skips, 93.65% coverage. The sole failure was the PostgreSQL parity test expecting two SQLite-only check names. |
+| Independent verification after the test-only amendment | 129 passed, 6 expected skips, zero failures. All 3,520 collected node IDs and their order matched the historical run. Production code, migration `0014`, and all other tests matched their prior hashes. The corrected parity test passed on both databases. |
+| Static gates | Ruff lint and formatting, strict mypy, canonical U2, and `git diff --check` passed. |
+| Accepted prior legacy run | 3,755 passed, 17 skipped, 96.51% coverage. |
+
+The 93.65% coverage belongs to the historical full run. The amended snapshot has targeted synthetic evidence from file-backed SQLite and isolated PostgreSQL 17.11. The PostgreSQL fixture was removed after verification. [Independent final receipt](/private/tmp/collective-0014-parity-final.fyYCst/FINAL-RECEIPT.md) · [Implementation evidence](../../agent-logs/collective-result-submission-sol.md)
+
+**Last verified local activation remains schema 0013** on source `a338651`, as recorded in the next checkpoint. Live `0014` migration, restart, and Chrome acceptance remain pending. The privacy export and deletion routes, reviewer-note redaction authorization and UI, and dependency audit remain pending.
+
 ## Current checkpoint — 2026-11-11 (Singapore): P3a4 schema 0013 active locally
 
 Source reference `a338651`. Graph reference `4ed1f05`. This checkpoint supersedes the previous entry’s current-state statements about uncommitted source, schema 0012 remaining live, and guide checks pending. The dated entries below record the status at the time.

@@ -1,9 +1,10 @@
-"""0013 synthetic upgrade/downgrade safety and exact model parity."""
+"""Shared-task migration safety and model parity on synthetic stores."""
 
 # ruff: noqa: PLR2004
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -14,7 +15,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import text
 
-from agents_collective.db import Base
+from agents_collective.db import Base, build_engine_from_url
 from agents_collective.migrations import alembic_config, current_revision, upgrade_to_head_async
 
 
@@ -43,7 +44,7 @@ async def test_0012_preserved_empty_downgrade_and_parity(isolated_auth_engine: A
         )
         before = (await conn.execute(text("SELECT id, display_name FROM ac_users"))).all()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0013"
+    assert await current_revision(engine) == "0014"
     async with engine.connect() as conn:
         assert (await conn.execute(text("SELECT id, display_name FROM ac_users"))).all() == before
         for table in ("ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"):
@@ -57,7 +58,7 @@ async def test_0012_preserved_empty_downgrade_and_parity(isolated_auth_engine: A
     await migrate(engine, "0012", down=True)
     assert await current_revision(engine) == "0012"
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0013"
+    assert await current_revision(engine) == "0014"
 
 
 async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> None:
@@ -102,10 +103,12 @@ async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> No
         )
     with pytest.raises(RuntimeError, match="Cannot discard"):
         await migrate(engine, "0012", down=True)
-    assert await current_revision(engine) == "0013"
+    assert await current_revision(engine) == "0014"
 
 
-async def test_metadata_empty_drop_recreate_cleans_task_guards(isolated_auth_engine: Any) -> None:
+async def test_metadata_drop_recreate_preserves_guards_and_foreign_key(
+    isolated_auth_engine: Any, tmp_path: Path
+) -> None:
     engine = isolated_auth_engine
     for _ in range(2):
         async with engine.begin() as conn:
@@ -122,3 +125,186 @@ async def test_metadata_empty_drop_recreate_cleans_task_guards(isolated_auth_eng
                         )
                     )
                 ).all()
+    if engine.dialect.name == "postgresql":
+        sqlite = build_engine_from_url(f"sqlite+aiosqlite:///{tmp_path / 'after-postgres.db'}")
+        try:
+            async with sqlite.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                foreign_keys = await conn.run_sync(
+                    lambda sync: sa.inspect(sync).get_foreign_keys("ac_tasks")
+                )
+                accepted = next(
+                    fk for fk in foreign_keys if fk["name"] == "fk_ac_tasks_accepted_artifact"
+                )
+                assert accepted["referred_table"] == "ac_artifact_versions"
+                assert accepted["referred_columns"] == [
+                    "id",
+                    "task_id",
+                    "workspace_id",
+                    "brief_version",
+                    "version_no",
+                ]
+        finally:
+            await sqlite.dispose()
+
+
+async def test_0014_round_trip_preserves_coordination(isolated_auth_engine: Any) -> None:
+    from sqlalchemy import insert, select
+    from sqlalchemy.exc import IntegrityError
+
+    from agents_collective.models import Member, Task, TaskAttempt, TaskMutation, User, Workspace
+
+    engine = isolated_auth_engine
+    await migrate(engine, "0013")
+    uid, wid, mid, tid, aid, rid = (str(uuid4()) for _ in range(6))
+    now = datetime.now(UTC)
+    async with engine.begin() as conn:
+        await conn.execute(insert(User).values(id=uid, display_name="Synthetic"))
+        await conn.execute(insert(Workspace).values(id=wid, owner_user_id=uid, name="Synthetic"))
+        await conn.execute(
+            insert(Member).values(id=mid, workspace_id=wid, user_id=uid, role="owner")
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO ac_tasks "
+                "(id, workspace_id, creator_member_id, title, description, brief_version, state, "
+                "version, lease_seconds, created_at, updated_at) "
+                "VALUES (:tid, :wid, :mid, 'Preserved', '', 1, 'open', 2, 60, :now, :now)"
+            ).bindparams(sa.bindparam("now", type_=Task.created_at.type)),
+            dict(tid=tid, wid=wid, mid=mid, now=now),
+        )
+        await conn.execute(
+            insert(TaskAttempt).values(
+                id=aid,
+                task_id=tid,
+                workspace_id=wid,
+                member_id=mid,
+                brief_version=1,
+                lease_seconds=60,
+                started_at=now,
+            )
+        )
+        await conn.execute(
+            sa.update(Task)
+            .where(Task.id == tid)
+            .values(
+                state="claimed",
+                attempt_id=aid,
+                claimant_member_id=mid,
+                expires_at=now,
+            )
+        )
+        await conn.execute(
+            insert(TaskMutation).values(
+                id=rid,
+                task_id=tid,
+                workspace_id=wid,
+                member_id=mid,
+                user_id=uid,
+                actor_kind="human",
+                actor_id=uid,
+                operation="claim",
+                idempotency_key="historical",
+                request_hash="a" * 64,
+                result='{"historical":true}',
+                created_at=now,
+            )
+        )
+
+    async def snapshot() -> list[Any]:
+        async with engine.connect() as conn:
+            return [
+                (await conn.execute(query)).all()
+                for query in (
+                    select(Task.id, Task.state, Task.version, Task.attempt_id, Task.expires_at),
+                    select(TaskAttempt),
+                    select(TaskMutation),
+                )
+            ]
+
+    before = await snapshot()
+    for revision in ("0014", "0013", "0014"):
+        await migrate(engine, revision, down=revision == "0013")
+        assert await current_revision(engine) == revision
+        assert await snapshot() == before
+        async with engine.connect() as conn:
+            if revision == "0014":
+                assert await conn.scalar(select(Task.latest_version_no)) == 0
+                assert (
+                    await conn.run_sync(
+                        lambda sync: compare_metadata(
+                            MigrationContext.configure(sync), Base.metadata
+                        )
+                    )
+                    == []
+                )
+            if conn.dialect.name == "sqlite":
+                assert not (await conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as conn:
+                await conn.execute(sa.delete(TaskMutation).where(TaskMutation.id == rid))
+
+
+async def test_0014_refuses_populated_result_downgrade(isolated_auth_engine: Any) -> None:
+    from sqlalchemy import insert
+
+    from agents_collective.models import ArtifactVersion, Member, Task, TaskAttempt, User, Workspace
+
+    engine = isolated_auth_engine
+    await migrate(engine, "0014")
+    uid, wid, mid, tid, aid, vid = (str(uuid4()) for _ in range(6))
+    now = datetime.now(UTC)
+    async with engine.begin() as conn:
+        await conn.execute(insert(User).values(id=uid, display_name="Synthetic"))
+        await conn.execute(insert(Workspace).values(id=wid, owner_user_id=uid, name="Synthetic"))
+        await conn.execute(
+            insert(Member).values(id=mid, workspace_id=wid, user_id=uid, role="owner")
+        )
+        await conn.execute(
+            insert(Task).values(
+                id=tid,
+                workspace_id=wid,
+                creator_member_id=mid,
+                title="Retain result",
+                description="",
+                brief_version=1,
+                state="open",
+                version=1,
+                lease_seconds=60,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await conn.execute(
+            insert(TaskAttempt).values(
+                id=aid,
+                task_id=tid,
+                workspace_id=wid,
+                member_id=mid,
+                brief_version=1,
+                lease_seconds=60,
+                started_at=now,
+                ended_at=now,
+                end_reason="submitted",
+            )
+        )
+        await conn.execute(
+            insert(ArtifactVersion).values(
+                id=vid,
+                workspace_id=wid,
+                task_id=tid,
+                version_no=1,
+                attempt_id=aid,
+                author_user_id=uid,
+                author_member_id=mid,
+                brief_version=1,
+                result="retained",
+                sha256="a" * 64,
+                created_at=now,
+            )
+        )
+    with pytest.raises(RuntimeError, match="Cannot discard task result history"):
+        await migrate(engine, "0013", down=True)
+    assert await current_revision(engine) == "0014"
+    async with engine.connect() as conn:
+        assert await conn.scalar(sa.select(ArtifactVersion.result)) == "retained"

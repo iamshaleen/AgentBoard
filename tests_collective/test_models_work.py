@@ -112,7 +112,7 @@ async def history_world(
             def stamp(sync: Any) -> None:
                 config = alembic_config()
                 config.attributes["connection"] = sync
-                command.stamp(config, "0013")
+                command.stamp(config, "0014")
 
             await conn.run_sync(stamp)
     flow = cast(Callable[..., AsyncIterator[Any]], inspect.unwrap(mounted_flow))
@@ -272,7 +272,7 @@ async def test_populated_history_downgrade_preserves_data_and_guards(
     before = await snapshot()
     with pytest.raises(RuntimeError, match="Cannot discard"):
         await migrate(w.h.app.state.engine, "0012", down=True)
-    assert await current_revision(w.h.app.state.engine) == "0013"
+    assert await current_revision(w.h.app.state.engine) == "0014"
     assert await snapshot() == before
     if retained == "consent":
         removed = await w.post(
@@ -291,3 +291,234 @@ async def test_populated_history_downgrade_preserves_data_and_guards(
             async with w.h.factory.begin() as db:
                 await db.execute(statements[retained])
         assert await snapshot() == before
+
+
+@pytest.mark.parametrize("check", ["history", "binary-result", "binary-feedback", "replacement"])
+async def test_result_storage_guards(history_world: Any, check: str) -> None:  # noqa: PLR0915
+    from hashlib import sha256
+
+    from sqlalchemy import delete
+
+    from agents_collective.db import utcnow
+    from agents_collective.models import ArtifactVersion, Member, Review, User
+
+    w = history_world
+    if check != "history" and w.h.app.state.engine.dialect.name != "sqlite":
+        pytest.skip("SQLite storage-class and conflict-policy checks")
+    task_id = (await create(w, idempotency_key="result-task"))["task_id"]
+    other_task = (await create(w, idempotency_key="other-result-task"))["task_id"]
+    attempt = (await w.post(path(w, task_id, "claim"), idempotency_key="result-claim")).json()
+    other_attempt = (
+        await w.post(path(w, other_task, "claim"), idempotency_key="other-result-claim")
+    ).json()
+    author_id, reviewer_id, reviewer_member = str(uuid4()), str(uuid4()), str(uuid4())
+    async with w.h.factory.begin() as db:
+        author_id = await db.scalar(select(Member.user_id).where(Member.id == w.mid))
+        db.add(User(id=reviewer_id, display_name="Synthetic reviewer"))
+        await db.flush()
+        db.add(Member(id=reviewer_member, workspace_id=w.wid, user_id=reviewer_id, role="admin"))
+
+    now = utcnow()
+    result = "é" * 32767 + r"\x"
+    digest = sha256(result.encode()).hexdigest()
+    artifact = dict(
+        id=str(uuid4()),
+        workspace_id=w.wid,
+        task_id=task_id,
+        version_no=1,
+        attempt_id=attempt["attempt_id"],
+        author_user_id=author_id,
+        author_member_id=w.mid,
+        brief_version=1,
+        result=result,
+        sha256=digest,
+        created_at=now,
+    )
+    review = dict(
+        id=str(uuid4()),
+        workspace_id=w.wid,
+        task_id=task_id,
+        artifact_version_id=artifact["id"],
+        reviewer_user_id=reviewer_id,
+        reviewer_member_id=reviewer_member,
+        decision="approve",
+        feedback="é" * 1024,
+        created_at=now,
+    )
+
+    async def invalid(statement: Any, match: str | None = None) -> None:
+        with pytest.raises(IntegrityError, match=match):
+            async with w.h.factory.begin() as db:
+                await db.execute(statement)
+
+    await invalid(insert(ArtifactVersion).values(artifact))
+    async with w.h.factory.begin() as db:
+        await db.execute(
+            update(TaskAttempt)
+            .where(TaskAttempt.id.in_([attempt["attempt_id"], other_attempt["attempt_id"]]))
+            .values(ended_at=now, end_reason="submitted")
+        )
+    await invalid(insert(ArtifactVersion).values(artifact | {"version_no": 2}))
+    await invalid(insert(ArtifactVersion).values(artifact | {"result": result + "é"}))
+    await invalid(insert(ArtifactVersion).values(artifact | {"task_id": other_task}))
+    await invalid(insert(ArtifactVersion).values(artifact | {"brief_version": 2}))
+    await invalid(insert(ArtifactVersion).values(artifact | {"author_user_id": reviewer_id}))
+    await invalid(insert(ArtifactVersion).values(artifact | {"result": None, "tombstoned_at": now}))
+    if check == "binary-result":
+        await invalid(insert(ArtifactVersion).values(artifact | {"result": b"\xff"}))
+    other_artifact_id = str(uuid4())
+    async with w.h.factory.begin() as db:
+        for values in (
+            artifact,
+            artifact
+            | {
+                "id": other_artifact_id,
+                "task_id": other_task,
+                "attempt_id": other_attempt["attempt_id"],
+            },
+        ):
+            await db.execute(insert(ArtifactVersion).values(values))
+            await db.execute(
+                update(Task)
+                .where(Task.id == values["task_id"])
+                .values(
+                    state="submitted",
+                    latest_version_no=1,
+                    attempt_id=None,
+                    claimant_member_id=None,
+                    claimant_agent_id=None,
+                    expires_at=None,
+                )
+            )
+    await invalid(insert(ArtifactVersion).values(artifact | {"id": str(uuid4()), "version_no": 2}))
+    await invalid(insert(Review).values(review | {"feedback": review["feedback"] + "é"}))
+    if check == "binary-feedback":
+        await invalid(insert(Review).values(review | {"feedback": b"\xff"}))
+    await invalid(insert(Review).values(review | {"task_id": other_task}))
+    await invalid(
+        insert(Review).values(review | {"reviewer_user_id": author_id, "reviewer_member_id": w.mid})
+    )
+    accepted = dict(
+        state="accepted",
+        accepted_version_id=artifact["id"],
+        accepted_brief_version=1,
+    )
+    await invalid(update(Task).where(Task.id == other_task).values(**accepted))
+    await invalid(
+        update(Task).where(Task.id == task_id).values(accepted | {"accepted_brief_version": 2})
+    )
+    async with w.h.factory.begin() as db:
+        await db.execute(insert(Review).values(review))
+        await db.execute(update(Task).where(Task.id == task_id).values(**accepted))
+    await invalid(insert(Review).values(review | {"id": str(uuid4())}))
+
+    async def reject_replacements() -> None:
+        new_attempt_id = str(uuid4())
+        async with w.h.factory.begin() as db:
+            await db.execute(
+                insert(TaskAttempt).values(
+                    id=new_attempt_id,
+                    task_id=other_task,
+                    workspace_id=w.wid,
+                    member_id=w.mid,
+                    brief_version=1,
+                    lease_seconds=60,
+                    started_at=now,
+                    ended_at=now,
+                    end_reason="submitted",
+                )
+            )
+        for model, values in (
+            (Review, review | {"decision": "reject", "id": str(uuid4())}),
+            (
+                Review,
+                review
+                | {
+                    "decision": "reject",
+                    "task_id": other_task,
+                    "artifact_version_id": other_artifact_id,
+                },
+            ),
+            (ArtifactVersion, artifact | {"id": str(uuid4())}),
+            (ArtifactVersion, artifact | {"id": str(uuid4()), "version_no": 2}),
+            (
+                ArtifactVersion,
+                artifact
+                | {
+                    "id": other_artifact_id,
+                    "task_id": other_task,
+                    "attempt_id": new_attempt_id,
+                    "version_no": 2,
+                },
+            ),
+        ):
+            await invalid(
+                insert(model).prefix_with("OR REPLACE").values(values),
+                match="Invalid task association",
+            )
+
+    if check == "replacement":
+        await reject_replacements()
+    for model, values, field, metadata_edit in (
+        (ArtifactVersion, artifact, "result", {"sha256": "0" * 64}),
+        (Review, review, "feedback", {"decision": "reject"}),
+    ):
+        row = update(model).where(model.id == values["id"])
+        await invalid(row.values({field: "rewritten"}))
+        await invalid(row.values({field: None}))
+        await invalid(row.values({field: None, "tombstoned_at": now} | metadata_edit))
+        await invalid(delete(model).where(model.id == values["id"]))
+        async with w.h.factory.begin() as db:
+            await db.execute(row.values({field: None, "tombstoned_at": now}))
+        await invalid(row.values({field: values[field], "tombstoned_at": None}))
+        await invalid(row.values(tombstoned_at=now))
+
+    if check == "replacement":
+        await reject_replacements()
+    async with w.h.factory() as db:
+        task = await db.get(Task, task_id)
+        stored = await db.get(ArtifactVersion, artifact["id"])
+        decision = await db.get(Review, review["id"])
+        assert (task.accepted_version_id, task.latest_version_no, task.accepted_brief_version) == (
+            stored.id,
+            stored.version_no,
+            stored.brief_version,
+        )
+        assert (stored.result, stored.tombstoned_at, stored.sha256) == (None, now, digest)
+        assert (decision.feedback, decision.tombstoned_at, decision.decision) == (
+            None,
+            now,
+            "approve",
+        )
+
+
+async def test_result_receipt_key_scopes(history_world: Any) -> None:
+    w = history_world
+    first = await create(w, idempotency_key="first-task")
+    second = await create(w, idempotency_key="second-task")
+    async with w.h.factory.begin() as db:
+        receipt = await db.scalar(
+            select(TaskMutation).where(TaskMutation.task_id == first["task_id"])
+        )
+        values = {c.name: getattr(receipt, c.name) for c in TaskMutation.__table__.columns}
+        values.update(operation="submit", idempotency_key="submit")
+        for task in (first, second):
+            await db.execute(
+                insert(TaskMutation).values(
+                    values | {"id": str(uuid4()), "task_id": task["task_id"]}
+                )
+            )
+    for operation, task in (("submit", second), ("create", second)):
+        with pytest.raises(IntegrityError):
+            async with w.h.factory.begin() as db:
+                await db.execute(
+                    insert(TaskMutation).values(
+                        values
+                        | {
+                            "id": str(uuid4()),
+                            "task_id": task["task_id"],
+                            "operation": operation,
+                            "idempotency_key": "submit" if operation == "submit" else "first-task",
+                        }
+                    )
+                )

@@ -11,6 +11,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from agents_collective.api.console_agents import _form, _hidden
 from agents_collective.api.console_workspaces import _PAGE_HEADERS, _body, _page, _security
 from agents_collective.api.operations import run_console_operation
+from agents_collective.api.schemas import (
+    TASK_SUBMIT_WIRE_BYTES,
+    TaskDetail,
+    TaskReviewOut,
+    TaskSubmitOut,
+)
 
 router = APIRouter()
 
@@ -72,47 +78,89 @@ async def task_page(request: Request, workspace_id: str, task_id: str) -> Respon
     security = await _security(request)
     if not security.credential:
         return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
-    item, csrf = await run_console_operation(
+    data, csrf = await run_console_operation(
         request, "task_get", security, path_id=workspace_id, target_id=task_id
     )
-    workspace, _ = await run_console_operation(
-        request, "workspace_get", security, path_id=workspace_id
-    )
-    members, _ = await run_console_operation(request, "member_list", security, path_id=workspace_id)
-    own = members["self_member_id"]
+    item = TaskDetail.model_validate(data)
     body = (
         "<h1>"
-        + html.escape(item["title"])
+        + html.escape(item.title)
         + "</h1><pre>"
-        + html.escape(item["description"])
+        + html.escape(item.description)
         + "</pre><p>"
-        + html.escape(item["state"])
+        + html.escape(item.state)
         + "</p><p>Claiming coordinates ownership; it does not execute work.</p>"
         + "<p>Claim owner: "
-        + html.escape(item["claimant_member_id"] or "None")
+        + html.escape(item.claimant_member_id or "None")
         + " · expires: "
-        + html.escape(item["expires_at"] or "None")
+        + html.escape(item.expires_at or "None")
         + "</p>"
     )
-    if (
-        workspace["state"] == "active"
-        and workspace["role"] != "viewer"
-        and item["state"] != "cancelled"
-    ):
-        actions = [("claim", "Claim", "")] if item["state"] == "open" else []
-        if item["claimant_member_id"] == own and item["claimant_agent_id"] is None:
-            fields = _hidden("attempt_id", item["attempt_id"])
-            actions += [("claim", "Renew", fields), ("release", "Release", fields)]
-        if item["creator_member_id"] == own or workspace["role"] in {"owner", "admin"}:
-            actions += [("cancel", "Cancel task", "")]
-        for action, label, fields in actions:
-            body += _form(
-                f"/console/api/workspaces/{workspace_id}/tasks/{task_id}/{action}",
-                csrf,
-                _hidden("idempotency_key", str(uuid4())) + fields,
-                label,
+    if artifact := item.latest_artifact:
+        body += f"<h2>Result version {artifact.version_no}</h2>"
+        if artifact.result is not None:
+            body += (
+                "<p>Untrusted peer result text</p><pre>" + html.escape(artifact.result) + "</pre>"
             )
-    return _page(body)
+        if artifact.tombstoned:
+            body += "<p>Result text removed.</p>"
+        if artifact.review is not None:
+            body += "<p>Review decision · " + html.escape(artifact.review.decision) + "</p>"
+            if artifact.review.feedback is not None:
+                body += (
+                    "<p>Untrusted peer review feedback</p><pre>"
+                    + html.escape(artifact.review.feedback)
+                    + "</pre>"
+                )
+            if artifact.review.tombstoned:
+                body += "<p>Review feedback removed.</p>"
+    return _page(body + _task_forms(item, csrf))
+
+
+def _task_forms(item: TaskDetail, csrf: str) -> str:
+    controls = item.console_actions
+    if controls is None:
+        return ""
+    root = f"/console/api/workspaces/{item.workspace_id}/tasks/{item.task_id}"
+    attempt = _hidden("attempt_id", item.attempt_id) if item.attempt_id is not None else ""
+    actions = (
+        (controls.claim, "claim", "Claim", ""),
+        (controls.renew, "claim", "Renew", attempt),
+        (controls.release, "release", "Release", attempt),
+        (controls.cancel, "cancel", "Cancel task", ""),
+    )
+    forms = "".join(
+        _form(f"{root}/{action}", csrf, _hidden("idempotency_key", str(uuid4())) + fields, label)
+        for enabled, action, label, fields in actions
+        if enabled
+    )
+    if controls.submit and item.attempt_id is not None and item.attempt_brief_version is not None:
+        forms += _form(
+            f"{root}/submit",
+            csrf,
+            _hidden("idempotency_key", f"console-submit:{item.attempt_id}")
+            + attempt
+            + _hidden("expected_brief_version", str(item.attempt_brief_version))
+            + _hidden("base_version_no", str(item.latest_version_no))
+            + "<label>Result "
+            + "<textarea name='result' required maxlength='65536'></textarea></label>",
+            "Submit result",
+        )
+    if controls.review and (artifact := item.latest_artifact) is not None:
+        forms += _form(
+            f"{root}/review",
+            csrf,
+            _hidden("idempotency_key", f"console-review:{artifact.id}")
+            + _hidden("expected_version_no", str(artifact.version_no))
+            + _hidden("expected_brief_version", str(artifact.brief_version))
+            + "<label>Decision <select name='decision' required>"
+            + "<option value=''>Choose a decision</option><option value='approve'>Approve</option>"
+            + "<option value='request_changes'>Request changes</option>"
+            + "<option value='reject'>Reject</option></select></label>"
+            + "<label>Feedback <textarea name='feedback' maxlength='2048'></textarea></label>",
+            "Record review",
+        )
+    return forms
 
 
 @router.get("/console/api/workspaces/{workspace_id}/tasks")
@@ -123,25 +171,33 @@ async def list_tasks(request: Request, workspace_id: str) -> JSONResponse:
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
-@router.get("/console/api/workspaces/{workspace_id}/tasks/{task_id}")
+@router.get("/console/api/workspaces/{workspace_id}/tasks/{task_id}", response_model=TaskDetail)
 async def get_task(request: Request, workspace_id: str, task_id: str) -> JSONResponse:
     data, _ = await run_console_operation(
         request, "task_get", await _security(request), path_id=workspace_id, target_id=task_id
     )
-    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        TaskDetail.model_validate(data).model_dump(mode="json"),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def _mutate(
     request: Request, name: str, workspace_id: str, task_id: str | None = None
 ) -> Response:
     security = await _security(request, write=True)
+    raw_body = (
+        await _body(request, max_bytes=TASK_SUBMIT_WIRE_BYTES)
+        if name == "task_submit"
+        else await _body(request)
+    )
     data, _ = await run_console_operation(
         request,
         name,
         security,
         path_id=workspace_id,
         target_id=task_id,
-        raw_body=await _body(request),
+        raw_body=raw_body,
     )
     if security.media_type and security.media_type.startswith("application/x-www-form-urlencoded"):
         return RedirectResponse(
@@ -149,6 +205,10 @@ async def _mutate(
             status_code=303,
             headers=_PAGE_HEADERS,
         )
+    if name == "task_submit":
+        data = TaskSubmitOut.model_validate(data).model_dump(mode="json")
+    elif name == "task_review":
+        data = TaskReviewOut.model_validate(data).model_dump(mode="json")
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
@@ -170,3 +230,17 @@ async def release_task(request: Request, workspace_id: str, task_id: str) -> Res
 @router.post("/console/api/workspaces/{workspace_id}/tasks/{task_id}/cancel", response_model=None)
 async def cancel_task(request: Request, workspace_id: str, task_id: str) -> Response:
     return await _mutate(request, "task_cancel", workspace_id, task_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/tasks/{task_id}/submit", response_model=TaskSubmitOut
+)
+async def submit_task(request: Request, workspace_id: str, task_id: str) -> Response:
+    return await _mutate(request, "task_submit", workspace_id, task_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/tasks/{task_id}/review", response_model=TaskReviewOut
+)
+async def review_task(request: Request, workspace_id: str, task_id: str) -> Response:
+    return await _mutate(request, "task_review", workspace_id, task_id)

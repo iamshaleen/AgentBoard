@@ -25,6 +25,7 @@ _EXPECTED: tuple[tuple[str, str, int], ...] = (
     ("ClaimConflict", "claim_conflict", 409),
     ("VersionConflict", "version_conflict", 409),
     ("VersionSuperseded", "version_superseded", 409),
+    ("BriefVersionConflict", "brief_version_conflict", 409),
     ("IdempotencyConflict", "idempotency_conflict", 409),
     ("TaskStateInvalid", "task_state_invalid", 409),
     ("QuotaExceeded", "quota_exceeded", 409),

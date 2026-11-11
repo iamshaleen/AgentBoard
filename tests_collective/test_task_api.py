@@ -247,3 +247,195 @@ async def test_standalone_task_controls_share_read_budget_and_preserve_revoke(
         permissions=["task:read", "task:write"],
     )
     assert removed.status_code == 200 and removed.json()["changed"] is True
+
+
+async def test_native_submit_review_forms_and_tombstones(workspace_app: Any) -> None:  # noqa: PLR0915
+    import httpx
+
+    from agents_collective.db import utcnow
+    from agents_collective.models import ArtifactVersion, Review
+    from tests_collective.test_tasks import decision, submission
+
+    app, (author, reviewer) = workspace_app
+    origin = {"Origin": "http://testserver"}
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=origin["Origin"],
+            cookies={"ac_session": author.credential},
+        ) as a,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=origin["Origin"],
+            cookies={"ac_session": reviewer.credential},
+        ) as b,
+    ):
+        workspace = await a.post(
+            "/console/api/workspaces",
+            headers=origin,
+            json={"name": "Shared", "csrf_token": author.csrf_token},
+        )
+        wid = workspace.json()["id"]
+        async with app.state.sessionmaker.begin() as db:
+            db.add(
+                Member(id=str(uuid4()), workspace_id=wid, user_id=reviewer.user_id, role="admin")
+            )
+        root = f"/console/api/workspaces/{wid}/tasks"
+        created = await a.post(
+            root,
+            headers=origin,
+            json={
+                "title": "Reviewable",
+                "idempotency_key": "create",
+                "csrf_token": author.csrf_token,
+            },
+        )
+        tid = created.json()["task_id"]
+        detail, page = f"{root}/{tid}", f"/console/workspaces/{wid}/tasks/{tid}"
+        claimed = await a.post(
+            f"{detail}/claim",
+            headers=origin,
+            json={
+                "idempotency_key": "claim",
+                "csrf_token": author.csrf_token,
+            },
+        )
+        aid = claimed.json()["attempt_id"]
+        submit_key = f"console-submit:{aid}"
+        for _ in range(2):
+            rendered = (await a.get(page)).text
+            assert f"value='{submit_key}'" in rendered and "Submit result" in rendered
+        result = "<script>peer result</script>"
+        fields = submission(aid, result=result, idempotency_key=submit_key)
+        denied = await a.post(f"{detail}/submit", headers=origin, json=fields)
+        assert denied.status_code == 403 and result not in denied.text
+        invalid = await a.post(
+            f"{detail}/submit",
+            headers=origin,
+            json=fields
+            | {
+                "expected_brief_version": "1",
+                "csrf_token": author.csrf_token,
+            },
+        )
+        assert invalid.status_code == 422 and result not in invalid.text
+        form = {key: str(value) for key, value in fields.items()} | {
+            "csrf_token": author.csrf_token
+        }
+        for _ in range(2):
+            sent = await a.post(f"{detail}/submit", headers=origin, data=form)
+            assert sent.status_code == 303 and sent.headers["location"] == page
+        author_page = (await a.get(page)).text
+        assert "Record review" not in author_page and "Submit result" not in author_page
+        assert "Untrusted peer result text" in author_page and "&lt;script&gt;" in author_page
+        assert result not in author_page
+        data = (await b.get(detail)).json()
+        artifact = data["latest_artifact"]
+        assert (
+            artifact["result"] == result and "/latest_artifact/result" in data["untrusted_fields"]
+        )
+        review_key = f"console-review:{artifact['id']}"
+        for _ in range(2):
+            rendered = (await b.get(page)).text
+            assert f"value='{review_key}'" in rendered and "Record review" in rendered
+            assert "name='expected_version_no' value='1'" in rendered
+            assert "name='expected_brief_version' value='1'" in rendered
+
+        feedback = "<img src=x>" + "é" * 1018 + " "
+        assert len(feedback.encode()) == 2048
+        review = decision(feedback=feedback, idempotency_key=review_key)
+        for malformed in (
+            {"expected_version_no": True},
+            {"expected_brief_version": "1"},
+            {"decision": "accepted"},
+            {"feedback": feedback + "é"},
+            {"actor": "override"},
+        ):
+            refused = await b.post(
+                f"{detail}/review",
+                headers=origin,
+                json=review
+                | malformed
+                | {
+                    "csrf_token": reviewer.csrf_token,
+                },
+            )
+            assert refused.status_code == 422 and feedback not in refused.text
+        missing_csrf = await b.post(f"{detail}/review", headers=origin, json=review)
+        assert missing_csrf.status_code == 403
+        self_review = await a.post(
+            f"{detail}/review",
+            headers=origin,
+            json=review
+            | {
+                "csrf_token": author.csrf_token,
+            },
+        )
+        assert self_review.status_code == 403
+        review_form = {key: str(value) for key, value in review.items()} | {
+            "csrf_token": reviewer.csrf_token,
+        }
+        accepted = await b.post(f"{detail}/review", headers=origin, data=review_form)
+        assert accepted.status_code == 303
+        data = (await b.get(detail)).json()
+        assert data["state"] == "accepted" and data["accepted_version_id"] == artifact["id"]
+        saved = data["latest_artifact"]["review"]
+        assert saved["feedback"] == feedback
+        assert "/latest_artifact/review/feedback" in data["untrusted_fields"]
+        rendered = (await b.get(page)).text
+        assert "Untrusted peer review feedback" in rendered and "&lt;img src=x&gt;" in rendered
+        assert feedback not in rendered and result not in rendered
+        listing = await b.get(root)
+        assert "latest_artifact" not in listing.text and feedback not in listing.text
+        now = utcnow()
+        async with app.state.sessionmaker.begin() as db:
+            await db.execute(
+                update(ArtifactVersion)
+                .where(ArtifactVersion.id == artifact["id"])
+                .values(result=None, tombstoned_at=now)
+            )
+            await db.execute(
+                update(Review)
+                .where(Review.id == saved["id"])
+                .values(feedback=None, tombstoned_at=now)
+            )
+        data = (await b.get(detail)).json()
+        assert data["latest_artifact"]["tombstoned"] and "result" not in data["latest_artifact"]
+        assert data["latest_artifact"]["review"]["tombstoned"]
+        assert "feedback" not in data["latest_artifact"]["review"]
+        assert data["untrusted_fields"] == ["/title", "/description"]
+        rendered = (await b.get(page)).text
+        assert "Result text removed" in rendered and "Review feedback removed" in rendered
+        assert "peer result" not in rendered and "img src=x" not in rendered
+
+
+async def test_console_submit_maximum_json_envelope(agent_world: Any) -> None:
+    import json
+
+    from tests_collective.test_tasks import result_claim, submission
+
+    w = agent_world
+    tid = (await create(w))["task_id"]
+    claim = await result_claim(w, tid)
+    url = path(w, tid, "submit")
+    args = submission(claim["attempt_id"], result="é" * 32769)
+    oversized = await w.post(url, **args)
+    assert oversized.status_code == 422
+    envelope = (
+        json.dumps(
+            args
+            | {
+                "result": "REPLACE_RESULT",
+                "csrf_token": w.principal.csrf_token,
+            }
+        )
+        .encode()
+        .replace(b"REPLACE_RESULT", b"\\u0061" * 65536)
+    )
+    headers = {"Origin": w.h.settings.public_base_url, "Content-Type": "application/json"}
+    result = await w.b.post(url, content=envelope, headers=headers)
+    assert result.status_code == 200, result.text
+    assert "result" not in result.json() and result.json()["version_no"] == 1
+    detail = (await w.b.get(path(w, tid))).json()
+    assert detail["latest_artifact"]["result"] == "a" * 65536
+    assert (await w.b.post(path(w), content=envelope, headers=headers)).status_code == 413

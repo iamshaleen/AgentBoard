@@ -134,3 +134,122 @@ async def test_same_member_agents_have_distinct_receipt_scopes(agent_world: Any)
     assert one["task_id"] != two["task_id"]
     assert (await call(w, "task_create", **args)).json()["result"]["structuredContent"] == one
     assert (await call(second, "task_create", **args)).json()["result"]["structuredContent"] == two
+
+
+@pytest.mark.parametrize("version", _VERSIONS)
+async def test_mcp_submit_read_grants_markers_and_tombstones(  # noqa: PLR0915
+    agent_world: Any, version: str
+) -> None:
+    import json
+
+    from sqlalchemy import update
+
+    from agents_collective.db import utcnow
+    from agents_collective.models import ArtifactVersion, Review
+    from tests_collective.test_tasks import (
+        create,
+        decision,
+        result_actor,
+        result_service,
+        submission,
+    )
+
+    w = agent_world
+    tid = (await create(w))["task_id"]
+    assert (await grant(w, ["task:read"])).status_code == 200
+    unauth = await call(w, "task_submit", version=version, task_id=tid, **submission(str(uuid4())))
+    assert unauth.json()["result"]["isError"] and "Peer result canary" not in unauth.text
+    assert (await grant(w, ["task:write"])).status_code == 200
+    claimed = await call(
+        w, "task_claim", version=version, task_id=tid, idempotency_key="agent-claim"
+    )
+    assert not claimed.json()["result"].get("isError"), claimed.text
+    attempt = claimed.json()["result"]["structuredContent"]["attempt_id"]
+    text = "MCP peer result <script>canary</script>"
+    args = submission(attempt, result=text)
+    for bad in (
+        {"expected_brief_version": "1"},
+        {"base_version_no": True},
+        {"attempt_id": "null"},
+        {"extra": text},
+        {"result": {"peer": text}},
+    ):
+        denied = await call(w, "task_submit", version=version, task_id=tid, **(args | bad))
+        body = denied.json()
+        assert body.get("error") or body["result"].get("isError"), denied.text
+        assert text not in denied.text
+    submitted = await call(w, "task_submit", version=version, task_id=tid, **args)
+    assert not submitted.json()["result"].get("isError"), submitted.text
+    receipt = submitted.json()["result"]["structuredContent"]
+    assert receipt["state"] == "submitted" and text not in submitted.text
+    retried = await call(w, "task_submit", version=version, task_id=tid, **args)
+    assert retried.json()["result"]["structuredContent"] == receipt
+
+    feedback = "MCP peer feedback <img src=x>"
+    reviewer = await result_actor(w)
+    reviewed = await result_service(w, reviewer, "review", tid, **decision(feedback=feedback))
+    got = await call(w, "task_get", version=version, task_id=tid)
+    wire = got.json()["result"]
+    details = wire["structuredContent"]
+    assert json.loads(wire["content"][0]["text"]) == details
+    artifact = details["latest_artifact"]
+    assert (artifact["result"], artifact["review"]["feedback"]) == (text, feedback)
+    assert "/latest_artifact/result" in details["untrusted_fields"]
+    assert "/latest_artifact/review/feedback" in details["untrusted_fields"]
+    listed = await call(w, "task_list", version=version)
+    assert (
+        "latest_artifact" not in listed.text
+        and text not in listed.text
+        and feedback not in listed.text
+    )
+    refused = await call(w, "task_review", version=version, task_id=tid, **decision())
+    assert refused.json().get("error") or refused.json()["result"].get("isError")
+
+    now = utcnow()
+    async with w.h.factory.begin() as db:
+        await db.execute(
+            update(ArtifactVersion)
+            .where(ArtifactVersion.id == receipt["artifact_version_id"])
+            .values(result=None, tombstoned_at=now)
+        )
+        await db.execute(
+            update(Review)
+            .where(Review.id == reviewed["review_id"])
+            .values(feedback=None, tombstoned_at=now)
+        )
+    tombstoned = await call(w, "task_get", version=version, task_id=tid)
+    wire = tombstoned.json()["result"]
+    details = wire["structuredContent"]
+    assert json.loads(wire["content"][0]["text"]) == details
+    artifact = details["latest_artifact"]
+    assert artifact["tombstoned"] and "result" not in artifact
+    assert artifact["review"]["tombstoned"] and "feedback" not in artifact["review"]
+    assert details["untrusted_fields"] == ["/title", "/description"]
+    assert text not in tombstoned.text and feedback not in tombstoned.text
+
+
+async def test_mcp_maximum_result_wire_and_other_operations_keep_cap(agent_world: Any) -> None:
+    import json
+
+    from tests_collective.test_tasks import create, submission
+
+    w = agent_world
+    tid = (await create(w))["task_id"]
+    assert (await grant(w, ["task:write"])).status_code == 200
+    claimed = await call(w, "task_claim", task_id=tid, idempotency_key="large-claim")
+    attempt = claimed.json()["result"]["structuredContent"]["attempt_id"]
+    text = '"' * 65536
+    submitted = await call(w, "task_submit", task_id=tid, **submission(attempt, result=text))
+    assert submitted.status_code == 200 and not submitted.json()["result"].get(
+        "isError"
+    ), submitted.text
+    without_read = await call(w, "task_get", task_id=tid)
+    assert without_read.json()["result"]["isError"]
+    assert (await grant(w, ["task:read"])).status_code == 200
+    got = await call(w, "task_get", task_id=tid)
+    assert got.status_code == 200, got.text[:200]
+    content = got.json()["result"]
+    assert len(got.content) > 64 * 1024
+    assert content["structuredContent"]["latest_artifact"]["result"] == text
+    assert json.loads(content["content"][0]["text"]) == content["structuredContent"]
+    assert (await call(w, "workspace_get", extra=text)).status_code == 413

@@ -38,6 +38,7 @@ from agents_collective.api.console_keys import router as console_keys_router
 from agents_collective.api.console_members import router as console_members_router
 from agents_collective.api.console_workspaces import router as console_workspaces_router
 from agents_collective.api.join import router as join_router
+from agents_collective.api.schemas import TASK_SUBMIT_WIRE_BYTES
 from agents_collective.auth.login import router as login_router
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.routes import mount_auth, oauth_lifespan
@@ -70,6 +71,9 @@ _HSTS: Final = "max-age=31536000"
 _PERMISSIONS_POLICY: Final = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 
 _TOO_LARGE_MESSAGE: Final = "Request body exceeds the maximum allowed size."
+_TASK_SUBMIT_PATH: Final = re.compile(
+    r"/console/api/workspaces/[0-9a-f-]{36}/tasks/[0-9a-f-]{36}/submit"
+)
 
 #: Fallback `code` values for exceptions raised without an explicit
 #: `{"code": ..., "message": ...}` detail (e.g. FastAPI's own `HTTPException(404)`).
@@ -348,7 +352,7 @@ class HostCheckMiddleware:
 
 
 class BodyLimitMiddleware:
-    """Streaming request-body cap (SEC-1): never buffers, aborts as soon as it is exceeded."""
+    """Streaming request-body cap with bounded classification of larger MCP calls."""
 
     def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
         self.app = app
@@ -369,7 +373,17 @@ class BodyLimitMiddleware:
             return
 
         declared = self._declared_length(scope)
-        if declared is not None and declared > self.max_bytes:
+        path = scope.get("path", "")
+        posting = scope.get("method") == "POST"
+        mcp_preflight = (
+            posting and path == "/mcp" and (declared is None or declared > self.max_bytes)
+        )
+        limit = (
+            max(self.max_bytes, TASK_SUBMIT_WIRE_BYTES)
+            if mcp_preflight or (posting and _TASK_SUBMIT_PATH.fullmatch(path))
+            else self.max_bytes
+        )
+        if declared is not None and declared > limit:
             await _send_too_large(scope, send)  # fast path: the body is never read
             return
 
@@ -385,7 +399,7 @@ class BodyLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > limit:
                     exceeded = True
                     raise RequestBodyTooLarge
             return message
@@ -406,7 +420,10 @@ class BodyLimitMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, counting_receive, guarded_send)
+            if mcp_preflight:
+                await self._mcp_request(scope, counting_receive, guarded_send)
+            else:
+                await self.app(scope, counting_receive, guarded_send)
         except RequestBodyTooLarge:
             if not response_started:
                 response_started = True
@@ -416,6 +433,56 @@ class BodyLimitMiddleware:
                 await _send_too_large(scope, send)  # the abort caused it; the client is at fault
             else:
                 raise
+
+    async def _mcp_request(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # The SDK buffers JSON too. Inspect only the larger or lengthless MCP bodies
+        # so existing tools retain their ingress cap even with chunked requests.
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body.extend(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        if len(body) > self.max_bytes and not _is_mcp_submit(body):
+            await _send_too_large(scope, send)
+            return
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+def _is_mcp_submit(body: bytearray) -> bool:
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
+    try:
+        envelope = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return False
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("jsonrpc") != "2.0"
+        or envelope.get("method") != "tools/call"
+    ):
+        return False
+    params = envelope.get("params")
+    return (
+        isinstance(params, dict)
+        and params.get("name") == "task_submit"
+        and isinstance(params.get("arguments"), dict)
+    )
 
 
 # --------------------------------------------------------------------------------------

@@ -132,6 +132,7 @@ async def test_canonical_post_schema_capabilities(
             "task_claim",
             "task_release",
             "task_cancel",
+            "task_submit",
         }
         tool = tools["whoami"]
         assert tool["name"] == "whoami"

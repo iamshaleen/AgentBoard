@@ -29,6 +29,7 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
         "task_claim",
         "task_release",
         "task_cancel",
+        "task_submit",
         "a2a_participants",
         "a2a_send",
         "a2a_inbox",
@@ -50,6 +51,7 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
         "task_claim",
         "task_release",
         "task_cancel",
+        "task_submit",
     }
 
 

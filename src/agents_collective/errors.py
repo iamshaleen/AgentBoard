@@ -138,6 +138,14 @@ class VersionSuperseded(CollectiveError):
         super().__init__(self.CODE, self.STATUS, message, details)
 
 
+class BriefVersionConflict(CollectiveError):
+    CODE: ClassVar[str] = "brief_version_conflict"
+    STATUS: ClassVar[int] = 409
+
+    def __init__(self) -> None:
+        super().__init__(self.CODE, self.STATUS, "The workspace brief version has changed.")
+
+
 class IdempotencyConflict(CollectiveError):
     CODE: ClassVar[str] = "idempotency_conflict"
     STATUS: ClassVar[int] = 409

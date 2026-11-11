@@ -95,12 +95,12 @@ async def _security(request: Request, *, write: bool = False) -> WorkspaceSecuri
     return security
 
 
-async def _body(request: Request) -> bytes:
+async def _body(request: Request, *, max_bytes: int = _MAX_BODY_BYTES) -> bytes:
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > _MAX_BODY_BYTES:
+        if size > max_bytes:
             from agents_collective.app import RequestBodyTooLarge
 
             raise RequestBodyTooLarge()

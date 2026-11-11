@@ -93,6 +93,7 @@ async def test_sdk_discovery_pkce_transport_refresh_revoke(mounted_flow: Harness
                     "task_claim",
                     "task_release",
                     "task_cancel",
+                    "task_submit",
                 }
                 result = await session.call_tool("whoami", {})
                 assert not result.is_error

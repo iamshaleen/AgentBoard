@@ -266,10 +266,27 @@ async def test_failure_rolls_back_all_success_effects(
 
 
 @pytest.mark.parametrize(
-    "invalidation", ["grant", "downgrade", "revoke", "leave", "disable", "family", "archive"]
+    ("invalidation", "operation"),
+    [
+        (invalidation, operation)
+        for invalidation in (
+            "grant",
+            "downgrade",
+            "revoke",
+            "leave",
+            "disable",
+            "family",
+            "archive",
+        )
+        for operation in ("claim", "renew", "replay")
+    ]
+    + [
+        (invalidation, operation)
+        for invalidation in ("grant", "downgrade", "revoke", "archive")
+        for operation in ("submit", "submit_replay")
+    ],
 )
 @pytest.mark.parametrize("first", ["invalidation", "operation"])
-@pytest.mark.parametrize("operation", ["claim", "renew", "replay"])
 async def test_invalidation_serialization_orders(
     agent_world: Any, monkeypatch: Any, invalidation: str, first: str, operation: str
 ) -> None:
@@ -280,20 +297,26 @@ async def test_invalidation_serialization_orders(
         task_service,
     )
     from tests_collective.test_task_grants import delegated_workspace
+    from tests_collective.test_tasks import submission
 
     w = agent_world
     owner = await delegated_workspace(w)
     assert (await grant(w, ["task:read", "task:write"])).status_code == 200
     t = await create(w)
     args = dict(task_id=t["task_id"], idempotency_key="racing", lease_seconds=60)
-    if operation in {"renew", "replay"}:
+    tool = "task_submit" if operation.startswith("submit") else "task_claim"
+    replay = operation in {"replay", "submit_replay"}
+    if operation != "claim":
         prior = await call(w, "task_claim", **args)
         assert not prior.json()["result"].get("isError"), prior.text
+        attempt_id = prior.json()["result"]["structuredContent"]["attempt_id"]
         if operation == "renew":
-            args.update(
-                idempotency_key="renew",
-                attempt_id=prior.json()["result"]["structuredContent"]["attempt_id"],
-            )
+            args.update(idempotency_key="renew", attempt_id=attempt_id)
+        if tool == "task_submit":
+            args = dict(task_id=t["task_id"], **submission(attempt_id))
+            if replay:
+                submitted = await call(w, tool, **args)
+                assert not submitted.json()["result"].get("isError"), submitted.text
     before = await counts(w)
     locked, proceed = asyncio.Event(), asyncio.Event()
     task_entered = asyncio.Event()
@@ -373,7 +396,7 @@ async def test_invalidation_serialization_orders(
                 await db.commit()
 
     # Replay is read-only inside the service, so gate its real post-lock auth callback instead.
-    if first == "operation" and operation == "replay":
+    if first == "operation" and replay:
         original_mutate = task_service._mutate
 
         async def gated_mutate(*pos: Any, revalidate: Any, **kw: Any) -> Any:
@@ -389,12 +412,10 @@ async def test_invalidation_serialization_orders(
             return await original_mutate(*pos, revalidate=fresh, **kw)
 
         monkeypatch.setattr(task_service, "_mutate", gated_mutate)
-    leader = asyncio.create_task(
-        invalidate() if first == "invalidation" else call(w, "task_claim", **args)
-    )
+    leader = asyncio.create_task(invalidate() if first == "invalidation" else call(w, tool, **args))
     await asyncio.wait_for(locked.wait(), 5)
     follower = asyncio.create_task(
-        call(w, "task_claim", **args) if first == "invalidation" else invalidate()
+        call(w, tool, **args) if first == "invalidation" else invalidate()
     )
     # Observe a real SQL statement before releasing the first transaction; no mock lock evidence.
     pids: set[int] = set()
@@ -425,10 +446,10 @@ async def test_invalidation_serialization_orders(
         proceed.set()
         event.remove(w.h.app.state.engine.sync_engine, "before_cursor_execute", observe)
         await asyncio.gather(leader, follower, return_exceptions=True)
-    denied = await call(w, "task_claim", **args)
+    denied = await call(w, tool, **args)
     assert denied.status_code == 401 or denied.json()["result"].get("isError"), denied.text
     after = await counts(w)
-    delta = int(first == "operation" and operation != "replay")
+    delta = int(first == "operation" and not replay)
     assert after[2] == before[2] + delta
     assert after[1] == before[1] + int(first == "operation" and operation == "claim")
 
@@ -803,3 +824,201 @@ async def test_create_and_lazy_expiry_failure_rollback(
     repeated = await mutate()
     assert repeated.status_code == 200 and repeated.json() == result.json()
     assert await counts(w) == after_counts
+
+
+@pytest.mark.parametrize("competition", ["identical", "different", "cancel", "renew"])
+async def test_submit_race_exact_history(agent_world: Any, competition: str) -> None:
+    from agents_collective.errors import IdempotencyConflict, StaleAttempt, TaskStateInvalid
+    from agents_collective.models import ArtifactVersion, TaskAttempt
+    from tests_collective.test_tasks import result_claim, result_service, submission
+
+    w = agent_world
+    tid = (await create(w))["task_id"]
+    claim = await result_claim(w, tid)
+    args = submission(claim["attempt_id"])
+    operation, rival = {
+        "identical": ("submit", args),
+        "different": ("submit", args | {"result": "Other result"}),
+        "cancel": ("cancel", {"idempotency_key": "racing-cancel"}),
+        "renew": ("claim", {"idempotency_key": "racing-renew", "attempt_id": claim["attempt_id"]}),
+    }[competition]
+    before = await counts(w)
+    outcomes: tuple[dict[str, Any] | BaseException, ...] = await asyncio.gather(
+        result_service(w, w.actor, "submit", tid, **args),
+        result_service(w, w.actor, operation, tid, **rival),
+        return_exceptions=True,
+    )
+    first, second = outcomes
+    if competition == "identical":
+        assert isinstance(first, dict) and first == second
+    elif competition == "different":
+        assert sum(isinstance(v, dict) for v in (first, second)) == 1
+        assert sum(isinstance(v, IdempotencyConflict) for v in (first, second)) == 1
+    elif competition == "cancel":
+        assert isinstance(second, dict) and second["state"] == "cancelled"
+        assert isinstance(first, dict | TaskStateInvalid | StaleAttempt)
+    else:
+        assert isinstance(first, dict) and first["state"] == "submitted"
+        assert isinstance(second, dict | TaskStateInvalid)
+    after = await counts(w)
+    committed = len({v["version"] for v in (first, second) if isinstance(v, dict)})
+    assert after[2:] == tuple(n + committed for n in before[2:])
+    async with w.h.factory() as db:
+        artifacts = (await db.scalars(select(ArtifactVersion))).all()
+        task = await db.get(Task, tid)
+        attempt = await db.get(TaskAttempt, claim["attempt_id"])
+        assert len(artifacts) == int(task.latest_version_no == 1)
+        assert attempt.end_reason == ("submitted" if artifacts else "cancelled")
+
+
+@pytest.mark.parametrize("identical", [True, False])
+async def test_concurrent_reviews_one_decision(agent_world: Any, identical: bool) -> None:
+    from agents_collective.errors import IdempotencyConflict
+    from agents_collective.models import Review
+    from tests_collective.test_tasks import (
+        decision,
+        result_actor,
+        result_claim,
+        result_service,
+        submission,
+    )
+
+    w = agent_world
+    peer = await result_actor(w)
+    tid = (await create(w))["task_id"]
+    claim = await result_claim(w, tid)
+    await result_service(w, w.actor, "submit", tid, **submission(claim["attempt_id"]))
+    args = decision()
+    rival = args if identical else args | {"decision": "reject"}
+    before = await counts(w)
+    outcomes: tuple[dict[str, Any] | BaseException, ...] = await asyncio.gather(
+        result_service(w, peer, "review", tid, **args),
+        result_service(w, peer, "review", tid, **rival),
+        return_exceptions=True,
+    )
+    first, second = outcomes
+    if identical:
+        assert isinstance(first, dict) and first == second
+    else:
+        assert sum(isinstance(v, dict) for v in (first, second)) == 1
+        assert sum(isinstance(v, IdempotencyConflict) for v in (first, second)) == 1
+    assert (await counts(w))[2:] == tuple(n + 1 for n in before[2:])
+    async with w.h.factory() as db:
+        reviews = (await db.scalars(select(Review))).all()
+        assert len(reviews) == 1
+        task = await db.get(Task, tid)
+        assert task.state == {"approve": "accepted", "reject": "rejected"}[reviews[0].decision]
+
+
+async def test_review_rechecks_brief_after_workspace_lock(agent_world: Any) -> None:
+    from agents_collective.errors import BriefVersionConflict
+    from tests_collective.test_tasks import (
+        decision,
+        result_actor,
+        result_claim,
+        result_service,
+        submission,
+    )
+
+    w = agent_world
+    peer = await result_actor(w)
+    tid = (await create(w))["task_id"]
+    claim = await result_claim(w, tid)
+    await result_service(w, w.actor, "submit", tid, **submission(claim["attempt_id"]))
+    before = await counts(w)
+    waiting = None
+    entered = asyncio.Event()
+    pids: set[int] = set()
+    loop = asyncio.get_running_loop()
+
+    def observe(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool
+    ) -> None:
+        if statement == "BEGIN IMMEDIATE" or (
+            "ac_workspaces" in statement and "FOR UPDATE" in statement
+        ):
+            if conn.dialect.name == "postgresql":
+                pids.add(conn.connection.driver_connection.get_server_pid())
+            loop.call_soon_threadsafe(entered.set)
+
+    async with w.h.factory() as holder:
+        await holder.execute(update(Workspace).where(Workspace.id == w.wid).values(brief_version=2))
+        event.listen(w.h.app.state.engine.sync_engine, "before_cursor_execute", observe)
+        try:
+            waiting = asyncio.create_task(result_service(w, peer, "review", tid, **decision()))
+            await asyncio.wait_for(entered.wait(), 3)
+            await assert_blocked(w, waiting, pids)
+            await holder.commit()
+            with pytest.raises(BriefVersionConflict):
+                await asyncio.wait_for(waiting, 5)
+        finally:
+            event.remove(w.h.app.state.engine.sync_engine, "before_cursor_execute", observe)
+            if waiting is not None and not waiting.done():
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+    assert await counts(w) == before
+
+
+@pytest.mark.parametrize("operation", ["submit", "review"])
+async def test_result_precommit_rollback_is_atomic(
+    agent_world: Any, monkeypatch: Any, operation: str
+) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from agents_collective.models import (
+        ArtifactVersion,
+        Audit,
+        Event,
+        Review,
+        TaskAttempt,
+        TaskMutation,
+    )
+    from tests_collective.test_tasks import (
+        decision,
+        result_actor,
+        result_claim,
+        result_service,
+        submission,
+    )
+
+    w = agent_world
+    peer = await result_actor(w)
+    tid = (await create(w))["task_id"]
+    claim = await result_claim(w, tid)
+    args = submission(claim["attempt_id"])
+    actor = w.actor
+    if operation == "review":
+        await result_service(w, w.actor, "submit", tid, **args)
+        actor, args = peer, decision()
+
+    async def snapshot() -> list[Any]:
+        async with w.h.factory() as db:
+            tables = [
+                cast(Table, model.__table__)
+                for model in (
+                    Task,
+                    TaskAttempt,
+                    ArtifactVersion,
+                    Review,
+                    TaskMutation,
+                    Audit,
+                    Event,
+                )
+            ]
+            return [
+                (await db.execute(select(table).order_by(*table.primary_key.columns))).all()
+                for table in tables
+            ]
+
+    before = await snapshot()
+
+    async def fail(_: Any) -> None:
+        raise RuntimeError("synthetic result precommit failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", fail)
+        with pytest.raises(RuntimeError, match="synthetic result precommit failure"):
+            await result_service(w, actor, operation, tid, **args)
+    assert await snapshot() == before
+    success = await result_service(w, actor, operation, tid, **args)
+    assert success == await result_service(w, actor, operation, tid, **args)

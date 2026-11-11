@@ -99,6 +99,7 @@ async def test_agent_runner_fences_operation_name(agent_world: Any) -> None:
                 "task_claim",
                 "task_release",
                 "task_cancel",
+                "task_submit",
             }:
                 with pytest.raises(ForbiddenRole):
                     await run_agent_operation(
@@ -113,6 +114,8 @@ async def test_agent_runner_fences_operation_name(agent_world: Any) -> None:
             "task_claim",
             "task_release",
             "task_cancel",
+            "task_submit",
+            "task_submit",
         ):
             with pytest.raises(CollectiveError):
                 await run_agent_operation(
@@ -351,6 +354,7 @@ async def test_workspace_get_profiles_schema_and_annotations(
         "task_claim",
         "task_release",
         "task_cancel",
+        "task_submit",
     }
     tool = tools["workspace_get"]
     assert set(tool["inputSchema"]["properties"]) == {"workspace_id"}

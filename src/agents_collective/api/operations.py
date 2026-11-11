@@ -26,6 +26,8 @@ from agents_collective.api.schemas import (
     TaskCreate,
     TaskGrantInput,
     TaskRelease,
+    TaskReview,
+    TaskSubmit,
     WorkspaceCreate,
     WorkspaceLeave,
     WorkspaceTransfer,
@@ -60,6 +62,7 @@ from agents_collective.services import (
 from agents_collective.services.authz import HumanActor, require_member
 
 _TASK_TTL_DIGITS = 5
+_TASK_VERSION_DIGITS = 10
 _TASK_RETRIES = 3
 _T = TypeVar("_T")
 
@@ -159,8 +162,11 @@ OPERATIONS.update(
             name: OperationSpec(
                 name, True, "task-write", "task permission and action ownership", "member"
             )
-            for name in ("task_create", "task_claim", "task_release", "task_cancel")
+            for name in ("task_create", "task_claim", "task_release", "task_cancel", "task_submit")
         },
+        "task_review": OperationSpec(
+            "task_review", True, "task-write", "independent console reviewer", "member"
+        ),
         "task_grant": OperationSpec(
             "task_grant", True, "agent-configure", "own membership", "viewer"
         ),
@@ -244,6 +250,21 @@ def decode_body(raw: bytes, media: str | None, media_valid: bool) -> tuple[dict[
     return _parse_create_input(raw, media, media_valid)
 
 
+def _task_form_versions(data: dict[str, Any]) -> None:
+    for field in ("expected_brief_version", "expected_version_no", "base_version_no"):
+        if field not in data:
+            continue
+        raw_version = data[field]
+        if (
+            not isinstance(raw_version, str)
+            or not raw_version.isascii()
+            or not raw_version.isdecimal()
+            or len(raw_version) > _TASK_VERSION_DIGITS
+        ):
+            raise ValidationFailed()
+        data[field] = int(raw_version)
+
+
 def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
     from agents_collective.api.schemas import MessagingGrantInput, MessagingRevokeInput
 
@@ -252,6 +273,8 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
         "task_claim": TaskClaim,
         "task_release": TaskRelease,
         "task_cancel": TaskCancel,
+        "task_submit": TaskSubmit,
+        "task_review": TaskReview,
         "task_grant": TaskGrantInput,
         "task_revoke": TaskGrantInput,
         "messaging_grant": MessagingGrantInput,
@@ -286,6 +309,10 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
             ):
                 raise ValidationFailed()
             data["lease_seconds"] = int(raw_ttl)
+        if name in {"task_submit", "task_review"}:
+            _task_form_versions(data)
+            if name == "task_review" and data.get("feedback") == "":
+                data.pop("feedback")
         if name == "messaging_grant" and data.get("api_key_id") == "":
             data.pop("api_key_id")
         for key in ("max_uses", "expiry_days"):
@@ -711,6 +738,7 @@ async def _run_agent_operation(  # noqa: PLR0912
         "task_claim",
         "task_release",
         "task_cancel",
+        "task_submit",
     }:
         raise ForbiddenRole()
     from mcp.server.auth.middleware.auth_context import get_access_token
