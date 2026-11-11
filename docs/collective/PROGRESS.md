@@ -1,6 +1,6 @@
 # Agents Collective: progress report
 
-## Current checkpoint — 2026-11-11 (Singapore) — Result submission and human review
+## Current checkpoint — 2026-11-12 (Singapore) — Result submission and human review
 
 **Implemented, independently reviewed, and synthetically verified.** Migration `0014` adds bounded task results and independent human review. Claimants can submit through the console or MCP with a live attempt and matching brief version. Authorized humans can approve, request changes, or reject through the console. Results and review notes retain their history and metadata through one-way text redaction. Detail responses mark surviving peer text as untrusted.
 
@@ -15,16 +15,20 @@ Independent review identified two SQLite storage gaps. The shared insert guards 
 
 The 93.65% coverage belongs to the historical full run. The amended snapshot has targeted synthetic evidence from file-backed SQLite and isolated PostgreSQL 17.11. The PostgreSQL fixture was removed after verification. [Independent final receipt](/private/tmp/collective-0014-parity-final.fyYCst/FINAL-RECEIPT.md) · [Implementation evidence](../../agent-logs/collective-result-submission-sol.md)
 
-**Last verified local activation remains schema 0013** on source `a338651`, as recorded in the next checkpoint. Live `0014` migration, restart, and Chrome acceptance remain pending. The privacy export and deletion routes, reviewer-note redaction authorization and UI, and dependency audit remain pending.
+**Verified local activation.** The live local database migrated from schema `0013` to `0014`. The pre-migration backup at `/private/tmp/collective-live-0014.PLxQiC/pre0014.sqlite3` had mode `0600` and SQLite `quick_check` returned `ok`. Both `/healthz` and `/readyz` returned HTTP 200.
 
-## Current checkpoint — 2026-11-11 (Singapore): P3a4 schema 0013 active locally
+**User-reported manual verification.** On 2026-11-12 (Singapore), the user reported that all four manual Chrome/Mac MCP tests passed: approval, self-review blocked, request changes and resubmit, and rejection.
+
+The privacy export and deletion routes, reviewer-note redaction authorization and UI, and dependency audit remain pending.
+
+## Historical checkpoint — 2026-11-11 (Singapore): P3a4 schema 0013 active locally
 
 Source reference `a338651`. Graph reference `4ed1f05`. This checkpoint supersedes the previous entry’s current-state statements about uncommitted source, schema 0012 remaining live, and guide checks pending. The dated entries below record the status at the time.
 
 - **Verified local activation.** Schema 0013 was verified on the local application at `127.0.0.1:8000`, PID `66316`. The pre-migration backup was `pre0013.20261111T040713.908390Z.sqlite3` with permissions `0600`.
 - **Manual guide checks.** The user reported that all guide tests worked.
 - **Historical synthetic verification.** The recorded result remains 3,428 passed, zero skips and 93.58% coverage.
-- **Next work.** A dedicated incremental graph refresh follows the checkpoint commit. Result submission and human review remain in planning scope.
+- **Plan at that date.** A dedicated incremental graph refresh was to follow the checkpoint commit. Result submission and human review were in planning scope.
 - **Review provenance.** The parent dispatched the plan to GPT-6.1 Sol and the independent plan review to GPT-6 Astra using gstack `/plan-eng-review`. Astra approved the plan with no required changes. The parent assigned the checkpoint edit to the Sol writer.
 
 ## Current checkpoint — 2026-11-03: P3a4 first coordination slice built and synthetically verified
