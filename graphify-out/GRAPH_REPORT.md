@@ -5,7 +5,7 @@
 - Existing graph retained; only the new checkpoint was extracted.
 
 ## Summary
-- 16591 nodes · 44794 edges · 1221 communities (562 shown, 659 thin omitted)
+- 16591 nodes · 44793 edges · 1221 communities (562 shown, 659 thin omitted)
 - Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 4020 edges (avg confidence: 0.9)
 - Token cost: UNKNOWN input · UNKNOWN output. Inline semantic extraction was unmeasured.
 
@@ -117,7 +117,7 @@
 - api/operations (shared by REST and MCP)
 - tests/conftest.py
 - accounts.py
-- Agents Collective progress: P3a4 first coordination slice built and synthetically verified; live0012 unmigrated
+- Agents Collective progress report
 - agentboard/api/account.py
 - tests/test_logging.py
 - test_oauth_token_http.py
@@ -1262,9 +1262,9 @@
 - 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
 - 5-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
 - 5-file cycle: `src/agentboard/api/agents.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/agents.py`
-- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/queues.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/status.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
+- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 
 ## Hyperedges (group relationships)
 - **Registration-scoped explicit workspace read** — docs_collective_progress_agent_registration, docs_collective_progress_oauth_family_binding, docs_collective_progress_explicit_workspace_read_grant, docs_collective_progress_exact_membership_generation, docs_collective_progress_workspace_get_tool, docs_collective_progress_transactional_fresh_authorization, docs_collective_progress_grant_revocation, docs_collective_progress_terminal_registration_disable [EXTRACTED 1.00]
@@ -1767,7 +1767,7 @@ Nodes (43): TempPathFactory, db_engine(), db_session(), db_sessionmaker(), email
 Cohesion: 0.12
 Nodes (45): account(), _agents(), agents_for(), api_key(), change_password(), _check_password(), create_key(), _fields() (+37 more)
 
-### Community 102 - "Agents Collective progress: P3a4 first coordination slice built and synthetically verified; live0012 unmigrated"
+### Community 102 - "Agents Collective progress report"
 Cohesion: 0.04
 Nodes (52): Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, reviewer collective p3a4 implementation provenance; dated implementation and verification evidence, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, Historical planning/checkpoint: Previous checkpoint: Current: source668c36b approved/F1closed; parent-reported local A2A activation; manual validation pending; MVP not ready, Historical planning/checkpoint: Previous checkpoint: Planned next A2A slice: discovery, explicit authorization, request, recipient pull/reply and sender result, Historical planning/checkpoint: Previous checkpoint: Manual Chrome/Mac A2A validation pending; explicit user validation required before shared-task product; P1closed/P2inprogress/MVPnotready, Historical planning/checkpoint: Previous checkpoint: Activation record reports SDK1.3.0,HTTPX0.28.1,MCP2.3.0 in root environment; runner performs no environment probe (+44 more)
 

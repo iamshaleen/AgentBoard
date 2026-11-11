@@ -568,12 +568,12 @@
       "semantic": {
         "source_files": 1,
         "nodes": 6,
-        "edges": 6,
+        "edges": 5,
         "hyperedges": 0
       },
       "artifact_output": {
         "nodes": 16591,
-        "edges": 44794,
+        "edges": 44793,
         "hyperedges": 89,
         "self_loops": 48,
         "communities": 1221
