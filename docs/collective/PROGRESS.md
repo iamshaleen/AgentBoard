@@ -1,5 +1,15 @@
 # Agents Collective: progress report
 
+## Current checkpoint — 2026-11-11 (Singapore): P3a4 schema 0013 active locally
+
+Source reference `a338651`. Graph reference `4ed1f05`. This checkpoint supersedes the previous entry’s current-state statements about uncommitted source, schema 0012 remaining live, and guide checks pending. The dated entries below record the status at the time.
+
+- **Verified local activation.** Schema 0013 was verified on the local application at `127.0.0.1:8000`, PID `66316`. The pre-migration backup was `pre0013.20261111T040713.908390Z.sqlite3` with permissions `0600`.
+- **Manual guide checks.** The user reported that all guide tests worked.
+- **Historical synthetic verification.** The recorded result remains 3,428 passed, zero skips and 93.58% coverage.
+- **Next work.** A dedicated incremental graph refresh follows the checkpoint commit. Result submission and human review remain in planning scope.
+- **Review provenance.** The parent dispatched the plan to GPT-6.1 Sol and the independent plan review to GPT-6 Astra using gstack `/plan-eng-review`. Astra approved the plan with no required changes. The parent assigned the checkpoint edit to the Sol writer.
+
 ## Current checkpoint — 2026-11-03: P3a4 first coordination slice built and synthetically verified
 
 **BUILT + SYNTHETICALLY VERIFIED + CODE REVIEWED; NOT OPERATIONALLY MIGRATED OR CHROME ACCEPTED. P1 CLOSED / P2 IN PROGRESS / MVP NOT READY.** Source is still uncommitted at this checkpoint. This dated entry supersedes the earlier planning-only/not-authorized labels below for this first slice; those entries remain dated history, including the separate user-reported A2A gate.
