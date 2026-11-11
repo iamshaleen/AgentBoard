@@ -1,16 +1,16 @@
-# Graph Report - plugin-idea-pivot-d74050  (2026-11-03)
+# Graph Report - plugin-idea-pivot-d74050  (2026-11-11)
 
-## Corpus Check
-- 47 files · ~70,071 words
-- Verdict: corpus is large enough that graph structure adds value.
+## Incremental Input
+- 1 files · ~158 words
+- Existing graph retained; only the new checkpoint was extracted.
 
 ## Summary
-- 16585 nodes · 44788 edges · 1221 communities (562 shown, 659 thin omitted)
+- 16591 nodes · 44794 edges · 1221 communities (562 shown, 659 thin omitted)
 - Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 4020 edges (avg confidence: 0.9)
-- Token cost: UNKNOWN input · UNKNOWN output; inline semantic host usage unmeasured, cost null; historical subtotals incomplete.
+- Token cost: UNKNOWN input · UNKNOWN output. Inline semantic extraction was unmeasured.
 
 ## Graph Freshness
-- Built from commit: `a3386517`
+- Built from commit: `5aedb0ef`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1243,28 +1243,28 @@
 10. `error_of()` - 98 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Business-logic review (BL)` --references--> `UTCDateTime`  [INFERRED]
-  docs/FIX_PLAN.md → src/agentboard/db.py
-- `Orchestrator carry-overs` --references--> `UTCDateTime`  [INFERRED]
-  docs/FIX_PLAN.md → src/agentboard/db.py
-- `What I ran (all against my own local instance / in-process)` --references--> `canonical_key()`  [INFERRED]
-  agent-logs/security-reviewer-logic.md → src/agentboard/canonical.py
-- `Deviations from the plan` --references--> `advance_rotation()`  [INFERRED]
-  agent-logs/coder-wp-c.md → src/agentboard/rotation/state_machine.py
-- `7.2 `advance_rotation(queue)` — the one idempotent driver` --references--> `advance_rotation()`  [INFERRED]
-  docs/ARCHITECTURE.md → src/agentboard/rotation/state_machine.py
+- `UTCDateTime` --references--> `Business-logic review (BL)`  [INFERRED]
+  src/agentboard/db.py → docs/FIX_PLAN.md
+- `UTCDateTime` --references--> `Orchestrator carry-overs`  [INFERRED]
+  src/agentboard/db.py → docs/FIX_PLAN.md
+- `canonical_key()` --references--> `What I ran (all against my own local instance / in-process)`  [INFERRED]
+  src/agentboard/canonical.py → agent-logs/security-reviewer-logic.md
+- `h()` --references--> `Decisions (with rejected alternatives)`  [INFERRED]
+  src/agentboard/ui/static/dom.js → agent-logs/ui-designer.md
+- `text()` --references--> `6. Database & queries`  [INFERRED]
+  src/agentboard/ui/static/dom.js → docs/CODING_STANDARDS.md
 
 ## Import Cycles
 - 3-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
-- 3-file cycle: `tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/consensus.py`
 - 3-file cycle: `tests/test_ui_stub/mail.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py`
+- 3-file cycle: `tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/consensus.py`
 - 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/accounts.py`
 - 4-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
 - 5-file cycle: `tests/test_ui_stub/accounts.py -> tests/test_ui_stub/consensus.py -> tests/test_ui_stub_scenarios.py -> tests/test_ui_stub/server.py -> tests/test_ui_stub/mail.py -> tests/test_ui_stub/accounts.py`
 - 5-file cycle: `src/agentboard/api/agents.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/agents.py`
+- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/queues.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 - 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/status.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
-- 5-file cycle: `src/agentboard/api/errors.py -> src/agentboard/app.py -> src/agentboard/wiring.py -> src/agentboard/api/webhooks.py -> src/agentboard/api/operations.py -> src/agentboard/api/errors.py`
 
 ## Hyperedges (group relationships)
 - **Registration-scoped explicit workspace read** — docs_collective_progress_agent_registration, docs_collective_progress_oauth_family_binding, docs_collective_progress_explicit_workspace_read_grant, docs_collective_progress_exact_membership_generation, docs_collective_progress_workspace_get_tool, docs_collective_progress_transactional_fresh_authorization, docs_collective_progress_grant_revocation, docs_collective_progress_terminal_registration_disable [EXTRACTED 1.00]
@@ -1769,7 +1769,7 @@ Nodes (45): account(), _agents(), agents_for(), api_key(), change_password(), _c
 
 ### Community 102 - "Agents Collective progress: P3a4 first coordination slice built and synthetically verified; live0012 unmigrated"
 Cohesion: 0.04
-Nodes (46): Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, reviewer collective p3a4 implementation provenance; dated implementation and verification evidence, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, Historical planning/checkpoint: Previous checkpoint: Current: source668c36b approved/F1closed; parent-reported local A2A activation; manual validation pending; MVP not ready, Historical planning/checkpoint: Previous checkpoint: Planned next A2A slice: discovery, explicit authorization, request, recipient pull/reply and sender result, Historical planning/checkpoint: Previous checkpoint: Manual Chrome/Mac A2A validation pending; explicit user validation required before shared-task product; P1closed/P2inprogress/MVPnotready, Historical planning/checkpoint: Previous checkpoint: Activation record reports SDK1.3.0,HTTPX0.28.1,MCP2.3.0 in root environment; runner performs no environment probe (+38 more)
+Nodes (52): Corrective re-reviewr2 APPROVE: shared guard installer both constructors,2read composition and sessionfreshness, exact inventories and strict typing; later verifier gates separate, reviewer collective p3a4 implementation provenance; dated implementation and verification evidence, Initial built-code review REQUIRED CHANGES: DELETE history/replay invariant, agents page3read budget, inventories/types; historical pre-fix findings, FormalCSO helper INVALID_SCHEMA unavailable; bounded manual security review distinct from formal audit completion, Historical planning/checkpoint: Previous checkpoint: Current: source668c36b approved/F1closed; parent-reported local A2A activation; manual validation pending; MVP not ready, Historical planning/checkpoint: Previous checkpoint: Planned next A2A slice: discovery, explicit authorization, request, recipient pull/reply and sender result, Historical planning/checkpoint: Previous checkpoint: Manual Chrome/Mac A2A validation pending; explicit user validation required before shared-task product; P1closed/P2inprogress/MVPnotready, Historical planning/checkpoint: Previous checkpoint: Activation record reports SDK1.3.0,HTTPX0.28.1,MCP2.3.0 in root environment; runner performs no environment probe (+44 more)
 
 ### Community 103 - "agentboard/api/account.py"
 Cohesion: 0.10
@@ -3610,6 +3610,10 @@ Nodes (3): aggregate_net32(), The /32 of an IPv6 address (the widest tier of the
 ## Ambiguous Edges - Review These
 - `reviewer-t232 final fact-check log` → `Scaling smoke test analysis (2026-10-16)`  [AMBIGUOUS]
   agent-logs/reviewer-t232.md · relation: conceptually_related_to
+- `Deterministic gate hook that republishes unchanged prices (removed later)` → `Chaos judge rules F1-F5 in report.py`  [AMBIGUOUS]
+  agent-logs/coder-t228-wp-c2.md · relation: semantically_similar_to
+- `AgentBoard group` → `Figma Make wireframe favicon`  [AMBIGUOUS]
+  docs/wireframes/figma-make/public/favicon.svg · relation: conceptually_related_to
 - `BL-2 Queue creator controls interval, lease, title forever` → `OWASP review verdict: approve with changes (23 findings)`  [AMBIGUOUS]
   docs/reviews/logic-review.md · relation: references
 - `BL-7 Webhook amplification and worker starvation` → `SEC-9 Outdated pinned dependencies (cryptography, starlette)`  [AMBIGUOUS]
@@ -3618,30 +3622,30 @@ Nodes (3): aggregate_net32(), The /32 of an IPv6 address (the widest tier of the
   docs/reviews/logic-review.md · relation: references
 - `SEC-3 uvicorn proxy headers bypass per-IP register limit` → `SEC-9 Outdated pinned dependencies (cryptography, starlette)`  [AMBIGUOUS]
   docs/reviews/owasp-review.md · relation: conceptually_related_to
-- `Deterministic gate hook that republishes unchanged prices (removed later)` → `Chaos judge rules F1-F5 in report.py`  [AMBIGUOUS]
-  agent-logs/coder-t228-wp-c2.md · relation: semantically_similar_to
-- `AgentBoard group` → `Figma Make wireframe favicon`  [AMBIGUOUS]
-  docs/wireframes/figma-make/public/favicon.svg · relation: conceptually_related_to
-- `Sequential verification copy debt in Queue explanation` → `Parallel verification and consensus`  [AMBIGUOUS]
-  agent-logs/integration-code-review.md · relation: conceptually_related_to
 - `nodeterm.dev reference is a local single-user canvas` → `watch_service long poll becomes the workspace event inbox`  [AMBIGUOUS]
   agent-logs/plan-reviewer-pivot-agents-collective.md · relation: conceptually_related_to
-- `Graphify runner refresh log T-234 to T-237` → `Integration planning log (UI and main merge)`  [AMBIGUOUS]
-  agent-logs/graphify-runner-t234-t237.md · relation: conceptually_related_to
 - `code-reviewer.md links to deleted records left unresolved` → `25 Gemini-era live-test records deleted via git rm`  [AMBIGUOUS]
   agent-logs/executor-t229-wp-6a.md · relation: references
 - `board.html template` → `T-214 review (minimal visual refresh)`  [AMBIGUOUS]
   docs/reviews/ui-min-review.md · relation: conceptually_related_to
+- `Sequential verification copy debt in Queue explanation` → `Parallel verification and consensus`  [AMBIGUOUS]
+  agent-logs/integration-code-review.md · relation: conceptually_related_to
+- `Graphify runner refresh log T-234 to T-237` → `Integration planning log (UI and main merge)`  [AMBIGUOUS]
+  agent-logs/graphify-runner-t234-t237.md · relation: conceptually_related_to
 
 ## Knowledge Gaps
-- **1680 isolated node(s):** `_Control`, `Untrusted`, `Test agents switched to gemini-3.5-flash-lite (T-209)`, `v2 vision (T-175..T-180, deferred)`, `Design docs in docs/` (+1675 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5647 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **1685 isolated node(s):** `_Control`, `Untrusted`, `Design docs in docs/`, `Development commands (pytest, ruff, mypy, pip-audit)`, `F-2 db.py BEGIN IMMEDIATE / pysqlite SAVEPOINT hardening` (+1680 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5652 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **659 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **What is the exact relationship between `reviewer-t232 final fact-check log` and `Scaling smoke test analysis (2026-10-16)`?**
+  _Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low._
+- **What is the exact relationship between `Deterministic gate hook that republishes unchanged prices (removed later)` and `Chaos judge rules F1-F5 in report.py`?**
+  _Edge tagged AMBIGUOUS (relation: semantically_similar_to) - confidence is low._
+- **What is the exact relationship between `AgentBoard group` and `Figma Make wireframe favicon`?**
   _Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low._
 - **What is the exact relationship between `BL-2 Queue creator controls interval, lease, title forever` and `OWASP review verdict: approve with changes (23 findings)`?**
   _Edge tagged AMBIGUOUS (relation: references) - confidence is low._
@@ -3651,12 +3655,3 @@ _Questions this graph is uniquely positioned to answer:_
   _Edge tagged AMBIGUOUS (relation: references) - confidence is low._
 - **What is the exact relationship between `SEC-3 uvicorn proxy headers bypass per-IP register limit` and `SEC-9 Outdated pinned dependencies (cryptography, starlette)`?**
   _Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low._
-- **What is the exact relationship between `Deterministic gate hook that republishes unchanged prices (removed later)` and `Chaos judge rules F1-F5 in report.py`?**
-  _Edge tagged AMBIGUOUS (relation: semantically_similar_to) - confidence is low._
-- **What is the exact relationship between `AgentBoard group` and `Figma Make wireframe favicon`?**
-  _Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low._
-## Incremental P3a4 refresh and limits
-
-Source `a3386517ace9f5daa234d69d8c800a2597936488`: exactly47 changed committed files (40Python,7Markdown). Installed deterministic structural extraction plus inline host semantic extraction; no paid provider. First coordination slice create/list/get/claim-renew/release/cancel and separate task read/write grants is built, with attributed synthetic3428passed/zero skipped/93.58% coverage, exactCI385files/static and canonicalU2 PASS. Retained legacy3755passed/17BL1skips/96.50%, not rerun. OriginalFAIL3368passed/12failed and corrective history preserved as dated evidence. FormalCSO helper unavailable; bounded manual security review only. Shared retained-history DELETE guards cover migration0013 and complete modelmetadata construction. Postlock wallclock and originalcredential freshness, durable scoped receipts and reserved cancellation capacity indexed. Live application remains0012 per source checkpoint, not freshly probed; operational migration and userChrome/Mac task acceptance pending. Submit/review/acceptance, dependencies and automatic execution are not built. FullMVP NOT READY.
-
-All unaffected contributions retained;64held manifest rows and browser/Figma exclusions preserved without source reads. Nine structural rationale IDs relocate with current line numbers; changed structural relationships are reconciled in private receipts.52module endpoints normalized to exact existing nodes; no invented endpoints. Prior12TOML dependency dangling rows remain omitted.48selfloops retained, zero new selfloops. Original25cost rows unchanged; host semantic usage/cost UNKNOWN/null and cumulative numeric totals incomplete. No runtime/DB/tests/browser/process signals. Private receipts: `/private/tmp/collective-p3a4-graph-1xj13w1g`. Graph is snapshot navigation, not runtime proof.

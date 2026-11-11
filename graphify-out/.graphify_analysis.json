@@ -8727,7 +8727,13 @@
       "docs_collective_progress_static_and_audit_evidence",
       "docs_collective_progress_transport_not_product",
       "docs_collective_progress_unicode_byte_counter_fix",
-      "docs_collective_progress_workspace_failure_unknown"
+      "docs_collective_progress_workspace_failure_unknown",
+      "docs_collective_progress_20261111_checkpoint",
+      "docs_collective_progress_20261111_activation",
+      "docs_collective_progress_20261111_guide",
+      "docs_collective_progress_20261111_synthetic",
+      "docs_collective_progress_20261111_planning",
+      "docs_collective_progress_20261111_review"
     ],
     "103": [
       "changepasswordbody",
@@ -19131,7 +19137,7 @@
     "99": 0.061979648473635525,
     "100": 0.06475485661424607,
     "101": 0.11655874190564293,
-    "102": 0.043478260869565216,
+    "102": 0.038461538461538464,
     "103": 0.09565217391304348,
     "104": 0.07053140096618357,
     "105": 0.08502415458937199,
@@ -20305,65 +20311,75 @@
   ],
   "surprises": [
     {
-      "source": "Business-logic review (BL)",
-      "target": "UTCDateTime",
+      "source": "UTCDateTime",
+      "target": "Business-logic review (BL)",
       "source_files": [
-        "docs/FIX_PLAN.md",
-        "src/agentboard/db.py"
+        "src/agentboard/db.py",
+        "docs/FIX_PLAN.md"
       ],
       "confidence": "INFERRED",
       "relation": "references",
       "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `Business-logic review (BL)` unexpectedly reaches hub `UTCDateTime`"
     },
     {
-      "source": "Orchestrator carry-overs",
-      "target": "UTCDateTime",
+      "source": "UTCDateTime",
+      "target": "Orchestrator carry-overs",
       "source_files": [
-        "docs/FIX_PLAN.md",
-        "src/agentboard/db.py"
+        "src/agentboard/db.py",
+        "docs/FIX_PLAN.md"
       ],
       "confidence": "INFERRED",
       "relation": "references",
       "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `Orchestrator carry-overs` unexpectedly reaches hub `UTCDateTime`"
     },
     {
-      "source": "What I ran (all against my own local instance / in-process)",
-      "target": "canonical_key()",
+      "source": "canonical_key()",
+      "target": "What I ran (all against my own local instance / in-process)",
       "source_files": [
-        "agent-logs/security-reviewer-logic.md",
-        "src/agentboard/canonical.py"
+        "src/agentboard/canonical.py",
+        "agent-logs/security-reviewer-logic.md"
       ],
       "confidence": "INFERRED",
       "relation": "references",
       "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `What I ran (all against my own local instance / in-process)` unexpectedly reaches hub `canonical_key()`"
     },
     {
-      "source": "Deviations from the plan",
-      "target": "advance_rotation()",
+      "source": "h()",
+      "target": "Decisions (with rejected alternatives)",
       "source_files": [
-        "agent-logs/coder-wp-c.md",
-        "src/agentboard/rotation/state_machine.py"
+        "src/agentboard/ui/static/dom.js",
+        "agent-logs/ui-designer.md"
       ],
       "confidence": "INFERRED",
       "relation": "references",
-      "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `Deviations from the plan` unexpectedly reaches hub `advance_rotation()`"
+      "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `Decisions (with rejected alternatives)` unexpectedly reaches hub `h()`"
     },
     {
-      "source": "7.2 `advance_rotation(queue)` — the one idempotent driver",
-      "target": "advance_rotation()",
+      "source": "text()",
+      "target": "6. Database & queries",
       "source_files": [
-        "docs/ARCHITECTURE.md",
-        "src/agentboard/rotation/state_machine.py"
+        "src/agentboard/ui/static/dom.js",
+        "docs/CODING_STANDARDS.md"
       ],
       "confidence": "INFERRED",
       "relation": "references",
-      "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `7.2 `advance_rotation(queue)` — the one idempotent driver` unexpectedly reaches hub `advance_rotation()`"
+      "why": "inferred connection - not explicitly stated in source; crosses file types (code ↔ doc); connects across different repos/directories; bridges separate communities; peripheral node `6. Database & queries` unexpectedly reaches hub `text()`"
     }
   ],
   "questions": [
     {
       "type": "ambiguous_edge",
       "question": "What is the exact relationship between `reviewer-t232 final fact-check log` and `Scaling smoke test analysis (2026-10-16)`?",
+      "why": "Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low."
+    },
+    {
+      "type": "ambiguous_edge",
+      "question": "What is the exact relationship between `Deterministic gate hook that republishes unchanged prices (removed later)` and `Chaos judge rules F1-F5 in report.py`?",
+      "why": "Edge tagged AMBIGUOUS (relation: semantically_similar_to) - confidence is low."
+    },
+    {
+      "type": "ambiguous_edge",
+      "question": "What is the exact relationship between `AgentBoard group` and `Figma Make wireframe favicon`?",
       "why": "Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low."
     },
     {
@@ -20384,16 +20400,6 @@
     {
       "type": "ambiguous_edge",
       "question": "What is the exact relationship between `SEC-3 uvicorn proxy headers bypass per-IP register limit` and `SEC-9 Outdated pinned dependencies (cryptography, starlette)`?",
-      "why": "Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low."
-    },
-    {
-      "type": "ambiguous_edge",
-      "question": "What is the exact relationship between `Deterministic gate hook that republishes unchanged prices (removed later)` and `Chaos judge rules F1-F5 in report.py`?",
-      "why": "Edge tagged AMBIGUOUS (relation: semantically_similar_to) - confidence is low."
-    },
-    {
-      "type": "ambiguous_edge",
-      "question": "What is the exact relationship between `AgentBoard group` and `Figma Make wireframe favicon`?",
       "why": "Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low."
     }
   ]
