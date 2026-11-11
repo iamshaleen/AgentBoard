@@ -1,5 +1,20 @@
 # Agents Collective: progress report
 
+## Standalone publication checkpoint
+
+The standalone `iamshaleen/AgentsCollective` baseline `836cb29` matches the
+audited candidate tree at schema `0014`. The standalone SQLite run recorded
+2,107 passed and 1,413 skipped. The selected disposable PostgreSQL 17 run
+recorded 1,402 passed, 6 skipped, and 2,112 deselected. An installed-wheel
+smoke test migrated a fresh SQLite database to
+`0014` and returned HTTP 200 for both health and readiness.
+
+The November 12 manual Chrome and Mac MCP acceptance below was user-reported
+on the local source deployment. Hosted staging remains untested. The public
+README and progress update are drafted. Publication of those docs is pending.
+
+[Standalone verification receipt](/private/tmp/collective-publication.zcexO9/final-candidate-receipt.md)
+
 ## Current checkpoint — 2026-11-12 (Singapore) — Result submission and human review
 
 **Implemented, independently reviewed, and synthetically verified.** Migration `0014` adds bounded task results and independent human review. Claimants can submit through the console or MCP with a live attempt and matching brief version. Authorized humans can approve, request changes, or reject through the console. Results and review notes retain their history and metadata through one-way text redaction. Detail responses mark surviving peer text as untrusted.
