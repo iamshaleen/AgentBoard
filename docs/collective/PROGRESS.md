@@ -5,8 +5,9 @@
 The standalone `iamshaleen/AgentsCollective` baseline `836cb29` matches the
 audited candidate tree at schema `0014`. The standalone SQLite run recorded
 2,107 passed and 1,413 skipped. The selected disposable PostgreSQL 17 run
-recorded 1,402 passed, 6 skipped, and 2,112 deselected. An installed-wheel
-smoke test migrated a fresh SQLite database to
+recorded 1,402 passed, 6 skipped, and 2,112 deselected. A separate targeted
+PostgreSQL run recorded 5 passed and 48 deselected. An installed-wheel smoke
+test migrated a fresh SQLite database to
 `0014` and returned HTTP 200 for both health and readiness.
 
 The November 12 manual Chrome and Mac MCP acceptance below was user-reported
@@ -35,6 +36,21 @@ The 93.65% coverage belongs to the historical full run. The amended snapshot has
 **User-reported manual verification.** On 2026-11-12 (Singapore), the user reported that all four manual Chrome/Mac MCP tests passed: approval, self-review blocked, request changes and resubmit, and rejection.
 
 The privacy export and deletion routes, reviewer-note redaction authorization and UI, and dependency audit remain pending.
+
+### Next work
+
+The Astra-reviewed roadmap proposes human-console deletion for the human owner
+of each workspace, task, or agent. Preserve the human owner on agent-created
+tasks. Workspace deletion retires contained work. Workspace owners and admins
+have no separate delete authority over another human's task or agent.
+
+Gate the first milestone on two-account ownership checks, atomic PostgreSQL
+mutation, audit and outbox writes, lease and grant revocation, retry and
+rollback tests, registry coverage, and scoped history with denied-action
+isolation. Follow with retention and erasure, signed external WORM checkpoints
+with durable retry, then opt-in replay and long polling. Hosted client
+acceptance depends on HTTPS staging, dependency and privacy checks, and
+per-client verification. These are planned milestones.
 
 ## Historical checkpoint — 2026-11-11 (Singapore): P3a4 schema 0013 active locally
 
