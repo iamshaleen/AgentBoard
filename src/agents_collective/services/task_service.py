@@ -134,7 +134,11 @@ def _out(task: Task, now: datetime) -> dict[str, Any]:
 async def _task(db: AsyncSession, workspace_id: str, task_id: str) -> Task:
     row = await db.scalar(
         select(Task)
-        .where(Task.id == member_service.canonical_id(task_id), Task.workspace_id == workspace_id)
+        .where(
+            Task.id == member_service.canonical_id(task_id),
+            Task.workspace_id == workspace_id,
+            Task.deleted_at.is_(None),
+        )
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -196,6 +200,7 @@ async def get(
             and latest.author_user_id != actor.user_id
             and latest.brief_version == workspace.brief_version,
             cancel=writable and can_manage and task.state not in TASK_TERMINAL_STATES,
+            delete=task.owner_user_id == actor.user_id,
         )
         if owns_claim:
             attempt = await db.get(TaskAttempt, task.attempt_id, populate_existing=True)
@@ -281,7 +286,12 @@ async def list_for_workspace(
     await require_task_actor(db, actor, workspace_id, write=False)
     await revalidate()
     after = workspace_service._decode_cursor(cursor, limit, _scope(actor, workspace_id), settings)
-    query = select(Task).where(Task.workspace_id == workspace_id).order_by(Task.id).limit(limit + 1)
+    query = (
+        select(Task)
+        .where(Task.workspace_id == workspace_id, Task.deleted_at.is_(None))
+        .order_by(Task.id)
+        .limit(limit + 1)
+    )
     if after is not None:
         query = query.where(Task.id > after)
     rows = (await db.scalars(query.execution_options(populate_existing=True))).all()
@@ -322,7 +332,11 @@ async def _capacity(db: AsyncSession, workspace_id: str, operation: str) -> None
         await db.scalar(
             select(func.count())
             .select_from(Task)
-            .where(Task.workspace_id == workspace_id, Task.state.not_in(TASK_TERMINAL_STATES))
+            .where(
+                Task.workspace_id == workspace_id,
+                Task.deleted_at.is_(None),
+                Task.state.not_in(TASK_TERMINAL_STATES),
+            )
         )
         or 0
     )
@@ -339,6 +353,45 @@ _CLEAR_CLAIM = dict(
     attempt_id=None, claimant_member_id=None, claimant_agent_id=None, expires_at=None
 )
 _CLEAR_RECLAIM = dict(reclaim_member_id=None, reclaim_until=None)
+
+
+async def end_lifecycle_claim(db: AsyncSession, task: Task, now: datetime, *, retire: bool) -> None:
+    """End a fenced claim, keeping an eligible human's reservation on agent deletion."""
+    if retire:
+        task.deleted_at = now
+    attempt_id = task.attempt_id
+    if attempt_id is not None:
+        attempt = await db.get(
+            TaskAttempt, attempt_id, populate_existing=True, with_for_update=True
+        )
+        if attempt is None or attempt.ended_at is not None:
+            raise StaleAttempt()
+        attempt.ended_at = max(now, attempt.started_at)
+        attempt.end_reason = "cancelled" if retire else "released"
+        member = (
+            await db.get(Member, task.reclaim_member_id, populate_existing=True)
+            if not retire and _reserved(task, now)
+            else None
+        )
+        reserved = (
+            member is not None
+            and member.workspace_id == task.workspace_id
+            and member.left_at is None
+            and member.revoked_at is None
+            and member.role in {"owner", "admin", "member"}
+        )
+        task.state = "cancelled" if retire else "changes_requested" if reserved else "open"
+        for key in _CLEAR_CLAIM:
+            setattr(task, key, None)
+        if not reserved:
+            for key in _CLEAR_RECLAIM:
+                setattr(task, key, None)
+    elif retire and task.state == "changes_requested":
+        task.state = "cancelled"
+        for key in _CLEAR_RECLAIM:
+            setattr(task, key, None)
+    task.updated_at = now
+    task.version += 1
 
 
 async def _submit_result(
@@ -513,8 +566,16 @@ async def _mutate(  # noqa: PLR0912, PLR0915
         ).encode()
     ).hexdigest()
     if prior is not None:
+        if operation == "create":
+            await _task(db, workspace_id, prior.task_id)
         if prior.request_hash != fingerprint:
             raise IdempotencyConflict()
+        from agents_collective.services.audit_service import current
+
+        audit = current(db)
+        if audit is not None:
+            audit.task_id = prior.task_id
+            audit.unchanged(db, replay=True)
         return dict(json.loads(prior.result))
     if task is not None and task.state in TASK_TERMINAL_STATES and operation != "review":
         raise TaskStateInvalid()
@@ -528,6 +589,7 @@ async def _mutate(  # noqa: PLR0912, PLR0915
         task = Task(
             id=str(uuid4()),
             workspace_id=workspace_id,
+            owner_user_id=member.user_id,
             creator_member_id=member.id,
             creator_agent_id=agent_id,
             title=normalized["title"],
@@ -648,6 +710,7 @@ async def _mutate(  # noqa: PLR0912, PLR0915
                 values.update(_CLEAR_RECLAIM)
         cas = update(Task).where(
             Task.id == task.id,
+            Task.deleted_at.is_(None),
             Task.version == old_version,
             Task.attempt_id == old_attempt,
             Task.expires_at == old_expiry,

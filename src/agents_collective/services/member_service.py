@@ -66,6 +66,18 @@ def audit(
     *,
     actor_agent: str | None = None,
 ) -> None:
+    from agents_collective.services.audit_service import _id, current
+
+    audit_attempt = current(db)
+    if audit_attempt is not None:
+        audit_attempt.add(
+            db,
+            action,
+            _id(target),
+            workspace=(detail or {}).get("workspace_id"),
+            task=(detail or {}).get("task_id"),
+        )
+        return
     db.add(
         Audit(
             id=str(uuid.uuid4()),

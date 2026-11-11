@@ -43,11 +43,14 @@ async def _console_owner(request: Request) -> ConsolePrincipal:
     except RateLimitExceeded as exc:
         raise RateLimited(retry_after_seconds=exc.retry_after_seconds) from None
     cookie, _ = console_cookie_names(request)
-    return await safe_credential_call(
+    principal = await safe_credential_call(
         lambda: require_console_user(
             request.app.state.sessionmaker, request.app.state.settings, request.cookies.get(cookie)
         )
     )
+
+    request.state.collective_audit_user = principal.user_id
+    return principal
 
 
 def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -180,6 +183,7 @@ async def create_key(request: Request) -> Response:
         data["name"],
         expires_in_days=data.get("expires_in_days", ...),
     )
+    request.state.collective_audited = True
     if form:
         return _page(
             "<h1>API key created</h1><p>Copy this key now. It is shown once.</p><pre>"
@@ -202,6 +206,7 @@ async def revoke_key(request: Request, key_id: str) -> Response:
     await revoke_api_key(
         request.app.state.sessionmaker, request.app.state.settings, owner.user_id, key_id
     )
+    request.state.collective_audited = True
     if form:
         return RedirectResponse("/console/keys", status_code=303)
     return Response(status_code=204)

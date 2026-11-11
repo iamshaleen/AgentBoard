@@ -39,6 +39,11 @@ from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.config import CollectiveSettings
 from agents_collective.errors import CollectiveError, RateLimited
 from agents_collective.security.rate_limit import Limiter
+from agents_collective.services.audit_service import (
+    MCP_AUDIT_DISPATCH,
+    AuditAttempt,
+    mark_mcp_dispatch,
+)
 
 _RATE_ERRORS: ContextVar[list[RateLimited] | None] = ContextVar(
     "agent_read_rate_errors", default=None
@@ -63,7 +68,8 @@ def build_server(
             readOnlyHint=True, idempotentHint=True, destructiveHint=False, openWorldHint=False
         )
     )
-    def whoami() -> _Identity:
+    async def whoami() -> _Identity:
+        mark_mcp_dispatch()
         token = get_access_token()
         if (
             token is None
@@ -73,7 +79,12 @@ def build_server(
             or not token.claims
             or token.claims.get("iss") != settings.public_base_url
         ):
+            await AuditAttempt("mcp.whoami", "mcp").failed(
+                store.factory, denied=True, required=False
+            )
             raise ValueError("Verified identity required.")
+        async with store.factory() as db, db.begin():
+            AuditAttempt("mcp.whoami", "mcp", actor_user=token.subject).success(db)
         return {"owner_user_id": token.subject, "scope": "collective"}
 
     @server.tool(
@@ -452,10 +463,11 @@ def _sanitize(body: bytes, status: int) -> bytes:
 
 
 class _SdkResponseBoundary:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, store: OAuthTokenStore | None = None) -> None:
         self.app = app
+        self.store = store
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:  # noqa: PLR0915
         start: Message | None = None
         body = bytearray()
         size = 0
@@ -488,10 +500,13 @@ class _SdkResponseBoundary:
 
         errors: list[RateLimited] = []
         marker = _RATE_ERRORS.set(errors)
+        dispatched = [False]
+        audit_marker = MCP_AUDIT_DISPATCH.set(dispatched)
         try:
             await self.app(scope, receive, buffer)
         finally:
             _RATE_ERRORS.reset(marker)
+            MCP_AUDIT_DISPATCH.reset(audit_marker)
         if start is not None and errors:
             start = {
                 **start,
@@ -507,6 +522,17 @@ class _SdkResponseBoundary:
         if size > _RESPONSE_LIMIT and not _is_large_task_detail(original, start["status"]):
             raise RuntimeError("MCP response limit.")
         safe = _sanitize(original, start["status"])
+        if dispatched[0]:
+            scope.setdefault("state", {})["collective_audited"] = True
+        elif (
+            self.store is not None
+            and start["status"] == HTTPStatus.OK
+            and _mcp_protocol_error(safe)
+        ):
+            scope.setdefault("state", {})["collective_audited"] = True
+            await AuditAttempt("mcp.transport", "mcp").failed(
+                self.store.factory, denied=True, required=False
+            )
         if safe != original:
             headers = [
                 (k, v)
@@ -522,6 +548,17 @@ class _SdkResponseBoundary:
             start = {**start, "headers": headers}
         await send(start)
         await send({"type": "http.response.body", "body": safe})
+
+
+def _mcp_protocol_error(body: bytes) -> bool:
+    try:
+        envelope = json.loads(body)
+    except ValueError:
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    result = envelope.get("result")
+    return "error" in envelope or isinstance(result, dict) and result.get("isError") is True
 
 
 def _is_large_task_detail(body: bytes, status: int) -> bool:
@@ -607,7 +644,7 @@ def mount(app: FastAPI, store: OAuthTokenStore) -> Starlette:
     endpoint = next(
         route.app for route in sdk_app.routes if isinstance(route, Route) and route.path == "/mcp"
     )
-    wrapped = McpMethodGuardMiddleware(AuthContextMiddleware(_SdkResponseBoundary(endpoint)))
+    wrapped = McpMethodGuardMiddleware(AuthContextMiddleware(_SdkResponseBoundary(endpoint, store)))
     required = RequireAuthMiddleware(
         wrapped,
         required_scopes=["collective"],

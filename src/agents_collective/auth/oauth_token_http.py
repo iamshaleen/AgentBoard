@@ -169,6 +169,7 @@ async def _endpoint(request: Request, store: OAuthTokenStore, *, revoke: bool) -
             payload = json.loads(bytes(cast(Any, response).body))
             error = payload.get("error", "invalid_request")
             return _error(error if error in _ERRORS else "invalid_request", response.status_code)
+        request.state.collective_audited = True
         response.headers.update(_HEADERS)
         return response
     except TokenCapacityError:
@@ -226,7 +227,7 @@ async def local_token_lifespan(store: OAuthTokenStore) -> AsyncIterator[None]:
                 # Grace acceptance never relies on physical ciphertext clearing.
                 continue
 
-    task = asyncio.create_task(sweep_loop())
+    task = asyncio.create_task(sweep_loop(), name="collective-oauth-sweep")
     try:
         yield
     finally:

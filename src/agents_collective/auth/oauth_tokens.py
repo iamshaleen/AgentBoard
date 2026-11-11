@@ -30,6 +30,7 @@ from agents_collective.models import (
     User,
 )
 from agents_collective.security.tokens import generate_token, hash_token, verify_token
+from agents_collective.services.audit_service import SYSTEM_ACTIONS, AuditAttempt
 
 ACCESS_SECONDS = 3600
 REFRESH_SECONDS = 30 * 86400
@@ -213,6 +214,9 @@ class OAuthTokenStore:
                         pair, plain = self._new_pair(family, now)
                         db.add(pair)
                         await db.flush()
+                        AuditAttempt(
+                            "oauth.token_issued", "rest", actor_user=family.owner_user_id
+                        ).success(db)
                     committed = True
                 return plain.response()
             except OperationalError as error:
@@ -368,14 +372,50 @@ class OAuthTokenStore:
                     async with db.begin():
                         await _lock_admission(db)
                         found = await self._resolve(db, raw_token, locks=True)
+                        audit = AuditAttempt("oauth.revoke", "rest")
                         if found is not None and found[0].client_id == authenticated_client_id:
                             await self._revoke(db, found[0], found[2], utcnow())
+                            audit.actor_user = found[0].owner_user_id
+                        audit.success(db)
                     committed = True
                 return
             except OperationalError as error:
                 if committed or attempt == _ATTEMPTS - 1 or not self._busy(error):
                     raise _invalid() from None
                 await asyncio.sleep(0.01 * (attempt + 1))
+
+    async def lock_owned_family_for_retirement(
+        self, db: AsyncSession, user_id: str, family_id: str | None
+    ) -> tuple[OAuthTokenFamily | None, OAuthConsent | None]:
+        """Caller holds admission; match the sweep and rotation lock order."""
+        family = await db.get(OAuthTokenFamily, family_id) if family_id is not None else None
+        consent = None
+        if family is not None:
+            if family.owner_user_id != user_id:
+                raise _invalid()
+            await db.scalar(
+                select(OAuthClient)
+                .where(OAuthClient.client_id == family.client_id)
+                .with_for_update()
+            )
+            consent = await db.get(
+                OAuthConsent, family.consent_id, populate_existing=True, with_for_update=True
+            )
+        await db.get(User, user_id, populate_existing=True, with_for_update=True)
+        if family is not None:
+            family = await db.get(
+                OAuthTokenFamily, family.id, populate_existing=True, with_for_update=True
+            )
+        return family, consent
+
+    async def revoke_retired_family(
+        self,
+        db: AsyncSession,
+        family: OAuthTokenFamily,
+        consent: OAuthConsent | None,
+        now: datetime,
+    ) -> None:
+        await self._revoke(db, family, consent, now)
 
     async def active_family_in_transaction(
         self, db: AsyncSession, family_id: str
@@ -559,6 +599,12 @@ class OAuthTokenStore:
                                     pair.successor_enc = encrypted
                                     pair.grace_expires_at = now + timedelta(seconds=GRACE_SECONDS)
                                     await db.flush()
+                                if plain is not None:
+                                    AuditAttempt(
+                                        "oauth.token_refreshed",
+                                        "rest",
+                                        actor_user=family.owner_user_id,
+                                    ).success(db)
                     committed = True
                 # Errors here cannot roll back a deliberate sanction.
                 if plain is None:
@@ -689,6 +735,7 @@ class OAuthTokenStore:
                 )
 
     async def sweep(self) -> None:
+        audit = AuditAttempt(SYSTEM_ACTIONS["oauth_sweep"], "system")
         for attempt in range(_ATTEMPTS):
             committed = False
             try:
@@ -696,9 +743,12 @@ class OAuthTokenStore:
                     async with db.begin():
                         await _lock_admission(db)
                         await self.sweep_in_transaction(db)
+                        audit.recorded = False
+                        audit.success(db)
                     committed = True
                 return
             except OperationalError as error:
                 if committed or attempt == _ATTEMPTS - 1 or not self._busy(error):
+                    await audit.failed(self.factory, denied=False, required=False)
                     raise _invalid() from None
                 await asyncio.sleep(0.01 * (attempt + 1))

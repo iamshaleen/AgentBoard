@@ -149,6 +149,7 @@ async def test_saturated_task_budget_does_not_block_grant_revoke(agent_world: An
                 dict(
                     id=str(uuid4()),
                     workspace_id=w.wid,
+                    owner_user_id=w.actor.user_id,
                     creator_member_id=w.mid,
                     title="Saturated synthetic task",
                     description="",

@@ -1225,11 +1225,24 @@ async def test_mounted_join_policy_selection_preview_and_explicit_redeem(  # noq
                 and new["participation_note"] == "New joining note"
             )
             assert after["ac_console_sessions"] == before["ac_console_sessions"]
+        if role != "outsider" and state == "active":
+            prior_ids = {row["id"] for row in before["ac_audit"]}
+            [unchanged] = [row for row in after["ac_audit"] if row["id"] not in prior_ids]
+            assert unchanged["action"] == "invite.redeemed" and unchanged["outcome"] == "no_change"
+            assert (
+                unchanged["workspace_id"] == world.wid and unchanged["actor_user"] == actor.user_id
+            )
         replay = await _policy_post(
             world, client, "/join/accept", {**fields, "note": "Ignored replay note"}
         )
         assert replay.status_code == 200
-        _unchanged_policy(after, await _policy_snapshot(world))
+        replay_snapshot = await _policy_snapshot(world)
+        _unchanged_policy(after, replay_snapshot)
+        prior_ids = {row["id"] for row in after["ac_audit"]}
+        [attempt] = [row for row in replay_snapshot["ac_audit"] if row["id"] not in prior_ids]
+        expected = "no_change" if role != "outsider" and state == "active" else "replay"
+        assert attempt["action"] == "invite.redeemed" and attempt["outcome"] == expected
+        assert attempt["workspace_id"] == world.wid
 
 
 @pytest.mark.parametrize(
@@ -1547,3 +1560,65 @@ async def test_mounted_invalid_join_proof_never_mutates_domain_or_selection(
         _unchanged_policy(
             before, await _policy_snapshot(world), (operation, "invite_invalid", actor.user_id)
         )
+
+
+@pytest.mark.parametrize("fault", ["audit", "precommit"])
+async def test_anonymous_stage_audit_failure_rolls_back_replacement(
+    workspace_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    import httpx
+    from sqlalchemy import event
+
+    from agents_collective.auth.sessions import join_cookie_name
+    from agents_collective.errors import CredentialStoreUnavailable
+    from agents_collective.models import Audit
+    from agents_collective.services.audit_service import AuditAttempt
+    from tests_collective.test_invites import _invite, _workspace
+
+    app, (owner, _) = workspace_app
+    factory, settings = app.state.sessionmaker, app.state.settings
+    wid = await _workspace(factory, settings, owner.user_id)
+    invite = await _invite(factory, settings, owner.user_id, wid)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=settings.public_base_url,
+    ) as client:
+        initial = await client.get(invite["link"])
+        assert initial.status_code == 303
+        handle = client.cookies.get(join_cookie_name(settings))
+        async with factory() as db:
+            old = (await db.scalars(select(JoinPending))).one()
+            old_id = old.id
+        original = AuditAttempt.success
+        fired = False
+
+        def fail(audit: AuditAttempt, db: Any) -> None:
+            nonlocal fired
+            if audit.action == "join.staged" and not fired:
+                fired = True
+                if fault == "audit":
+                    raise CredentialStoreUnavailable()
+
+                def reject(connection: Any) -> None:
+                    event.remove(connection, "commit", reject)
+                    raise CredentialStoreUnavailable()
+
+                event.listen(db.sync_session.connection(), "commit", reject)
+            original(audit, db)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AuditAttempt, "success", fail)
+            response = await client.get(invite["link"])
+        assert fired and response.status_code == 503
+        assert "set-cookie" not in response.headers
+        assert client.cookies.get(join_cookie_name(settings)) == handle
+        async with factory() as db:
+            pending = (await db.scalars(select(JoinPending))).one()
+            assert pending.id == old_id and pending.consumed_at is None
+            outcomes = await db.scalars(select(Audit.outcome).where(Audit.action == "join.staged"))
+            assert sorted(outcomes) == ["failed", "success"]
+        assert (await client.get(invite["link"])).status_code == 303
+        async with factory() as db:
+            assert (await db.get(JoinPending, old_id)).consumed_at is not None

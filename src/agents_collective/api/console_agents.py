@@ -9,7 +9,13 @@ from urllib.parse import parse_qsl, urlencode
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from agents_collective.api.console_workspaces import _PAGE_HEADERS, _body, _page, _security
+from agents_collective.api.console_workspaces import (
+    _PAGE_HEADERS,
+    _body,
+    _delete_form,
+    _page,
+    _security,
+)
 from agents_collective.api.operations import run_console_operation
 from agents_collective.auth.principal import reject_query_credentials
 from agents_collective.errors import RateLimited, Unauthorized, ValidationFailed
@@ -98,6 +104,7 @@ def _agents_html(  # noqa: PLR0912
                         "Grant workspace read",
                     )
                 )
+        body += _delete_form(f"/console/agents/{aid}/delete", csrf, "agent", aid)
         task_data = data.get("task_controls", {})
         if not a["disabled"] and a["connected"]:
             for w in task_data.get("workspaces", []):
@@ -323,3 +330,16 @@ async def grant_tasks(request: Request, workspace_id: str, agent_id: str) -> Res
 )
 async def revoke_tasks(request: Request, workspace_id: str, agent_id: str) -> Response:
     return await _mutate(request, "task_revoke", workspace_id, agent_id)
+
+
+@router.post("/console/agents/{agent_id}/delete", response_model=None)
+async def delete_agent(request: Request, agent_id: str) -> Response:
+    security = await _control_security(request, write=True)
+    await run_console_operation(
+        request,
+        "agent_delete",
+        security,
+        path_id=agent_id,
+        raw_body=await _body(request),
+    )
+    return RedirectResponse("/console/agents", status_code=303, headers=_PAGE_HEADERS)

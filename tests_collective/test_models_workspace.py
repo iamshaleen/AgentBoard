@@ -19,6 +19,7 @@ def test_workspace_metadata_has_required_fields_and_partial_indexes() -> None:
         "secret_scan",
         "created_at",
         "archived_at",
+        "deleted_at",
         "purge_after",
     }
     assert set(Member.__table__.columns.keys()) == {

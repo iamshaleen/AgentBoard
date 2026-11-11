@@ -32,6 +32,36 @@ async def test_populated_0011_preserved(isolated_auth_engine: AsyncEngine) -> No
     engine = isolated_auth_engine
     uid, iid, wid, mid, aid, kid = (str(uuid4()) for _ in range(6))
     now = utcnow()
+    workspace_columns = (
+        Workspace.id,
+        Workspace.name,
+        Workspace.brief,
+        Workspace.brief_version,
+        Workspace.owner_user_id,
+        Workspace.state,
+        Workspace.allow_self_review,
+        Workspace.secret_scan,
+        Workspace.created_at,
+        Workspace.archived_at,
+        Workspace.purge_after,
+    )
+    agent_columns = (
+        Agent.id,
+        Agent.user_id,
+        Agent.name,
+        Agent.oauth_family_id,
+        Agent.created_at,
+        Agent.disabled_at,
+    )
+    preserved = {
+        User.__tablename__: select(User.__table__),
+        Identity.__tablename__: select(Identity.__table__),
+        Workspace.__tablename__: select(*workspace_columns),
+        Member.__tablename__: select(Member.__table__),
+        Agent.__tablename__: select(*agent_columns),
+        AgentWorkspace.__tablename__: select(AgentWorkspace.__table__),
+        ApiKey.__tablename__: select(ApiKey.__table__),
+    }
     async with engine.begin() as conn:
 
         def old(c: Connection) -> None:
@@ -84,17 +114,14 @@ async def test_populated_0011_preserved(isolated_auth_engine: AsyncEngine) -> No
                 expires_at=now + timedelta(days=1),
             )
         )
-        before = {
-            m.__tablename__: (await conn.execute(select(m.__table__))).all()
-            for m in (User, Identity, Workspace, Member, Agent, AgentWorkspace, ApiKey)
-        }
+        before = {name: (await conn.execute(query)).all() for name, query in preserved.items()}
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0014"
+    assert await current_revision(engine) == "0015"
     async with engine.connect() as conn:
-        for model in (User, Identity, Workspace, Member, Agent, AgentWorkspace, ApiKey):
-            assert (await conn.execute(select(model.__table__))).all() == before[
-                model.__tablename__
-            ]
+        for name, query in preserved.items():
+            assert (await conn.execute(query)).all() == before[name]
+        assert (await conn.execute(select(Workspace.deleted_at))).scalars().all() == [None]
+        assert (await conn.execute(select(Agent.deleted_at))).scalars().all() == [None]
         assert (await conn.execute(select(MessagingGrant.agent_id))).all() == []
         assert (await conn.execute(select(A2ATask.id))).all() == []
 

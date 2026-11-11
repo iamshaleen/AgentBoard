@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
@@ -443,7 +443,7 @@ async def preview(
         "secret_scan": "suspected" if warning or workspace.secret_scan == "suspected" else "clean",  # noqa: S105 (scan label)
         "untrusted_fields": ["/name", "/brief", "/inviter_label"],
     }
-    audit(db, actor, "invite.previewed", row.id)
+    audit(db, actor, "invite.previewed", row.id, {"workspace_id": workspace.id})
     return data, _confirmation(settings, selection, row.role, workspace.brief_version)
 
 
@@ -478,6 +478,11 @@ async def redeem(
             InviteRedemption.invite_id == row.id, InviteRedemption.user_id == actor.user_id
         )
     )
+    from agents_collective.services.audit_service import current
+
+    audit_attempt = current(db)
+    if audit_attempt is not None:
+        audit_attempt.workspace_id = workspace_id
     if history is not None:
         old = await db.scalar(
             select(Member)
@@ -491,6 +496,8 @@ async def redeem(
         )
         if old is None or old.left_at is not None or old.revoked_at is not None:
             raise InviteInvalid()
+        if audit_attempt is not None:
+            audit_attempt.unchanged(db, replay=True)
         return {
             "workspace_id": workspace_id,
             "member_id": old.id,
@@ -592,3 +599,21 @@ async def redeem(
         "already_member": False,
         "changed": True,
     }
+
+
+async def stage_anonymous_join(
+    factory: async_sessionmaker[AsyncSession],
+    settings: CollectiveSettings,
+    raw_link: str,
+    *,
+    old_browser_token: str | None = None,
+) -> str:
+    from agents_collective.auth.sessions import _stage_anonymous_join_in_transaction
+    from agents_collective.services.audit_service import AuditAttempt
+
+    async with factory() as db, db.begin():
+        handle = await _stage_anonymous_join_in_transaction(
+            db, settings, raw_link, old_browser_token=old_browser_token
+        )
+        AuditAttempt.operation("join_stage", "console", None, None).success(db)
+    return handle

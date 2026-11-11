@@ -15,13 +15,14 @@ _EVENT_TAIL_LOCK_ID = 7_312_409_128_112_337_041
 
 @dataclass(frozen=True, slots=True)
 class EventDraft:
-    workspace_id: str
+    workspace_id: str | None
     kind: str
     actor_member: str | None
     actor_agent: str | None
     refs: dict[str, object]
     audience: str
     created_at: datetime
+    recipient_user_id: str | None = None
 
 
 async def commit_with_events(db: AsyncSession, events: list[EventDraft]) -> None:

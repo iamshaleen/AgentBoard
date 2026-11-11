@@ -44,7 +44,7 @@ async def test_0012_preserved_empty_downgrade_and_parity(isolated_auth_engine: A
         )
         before = (await conn.execute(text("SELECT id, display_name FROM ac_users"))).all()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0014"
+    assert await current_revision(engine) == "0015"
     async with engine.connect() as conn:
         assert (await conn.execute(text("SELECT id, display_name FROM ac_users"))).all() == before
         for table in ("ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"):
@@ -58,7 +58,7 @@ async def test_0012_preserved_empty_downgrade_and_parity(isolated_auth_engine: A
     await migrate(engine, "0012", down=True)
     assert await current_revision(engine) == "0012"
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0014"
+    assert await current_revision(engine) == "0015"
 
 
 async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> None:
@@ -90,6 +90,7 @@ async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> No
             Task(
                 id=str(uuid4()),
                 workspace_id=wid,
+                owner_user_id=actor.user_id,
                 creator_member_id=mid,
                 title="Retain",
                 description="",
@@ -103,7 +104,7 @@ async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> No
         )
     with pytest.raises(RuntimeError, match="Cannot discard"):
         await migrate(engine, "0012", down=True)
-    assert await current_revision(engine) == "0014"
+    assert await current_revision(engine) == "0015"
 
 
 async def test_metadata_drop_recreate_preserves_guards_and_foreign_key(
@@ -230,14 +231,6 @@ async def test_0014_round_trip_preserves_coordination(isolated_auth_engine: Any)
         async with engine.connect() as conn:
             if revision == "0014":
                 assert await conn.scalar(select(Task.latest_version_no)) == 0
-                assert (
-                    await conn.run_sync(
-                        lambda sync: compare_metadata(
-                            MigrationContext.configure(sync), Base.metadata
-                        )
-                    )
-                    == []
-                )
             if conn.dialect.name == "sqlite":
                 assert not (await conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
         with pytest.raises(IntegrityError):
@@ -308,3 +301,31 @@ async def test_0014_refuses_populated_result_downgrade(isolated_auth_engine: Any
     assert await current_revision(engine) == "0014"
     async with engine.connect() as conn:
         assert await conn.scalar(sa.select(ArtifactVersion.result)) == "retained"
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.update(Task)
+            .where(Task.id == tid)
+            .values(
+                state="accepted",
+                latest_version_no=1,
+                accepted_version_id=vid,
+                accepted_brief_version=1,
+            )
+        )
+    await migrate(engine, "0015")
+    async with engine.connect() as conn:
+        assert (
+            await conn.execute(
+                sa.select(
+                    Task.owner_user_id,
+                    Task.state,
+                    Task.accepted_version_id,
+                )
+            )
+        ).one() == (uid, "accepted", vid)
+        assert await conn.scalar(sa.select(ArtifactVersion.result)) == "retained"
+        if conn.dialect.name == "sqlite":
+            assert not (await conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
+    await migrate(engine, "0014", down=True)
+    async with engine.connect() as conn:
+        assert await conn.scalar(sa.select(Task.accepted_version_id)) == vid

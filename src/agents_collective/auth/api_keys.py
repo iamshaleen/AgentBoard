@@ -23,7 +23,7 @@ from agents_collective.errors import (
     Unauthorized,
     ValidationFailed,
 )
-from agents_collective.models import ApiKey, Audit, Identity, User
+from agents_collective.models import ApiKey, Identity, User
 from agents_collective.security.tokens import extract_prefix, generate_token, verify_token
 
 logger = logging.getLogger(__name__)
@@ -167,8 +167,10 @@ async def cleanup_api_keys(
     await db.execute(delete(ApiKey).where(ApiKey.user_id == user_id, ApiKey.id.in_(ids)))
 
 
-def _audit(db: AsyncSession, user_id: str, key_id: str, action: str, now: datetime) -> None:
-    db.add(Audit(id=str(uuid4()), at=now, actor_user=user_id, target=key_id, action=action))
+def _audit(db: AsyncSession, user_id: str, key_id: str, action: str) -> None:
+    from agents_collective.services.audit_service import AuditAttempt
+
+    AuditAttempt(action, "credential", actor_user=user_id).add(db, action, key_id)
 
 
 async def issue_api_key(
@@ -228,7 +230,7 @@ async def issue_api_key(
                 if not _is_prefix_conflict(exc):
                     raise
             else:
-                _audit(db, user_id, row.id, "api_key.created", now)
+                _audit(db, user_id, row.id, "api_key.created")
                 await db.flush()
                 return IssuedApiKey(_metadata(row), generated.full_key)
         raise CredentialStoreUnavailable()
@@ -268,7 +270,7 @@ async def revoke_api_key(
             return
         now = utcnow()
         row.revoked_at = now
-        _audit(db, user_id, row.id, "api_key.revoked", now)
+        _audit(db, user_id, row.id, "api_key.revoked")
         await db.flush()
         await cleanup_api_keys(db, user_id, now, settings=settings)
 

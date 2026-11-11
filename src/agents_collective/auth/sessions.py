@@ -18,7 +18,6 @@ from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
 from agents_collective.errors import CollectiveError, Unauthorized
 from agents_collective.models import (
-    Audit,
     AuthAdmission,
     ConsoleSession,
     Identity,
@@ -332,15 +331,12 @@ async def resolve_user(
             user.display_name = identity["display_name"]
         if user.disabled_at is not None:
             raise Unauthorized("Account is unavailable.")
-        db.add(
-            Audit(
-                id=str(uuid.uuid4()),
-                at=now,
-                actor_user=user.id,
-                action="auth.login",
-                target=user.id,
-                detail={"provider": "google"},
-            )
+        from agents_collective.services.audit_service import AuditAttempt
+
+        AuditAttempt("auth.login", "console", actor_user=user.id).add(
+            db,
+            "auth.login",
+            user.id,
         )
         await db.flush()
         # Detach-safe small return value, never an ORM object after closing its session.
@@ -436,15 +432,12 @@ async def issue_session(
                 expires_at=now + timedelta(seconds=settings.console_session_ttl_seconds),
             )
         )
-        db.add(
-            Audit(
-                id=str(uuid.uuid4()),
-                at=now,
-                actor_user=user_id,
-                action="auth.session_issued",
-                target=user_id,
-                detail={"provider": "google"},
-            )
+        from agents_collective.services.audit_service import AuditAttempt
+
+        AuditAttempt("auth.session_issued", "console", actor_user=user_id).add(
+            db,
+            "auth.session_issued",
+            user_id,
         )
         await db.flush()
         email, name = user.email, user.display_name
@@ -564,15 +557,12 @@ async def revoke_session(
             raise Unauthorized()
         row.revoked_at = now
         clear_join_selection(row)
-        db.add(
-            Audit(
-                id=str(uuid.uuid4()),
-                at=now,
-                actor_user=principal.user_id,
-                action="auth.logout",
-                target=principal.user_id,
-                detail={"provider": "google"},
-            )
+        from agents_collective.services.audit_service import AuditAttempt
+
+        AuditAttempt("auth.logout", "console", actor_user=principal.user_id).add(
+            db,
+            "auth.logout",
+            principal.user_id,
         )
 
 
@@ -630,49 +620,60 @@ async def stage_anonymous_join(
     *,
     old_browser_token: str | None = None,
 ) -> str:
+    from agents_collective.services.invite_service import stage_anonymous_join as stage
+
+    return await stage(sessionmaker, settings, raw_link, old_browser_token=old_browser_token)
+
+
+async def _stage_anonymous_join_in_transaction(
+    db: AsyncSession,
+    settings: CollectiveSettings,
+    raw_link: str,
+    *,
+    old_browser_token: str | None = None,
+) -> str:
     from secrets import token_urlsafe
 
     from agents_collective.services.invite_service import _candidate_link_hash
 
     candidate = _candidate_link_hash(settings, raw_link)
     handle = token_urlsafe(32)
-    async with sessionmaker() as db, db.begin():
-        await _lock_admission(db)
-        await cleanup_auth_state(db)
-        if old_browser_token and len(old_browser_token) <= _MAX_BROWSER_TOKEN_LENGTH:
-            await db.execute(
-                update(JoinPending)
-                .where(
-                    JoinPending.browser_token_hash
-                    == hash_token(old_browser_token, pepper=_pepper(settings))
-                )
-                .values(consumed_at=utcnow())
+    await _lock_admission(db)
+    await cleanup_auth_state(db)
+    if old_browser_token and len(old_browser_token) <= _MAX_BROWSER_TOKEN_LENGTH:
+        await db.execute(
+            update(JoinPending)
+            .where(
+                JoinPending.browser_token_hash
+                == hash_token(old_browser_token, pepper=_pepper(settings))
             )
-        count = (
-            await db.scalar(
-                select(func.count())
-                .select_from(JoinPending)
-                .where(JoinPending.consumed_at.is_(None), JoinPending.expires_at > utcnow())
-            )
-            or 0
+            .values(consumed_at=utcnow())
         )
-        if count >= min(1000, settings.login_pending_max):
-            raise CollectiveError(
-                "rate_limited",
-                429,
-                "Join is temporarily at capacity.",
-                headers={"Retry-After": "60"},
-            )
-        now = utcnow()
-        db.add(
-            JoinPending(
-                id=str(uuid.uuid4()),
-                browser_token_hash=hash_token(handle, pepper=_pepper(settings)),
-                invite_token_hash=candidate,
-                created_at=now,
-                expires_at=now + timedelta(seconds=300),
-            )
+    count = (
+        await db.scalar(
+            select(func.count())
+            .select_from(JoinPending)
+            .where(JoinPending.consumed_at.is_(None), JoinPending.expires_at > utcnow())
         )
+        or 0
+    )
+    if count >= min(1000, settings.login_pending_max):
+        raise CollectiveError(
+            "rate_limited",
+            429,
+            "Join is temporarily at capacity.",
+            headers={"Retry-After": "60"},
+        )
+    now = utcnow()
+    db.add(
+        JoinPending(
+            id=str(uuid.uuid4()),
+            browser_token_hash=hash_token(handle, pepper=_pepper(settings)),
+            invite_token_hash=candidate,
+            created_at=now,
+            expires_at=now + timedelta(seconds=300),
+        )
+    )
     return handle
 
 

@@ -33,6 +33,7 @@ from agents_collective.models import (
     OAuthClientActivity,
     OAuthPendingAuthorization,
 )
+from agents_collective.services.audit_service import AuditAttempt
 
 _PENDING_TTL = 300
 _CLIENT_CAP = 20
@@ -223,6 +224,7 @@ class OAuthAuthorizationRequests:
                         expires_at=expires,
                     )
                 )
+                AuditAttempt("oauth.authorize", "rest").success(session)
                 result = PendingAuthorization(handle, bound, expires)
         except (SQLAlchemyError, OSError):
             failed = True

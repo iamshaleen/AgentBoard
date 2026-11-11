@@ -21,7 +21,9 @@ _SQLITE_HISTORY_IDENTITIES = {
 }
 
 
-def install_task_guards(bind: Connection, *, results: bool = False) -> None:
+def install_task_guards(
+    bind: Connection, *, results: bool = False, lifecycle: bool = False
+) -> None:
     # Immutable acquisition/history and association checks also cover non-ORM writers.
     frozen = {
         "ac_tasks": (
@@ -86,7 +88,9 @@ def install_task_guards(bind: Connection, *, results: bool = False) -> None:
                 "created_at",
             ),
         )
-    _install_immutable_guards(bind, frozen, results=results)
+    if lifecycle:
+        frozen["ac_tasks"] += ("owner_user_id",)
+    _install_immutable_guards(bind, frozen, results=results, lifecycle=lifecycle)
 
     associations = {
         "ac_tasks": (
@@ -141,16 +145,24 @@ def install_task_guards(bind: Connection, *, results: bool = False) -> None:
                 "AND v.author_user_id<>NEW.reviewer_user_id)"
             ),
         )
-    _install_association_guards(bind, associations)
+    if lifecycle:
+        associations["ac_tasks"] += (
+            " OR NOT EXISTS (SELECT 1 FROM ac_members m WHERE m.id=NEW.creator_member_id "
+            "AND m.workspace_id=NEW.workspace_id AND m.user_id=NEW.owner_user_id)"
+        )
+    _install_association_guards(bind, associations, lifecycle=lifecycle)
     if results:
-        _install_capacity_guards(bind)
+        _install_capacity_guards(bind, lifecycle=lifecycle)
 
 
-def _install_capacity_guards(bind: Connection) -> None:
+def _install_capacity_guards(bind: Connection, *, lifecycle: bool) -> None:
     terminal = ", ".join(f"'{state}'" for state in TASK_TERMINAL_STATES)
+    active_filter = " AND deleted_at IS NULL" if lifecycle else ""
+    new_active = " AND NEW.deleted_at IS NULL" if lifecycle else ""
+    old_inactive = " OR OLD.deleted_at IS NOT NULL" if lifecycle else ""
     active = (
         "(SELECT count(*) FROM ac_tasks WHERE workspace_id=NEW.workspace_id "  # noqa: S608
-        f"AND state NOT IN ({terminal}))"
+        f"AND state NOT IN ({terminal}){active_filter})"
     )
     receipts = "(SELECT count(*) FROM ac_task_mutations WHERE workspace_id=NEW.workspace_id)"
     receipt_full = f"{receipts} + {active} >= {TASK_RECEIPT_CAP}"
@@ -159,8 +171,9 @@ def _install_capacity_guards(bind: Connection) -> None:
         (
             "ac_tasks",
             task_full,
-            f"NEW.state NOT IN ({terminal})",
-            f"OLD.state IN ({terminal}) AND NEW.state NOT IN ({terminal})",
+            f"NEW.state NOT IN ({terminal}){new_active}",
+            f"(OLD.state IN ({terminal}){old_inactive}) "
+            f"AND NEW.state NOT IN ({terminal}){new_active}",
         ),
         ("ac_task_mutations", receipt_full, "1=1", None),
     ):
@@ -192,8 +205,8 @@ def _install_capacity_guards(bind: Connection) -> None:
             )
 
 
-def _install_immutable_guards(
-    bind: Connection, frozen: dict[str, tuple[str, ...]], *, results: bool
+def _install_immutable_guards(  # noqa: PLR0912
+    bind: Connection, frozen: dict[str, tuple[str, ...]], *, results: bool, lifecycle: bool
 ) -> None:
     if bind.dialect.name == "sqlite":
         for table, columns in frozen.items():
@@ -207,6 +220,11 @@ def _install_immutable_guards(
                 condition += _reject_non_redaction(_REDACTABLE[table])
             if results and table == "ac_tasks":
                 condition += " OR NEW.latest_version_no < OLD.latest_version_no"
+            if lifecycle and table == "ac_tasks":
+                condition += (
+                    " OR (OLD.deleted_at IS NOT NULL AND "
+                    "(NEW.deleted_at IS NULL OR NEW.deleted_at <> OLD.deleted_at))"
+                )
             bind.exec_driver_sql(
                 f"CREATE TRIGGER {table}_immutable BEFORE UPDATE ON {table} "
                 f"WHEN {condition} BEGIN SELECT RAISE(ABORT, 'Immutable task history'); END"
@@ -228,6 +246,11 @@ def _install_immutable_guards(
                 condition += _reject_non_redaction(_REDACTABLE[table])
             if results and table == "ac_tasks":
                 condition += " OR NEW.latest_version_no < OLD.latest_version_no"
+            if lifecycle and table == "ac_tasks":
+                condition += (
+                    " OR (OLD.deleted_at IS NOT NULL AND "
+                    "(NEW.deleted_at IS NULL OR NEW.deleted_at <> OLD.deleted_at))"
+                )
             clauses.append(
                 f"IF TG_TABLE_NAME = '{table}' THEN IF {condition} THEN "
                 "RAISE EXCEPTION 'Immutable task history' USING ERRCODE = '23514'; "
@@ -245,11 +268,16 @@ def _install_immutable_guards(
             )
 
 
-def _install_association_guards(bind: Connection, associations: dict[str, str]) -> None:
+def _install_association_guards(
+    bind: Connection, associations: dict[str, str], *, lifecycle: bool
+) -> None:
     for table, condition in associations.items():
         if bind.dialect.name == "sqlite":
             for action in ("INSERT", "UPDATE"):
                 violation = condition
+                if lifecycle and table == "ac_tasks" and action == "INSERT":
+                    # REPLACE must not bypass the retained row's UPDATE/DELETE guards.
+                    violation += " OR EXISTS (SELECT 1 FROM ac_tasks WHERE id=NEW.id)"
                 if action == "INSERT" and table in _REDACTABLE:
                     violation += " OR " + _history_insert_violation(table)
                     # REPLACE can bypass SQLite's delete triggers on independent connections.

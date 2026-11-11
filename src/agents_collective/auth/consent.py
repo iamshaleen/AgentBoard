@@ -40,7 +40,6 @@ from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
 from agents_collective.errors import CollectiveError, Unauthorized
 from agents_collective.models import (
-    Audit,
     ConsoleSession,
     Identity,
     OAuthAuthorizationCode,
@@ -429,15 +428,14 @@ class OAuthConsentFlow:
                             expires_at=expiry,
                         )
                     )
-                db.add(
-                    Audit(
-                        id=str(uuid4()),
-                        at=now,
-                        actor_user=principal.user_id,
-                        action="oauth.consent_approved" if code else "oauth.consent_denied",
-                        target=target,
-                        detail={"scope": "collective", "resource_category": "mcp"},
-                    )
+                from agents_collective.services.audit_service import AuditAttempt
+
+                action = "oauth.consent_approved" if code else "oauth.consent_denied"
+                AuditAttempt(action, "console", actor_user=principal.user_id).add(
+                    db,
+                    action,
+                    target,
+                    outcome="success" if code else "denied",
                 )
                 await db.delete(row)
                 await db.flush()
@@ -734,6 +732,7 @@ async def decide_consent(request: Request) -> Response:
         inputs = read_browser_security_inputs(request)
         form = await _form(request, {"flow", "csrf_token", "decision"})
         await flow.approve(request, inputs, form)
+        request.state.collective_audited = True
         return HTMLResponse(
             request.state._collective_consent_completion,
             status_code=200,

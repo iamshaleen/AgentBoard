@@ -74,7 +74,19 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
         async with x.w.h.factory() as db:
             return tuple(
                 [
-                    (await db.scalar(select(func.count()).select_from(model))) or 0
+                    (
+                        await db.scalar(
+                            select(func.count())
+                            .select_from(model)
+                            .where(
+                                Audit.outcome.is_(None)
+                                | Audit.outcome.not_in(("no_change", "replay"))
+                            )
+                            if model is Audit
+                            else select(func.count()).select_from(model)
+                        )
+                    )
+                    or 0
                     for model in (A2ATask, Audit, Event)
                 ]
             )
@@ -118,7 +130,7 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
     )
     assert replied["result"]["artifacts"][0]["parts"][0]["text"] == text
     completed_counts = await counts()
-    assert completed_counts == (before[0] + 1, before[1] + 2, before[2])
+    assert completed_counts == (before[0] + 1, before[1] + 4, before[2])
     assert (
         await call(
             x.bpair,
@@ -138,7 +150,20 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
     assert (await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text))[
         "result"
     ]["id"] == sent["result"]["id"]
-    assert await counts() == completed_counts
+    assert await counts() == (completed_counts[0], completed_counts[1] + 2, completed_counts[2])
+    async with x.w.h.factory() as db:
+        observed = list(
+            await db.scalars(
+                select(Audit).where(Audit.action.in_(("a2a.submitted", "a2a.completed", "a2a.get")))
+            )
+        )
+        assert len(observed) == 3 and all(
+            row.origin == "mcp"
+            and row.actor_agent is not None
+            and row.workspace_id == x.w.wid
+            and row.detail is None
+            for row in observed
+        )
 
 
 async def test_truly_oversized_mcp_result_still_rejected(

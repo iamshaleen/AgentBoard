@@ -131,7 +131,16 @@ async def test_send_pull_reply_retry_history_and_revoke(exchange: Any) -> None:
     before: list[int] = []
     async with x.w.h.factory() as db:
         before = [
-            (await db.scalar(select(func.count()).select_from(m))) or 0
+            (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(m)
+                    .where(Audit.outcome.is_(None) | Audit.outcome.not_in(("no_change", "replay")))
+                    if m is Audit
+                    else select(func.count()).select_from(m)
+                )
+            )
+            or 0
             for m in (A2ATask, Audit, Event)
         ]
     sent = await x.handler.on_message_send(req, x.a)
@@ -149,10 +158,31 @@ async def test_send_pull_reply_retry_history_and_revoke(exchange: Any) -> None:
     assert len(got.history) == 0 and got.status.message.parts[0].text == "Actual stored reply"
     async with x.w.h.factory() as db:
         after = [
-            (await db.scalar(select(func.count()).select_from(m))) or 0
+            (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(m)
+                    .where(Audit.outcome.is_(None) | Audit.outcome.not_in(("no_change", "replay")))
+                    if m is Audit
+                    else select(func.count()).select_from(m)
+                )
+            )
+            or 0
             for m in (A2ATask, Audit, Event)
         ]
-        assert after == [before[0] + 1, before[1] + 2, before[2]]
+        assert after == [before[0] + 1, before[1] + 4, before[2]]
+        observed = list(
+            await db.scalars(
+                select(Audit).where(Audit.action.in_(("a2a.submitted", "a2a.completed", "a2a.get")))
+            )
+        )
+        assert len(observed) == 3 and all(
+            row.origin == "a2a"
+            and row.actor_agent is not None
+            and row.workspace_id == x.w.wid
+            and row.detail is None
+            for row in observed
+        )
     revoked = await x.b.post(
         f"/console/api/workspaces/{x.w.wid}/agents/{x.bid}/messaging/revoke",
         json={"csrf_token": x.bprincipal.csrf_token, "expected_member_id": x.bmid},
@@ -291,7 +321,16 @@ async def test_atomic_audit_and_task_rollback(
     x = exchange
     async with x.w.h.factory() as db:
         before = [
-            (await db.scalar(select(func.count()).select_from(m))) or 0
+            (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(m)
+                    .where(Audit.outcome.is_(None) | Audit.outcome.not_in(("no_change", "replay")))
+                    if m is Audit
+                    else select(func.count()).select_from(m)
+                )
+            )
+            or 0
             for m in (A2ATask, Audit, Event)
         ]
 
@@ -304,9 +343,22 @@ async def test_atomic_audit_and_task_rollback(
             await x.handler.on_message_send(request(x), x.a)
     async with x.w.h.factory() as db:
         assert [
-            (await db.scalar(select(func.count()).select_from(m))) or 0
+            (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(m)
+                    .where(Audit.outcome.is_(None) | Audit.outcome.not_in(("no_change", "replay")))
+                    if m is Audit
+                    else select(func.count()).select_from(m)
+                )
+            )
+            or 0
             for m in (A2ATask, Audit, Event)
-        ] == before
+        ] == [before[0], before[1] + 1, before[2]]
+        failed = await db.scalar(
+            select(Audit).where(Audit.action == "a2a.send", Audit.outcome == "failed")
+        )
+        assert failed is not None and failed.detail is None
 
 
 async def test_reply_revoke_race_never_reopens(exchange: Any) -> None:

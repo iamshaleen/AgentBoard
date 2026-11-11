@@ -25,6 +25,7 @@ from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.principal import reject_query_credentials
 from agents_collective.errors import CollectiveError, RateLimited, Unauthorized
 from agents_collective.security.buckets import RateLimitExceeded
+from agents_collective.services.audit_service import AuditAttempt
 
 _MAX_BEARER = 256
 _AUTH_PARTS = 2
@@ -36,6 +37,7 @@ class _ContextBuilder(ServerCallContextBuilder):
             state={
                 "api_key": request.scope["a2a_api_key"],
                 "errors": request.scope["a2a_errors"],
+                "audit_dispatch": request.scope["a2a_audit_dispatch"],
                 "headers": {"a2a-version": request.headers["a2a-version"]},
             }
         )
@@ -69,6 +71,7 @@ class _Boundary:
                 raise Unauthorized()
             scope["a2a_api_key"] = parts[1]
             scope["a2a_errors"] = []
+            scope["a2a_audit_dispatch"] = [False]
         except RateLimitExceeded as exc:
             error: CollectiveError = RateLimited(retry_after_seconds=exc.retry_after_seconds)
         except CollectiveError as exc:
@@ -100,6 +103,10 @@ class _Boundary:
                         ParseDict(envelope.get("params", {}), model(), ignore_unknown_fields=False)
                     )
             except (ValueError, ParseError, TypeError, AttributeError, InvalidParamsError):
+                await AuditAttempt("a2a.transport", "a2a").failed(
+                    self.host.state.oauth_store.factory, denied=True, required=False
+                )
+                scope.setdefault("state", {})["collective_audited"] = True
                 await JSONResponse(
                     {
                         "jsonrpc": "2.0",
@@ -126,6 +133,9 @@ class _Boundary:
                         headers=rejected.headers,
                     )(scope, receive, send)
                     return
+                await AuditAttempt("a2a.unsupported", "a2a").failed(
+                    self.host.state.oauth_store.factory, denied=True, required=False
+                )
                 await JSONResponse(
                     {
                         "jsonrpc": "2.0",
@@ -144,6 +154,8 @@ class _Boundary:
                 return {"type": "http.request", "body": raw, "more_body": False}
 
             await self.app(scope, replay, buffer)
+            if scope["a2a_audit_dispatch"][0]:
+                scope.setdefault("state", {})["collective_audited"] = True
             if scope["a2a_errors"]:
                 failure = scope["a2a_errors"][0]
                 await JSONResponse(
@@ -156,6 +168,11 @@ class _Boundary:
                 raise RuntimeError("Incomplete A2A response")
             value = json.loads(body)
             if isinstance(value, dict) and isinstance(value.get("error"), dict):
+                if not scope["a2a_audit_dispatch"][0]:
+                    await AuditAttempt("a2a.transport", "a2a").failed(
+                        self.host.state.oauth_store.factory, denied=True, required=False
+                    )
+                    scope.setdefault("state", {})["collective_audited"] = True
                 value["error"] = {
                     "code": value["error"].get("code", -32603),
                     "message": "A2A request failed",

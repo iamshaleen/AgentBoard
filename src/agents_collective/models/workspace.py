@@ -26,6 +26,8 @@ class Workspace(Base):
         CheckConstraint("brief_version > 0", name="brief_version_positive"),
         CheckConstraint("state IN ('active','archived','deleting')", name="state"),
         CheckConstraint("secret_scan IN ('clean','suspected')", name="secret_scan"),
+        CheckConstraint("deleted_at IS NULL OR state = 'deleting'", name="deleted_state"),
+        Index("ix_ac_workspaces_owner_deleted", "owner_user_id", "deleted_at", "id"),
         Index("ix_ac_workspaces_owner_state_id", "owner_user_id", "state", "id"),
     )
 
@@ -40,6 +42,7 @@ class Workspace(Base):
     allow_self_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     secret_scan: Mapped[str] = mapped_column(String(16), nullable=False, default="clean")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     purge_after: Mapped[datetime | None] = mapped_column(UTCDateTime())
 

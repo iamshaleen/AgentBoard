@@ -224,6 +224,8 @@ async def test_failure_rolls_back_all_success_effects(
 ) -> None:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from agents_collective.models import Audit
+
     w = agent_world
     t = await create(w)
     before = await counts(w)
@@ -257,7 +259,13 @@ async def test_failure_rolls_back_all_success_effects(
     try:
         with pytest.raises(RuntimeError, match="synthetic atomicity"):
             await w.post(path(w, t["task_id"], "claim"), idempotency_key="rollback")
-        assert fired and await counts(w) == before
+        assert fired and await counts(w) == (*before[:3], before[3] + 1, before[4])
+        async with w.h.factory() as db:
+            failure = await db.scalar(
+                select(Audit).where(Audit.action == "task.claim", Audit.outcome == "failed")
+            )
+            assert failure is not None and failure.task_id == t["task_id"]
+            assert failure.detail is None
     finally:
         event.remove(w.h.app.state.engine.sync_engine, "after_cursor_execute", fault)
         monkeypatch.setattr(AsyncSession, "commit", original_commit)
@@ -799,8 +807,16 @@ async def test_create_and_lazy_expiry_failure_rollback(
     try:
         with pytest.raises(RuntimeError, match="synthetic create/expiry rollback"):
             await mutate()
-        assert fired and await snapshot() == before
-        assert await counts(w) == before_counts
+        after_failure = await snapshot()
+        assert fired and after_failure[:3] == before[:3] and after_failure[4] == before[4]
+        audit_before = {row["id"]: row for row in before[3]}
+        audit_after = {row["id"]: row for row in after_failure[3]}
+        assert all(audit_after[key] == row for key, row in audit_before.items())
+        [failure] = [row for key, row in audit_after.items() if key not in audit_before]
+        assert failure["outcome"] == "failed" and failure["detail"] is None
+        assert failure["action"] == ("task.create" if scenario == "create" else "task.claim")
+        assert failure["task_id"] == tid
+        assert await counts(w) == (*before_counts[:3], before_counts[3] + 1, before_counts[4])
     finally:
         event.remove(w.h.app.state.engine.sync_engine, "after_cursor_execute", fault)
         monkeypatch.setattr(AsyncSession, "commit", original_commit)
@@ -820,7 +836,11 @@ async def test_create_and_lazy_expiry_failure_rollback(
             new = await db.get(TaskAttempt, result.json()["attempt_id"])
             assert old.end_reason == "expired" and old.ended_at is not None
             assert new.end_reason is None and new.ended_at is None
-    assert after_counts[2:] == tuple(value + 1 for value in before_counts[2:])
+    assert after_counts[2:] == (
+        before_counts[2] + 1,
+        before_counts[3] + 2,
+        before_counts[4] + 1,
+    )
     repeated = await mutate()
     assert repeated.status_code == 200 and repeated.json() == result.json()
     assert await counts(w) == after_counts

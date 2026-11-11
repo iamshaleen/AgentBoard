@@ -202,7 +202,16 @@ async def _counts(app: Any) -> tuple[int, ...]:
     async with app.state.sessionmaker() as db:
         return tuple(
             [
-                int(await db.scalar(select(func.count()).select_from(model)) or 0)
+                int(
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(model)
+                        .where(Audit.outcome.is_(None) | (Audit.outcome == "success"))
+                        if model is Audit
+                        else select(func.count()).select_from(model)
+                    )
+                    or 0
+                )
                 for model in (Workspace, Member, Audit, Event)
             ]
         )
@@ -795,7 +804,16 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                 after = await _counts(app)
                 assert after[0] == before[0] and after[1] == before[1] and after[3] == before[3]
         app.state.settings = original_settings
-    assert matrix == set(OPERATIONS)
+    assert matrix == set(OPERATIONS) - {
+        "workspace_delete",
+        "task_delete",
+        "agent_delete",
+        "workspace_history",
+        "task_history",
+        "deleted_history",
+        "deleted_task_history",
+    }
+    # Lifecycle routes use the same cookie boundary and are exercised in test_lifecycle.
 
 
 async def test_http_membership_states_projection_and_cursor(  # noqa: PLR0915
@@ -931,6 +949,19 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         key: (spec.policy, spec.min_role, spec.mutation, spec.rate_action)
         for key, spec in OPERATIONS.items()
     } == {
+        **{
+            name: ("stored human owner", None, True, "delete")
+            for name in ("workspace_delete", "task_delete", "agent_delete")
+        },
+        **{
+            name: ("scoped human audit history", None, False, "read")
+            for name in (
+                "workspace_history",
+                "task_history",
+                "deleted_history",
+                "deleted_task_history",
+            )
+        },
         "task_list": ("task permission", "viewer", False, "read"),
         "task_get": ("task permission", "viewer", False, "read"),
         **{
@@ -983,6 +1014,13 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         ]
         if isinstance(route, APIRoute)
     } == {
+        ("/console/workspaces/{workspace_id}/delete", ("POST",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}/delete", ("POST",)),
+        ("/console/agents/{agent_id}/delete", ("POST",)),
+        ("/console/workspaces/{workspace_id}/history", ("GET",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}/history", ("GET",)),
+        ("/console/workspaces/{workspace_id}/deleted-history", ("GET",)),
+        ("/console/workspaces/{workspace_id}/deleted-history/{task_id}", ("GET",)),
         ("/console/api/task-grants", ("GET",)),
         ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/grant", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/revoke", ("POST",)),
@@ -1050,7 +1088,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id in {"_run", "_mutate"}
+            and node.func.id in {"_run", "_mutate", "_history_page"}
             and len(node.args) > 1
             and isinstance(node.args[1], ast.Constant)
         }
@@ -1109,7 +1147,8 @@ async def test_real_http_rate_order_and_protected_saturation(
             headers={"Origin": "http://testserver"},
         )
         assert result.status_code == 429 and int(result.headers["retry-after"]) > 0
-        assert await _counts(app) == before
+        after_reads = (before[0], before[1], before[2] + 120, before[3])
+        assert await _counts(app) == after_reads
         # A protected create bucket cannot be evicted by arbitrary read-key churn.
         store = InMemoryBucketStore(max_buckets=1)
         limiter = Limiter(store)
@@ -1121,7 +1160,7 @@ async def test_real_http_rate_order_and_protected_saturation(
             json={"name": "No eviction", "csrf_token": owner.csrf_token},
             headers={"Origin": "http://testserver"},
         )
-        assert result.status_code == 429 and await _counts(app) == before
+        assert result.status_code == 429 and await _counts(app) == after_reads
 
 
 async def test_missing_cookie_and_ip_denial_never_read_body(

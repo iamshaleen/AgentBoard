@@ -112,7 +112,7 @@ async def history_world(
             def stamp(sync: Any) -> None:
                 config = alembic_config()
                 config.attributes["connection"] = sync
-                command.stamp(config, "0014")
+                command.stamp(config, "0015")
 
             await conn.run_sync(stamp)
     flow = cast(Callable[..., AsyncIterator[Any]], inspect.unwrap(mounted_flow))
@@ -153,6 +153,7 @@ async def test_retained_history_rejects_delete(history_world: Any, target: str) 
             Task(
                 id=childless,
                 workspace_id=w.wid,
+                owner_user_id=w.actor.user_id,
                 creator_member_id=w.mid,
                 title="No child history",
                 description="",
@@ -230,6 +231,7 @@ async def test_populated_history_downgrade_preserves_data_and_guards(
                 Task(
                     id=task_id,
                     workspace_id=w.wid,
+                    owner_user_id=w.actor.user_id,
                     creator_member_id=w.mid,
                     title="Retained downgrade fixture",
                     description="",
@@ -272,7 +274,7 @@ async def test_populated_history_downgrade_preserves_data_and_guards(
     before = await snapshot()
     with pytest.raises(RuntimeError, match="Cannot discard"):
         await migrate(w.h.app.state.engine, "0012", down=True)
-    assert await current_revision(w.h.app.state.engine) == "0014"
+    assert await current_revision(w.h.app.state.engine) == "0015"
     assert await snapshot() == before
     if retained == "consent":
         removed = await w.post(
@@ -522,3 +524,115 @@ async def test_result_receipt_key_scopes(history_world: Any) -> None:
                         }
                     )
                 )
+
+
+async def test_task_owner_matches_creator_scope_and_is_immutable(history_world: Any) -> None:
+    from agents_collective.db import utcnow
+    from agents_collective.models import Member, User, Workspace
+
+    w = history_world
+    other, other_workspace, other_member = (str(uuid4()) for _ in range(3))
+    async with w.h.factory.begin() as db:
+        db.add(User(id=other, display_name="Other owner"))
+        await db.flush()
+        db.add(Workspace(id=other_workspace, name="Other scope", owner_user_id=other))
+        await db.flush()
+        db.add(Member(id=other_member, user_id=other, workspace_id=other_workspace, role="owner"))
+    values = dict(
+        workspace_id=w.wid,
+        creator_member_id=w.mid,
+        title="Owner guard",
+        description="",
+        state="open",
+        version=1,
+        brief_version=1,
+        lease_seconds=60,
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+    for supplied in (
+        dict(values, owner_user_id=other),
+        dict(values, owner_user_id=other, creator_member_id=other_member),
+    ):
+        with pytest.raises(IntegrityError):
+            async with w.h.factory.begin() as db:
+                db.add(Task(id=str(uuid4()), **supplied))
+    task_id = str(uuid4())
+    async with w.h.factory.begin() as db:
+        db.add(Task(id=task_id, owner_user_id=w.actor.user_id, **values))
+    for change in (
+        dict(owner_user_id=other),
+        dict(creator_member_id=other_member),
+        dict(workspace_id=other_workspace),
+    ):
+        with pytest.raises(IntegrityError):
+            async with w.h.factory.begin() as db:
+                await db.execute(update(Task).where(Task.id == task_id).values(**change))
+
+
+async def test_sqlite_task_replacement_cannot_change_owner_or_remove_tombstone(
+    history_world: Any,
+) -> None:
+    from sqlalchemy import insert, select, text
+
+    from agents_collective.db import utcnow
+    from agents_collective.models import Member, User
+
+    w = history_world
+    engine = w.h.app.state.engine
+    if engine.dialect.name != "sqlite":
+        pytest.skip("SQLite REPLACE guard")
+    owner, member, live_id, retired_id = (str(uuid4()) for _ in range(4))
+    now = utcnow()
+    values = {
+        "workspace_id": w.wid,
+        "creator_member_id": w.mid,
+        "owner_user_id": w.actor.user_id,
+        "title": "Retained task",
+        "description": "",
+        "state": "open",
+        "version": 1,
+        "brief_version": 1,
+        "lease_seconds": 60,
+        "created_at": now,
+        "updated_at": now,
+    }
+    async with w.h.factory.begin() as db:
+        db.add(User(id=owner, display_name="Another owner"))
+        await db.flush()
+        db.add(Member(id=member, workspace_id=w.wid, user_id=owner, role="member"))
+        await db.flush()
+        await db.execute(insert(Task).values(id=live_id, **values))
+        await db.execute(insert(Task).values(id=retired_id, **values))
+        await db.execute(update(Task).where(Task.id == retired_id).values(deleted_at=now))
+
+    # Use a distinct physical connection. With recursive triggers disabled,
+    # SQLite does not run the DELETE trigger for INSERT OR REPLACE.
+    async with engine.connect() as original, engine.connect() as replacement:
+        assert original.sync_connection.connection is not replacement.sync_connection.connection
+        await replacement.exec_driver_sql("PRAGMA recursive_triggers = OFF")
+        assert await replacement.scalar(text("PRAGMA recursive_triggers")) == 0
+        await replacement.rollback()
+        for attempted in (
+            values | {"id": live_id, "owner_user_id": owner, "creator_member_id": member},
+            values | {"id": retired_id, "deleted_at": None},
+        ):
+            with pytest.raises(IntegrityError, match="Invalid task association"):
+                async with replacement.begin():
+                    await replacement.execute(
+                        insert(Task).prefix_with("OR REPLACE").values(attempted)
+                    )
+        for tid, change in (
+            (live_id, {"owner_user_id": owner, "creator_member_id": member}),
+            (retired_id, {"deleted_at": None}),
+        ):
+            with pytest.raises(IntegrityError, match="Immutable task history"):
+                async with replacement.begin():
+                    await replacement.execute(update(Task).where(Task.id == tid).values(**change))
+        projection = select(Task.owner_user_id, Task.creator_member_id, Task.deleted_at)
+        for tid, expected in ((live_id, None), (retired_id, now)):
+            assert (await replacement.execute(projection.where(Task.id == tid))).one() == (
+                w.actor.user_id,
+                w.mid,
+                expected,
+            )

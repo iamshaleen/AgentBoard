@@ -80,7 +80,9 @@ async def test_mounted_read_grant_refresh_and_revoke(agent_world: Any) -> None:
     assert (await read(w)).json()["result"]["isError"]
 
 
-async def test_agent_runner_fences_operation_name(agent_world: Any) -> None:
+async def test_agent_runner_fences_operation_name(
+    agent_world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from mcp.server.auth.middleware.auth_context import auth_context_var
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
@@ -90,21 +92,28 @@ async def test_agent_runner_fences_operation_name(agent_world: Any) -> None:
     assert token is not None
     marker = auth_context_var.set(AuthenticatedUser(token))
     try:
-        for name in OPERATIONS:
-            if name not in {
-                "workspace_get",
-                "task_create",
-                "task_list",
-                "task_get",
-                "task_claim",
-                "task_release",
-                "task_cancel",
-                "task_submit",
-            }:
-                with pytest.raises(ForbiddenRole):
-                    await run_agent_operation(
-                        w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, name, w.wid
-                    )
+        from agents_collective.api import operations
+
+        async def forbidden_dispatch(*args: Any, **kwargs: Any) -> None:
+            pytest.fail("Forbidden operation entered the agent domain runner")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(operations, "_run_agent_operation", forbidden_dispatch)
+            for name in OPERATIONS:
+                if name not in {
+                    "workspace_get",
+                    "task_create",
+                    "task_list",
+                    "task_get",
+                    "task_claim",
+                    "task_release",
+                    "task_cancel",
+                    "task_submit",
+                }:
+                    with pytest.raises(ForbiddenRole):
+                        await run_agent_operation(
+                            w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, name, w.wid
+                        )
         from agents_collective.errors import CollectiveError
 
         for name in (
@@ -319,9 +328,45 @@ async def test_mounted_registered_bob_agent_cannot_read_alice_workspace(agent_wo
         assert {k: v for k, v in before.items() if k != "ac_audit"} == {
             k: v for k, v in after.items() if k != "ac_audit"
         }
-        old_audits = {r["id"] for r in before["ac_audit"]}
-        assert all(
-            r["action"].endswith(".refused") for r in after["ac_audit"] if r["id"] not in old_audits
+        added = _audit_delta(before, after)
+        assert sorted(
+            (
+                row["action"],
+                row["origin"],
+                row["outcome"],
+                row["actor_user"],
+                row["actor_agent"],
+                row["workspace_id"],
+            )
+            for row in added
+        ) == sorted(
+            [
+                ("workspace.get", "mcp", "success", connection.subject, aid, wid),
+                ("workspace.get", "mcp", "denied", connection.subject, aid, w.wid),
+                (
+                    "workspace.get",
+                    "mcp",
+                    "denied",
+                    connection.subject,
+                    aid,
+                    "00000000-0000-0000-0000-000000000000",
+                ),
+                ("agent_register.refused", "rest", "denied", connection.subject, None, None),
+                ("agent_grant.refused", "rest", "denied", connection.subject, None, wid),
+                ("agent_grant.refused", "rest", "denied", connection.subject, None, w.wid),
+            ]
+        )
+        assert all(row["detail"] is None for row in added if row["origin"] == "mcp")
+        assert sorted(
+            (row["action"], row["workspace_id"] or "", row["detail"]["reason"])
+            for row in added
+            if row["origin"] == "rest"
+        ) == sorted(
+            [
+                ("agent_register.refused", "", "agent_not_found"),
+                ("agent_grant.refused", wid, "agent_not_found"),
+                ("agent_grant.refused", w.wid, "workspace_not_found"),
+            ]
         )
         assert not (await read(w)).json()["result"].get("isError")
         assert (
@@ -396,6 +441,20 @@ async def test_workspace_get_profiles_schema_and_annotations(
         "mcp-session-id" not in response.headers
         and "text/event-stream" not in response.headers["content-type"]
     )
+
+
+def _audit_delta(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    assert {key: value for key, value in before.items() if key != "ac_audit"} == {
+        key: value for key, value in after.items() if key != "ac_audit"
+    }
+    old = {row["id"]: row for row in before["ac_audit"]}
+    new = {row["id"]: row for row in after["ac_audit"]}
+    assert all(new.get(key) == row for key, row in old.items())
+    added = [row for key, row in new.items() if key not in old]
+    assert all(
+        row["target"] is None and row["ip_net"] is None and row["task_id"] is None for row in added
+    )
+    return added
 
 
 _GUARD_CASES = [
@@ -563,7 +622,23 @@ async def test_workspace_get_applicable_guards_no_domain_effect(  # noqa: PLR091
         }
     elif "jsonrpc" in value:
         assert value["error"]["message"] == "MCP request failed"
-    assert before == await _policy_snapshot(w.h)
+    additions = _audit_delta(before, await _policy_snapshot(w.h))
+    if case in {"host", "origin", "duplicate-host", "duplicate-origin"}:
+        # App-level host/origin checks run before the registered MCP route.
+        assert additions == []
+    else:
+        [audit] = additions
+        assert audit["origin"] == "mcp" and audit["outcome"] == "denied"
+        assert audit["detail"] is None
+        if case in {"invalid-id", "query-workspace-spoof"}:
+            assert audit["action"] == "workspace.get"
+            assert (audit["actor_user"], audit["actor_agent"]) == (w.actor.user_id, w.aid)
+            assert audit["workspace_id"] == (
+                "00000000-0000-0000-0000-000000000000" if case == "query-workspace-spoof" else None
+            )
+        else:
+            assert audit["action"] == "mcp.transport"
+            assert audit["actor_user"] is audit["actor_agent"] is audit["workspace_id"] is None
     for private in (
         sentinel,
         w.pair["access_token"],

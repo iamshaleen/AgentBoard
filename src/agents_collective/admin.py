@@ -23,6 +23,7 @@ from agents_collective.config import CollectiveSettings, get_settings
 from agents_collective.db import build_engine_from_url
 from agents_collective.errors import CollectiveError
 from agents_collective.migrations import current_revision, head_revision, upgrade_to_head
+from agents_collective.services.audit_service import SYSTEM_ACTIONS, AuditAttempt
 
 EXIT_OK = 0
 EXIT_NOT_AT_HEAD = 1
@@ -32,7 +33,20 @@ EXIT_UNREACHABLE = 2
 async def _current(database_url: str) -> str | None:
     engine = build_engine_from_url(database_url)
     try:
-        return await current_revision(engine)
+        revision = await current_revision(engine)
+        if revision == head_revision():
+            async with async_sessionmaker(engine).begin() as db:
+                AuditAttempt(SYSTEM_ACTIONS["db-check"], "system").success(db)
+        return revision
+    finally:
+        await engine.dispose()
+
+
+async def _record_upgrade(database_url: str) -> None:
+    engine = build_engine_from_url(database_url)
+    try:
+        async with async_sessionmaker(engine).begin() as db:
+            AuditAttempt(SYSTEM_ACTIONS["db-upgrade"], "system").success(db)
     finally:
         await engine.dispose()
 
@@ -118,7 +132,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_OK
     database_url = get_settings().database_url
     if args.command == "db-upgrade":
-        upgrade_to_head(database_url)
+        try:
+            upgrade_to_head(database_url)
+            asyncio.run(_record_upgrade(database_url))
+        except (OSError, SQLAlchemyError) as exc:
+            print(f"database upgrade or audit failed ({type(exc).__name__})")
+            return EXIT_UNREACHABLE
         print(f"ok: database upgraded to head {head_revision()}")
         return EXIT_OK
     return _db_check(database_url)

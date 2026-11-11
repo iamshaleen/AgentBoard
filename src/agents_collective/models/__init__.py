@@ -5,7 +5,7 @@ from __future__ import annotations
 from agents_collective.models.agent import Agent, AgentWorkspace
 from agents_collective.models.api_keys import ApiKey
 from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPending
-from agents_collective.models.events import Audit, Event
+from agents_collective.models.events import Audit, DeletionReceipt, Event
 from agents_collective.models.identity import Identity, User
 from agents_collective.models.invite import Invite, InviteRedemption, JoinPending
 from agents_collective.models.messaging import A2ATask, MessagingGrant
@@ -35,6 +35,7 @@ __all__ = [
     "AgentWorkspace",
     "ApiKey",
     "Audit",
+    "DeletionReceipt",
     "AuthAdmission",
     "ConsoleSession",
     "Identity",

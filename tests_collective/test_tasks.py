@@ -38,7 +38,18 @@ async def counts(w: Any) -> tuple[int, ...]:
     async with w.h.factory() as db:
         return tuple(
             [
-                (await db.scalar(select(func.count()).select_from(model))) or 0
+                (
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(model)
+                        .where(
+                            Audit.outcome.is_(None) | Audit.outcome.not_in(("no_change", "replay"))
+                        )
+                        if model is Audit
+                        else select(func.count()).select_from(model)
+                    )
+                )
+                or 0
                 for model in (Task, TaskAttempt, TaskMutation, Audit, Event)
             ]
         )
@@ -87,7 +98,7 @@ async def test_transitions_and_historical_replay(agent_world: Any) -> None:
         await w.post(path(w, tid, "cancel"), idempotency_key="cancel")
     ).json() == cancelled.json()
     assert (await w.post(path(w, tid, "cancel"), idempotency_key="terminal")).status_code == 409
-    assert await counts(w) == before
+    assert await counts(w) == (*before[:3], before[3] + 1, before[4])
     async with w.h.factory() as db:
         attempts = (
             await db.scalars(
@@ -124,7 +135,7 @@ async def test_target_attempt_fingerprint_and_expiry(agent_world: Any) -> None:
         )
     shown = await w.b.get(path(w, a["task_id"]))
     assert shown.json()["state"] == "open" and shown.json()["attempt_id"] is None
-    assert await counts(w) == before
+    assert await counts(w) == (*before[:3], before[3] + 1, before[4])
     assert (
         await w.post(path(w, a["task_id"], "claim"), idempotency_key="same", lease_seconds=60)
     ).json() == c
@@ -162,6 +173,7 @@ async def test_cancel_replay_requires_current_action_authority(agent_world: Any)
         synthetic = Task(
             id=str(uuid4()),
             workspace_id=w.wid,
+            owner_user_id=other_user,
             creator_member_id=creator.id,
             title="Admin cancel",
             description="Canary",
@@ -209,6 +221,7 @@ async def test_reserved_cancel_capacity_and_replay_at_saturation(agent_world: An
         dict(
             id=str(uuid4()),
             workspace_id=w.wid,
+            owner_user_id=w.actor.user_id,
             creator_member_id=w.mid,
             title="Synthetic capacity",
             description="",

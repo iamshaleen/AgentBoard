@@ -106,5 +106,6 @@ async def registration_endpoint(request: Request, store: OAuthTokenStore) -> Res
         return _error("registration_unavailable", 503)
     if response.status_code >= HTTPStatus.BAD_REQUEST:
         return _error("invalid_client_metadata", response.status_code)
+    request.state.collective_audited = True
     response.headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
     return response

@@ -172,7 +172,7 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
     if not security.credential:
         return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
     try:
-        data, _csrf = await run_console_operation(
+        data, csrf = await run_console_operation(
             request, "workspace_get", security, path_id=workspace_id
         )
     except Unauthorized:
@@ -180,6 +180,12 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
     warning = (
         "<p role='status'>Content scan flagged</p>"
         if data["secret_scan"] == "suspected"  # noqa: S105
+        else ""
+    )
+    workspace_root = f"/console/workspaces/{data['id']}"
+    delete_form = (
+        _delete_form(workspace_root + "/delete", csrf, "workspace", data["id"])
+        if data["role"] == "owner"
         else ""
     )
     return _page(
@@ -195,10 +201,97 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
         + html.escape(data["id"], quote=True)
         + "/members'>Members</a> · <a href='/console/workspaces/"
         + html.escape(data["id"], quote=True)
-        + "/tasks'>Tasks</a> · <a href='/console/agents'>Your agents</a></nav>"
-        "<h2>Brief</h2><pre>"
+        + "/tasks'>Tasks</a> · <a href='/console/agents'>Your agents</a>"
+        + f" · <a href='{workspace_root}/history'>History</a>"
+        + f" · <a href='{workspace_root}/deleted-history'>Deleted history</a></nav>"
+        + delete_form
+        + "<h2>Brief</h2><pre>"
         + html.escape(data["brief"])
         + "</pre><a href='/console/workspaces'>Back to workspaces</a>"
+    )
+
+
+def _delete_form(action: str, csrf: str, resource: str, resource_id: str) -> str:
+    return (
+        f"<form method='post' action='{html.escape(action, quote=True)}'>"
+        f"<input type='hidden' name='csrf_token' value='{html.escape(csrf, quote=True)}'>"
+        f"<input type='hidden' name='idempotency_key' value='delete:{resource_id}'>"
+        "<label><input type='checkbox' name='confirmed' value='true' required> "
+        f"Confirm {resource} deletion</label><button>Delete {resource}</button></form>"
+    )
+
+
+async def _history_page(
+    request: Request,
+    name: str,
+    workspace_id: str,
+    task_id: str | None = None,
+) -> Response:
+    security = await _security(request)
+    if not security.credential:
+        return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
+    data, _ = await run_console_operation(
+        request,
+        name,
+        security,
+        path_id=workspace_id,
+        target_id=task_id,
+    )
+    title = "Deleted history" if name.startswith("deleted_") else "Audit history"
+    body = f"<h1>{title}</h1><ol>"
+    for item in data["items"]:
+        body += (
+            "<li>"
+            + html.escape(item["at"])
+            + " · "
+            + html.escape(item["actor"])
+            + " · "
+            + html.escape(item["action"])
+        )
+        if name == "deleted_history" and item["task_id"] is not None:
+            body += (
+                f" <a href='/console/workspaces/{html.escape(workspace_id, quote=True)}"
+                f"/deleted-history/{html.escape(item['task_id'], quote=True)}'>Task history</a>"
+            )
+        body += "</li>"
+    body += "</ol>"
+    if data["next_cursor"]:
+        page = urlencode(
+            {"cursor": data["next_cursor"], "limit": request.query_params.get("limit", "20")}
+        )
+        body += f"<a href='?{html.escape(page, quote=True)}'>Next</a>"
+    return _page(body)
+
+
+@router.get("/console/workspaces/{workspace_id}/history", response_model=None)
+async def workspace_history_page(request: Request, workspace_id: str) -> Response:
+    return await _history_page(request, "workspace_history", workspace_id)
+
+
+@router.get("/console/workspaces/{workspace_id}/deleted-history", response_model=None)
+async def deleted_workspace_history_page(request: Request, workspace_id: str) -> Response:
+    return await _history_page(request, "deleted_history", workspace_id)
+
+
+@router.get("/console/workspaces/{workspace_id}/deleted-history/{task_id}", response_model=None)
+async def deleted_task_history_page(request: Request, workspace_id: str, task_id: str) -> Response:
+    return await _history_page(request, "deleted_task_history", workspace_id, task_id)
+
+
+@router.post("/console/workspaces/{workspace_id}/delete", response_model=None)
+async def delete_workspace(request: Request, workspace_id: str) -> Response:
+    security = await _security(request, write=True)
+    await run_console_operation(
+        request,
+        "workspace_delete",
+        security,
+        path_id=workspace_id,
+        raw_body=await _body(request),
+    )
+    return RedirectResponse(
+        f"/console/workspaces/{workspace_id}/deleted-history",
+        status_code=303,
+        headers=_PAGE_HEADERS,
     )
 
 

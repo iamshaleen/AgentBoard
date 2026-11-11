@@ -6,18 +6,24 @@ from typing import Any
 
 from a2a.server.context import ServerCallContext
 from a2a.server.request_handlers import RequestHandler
-from a2a.utils.errors import InvalidParamsError, UnsupportedOperationError
+from a2a.utils.errors import A2AError, InvalidParamsError, UnsupportedOperationError
 from sqlalchemy import select
 
 from agents_collective.auth.api_keys import safe_credential_call, verify_api_key_in_transaction
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.principal import principal_from_access_token
-from agents_collective.errors import CollectiveError, RateLimited, Unauthorized
+from agents_collective.errors import (
+    CollectiveError,
+    CredentialStoreUnavailable,
+    RateLimited,
+    Unauthorized,
+)
 from agents_collective.models import Agent, ApiKey, MessagingGrant, User, Workspace
 from agents_collective.security.buckets import RateLimitExceeded
 from agents_collective.security.rate_limit import Limiter
 from agents_collective.security.tokens import extract_prefix
 from agents_collective.services import member_service, messaging_service
+from agents_collective.services.audit_service import A2A_ACTIONS, AuditAttempt, mark_mcp_dispatch
 from agents_collective.services.authz import AgentActor
 
 _MAX_BEARER = 256
@@ -28,9 +34,19 @@ class CollectiveRequestHandler(RequestHandler):
         self.store, self.limiter = store, limiter
 
     async def _run(self, operation: str, params: Any, context: ServerCallContext) -> Any:  # noqa: PLR0915
+        if "mcp_token" in context.state:
+            mark_mcp_dispatch()
+        elif "audit_dispatch" in context.state:
+            context.state["audit_dispatch"][0] = True
+        audit = AuditAttempt(
+            A2A_ACTIONS[operation], "mcp" if "mcp_token" in context.state else "a2a"
+        )
+
         async def work() -> Any:  # noqa: PLR0912, PLR0915
             async with self.store.factory() as db:
                 await db.begin()
+                audit.recorded = False
+                db.info["collective_audit"] = audit
                 try:
                     binding = None
                     token = context.state.get("mcp_token")
@@ -109,6 +125,8 @@ class CollectiveRequestHandler(RequestHandler):
                         if verified.user_id != owner_id:
                             raise Unauthorized()
                         actor = AgentActor(owner_id, actor_id, locator.oauth_family_id or "")
+                    audit.actor_user, audit.actor_agent = actor.user_id, actor.agent_id
+                    audit.workspace_id = workspace_id
                     await db.scalar(
                         select(Workspace)
                         .where(Workspace.id == workspace_id)
@@ -163,6 +181,10 @@ class CollectiveRequestHandler(RequestHandler):
                             "list": messaging_service.pull,
                             "cancel": messaging_service.cancel,
                         }[operation](db, self.store, actor, params)
+                    if operation in {"send", "cancel"}:
+                        audit.unchanged(db, replay=True)
+                    else:
+                        audit.success(db)
                     if db.in_transaction():
                         await db.commit()
                     return result
@@ -176,8 +198,14 @@ class CollectiveRequestHandler(RequestHandler):
                 return await safe_credential_call(work)
             except RateLimitExceeded as exc:
                 raise RateLimited(retry_after_seconds=exc.retry_after_seconds) from None
-        except CollectiveError as exc:
-            if "errors" in context.state:
+        except Exception as exc:
+            await audit.failed(
+                self.store.factory,
+                denied=isinstance(exc, CollectiveError | A2AError)
+                and not isinstance(exc, CredentialStoreUnavailable),
+                required=False,
+            )
+            if isinstance(exc, CollectiveError) and "errors" in context.state:
                 context.state["errors"].append(exc)
             raise
 
@@ -197,6 +225,8 @@ class CollectiveRequestHandler(RequestHandler):
         return await self._run("card", params, context)
 
     async def _unsupported(self, params: Any, context: ServerCallContext) -> Any:
+        audit = AuditAttempt(A2A_ACTIONS["unsupported"], "a2a")
+        await audit.failed(self.store.factory, denied=True, required=False)
         from a2a.types import GetExtendedAgentCardRequest
 
         await self._run(
@@ -205,10 +235,16 @@ class CollectiveRequestHandler(RequestHandler):
         raise UnsupportedOperationError()
 
     async def on_message_send_stream(self, params: Any, context: ServerCallContext) -> Any:
+        await AuditAttempt(A2A_ACTIONS["unsupported"], "a2a").failed(
+            self.store.factory, denied=True, required=False
+        )
         raise UnsupportedOperationError()
         yield
 
     async def on_subscribe_to_task(self, params: Any, context: ServerCallContext) -> Any:
+        await AuditAttempt(A2A_ACTIONS["unsupported"], "a2a").failed(
+            self.store.factory, denied=True, required=False
+        )
         raise UnsupportedOperationError()
         yield
 

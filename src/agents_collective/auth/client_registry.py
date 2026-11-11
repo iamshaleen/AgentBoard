@@ -28,6 +28,7 @@ from agents_collective.models.oauth import (
     OAuthPendingAuthorization,
     OAuthTokenFamily,
 )
+from agents_collective.services.audit_service import AuditAttempt
 
 _ACTIVE_CAP = 10000
 _RETAINED_CAP = 20000
@@ -105,6 +106,7 @@ class OAuthClientRegistry:
                         idle_expires_at=now + timedelta(days=30),
                     )
                 )
+                AuditAttempt("oauth.register", "rest").success(session)
                 await session.flush()
         except IntegrityError as error:
             duplicate = _duplicate_client_id(error)

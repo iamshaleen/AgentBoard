@@ -274,7 +274,24 @@ def _unchanged_policy(
     assert all(new.get(key) == row for key, row in old.items())
     added = [row for key, row in new.items() if key not in old]
     if refusal is None:
-        assert added == []
+        for row in added:
+            assert row["outcome"] in {"denied", "failed", "no_change", "replay"} or (
+                row["outcome"] == "success"
+                and row["action"]
+                in {
+                    "workspace.get",
+                    "workspace.list",
+                    "invite.list",
+                    "member.list",
+                    "join.staged",
+                    "invite.selected",
+                    "invite.previewed",
+                    "join.cancelled",
+                    "join.page",
+                }
+            )
+            assert row["actor_agent"] is None and row["ip_net"] is None
+            assert row["detail"] is None or set(row["detail"]) == {"reason"}
     else:
         operation, reason, actor = refusal
         assert len(added) == 1

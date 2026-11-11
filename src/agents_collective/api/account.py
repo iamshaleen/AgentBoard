@@ -12,6 +12,7 @@ router = APIRouter()
 @router.get("/v1/me")
 async def me(request: Request) -> dict[str, object]:
     principal = await principal_from_request(request)
+    request.state.collective_audit_user = principal.user_id
     return {
         "user_id": principal.user_id,
         "credential_id": principal.credential_id,

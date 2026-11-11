@@ -16,7 +16,23 @@ README and progress update are drafted. Publication of those docs is pending.
 
 [Standalone verification receipt](/private/tmp/collective-publication.zcexO9/final-candidate-receipt.md)
 
-## Current checkpoint — 2026-11-12 (Singapore) — Result submission and human review
+## Current checkpoint — 2026-11-12 (Singapore) — Milestone #1 owner-only deletion and scoped audit history
+
+**Implemented, independently reviewed, and verified on disposable databases at schema `0015`.** The human console admits deletion only for the stored human owner of each workspace, task, or agent. Agent-created tasks retain their human owner. Workspace deletion retires contained work in place and revokes scoped access. Authority to delete a workspace confers no separate authority to delete another owner's task or agent. Agent deletion revokes credentials and scoped grants and leases while preserving the human member's ability to reclaim a request-changes reservation. Deletion records a tombstone. Physical erasure remains a separate roadmap item.
+
+Lifecycle changes, revocations, audit records, and outbox events commit atomically. Retries preserve a single lifecycle transition, and replay of a task-create receipt for a retired task is refused. Anonymous join staging commits with its success audit. The typed action registry constrains audit transport, actor, outcome, and safe field projection across browser, REST, MCP, A2A, and system paths. Workspace and task history is permission-scoped and uses signed pagination cursors. Deleted workspace history is restricted to its owner. Denied and failed outcomes stay in the private audit view and outside normal history and outbox delivery. Invite refusal auditing has a separate per-user budget.
+
+| Gate | Final evidence |
+|---|---|
+| SQLite across all 71 Collective test files in four disjoint shards | 2,132 passed, 1,454 skipped, zero failures. Shards recorded 647/462, 289/212, 535/295, and 661/485 passed/skipped. |
+| Focused disposable PostgreSQL | 318 passed, 340 deselected, zero failures, including all controlled races. |
+| Static checks | Ruff lint and format over 170 files, strict mypy over 95 source files, and `git diff --check` passed. |
+
+[Verification receipts](/private/tmp/collective-m1-verified-shards.EJ65oY/) · [Implementation and review log](../../agent-logs/collective-m1-implementation-sol.md)
+
+**Last verified live schema is `0014`.** The live upgrade to `0015`, manual two-account ownership and history checks, and hosted checks are pending. Roadmap §2 tracks external signed WORM checkpoints with durable retry and PostgreSQL role restrictions, including the limits on protection from privileged database actors. The Graphify snapshot is stale.
+
+## Historical checkpoint — 2026-11-12 (Singapore) — Result submission and human review
 
 **Implemented, independently reviewed, and synthetically verified.** Migration `0014` adds bounded task results and independent human review. Claimants can submit through the console or MCP with a live attempt and matching brief version. Authorized humans can approve, request changes, or reject through the console. Results and review notes retain their history and metadata through one-way text redaction. Detail responses mark surviving peer text as untrusted.
 
@@ -37,7 +53,7 @@ The 93.65% coverage belongs to the historical full run. The amended snapshot has
 
 The privacy export and deletion routes, reviewer-note redaction authorization and UI, and dependency audit remain pending.
 
-### Next work
+### Planned next work at the schema `0014` checkpoint
 
 The Astra-reviewed roadmap proposes human-console deletion for the human owner
 of each workspace, task, or agent. Preserve the human owner on agent-created

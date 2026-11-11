@@ -15,6 +15,8 @@ class Agent(Base):
     __table_args__ = (
         CheckConstraint("length(name) BETWEEN 1 AND 40", name="name_length"),
         UniqueConstraint("user_id", "name"),
+        CheckConstraint("deleted_at IS NULL OR disabled_at IS NOT NULL", name="deleted_state"),
+        Index("ix_ac_agents_user_deleted", "user_id", "deleted_at", "id"),
         Index("ix_ac_agents_user_id", "user_id", "id"),
     )
 
@@ -25,6 +27,7 @@ class Agent(Base):
         ForeignKey("ac_oauth_token_families.id", ondelete="SET NULL"), unique=True
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     disabled_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 

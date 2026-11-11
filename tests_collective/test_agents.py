@@ -88,7 +88,18 @@ async def counts(w: Any) -> tuple[int, ...]:
     async with w.h.factory() as db:
         return tuple(
             [
-                (await db.scalar(select(func.count()).select_from(m))) or 0
+                (
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(m)
+                        .where(
+                            Audit.outcome.is_(None) | Audit.outcome.not_in(("no_change", "replay"))
+                        )
+                        if m is Audit
+                        else select(func.count()).select_from(m)
+                    )
+                )
+                or 0
                 for m in (Agent, AgentWorkspace, Audit, Event)
             ]
         )

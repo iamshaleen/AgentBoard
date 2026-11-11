@@ -256,6 +256,10 @@ class TaskKey(StrictInput):
         return value
 
 
+class DeleteResource(TaskKey):
+    confirmed: Literal[True]
+
+
 class TaskCreate(TaskKey):
     title: StrictStr = Field(max_length=1024)
     description: StrictStr = Field(default="", max_length=32768)
@@ -416,6 +420,7 @@ class TaskArtifactDetail(BaseModel):
 
 
 class TaskConsoleActions(BaseModel):
+    delete: bool = False
     model_config = ConfigDict(extra="forbid")
     claim: bool
     renew: bool
@@ -443,3 +448,15 @@ class TaskPage(BaseModel):
     items: list[TaskOut]
     next_cursor: str | None
     untrusted_fields: list[str]
+
+
+class AuditHistoryItem(BaseModel):
+    at: datetime
+    action: str
+    task_id: str | None
+    actor: str
+
+
+class AuditHistoryPage(BaseModel):
+    items: list[AuditHistoryItem]
+    next_cursor: str | None

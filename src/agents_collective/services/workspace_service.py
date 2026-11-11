@@ -18,7 +18,7 @@ from agents_collective.api.schemas import WorkspaceCreate
 from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
 from agents_collective.errors import InvalidCursor, QuotaExceeded, ValidationFailed
-from agents_collective.models import Audit, Member, User, Workspace
+from agents_collective.models import Member, User, Workspace
 from agents_collective.security.secret_scan import require_clean
 from agents_collective.services.authz import (
     AgentActor,
@@ -162,16 +162,14 @@ async def create(
     )
     db.add_all([workspace, member])
     await db.flush([workspace])
-    db.add(
-        Audit(
-            id=str(uuid.uuid4()),
-            at=now,
-            actor_user=actor.user_id,
-            actor_agent=None,
-            action="workspace.created",
-            target=workspace_id,
-            detail={"workspace_id": workspace_id, "member_id": member_id},
-        )
+    from agents_collective.services.member_service import audit
+
+    audit(
+        db,
+        actor,
+        "workspace.created",
+        workspace_id,
+        {"workspace_id": workspace_id, "member_id": member_id},
     )
     result = response_with_markers(
         {

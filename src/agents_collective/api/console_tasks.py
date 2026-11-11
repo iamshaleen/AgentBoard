@@ -9,7 +9,14 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from agents_collective.api.console_agents import _form, _hidden
-from agents_collective.api.console_workspaces import _PAGE_HEADERS, _body, _page, _security
+from agents_collective.api.console_workspaces import (
+    _PAGE_HEADERS,
+    _body,
+    _delete_form,
+    _history_page,
+    _page,
+    _security,
+)
 from agents_collective.api.operations import run_console_operation
 from agents_collective.api.schemas import (
     TASK_SUBMIT_WIRE_BYTES,
@@ -114,7 +121,8 @@ async def task_page(request: Request, workspace_id: str, task_id: str) -> Respon
                 )
             if artifact.review.tombstoned:
                 body += "<p>Review feedback removed.</p>"
-    return _page(body + _task_forms(item, csrf))
+    root = f"/console/workspaces/{item.workspace_id}/tasks/{item.task_id}"
+    return _page(body + f"<a href='{root}/history'>Task history</a>" + _task_forms(item, csrf))
 
 
 def _task_forms(item: TaskDetail, csrf: str) -> str:
@@ -134,6 +142,13 @@ def _task_forms(item: TaskDetail, csrf: str) -> str:
         for enabled, action, label, fields in actions
         if enabled
     )
+    if controls.delete:
+        forms += _delete_form(
+            f"/console/workspaces/{item.workspace_id}/tasks/{item.task_id}/delete",
+            csrf,
+            "task",
+            item.task_id,
+        )
     if controls.submit and item.attempt_id is not None and item.attempt_brief_version is not None:
         forms += _form(
             f"{root}/submit",
@@ -244,3 +259,26 @@ async def submit_task(request: Request, workspace_id: str, task_id: str) -> Resp
 )
 async def review_task(request: Request, workspace_id: str, task_id: str) -> Response:
     return await _mutate(request, "task_review", workspace_id, task_id)
+
+
+@router.get("/console/workspaces/{workspace_id}/tasks/{task_id}/history", response_model=None)
+async def task_history_page(request: Request, workspace_id: str, task_id: str) -> Response:
+    return await _history_page(request, "task_history", workspace_id, task_id)
+
+
+@router.post("/console/workspaces/{workspace_id}/tasks/{task_id}/delete", response_model=None)
+async def delete_task(request: Request, workspace_id: str, task_id: str) -> Response:
+    security = await _security(request, write=True)
+    await run_console_operation(
+        request,
+        "task_delete",
+        security,
+        path_id=workspace_id,
+        target_id=task_id,
+        raw_body=await _body(request),
+    )
+    return RedirectResponse(
+        f"/console/workspaces/{workspace_id}/deleted-history/{task_id}",
+        status_code=303,
+        headers=_PAGE_HEADERS,
+    )

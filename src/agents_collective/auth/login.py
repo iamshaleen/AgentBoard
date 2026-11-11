@@ -6,7 +6,6 @@ import html
 import logging
 from contextlib import suppress
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -23,9 +22,7 @@ from agents_collective.auth.sessions import (
     revoke_session,
 )
 from agents_collective.auth.supabase import AuthFailure
-from agents_collective.db import utcnow
 from agents_collective.errors import CollectiveError, Unauthorized
-from agents_collective.models import Audit
 from agents_collective.security.buckets import RateLimitExceeded
 from agents_collective.security.csrf import require_csrf
 
@@ -75,18 +72,18 @@ def _rate_limit(request: Request, kind: str) -> None:
 
 
 async def _audit_refusal(request: Request, reason: str) -> None:
+    request.state.collective_audited = True
     sessionmaker: async_sessionmaker[AsyncSession] = request.app.state.sessionmaker
     try:
         async with sessionmaker() as db, db.begin():
-            db.add(
-                Audit(
-                    id=str(uuid4()),
-                    at=utcnow(),
-                    actor_user=None,
-                    action="auth.refused",
-                    target=None,
-                    detail={"reason": reason[:64]},
-                )
+            from agents_collective.services.audit_service import AuditAttempt
+
+            AuditAttempt("auth.refused", "console").add(
+                db,
+                "auth.refused",
+                None,
+                outcome="denied",
+                reason=reason,
             )
     except Exception:
         logger.warning("auth_refusal_audit_failed")
@@ -291,6 +288,7 @@ async def google_callback(  # noqa: PLR0915 (ordered provider continuation)
         if cookies.get(join_cookie_name(settings)):
             _clear_cookie(response, request, join_cookie_name(settings))
         return response
+    request.state.collective_audited = True
     parts = urlsplit(return_path)
     query = [*parse_qsl(parts.query, keep_blank_values=True), ("authenticated", "1")]
     response = RedirectResponse(
@@ -319,6 +317,7 @@ async def auth_me(request: Request) -> JSONResponse:
         request.app.state.settings,
         request.cookies.get(session_cookie),
     )
+    request.state.collective_audit_user = principal.user_id
     return JSONResponse(
         {
             "user": {
@@ -339,6 +338,7 @@ async def logout(request: Request) -> Response:
         request.app.state.settings,
         request.cookies.get(session_cookie),
     )
+    request.state.collective_audit_user = principal.user_id
     origin = request.headers.get("origin")
     content_type = request.headers.get("content-type", "")
     if "application/json" in content_type:
@@ -358,6 +358,7 @@ async def logout(request: Request) -> Response:
         request.app.state.settings,
     )
     await revoke_session(request.app.state.sessionmaker, request.app.state.settings, principal)
+    request.state.collective_audited = True
     response = Response(status_code=204)
     _clear_cookie(response, request, session_cookie)
     return response

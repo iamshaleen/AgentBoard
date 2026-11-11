@@ -56,6 +56,7 @@ from agents_collective.logging import set_request_id
 from agents_collective.mcp_server import mount as mount_mcp
 from agents_collective.migrations import check_revision
 from agents_collective.security.rate_limit import Limiter
+from agents_collective.services.audit_service import mount_http_audit
 
 logger = logging.getLogger(__name__)
 
@@ -731,4 +732,5 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
             )
         return JSONResponse({"status": "ready"})
 
+    mount_http_audit(app)
     return app

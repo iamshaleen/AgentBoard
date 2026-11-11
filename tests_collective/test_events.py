@@ -158,7 +158,12 @@ async def test_route_faults_rollback_all_four_families(
         assert "location" not in response.headers
         assert response.headers["cache-control"] == "no-store"
         assert response.headers["x-request-id"]
-        assert await counts() == before
+        assert await counts() == [before[0], before[1], before[2] + 1, before[3]]
+        async with app.state.sessionmaker() as db:
+            failed = await db.scalar(
+                select(Audit).where(Audit.action == "workspace.created", Audit.outcome == "failed")
+            )
+            assert failed is not None and failed.detail is None and failed.target is None
         output = response.text + "".join(
             JsonFormatter().format(record) for record in caplog.records
         )

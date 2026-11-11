@@ -69,7 +69,9 @@ async def _owned(
 ) -> Agent:
     agent = await db.scalar(
         select(Agent)
-        .where(Agent.id == _id(agent_id), Agent.user_id == actor.user_id)
+        .where(
+            Agent.id == _id(agent_id), Agent.user_id == actor.user_id, Agent.deleted_at.is_(None)
+        )
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -144,7 +146,7 @@ async def list_for_user(
 ) -> dict[str, Any]:
     await _owner(db, actor, settings)
     after = _page(limit, cursor)
-    query = select(Agent).where(Agent.user_id == actor.user_id)
+    query = select(Agent).where(Agent.user_id == actor.user_id, Agent.deleted_at.is_(None))
     if after:
         query = query.where(Agent.id > after)
     rows = (await db.scalars(query.order_by(Agent.id).limit(limit + 1))).all()
@@ -236,7 +238,7 @@ async def register(
         await db.execute(
             select(
                 func.count(Agent.id), func.count(Agent.id).filter(Agent.disabled_at.is_(None))
-            ).where(Agent.user_id == actor.user_id)
+            ).where(Agent.user_id == actor.user_id, Agent.deleted_at.is_(None))
         )
     ).one()
     if counts[0] >= _RETAINED_CAP or counts[1] >= settings.max_agents_per_user:

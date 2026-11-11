@@ -331,7 +331,11 @@ async def test_0003_preserves_all_p2a_state_and_admission_singleton(
                 expires_at=now + timedelta(minutes=5),
             )
         )
-        db.add(Audit(id=str(uuid4()), at=now, actor_user=owner, action="migration.p2b1"))
+        await db.execute(
+            insert(cast(Table, Audit.__table__)).values(
+                id=str(uuid4()), at=now, actor_user=owner, action="migration.p2b1"
+            )
+        )
 
     async def snapshot() -> dict[str, list[Any]]:
         async with factory() as db:
@@ -412,8 +416,8 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
                 expires_at=now + timedelta(minutes=5),
             )
         )
-        db.add(
-            Audit(
+        await db.execute(
+            insert(cast(Table, Audit.__table__)).values(
                 id="preserved-audit", at=now, actor_user="preserved-user", action="migration.p2b2"
             )
         )
@@ -454,9 +458,10 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0014"
+    assert head_revision() == "0015"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0014"]
+    assert script.get_heads() == ["0015"]
+    assert script.get_revision("0015").down_revision == "0014"
     assert script.get_revision("0014").down_revision == "0013"
     assert script.get_revision("0013").down_revision == "0012"
     assert script.get_revision("0012").down_revision == "0011"
@@ -574,7 +579,11 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
                 revoked_at=now,
             )
         )
-        db.add(Audit(id="audit", at=now, actor_user="preserved-user", action="migration.0005"))
+        await db.execute(
+            insert(cast(Table, Audit.__table__)).values(
+                id="audit", at=now, actor_user="preserved-user", action="migration.0005"
+            )
+        )
 
     async def snapshot() -> dict[str, list[Any]]:
         async with factory() as db:
@@ -652,6 +661,9 @@ async def test_0005_preserves_oauth_clients_and_p2b1_state(  # noqa: PLR0915 (se
         await check_revision(engine)
 
 
+_M1_AUDIT_COLUMNS = {"workspace_id", "task_id", "outcome", "origin"}
+
+
 _D_COLUMNS = {
     "ac_login_pending": {"oauth_pending_id", "oauth_browser_nonce_hash"},
     "ac_oauth_pending_authorizations": {
@@ -669,6 +681,7 @@ def _historical_columns(table: Any) -> list[Any]:
         if column.name
         not in _D_COLUMNS.get(table.name, set())
         | {"pending_join_token_hash", "pending_join_expires_at", "join_pending_id"}
+        | (_M1_AUDIT_COLUMNS if table.name == "ac_audit" else set())
     ]
 
 
@@ -733,10 +746,12 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
     missing.update({"ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"})
     missing.update({"ac_artifact_versions", "ac_reviews"})
     missing.update({"ac_agents", "ac_agent_workspaces", "ac_messaging_grants", "ac_a2a_tasks"})
-    expected: list[Any] = []
+    missing.add("ac_deletion_receipts")
+    expected: list[Any] = [("add_index", index) for index in Audit.__table__.indexes]
     for name, columns in {
         "ac_console_sessions": {"pending_join_token_hash", "pending_join_expires_at"},
         "ac_login_pending": {"join_pending_id"},
+        "ac_audit": _M1_AUDIT_COLUMNS,
     }.items():
         table = Base.metadata.tables[name]
         expected.extend(("add_column", None, name, table.c[column]) for column in sorted(columns))
@@ -1475,7 +1490,7 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
     await _revision(engine, "0009")
     assert await _graph_snapshot(engine, metadata) == before
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0014"
+    assert await current_revision(engine) == "0015"
     assert await _drift(engine) == []
     at_head = await _graph_snapshot(engine, metadata)
     assert at_head[0] == before[0]

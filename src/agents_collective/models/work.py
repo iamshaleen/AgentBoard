@@ -106,10 +106,14 @@ class Task(Base):
             ),
             name="claim_binding",
         ),
+        Index("ix_ac_tasks_workspace_deleted_id", "workspace_id", "deleted_at", "id"),
+        Index("ix_ac_tasks_workspace_claimant_agent", "workspace_id", "claimant_agent_id"),
         Index("ix_ac_tasks_workspace_state_id", "workspace_id", "state", "id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("ac_workspaces.id", ondelete="RESTRICT"))
+    owner_user_id: Mapped[str] = mapped_column(ForeignKey("ac_users.id", ondelete="RESTRICT"))
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     creator_member_id: Mapped[str] = mapped_column(ForeignKey("ac_members.id", ondelete="RESTRICT"))
     creator_agent_id: Mapped[str | None] = mapped_column(
         ForeignKey("ac_agents.id", ondelete="RESTRICT")
@@ -347,7 +351,7 @@ def _install_task_guards(metadata: MetaData, connection: Connection, **kwargs: A
     from agents_collective.models.task_guards import RESULT_TABLES, TASK_TABLES, install_task_guards
 
     if (TASK_TABLES | RESULT_TABLES).issubset(table.name for table in kwargs.get("tables", ())):
-        install_task_guards(connection, results=True)
+        install_task_guards(connection, results=True, lifecycle=True)
 
 
 @event.listens_for(Base.metadata, "after_drop")

@@ -36,6 +36,7 @@ from agents_collective.auth.sessions import _lock_admission
 from agents_collective.db import utcnow
 from agents_collective.security.buckets import RateLimitExceeded
 from agents_collective.security.rate_limit import Limiter
+from agents_collective.services.audit_service import SYSTEM_ACTIONS, AuditAttempt
 
 _METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
 
@@ -57,6 +58,7 @@ async def authorize_endpoint(request: Request, store: OAuthTokenStore) -> Respon
         response = await AuthorizationHandler(cast(Any, provider)).handle(request)
         if response.status_code >= HTTPStatus.BAD_REQUEST:
             return _error("invalid_request", response.status_code)
+        request.state.collective_audited = True
         return response
     except (AuthorizeError, ValueError):
         return _error("invalid_request")
@@ -166,6 +168,7 @@ async def _cleanup(store: OAuthTokenStore) -> None:
         now = utcnow()
         await OAuthAuthorizationRequests.sweep_expired_pending_in_transaction(db, now)
         await OAuthClientRegistry.sweep_in_transaction(db, now)
+        AuditAttempt(SYSTEM_ACTIONS["oauth_cleanup"], "system").success(db)
 
 
 @asynccontextmanager
@@ -177,9 +180,10 @@ async def oauth_lifespan(store: OAuthTokenStore) -> AsyncIterator[None]:
             await asyncio.sleep(60)
             try:
                 await asyncio.wait_for(_cleanup(store), timeout=10)
-            except Exception:  # noqa: S112 (opaque failures never enter logs)
-                # Logical TTL and eligibility remain fail-closed; retry next bounded tick.
-                continue
+            except Exception:
+                await AuditAttempt(SYSTEM_ACTIONS["oauth_cleanup"], "system").failed(
+                    store.factory, denied=False, required=False
+                )
 
     task = asyncio.create_task(loop(), name="collective-oauth-cleanup")
     try:

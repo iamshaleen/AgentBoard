@@ -647,6 +647,13 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
 
     # Includes approved shared-task routes and non-OpenAPI routes.
     expected = {
+        ("/console/agents/{agent_id}/delete", ("POST",)),
+        ("/console/workspaces/{workspace_id}/delete", ("POST",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}/delete", ("POST",)),
+        ("/console/workspaces/{workspace_id}/history", ("GET",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}/history", ("GET",)),
+        ("/console/workspaces/{workspace_id}/deleted-history", ("GET",)),
+        ("/console/workspaces/{workspace_id}/deleted-history/{task_id}", ("GET",)),
         ("/console/api/task-grants", ("GET",)),
         ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/grant", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/agents/{agent_id}/tasks/revoke", ("POST",)),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any, TypeVar
 from urllib.parse import parse_qsl
 
@@ -15,6 +16,7 @@ from agents_collective.api.schemas import (
     AgentGrant,
     AgentGrantRevoke,
     AgentRegister,
+    DeleteResource,
     InviteCreate,
     InviteRedeem,
     InviteSelect,
@@ -35,9 +37,9 @@ from agents_collective.api.schemas import (
 from agents_collective.auth.api_keys import require_admitted_owner
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
 from agents_collective.auth.sessions import (
+    _lock_admission,
     clear_join_selection,
     selection_from_session,
-    stage_anonymous_join,
     stage_session_join,
     verify_console_session_in_transaction,
 )
@@ -59,6 +61,7 @@ from agents_collective.services import (
     member_service,
     workspace_service,
 )
+from agents_collective.services.audit_service import AuditAttempt, mark_mcp_dispatch
 from agents_collective.services.authz import HumanActor, require_member
 
 _TASK_TTL_DIGITS = 5
@@ -178,6 +181,17 @@ OPERATIONS.update(
         ),
     }
 )
+_DELETES = {"workspace_delete", "task_delete", "agent_delete"}
+_HISTORIES = {"workspace_history", "task_history", "deleted_history", "deleted_task_history"}
+OPERATIONS.update(
+    {
+        **{name: OperationSpec(name, True, "delete", "stored human owner") for name in _DELETES},
+        **{
+            name: OperationSpec(name, False, "read", "scoped human audit history")
+            for name in _HISTORIES
+        },
+    }
+)
 _AGENT_CONTROL_LISTS = {"connection_list", "agent_list", "task_grant_list"}
 _AGENT_REVOKES = {"agent_disable", "agent_revoke_grant", "messaging_revoke", "task_revoke"}
 
@@ -207,7 +221,8 @@ def _query(request: Request, operation_name: str) -> dict[str, str]:
     allowed = (
         {"limit", "cursor"}
         if operation_name
-        in {
+        in _HISTORIES
+        | {
             "workspace_list",
             "invite_list",
             "connection_list",
@@ -219,7 +234,7 @@ def _query(request: Request, operation_name: str) -> dict[str, str]:
     )
     if set(values) - allowed:
         bad_query()
-    if operation_name not in {
+    if operation_name not in _HISTORIES | {
         "workspace_list",
         "invite_list",
         "connection_list",
@@ -269,6 +284,7 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
     from agents_collective.api.schemas import MessagingGrantInput, MessagingRevokeInput
 
     models: dict[str, type[BaseModel]] = {
+        **dict.fromkeys(_DELETES, DeleteResource),
         "task_create": TaskCreate,
         "task_claim": TaskClaim,
         "task_release": TaskRelease,
@@ -326,7 +342,7 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
                 ):
                     raise ValidationFailed()
                 data[key] = int(raw)
-        if name == "workspace_transfer_owner" and data.get("confirmed") == "true":
+        if name in _DELETES | {"workspace_transfer_owner"} and data.get("confirmed") == "true":
             data["confirmed"] = True
     try:
         models.get(name, StrictInput).model_validate(data)
@@ -349,30 +365,18 @@ def require_create_json(request: Request) -> None:
 
 
 async def _audit_refusal(request: Request, user_id: str | None, name: str, reason: str) -> None:
-    from uuid import uuid4
-
-    from agents_collective.db import utcnow
-    from agents_collective.models import Audit
-
     settings = request.app.state.settings
     if not request.app.state.workspace_limiter.invite_refusal_audit(request, settings, user_id):
         return
-    try:
-        async with request.app.state.sessionmaker() as db, db.begin():
-            db.add(
-                Audit(
-                    id=str(uuid4()),
-                    at=utcnow(),
-                    actor_user=user_id,
-                    action=name + ".refused",
-                    target=None,
-                    detail={"reason": reason},
-                )
-            )
-    except DBAPIError:
-        raise
-    except SQLAlchemyError:
-        raise CredentialStoreUnavailable() from None
+    audit = AuditAttempt.operation(name, "console", None, None)
+    audit.actor_user = user_id
+    await audit.failed(
+        request.app.state.sessionmaker,
+        denied=True,
+        required=False,
+        legacy_operation=name,
+        reason=reason,
+    )
 
 
 async def _run_console_operation(  # noqa: PLR0912, PLR0915
@@ -383,6 +387,7 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
     raw_body: bytes | None = None,
     path_id: str | None = None,
     target_id: str | None = None,
+    audit: AuditAttempt,
 ) -> tuple[dict[str, Any], str]:
     spec = operation(name)
     settings = request.app.state.settings
@@ -394,14 +399,18 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
         if name == "join_stage" and security.credential is None:
             _query(request, name)
             limiter.check_invite_preview(request, settings)
-            handle = await stage_anonymous_join(
+            handle = await invite_service.stage_anonymous_join(
                 sessionmaker, settings, path_id or "", old_browser_token=security.join_browser_token
             )
             return {"browser_token": handle}, ""
         async with sessionmaker() as db:
             await db.begin()
+            audit.recorded = False
+            db.info["collective_audit"] = audit
             try:
-                if name == "workspace_transfer_owner":
+                if name == "agent_delete":
+                    await _lock_admission(db)
+                if name in {"workspace_transfer_owner", "agent_delete"}:
                     principal, session = await verify_console_session_in_transaction(
                         db, settings, security.credential, lock_user=False
                     )
@@ -411,6 +420,7 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                     )
                 await require_admitted_owner(db, settings, principal.user_id)
                 actor = HumanActor(principal.user_id)
+                audit.actor_user = actor.user_id
 
                 async def revalidate() -> None:
                     fresh, current_session = await verify_console_session_in_transaction(
@@ -463,7 +473,75 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                     limiter.check_invite_preview(request, settings, actor.user_id)
                 elif name == "invite_redeem":
                     limiter.check_invite_guess(request, settings, actor.user_id)
-                if name.startswith("task_"):
+                if name in _DELETES:
+                    from agents_collective.services import lifecycle_service
+
+                    key = domain["idempotency_key"]
+                    if name == "agent_delete":
+                        limiter.check_agent_mutation(actor.user_id, revoking=True)
+                        data = await lifecycle_service.delete_agent(
+                            db,
+                            actor,
+                            request.app.state.oauth_store,
+                            path_id or "",
+                            key,
+                            revalidate=revalidate,
+                        )
+                    else:
+                        limiter.check_task_mutation(actor.user_id, path_id or "")
+                        if name == "workspace_delete":
+                            data = await lifecycle_service.delete_workspace(
+                                db,
+                                actor,
+                                path_id or "",
+                                key,
+                                revalidate=revalidate,
+                            )
+                        else:
+                            data = await lifecycle_service.delete_task(
+                                db,
+                                actor,
+                                path_id or "",
+                                target_id or "",
+                                key,
+                                revalidate=revalidate,
+                            )
+                elif name in _HISTORIES:
+                    from agents_collective.services import audit_history_service
+
+                    args = _query(request, name)
+                    limit, cursor = int(args["limit"]), args.get("cursor")
+                    if name in {"deleted_history", "deleted_task_history"}:
+                        page = await audit_history_service.list_deleted_history(
+                            db,
+                            actor,
+                            settings,
+                            path_id or "",
+                            task_id=target_id,
+                            limit=limit,
+                            cursor=cursor,
+                        )
+                    elif name == "task_history":
+                        page = await audit_history_service.list_task_history(
+                            db,
+                            actor,
+                            settings,
+                            path_id or "",
+                            target_id or "",
+                            limit=limit,
+                            cursor=cursor,
+                        )
+                    else:
+                        page = await audit_history_service.list_workspace_history(
+                            db,
+                            actor,
+                            settings,
+                            path_id or "",
+                            limit=limit,
+                            cursor=cursor,
+                        )
+                    data = page.model_dump(mode="json")
+                elif name.startswith("task_"):
                     from agents_collective.services import task_grant_service, task_service
 
                     if name == "task_grant_list":
@@ -688,6 +766,11 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                     )
                 else:
                     raise RuntimeError("unregistered operation")
+                if not audit.recorded:
+                    if not spec.mutation or name in {"join_cancel", "invite_select"}:
+                        audit.success(db)
+                    else:
+                        audit.unchanged(db)
                 if db.in_transaction():
                     await db.commit()
                 return data, principal.csrf_token
@@ -703,16 +786,19 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
         except RateLimitExceeded as exc:
             rate_error = exc
         await _audit_refusal(request, user_id, name, "invite_invalid")
+        audit.refusal_handled = True
         if rate_error:
             raise RateLimited(retry_after_seconds=rate_error.retry_after_seconds) from None
         raise
     except RateLimitExceeded as exc:
-        if name not in {"workspace_create", "workspace_list", "workspace_get"}:
+        if name.startswith("invite_") or name.startswith("join_"):
             await _audit_refusal(request, actor.user_id if actor else None, name, "rate_limited")
+            audit.refusal_handled = True
         raise RateLimited(retry_after_seconds=exc.retry_after_seconds) from None
     except CollectiveError as exc:
-        if name not in {"workspace_create", "workspace_list", "workspace_get"}:
+        if exc.status < HTTPStatus.INTERNAL_SERVER_ERROR and name.startswith(("invite_", "join_")):
             await _audit_refusal(request, actor.user_id if actor else None, name, exc.code)
+            audit.refusal_handled = True
         raise
     except DBAPIError:
         raise
@@ -720,7 +806,7 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
         raise CredentialStoreUnavailable() from None
 
 
-async def _run_agent_operation(  # noqa: PLR0912
+async def _run_agent_operation(  # noqa: PLR0912, PLR0915
     store: OAuthTokenStore,
     limiter: Limiter,
     name: str,
@@ -728,19 +814,8 @@ async def _run_agent_operation(  # noqa: PLR0912
     *,
     task_id: str | None = None,
     payload: dict[str, Any] | None = None,
+    audit: AuditAttempt,
 ) -> dict[str, Any]:
-    # Generic viewer/read registry metadata must never authorize another agent operation.
-    if name not in {
-        "workspace_get",
-        "task_create",
-        "task_list",
-        "task_get",
-        "task_claim",
-        "task_release",
-        "task_cancel",
-        "task_submit",
-    }:
-        raise ForbiddenRole()
     from mcp.server.auth.middleware.auth_context import get_access_token
 
     from agents_collective.auth.principal import principal_from_access_token
@@ -748,9 +823,12 @@ async def _run_agent_operation(  # noqa: PLR0912
     try:
         async with store.factory() as db:
             await db.begin()
+            audit.recorded = False
+            db.info["collective_audit"] = audit
             try:
                 token = get_access_token()
                 actor = await principal_from_access_token(db, store, token)
+                audit.actor_user, audit.actor_agent = actor.user_id, actor.agent_id
 
                 async def revalidate() -> None:
                     if await principal_from_access_token(db, store, token) != actor:
@@ -793,6 +871,10 @@ async def _run_agent_operation(  # noqa: PLR0912
                         data = await fn(
                             db, actor, store.settings, *ids, revalidate=revalidate, **values
                         )
+                if operation(name).mutation:
+                    audit.unchanged(db)
+                else:
+                    audit.success(db)
                 if db.in_transaction():
                     await db.commit()
                 return data
@@ -819,7 +901,11 @@ async def _retry_task(call: Callable[[], Awaitable[_T]], name: str) -> _T:
             retryable = getattr(original, "sqlite_errorcode", None) in (5, 6) or getattr(
                 original, "sqlstate", None
             ) in {"40001", "40P01"}
-            if not name.startswith("task_") or not retryable or attempt == _TASK_RETRIES - 1:
+            if (
+                (not name.startswith("task_") and name not in _DELETES)
+                or not retryable
+                or attempt == _TASK_RETRIES - 1
+            ):
                 raise CredentialStoreUnavailable() from None
             await asyncio.sleep(0.01 * (attempt + 1))
     raise CredentialStoreUnavailable()
@@ -834,12 +920,56 @@ async def run_console_operation(
     path_id: str | None = None,
     target_id: str | None = None,
 ) -> tuple[dict[str, Any], str]:
-    return await _retry_task(
-        lambda: _run_console_operation(
-            request, name, security, raw_body=raw_body, path_id=path_id, target_id=target_id
-        ),
-        name,
-    )
+    origin = "console" if not request.url.path.startswith("/console/api/") else "rest"
+    if security.media_type == "application/x-www-form-urlencoded":
+        origin = "console"
+    audit = AuditAttempt.operation(name, origin, path_id, target_id)
+    request.state.collective_audited = True
+    try:
+        return await _retry_task(
+            lambda: _run_console_operation(
+                request,
+                name,
+                security,
+                raw_body=raw_body,
+                path_id=path_id,
+                target_id=target_id,
+                audit=audit,
+            ),
+            name,
+        )
+    except Exception as exc:
+        required = name in _DELETES | _HISTORIES
+        denied = isinstance(exc, CollectiveError) and exc.status < HTTPStatus.INTERNAL_SERVER_ERROR
+        admitted = audit.actor_user is not None
+        if not admitted and not isinstance(exc, RateLimited) and not audit.refusal_handled:
+            admitted = request.app.state.workspace_limiter.invite_refusal_audit(
+                request, request.app.state.settings, None
+            )
+        if admitted and not audit.refusal_handled:
+            await audit.failed(
+                request.app.state.sessionmaker,
+                denied=denied,
+                required=required,
+                legacy_operation=name if denied and not required else None,
+                reason=exc.code if isinstance(exc, CollectiveError) else None,
+            )
+        raise
+
+
+# Audit or console registration never grants an agent operation.
+_AGENT_OPERATIONS = frozenset(
+    {
+        "workspace_get",
+        "task_create",
+        "task_list",
+        "task_get",
+        "task_claim",
+        "task_release",
+        "task_cancel",
+        "task_submit",
+    }
+)
 
 
 async def run_agent_operation(
@@ -851,9 +981,28 @@ async def run_agent_operation(
     task_id: str | None = None,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return await _retry_task(
-        lambda: _run_agent_operation(
-            store, limiter, name, workspace_id, task_id=task_id, payload=payload
-        ),
-        name,
-    )
+    if name not in _AGENT_OPERATIONS:
+        raise ForbiddenRole()
+    mark_mcp_dispatch()
+    audit = AuditAttempt.operation(name, "mcp", workspace_id, task_id)
+    try:
+        return await _retry_task(
+            lambda: _run_agent_operation(
+                store,
+                limiter,
+                name,
+                workspace_id,
+                task_id=task_id,
+                payload=payload,
+                audit=audit,
+            ),
+            name,
+        )
+    except Exception as exc:
+        await audit.failed(
+            store.factory,
+            denied=isinstance(exc, CollectiveError)
+            and exc.status < HTTPStatus.INTERNAL_SERVER_ERROR,
+            required=False,
+        )
+        raise
