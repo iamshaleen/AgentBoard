@@ -1,5 +1,26 @@
 # Agents Collective: progress report
 
+## Current local checkpoint — 2026-11-12 (Singapore)
+
+Current source HEAD is `c9ee54e`. The local runtime activated schema `0020`
+before that commit, and both `/healthz` and `/readyz` returned HTTP 200 after
+activation. A later read-only check confirmed schema `0020` and PID `11219`.
+See [Schema 0020 versioned S3 checkpoint receipts](#schema-0020-versioned-s3-checkpoint-receipts)
+for the pre-activation backup and targeted gate.
+
+### Timeline and history verification
+
+Workspace, task, and deleted history now render a newest-first timeline with
+the action, actor, and UTC timestamp. Active deleted history explains an empty
+scope, and the workspace list and detail pages reload when Chrome restores them
+from its Back/Forward cache.
+
+After the timeline restart at PID `11219`, `/healthz` and `/readyz` each
+returned HTTP 200. The SQLite timeline check recorded 3 passed and 3 skipped.
+The BFCache/history fix suite recorded 71 passed and 28 skipped. The user had
+earlier reported empty history and stale pages. Fresh Chrome acceptance is
+pending.
+
 ## Standalone publication checkpoint
 
 The standalone `iamshaleen/AgentsCollective` baseline `836cb29` matches the
@@ -31,6 +52,11 @@ The runbooks now distinguish persisted checkpoint status from fresh verification
 Implemented the opt-in S3 Object Lock adapter and destination-bound receipts. The worker uses conditional creation, persists the exact version before read-back, and checks the signed bytes and actual COMPLIANCE retention for that version. Ambiguous writes reconcile through bounded discovery. Simulated receipts retain their provenance. The external verifier can validate a published head pin that binds the destination, object key, version and signed digest.
 
 AWS behavior was exercised through offline Stubber contracts. The full SQLite run passed 2,186 tests with 1,486 skips and one SQLite adapter deprecation warning. The final focused SQLite run passed 41 tests with 19 PostgreSQL-only skips. The migration, role, queue and checkpoint matrix with disposable PostgreSQL 17 passed 112 tests, followed by a 13-test focused rerun across both backends. Production provisioning, policy acceptance, activation and production restore are pending. See the [audit integrity runbook](AUDIT_INTEGRITY_RUNBOOK.md). The Graphify snapshot is stale.
+
+The pre-activation SQLite backup at
+`/private/tmp/collective-live-0020.RqtjjI/pre0020.sqlite3` was 901,120 bytes
+with mode `0600`. SQLite `quick_check` returned `ok`. The local targeted
+gate recorded 52 passed and 49 skipped.
 
 ## Schema 0019 local erasure acceptance
 
@@ -72,7 +98,7 @@ Focused tests passed on disposable SQLite and PostgreSQL 17. They cover reviewer
 
 The [local plugin plan](PLAN_LOCAL_PLUGINS.md) describes one bundle per host with the existing Collective MCP connection, a durable delivery prerequisite, and separate experiments for Claude Code Channels, the local Desktop monitor and Codex. Plugin code, installation and host acceptance are pending. The Graphify snapshot is stale.
 
-## Current checkpoint — 2026-11-12 (Singapore) — Milestone #1 owner-only deletion and scoped audit history
+## Historical checkpoint — 2026-11-12 (Singapore) — Milestone #1 owner-only deletion and scoped audit history
 
 **Implemented, independently reviewed, and verified on disposable databases at schema `0015`.** The human console admits deletion only for the stored human owner of each workspace, task, or agent. Agent-created tasks retain their human owner. Workspace deletion retires contained work in place and revokes scoped access. Authority to delete a workspace confers no separate authority to delete another owner's task or agent. Agent deletion revokes credentials and scoped grants and leases while preserving the human member's ability to reclaim a request-changes reservation. Deletion records a tombstone. Physical erasure remains a separate roadmap item.
 
@@ -86,7 +112,7 @@ Lifecycle changes, revocations, audit records, and outbox events commit atomical
 
 [Verification receipts](/private/tmp/collective-m1-verified-shards.EJ65oY/) · [Implementation and review log](../../agent-logs/collective-m1-implementation-sol.md)
 
-**Last verified live schema is `0014`.** The live upgrade to `0015`, manual two-account ownership and history checks, and hosted checks are pending. Roadmap §2 tracks external signed WORM checkpoints with durable retry and PostgreSQL role restrictions, including the limits on protection from privileged database actors. The Graphify snapshot is stale.
+At this checkpoint the last verified local schema was `0014`. The live upgrade to `0015`, manual two-account ownership and history checks, and hosted checks were pending at the time. Roadmap §2 tracks external signed WORM checkpoints with durable retry and PostgreSQL role restrictions, including the limits on protection from privileged database actors. The Graphify snapshot is stale.
 
 ## Historical checkpoint — 2026-11-12 (Singapore) — Result submission and human review
 
