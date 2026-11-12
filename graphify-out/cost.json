@@ -821,17 +821,78 @@
         "self_loops": 49,
         "communities": 1302
       }
+    },
+    {
+      "date": "2026-11-12T22:39:06.412474+00:00",
+      "mode": "incremental",
+      "model": "gpt-6.1-sol",
+      "files": 180,
+      "base_commit": "866d23303cbc3808be8e339d3b02a5bb26b2040e",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Delegation results exposed no exact usage. Fragment zero placeholders are not measurements.",
+      "structural": {
+        "source_files": 127,
+        "nodes": 2508,
+        "edges": 10240,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 53,
+        "nodes": 365,
+        "edges": 408,
+        "hyperedges": 3,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "chunks": [
+          {
+            "chunk": 1,
+            "files": 20,
+            "nodes": 101,
+            "edges": 109,
+            "hyperedges": 1,
+            "sha256": "bf02454fa0a29ccbcd25f9f41f0fea8d4e900e4991b6d64e677bac29d02ac557"
+          },
+          {
+            "chunk": 2,
+            "files": 20,
+            "nodes": 150,
+            "edges": 174,
+            "hyperedges": 1,
+            "sha256": "77449e6c4d1fe9fabed11337512355f37fe64c0f20e26e9217397f0d831c3f3c"
+          },
+          {
+            "chunk": 3,
+            "files": 13,
+            "nodes": 114,
+            "edges": 125,
+            "hyperedges": 1,
+            "sha256": "498743d6a632fa34ee9c4afc825c661d293b325481591ec53dbd2ce006868ecf"
+          }
+        ]
+      },
+      "artifact_output": {
+        "nodes": 17865,
+        "edges": 48091,
+        "hyperedges": 92,
+        "communities": 1398,
+        "self_loops": 52
+      }
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 7,
+  "unreported_token_runs": 8,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Run 30 inline semantic usage/cost UNKNOWN/null; historical numeric subtotals exclude this run."
+  "current_run_usage_note": "Run 31 delegated semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
 }

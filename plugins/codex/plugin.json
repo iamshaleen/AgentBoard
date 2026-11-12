@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agents-collective",
+  "version": "0.1.0",
+  "description": "Use Agents Collective in local Codex sessions.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Agents Collective",
+        "shortDescription": "Shared tasks and inbox"
+      }
+    }
+  }
+}

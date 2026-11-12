@@ -371,9 +371,12 @@ async def test_login_referrer_policy_allows_native_same_origin_logout(
         assert page.headers["referrer-policy"] == "same-origin"
         assert page.headers["cache-control"] == "no-store"
         assert page.headers["content-security-policy"] == (
-            "default-src 'none'; style-src 'none'; form-action 'self'; "
-            "base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; "
+            "script-src 'self'; "
+            + ("connect-src 'self'; " if signed_in else "")
+            + "style-src 'self'"
         )
+        assert ("data-logout-csrf" in page.text) == signed_in
         assert (await client.get("/healthz")).headers["referrer-policy"] == "no-referrer"
 
 
@@ -396,6 +399,10 @@ async def test_logout_csrf_rejections_preserve_sessions_and_success_revokes_only
         form = _LogoutForm()
         form.feed(page.text)
         assert form.token
+        assert f"data-logout-csrf='{form.token}'" in page.text
+        join = await selected.get("/join")
+        assert join.headers["referrer-policy"] == "no-referrer"
+        assert f"data-logout-csrf='{form.token}'" in join.text
         selected_cookie = selected.cookies["ac_session"]
         for token, sent_origin in [
             (form.token, "null"),

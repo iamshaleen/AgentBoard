@@ -483,9 +483,11 @@ class AuditHistoryItem(BaseModel):
     action: str
     task_id: str | None
     actor: str
+    affected_member_id: str | None = None
 
 
 class AuditHistoryPage(BaseModel):
     items: list[AuditHistoryItem]
     next_cursor: str | None
     workspace_retired: bool
+    retained_workspace_name: str | None = None

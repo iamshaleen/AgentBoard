@@ -21,6 +21,23 @@ The BFCache/history fix suite recorded 71 passed and 28 skipped. The user had
 earlier reported empty history and stale pages. Fresh Chrome acceptance is
 pending.
 
+### Fable Ledger integration
+
+Claude started the integration with Phases 0–5. Phases 6–9 are complete, and
+the review fixes were approved. The Fable Ledger presentation uses the
+existing FastAPI routes and session, CSRF, role, audit, and form flows. No
+schema change was required. [Integration review](../../agent-logs/reviewer-collective-ui-integration-phases5-9.md)
+
+Before review corrections, the full Collective SQLite suite recorded 2,251
+passed, 1,512 skipped, and 92% coverage. After corrections, the UI matrix on
+SQLite and disposable PostgreSQL 17 recorded 397 passed and 12 skipped.
+Ruff, Collective source mypy, and the installed-wheel CSS HTTP check passed.
+Repo-wide mypy still reports the baseline 16 errors in 7 files.
+
+Manual Chrome acceptance is pending after restart. Optional OAuth consent
+styling is deferred. The integration remains uncommitted, and the Graphify
+snapshot is stale.
+
 ## Standalone publication checkpoint
 
 The standalone `iamshaleen/AgentsCollective` baseline `836cb29` matches the

@@ -8,6 +8,13 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from agents_collective.api.console_ui import (
+    badge,
+    document,
+    peer_block,
+    peer_inline,
+    with_ui_assets,
+)
 from agents_collective.api.console_workspaces import _body, _security
 from agents_collective.api.operations import run_console_operation
 from agents_collective.auth.sessions import join_cookie_name
@@ -106,15 +113,24 @@ document.querySelectorAll('form[data-kind] button').forEach((button) => {
 """
 
 
-def _page(body: str, *, status: int = 200) -> HTMLResponse:
+def _page(
+    body: str, *, status: int = 200, narrow: bool = True, logout_csrf: str | None = None
+) -> HTMLResponse:
     return HTMLResponse(
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Join workspace</title></head><body><main>"
-        + body
-        + "</main><script src='/join/_forms.js' defer></script></body></html>",
+        document(
+            title="Join workspace",
+            body=body,
+            nav=None,
+            scripts=("/join/_forms.js",),
+            narrow=narrow,
+            brand=bool(logout_csrf),
+            logout_csrf=logout_csrf,
+        ),
         status_code=status,
-        headers=_HEADERS,
+        headers={
+            **_HEADERS,
+            "Content-Security-Policy": with_ui_assets(_HEADERS["Content-Security-Policy"]),
+        },
     )
 
 
@@ -122,12 +138,12 @@ def _hidden(csrf: str) -> str:
     return "<input type='hidden' name='csrf_token' value='" + html.escape(csrf, quote=True) + "'>"
 
 
-def _form(action: str, csrf: str, fields: str, label: str) -> str:
+def _form(action: str, csrf: str, fields: str, label: str, *, button_class: str = "btn") -> str:
     return (
         f"<form method='post' action='{html.escape(action, quote=True)}' data-kind='join'>"
         + _hidden(csrf)
         + fields
-        + f"<button disabled>{html.escape(label)}</button></form>"
+        + f"<button class='{button_class}' disabled>{html.escape(label)}</button></form>"
     )
 
 
@@ -157,8 +173,9 @@ async def join_page(request: Request) -> Response:
     security = await _security(request)
     if not security.credential:
         return _page(
-            "<h1>Join a workspace</h1><p>Sign in to review and accept an invitation.</p>"
-            "<a href='/login?join=1'>Sign in to join</a>"
+            "<section class='auth'><h1>Join a workspace</h1>"
+            "<p class='lead'>Sign in to review and accept an invitation.</p>"
+            "<a class='btn btn--block' href='/login?join=1'>Sign in to join</a></section>"
         )
     try:
         data, csrf = await run_console_operation(request, "invite_preview", security)
@@ -168,55 +185,59 @@ async def join_page(request: Request) -> Response:
         entry = _form(
             "/join",
             csrf,
-            "<label>Invitation code <input name='code' required maxlength='32' "
+            "<label class='field'>Invitation code <input name='code' required maxlength='32' "
             "autocomplete='off'></label>",
             "Preview invitation",
         )
         return _page(
-            "<h1>Join a workspace</h1>"
+            "<h1>Join a workspace</h1><section class='section'>"
             + entry
             + "<p role='status'></p>"
             + _cancel(csrf)
-            + "<p>No-JavaScript submission is disabled.</p>"
-            + "<a href='/console/workspaces'>Back to workspaces</a>"
+            + "<p class='note'>No-JavaScript submission is disabled.</p>"
+            + "<a href='/console/workspaces'>Back to workspaces</a></section>",
+            logout_csrf=csrf,
         )
     preview = data["preview"]
-    fields = "".join(
-        "<dt>" + html.escape(label) + "</dt><dd>" + html.escape(str(preview[key])) + "</dd>"
-        for key, label in (
-            ("name", "Workspace"),
-            ("inviter_label", "Invited by"),
-            ("role", "Role"),
-            ("sharing_rules", "Sharing boundary"),
-            ("expected_contribution", "Expected contribution"),
-        )
+    fields = (
+        "<dt>Workspace</dt><dd>" + peer_inline(preview["name"]) + "</dd>"
+        "<dt>Invited by</dt><dd>" + peer_inline(preview["inviter_label"]) + "</dd>"
+        "<dt>Role</dt><dd>" + badge(preview["role"]) + "</dd>"
+        "<dt>Sharing boundary</dt><dd>" + peer_inline(preview["sharing_rules"]) + "</dd>"
+        "<dt>Expected contribution</dt><dd>"
+        + peer_inline(preview["expected_contribution"])
+        + "</dd>"
     )
     warning = (
-        "<p role='status'>Content scan flagged</p>"
+        "<div class='banner banner--warn'><div><strong>Content scan flagged</strong></div></div>"
         if preview["secret_scan"] == "suspected"  # noqa: S105
         else ""
     )
     form = _form(
         "/join/accept",
         csrf,
-        _hidden_confirmation(data["confirmation"]) + "<label>Participation note (optional) "
+        _hidden_confirmation(data["confirmation"])
+        + "<label class='field'>Participation note (optional) "
         "<textarea name='note' maxlength='500'></textarea></label>"
         + "<label><input type='checkbox' data-confirm required> I accept this invitation</label>",
         "Accept and join",
     )
     return _page(
-        "<h1>Review invitation</h1><dl>"
+        "<header class='title'><h1>Review invitation</h1></header>"
+        "<div class='split'><div class='col'><section class='section'><dl class='dl'>"
         + fields
-        + "</dl><h2>Workspace brief</h2><pre>"
-        + html.escape(preview["brief"])
-        + "</pre>"
+        + "</dl>"
+        + peer_block("Workspace brief", preview["brief"])
+        + "</section></div><aside class='rail'><section class='section'>"
         + warning
         + form
         + _cancel(csrf)
         + "<p role='status'></p>"
-        + "<p>Joining grants access only to this shared workspace.</p>"
-        + "<p>No-JavaScript submission is disabled.</p>"
-        + "<a href='/console/workspaces'>Back to workspaces</a>"
+        + "<p class='note'>Joining grants access only to this shared workspace.</p>"
+        + "<p class='note'>No-JavaScript submission is disabled.</p>"
+        + "<a href='/console/workspaces'>Back to workspaces</a></section></aside></div>",
+        narrow=False,
+        logout_csrf=csrf,
     )
 
 

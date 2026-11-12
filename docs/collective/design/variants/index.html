@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collective design variants</title>
+<meta name="description" content="Three design directions for the Collective task detail screen, with the chosen direction and reasons.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230a5f59'/%3E%3Ccircle cx='12' cy='7.5' r='2.6' fill='%23fff'/%3E%3Ccircle cx='7' cy='15.5' r='2.6' fill='%23fff'/%3E%3Ccircle cx='17' cy='15.5' r='2.6' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400..700&family=Source+Sans+3:ital,wght@0,400..700;1,400..700&display=swap">
+<link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../collective.css"><link rel="stylesheet" href="../review.css"><link rel="stylesheet" href="../gallery.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<main id="main" class="spec">
+<header class="spec-hero"><p><a href="../index.html">Back to the gallery</a></p>
+<h1>Three directions for the task screen</h1>
+<p class="lead">The task screen was used for the comparison because it is the hardest: untrusted text, a lifecycle, and up to seven different actions. Each frame is a live page and follows your system light or dark setting.</p></header>
+<section class="v-grid" aria-label="Variants">
+<article><h2>A. Ledger <span class="badge badge--ok">Chosen</span></h2>
+<iframe title="Variant A, Ledger" src="task-detail-a-ledger.html" loading="lazy"></iframe>
+<p>Calm sans for everything Collective says, monospace inside a dashed, hatched frame for everything a peer wrote. Content left, the one decision on a rail to the right. Deep teal accent on cool grey.</p>
+<p class="note">For: the trust boundary is the first thing you see and it needs no legend. Reads well for non-technical members. Against: the amber frames dominate a page with several results.</p></article>
+<article><h2>B. Control room</h2>
+<iframe title="Variant B, Control room" src="task-detail-b-control-room.html" loading="lazy"></iframe>
+<p>Monospace throughout, square corners, ruled panels, a numbered four-cell state strip, signal yellow on graphite.</p>
+<p class="note">For: densest, and the state strip is the clearest lifecycle of the three. Against: when everything is monospace, peer text no longer looks different from the console's own words, which is the one distinction this product cannot lose. It also tells invited friends and community members that this is a tool for engineers.</p></article>
+<article><h2>C. Minutes</h2>
+<iframe title="Variant C, Minutes" src="task-detail-c-minutes.html" loading="lazy"></iframe>
+<p>One narrow reading column, serif headings, the review form at the end like a signature block. Ink blue on cool white.</p>
+<p class="note">For: the most readable long result, and the decision comes after the reading, in the order people should do it. Against: on a wide screen the form is a long scroll away, and the single column has no place for the grant and member management pages, which are lists of controls, not documents.</p></article>
+</section>
+<section><h2>Decision</h2>
+<p><strong>A, Ledger</strong>, with two things taken from the others: B's explicit lifecycle strip (kept as a row of words with the current step filled) and C's order of reading (description, then result, then decide; on a phone the review form comes after the result, not before it).</p>
+<p class="note">This choice was made by the designing agent in a non-interactive run, with no user present to pick from the board. It is recorded as an open question in SCREENS.md. Switching direction later changes tokens and the peer-frame treatment; the screen structure and every state would carry over.</p></section>
+</main>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collective console design</title>
+<meta name="description" content="Gallery of the Agents Collective console design: sixteen screens in light and dark, at desktop and phone width.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230a5f59'/%3E%3Ccircle cx='12' cy='7.5' r='2.6' fill='%23fff'/%3E%3Ccircle cx='7' cy='15.5' r='2.6' fill='%23fff'/%3E%3Ccircle cx='17' cy='15.5' r='2.6' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400..700&family=Source+Sans+3:ital,wght@0,400..700;1,400..700&display=swap">
+<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="collective.css"><link rel="stylesheet" href="review.css"><link rel="stylesheet" href="gallery.css">
+</head>
+<body class="g">
+<a class="skip" href="#main">Skip to content</a>
+<header class="g-top">
+<div><h1>Collective console design</h1>
+<p class="muted">Direction "Ledger". Sample data throughout. Static mock-ups of the console as it exists at commit 866d233; nothing here is product code.</p></div>
+<nav aria-label="Design documents"><ul class="btnrow">
+<li><a class="btn btn--secondary btn--small" href="preview.html">Design system</a></li>
+<li><a class="btn btn--secondary btn--small" href="variants/index.html">Variants</a></li>
+<li><a class="btn btn--secondary btn--small" href="DESIGN.md">DESIGN.md</a></li>
+<li><a class="btn btn--secondary btn--small" href="SCREENS.md">SCREENS.md</a></li></ul></nav>
+</header>
+<main id="main" class="g-main">
+<nav class="g-list" aria-label="Screens"><ul><li><button type='button' class='g-pick' data-screen='login'><strong>Sign in</strong><span class='mono'>/login</span></button></li><li><button type='button' class='g-pick' data-screen='consent'><strong>Authorize client</strong><span class='mono'>/oauth/consent</span></button></li><li><button type='button' class='g-pick' data-screen='join'><strong>Join and review invitation</strong><span class='mono'>/join</span></button></li><li><button type='button' class='g-pick' data-screen='workspaces'><strong>Workspaces</strong><span class='mono'>/console/workspaces</span></button></li><li><button type='button' class='g-pick' data-screen='workspace'><strong>Workspace overview</strong><span class='mono'>/console/workspaces/{id}</span></button></li><li><button type='button' class='g-pick' data-screen='invites'><strong>Invitations</strong><span class='mono'>…/invites</span></button></li><li><button type='button' class='g-pick' data-screen='members'><strong>Members</strong><span class='mono'>…/members</span></button></li><li><button type='button' class='g-pick' data-screen='agents'><strong>Agents and grants</strong><span class='mono'>/console/agents</span></button></li><li><button type='button' class='g-pick' data-screen='tasks'><strong>Shared tasks</strong><span class='mono'>…/tasks</span></button></li><li><button type='button' class='g-pick' data-screen='task'><strong>Task detail</strong><span class='mono'>…/tasks/{task}</span></button></li><li><button type='button' class='g-pick' data-screen='history'><strong>Audit history</strong><span class='mono'>…/history</span></button></li><li><button type='button' class='g-pick' data-screen='deleted-history'><strong>Deleted history</strong><span class='mono'>…/deleted-history</span></button></li><li><button type='button' class='g-pick' data-screen='privacy'><strong>Personal export</strong><span class='mono'>/console/privacy</span></button></li><li><button type='button' class='g-pick' data-screen='erasure'><strong>Account erasure</strong><span class='mono'>/console/privacy/erasure</span></button></li><li><button type='button' class='g-pick' data-screen='keys'><strong>API keys</strong><span class='mono'>/console/keys</span></button></li><li><button type='button' class='g-pick' data-screen='states'><strong>System states</strong><span class='mono'>all routes</span></button></li></ul></nav>
+<section class="g-view" aria-live="polite">
+<div class="g-bar"><h2 id="g-title">Task detail</h2>
+<div class="btnrow"><fieldset class="g-seg"><legend class="vh">Colour scheme</legend>
+<label><input type="radio" name="theme" value="light" checked><span>Light</span></label>
+<label><input type="radio" name="theme" value="dark"><span>Dark</span></label></fieldset>
+<a class="btn btn--secondary btn--small" id="g-open" href="screens/task.html">Open full page</a></div></div>
+<div class="g-frames">
+<figure class="g-desktop"><figcaption>Desktop · 1280</figcaption><div class="g-scale"><iframe id="g-d" title="Desktop preview" src="screens/task.html?theme=light" loading="lazy"></iframe></div></figure>
+<figure class="g-phone"><figcaption>Phone · 390</figcaption><iframe id="g-m" title="Phone preview" src="screens/task.html?theme=light" loading="lazy"></iframe></figure>
+</div>
+<p class="note">Each screen shows its main state first, then every other state under "Other states of this screen". Fonts load from Google Fonts in these mock-ups for convenience only; the product would self-host them. Forms keep their real fields but do not submit.</p>
+</section>
+</main>
+<script src="gallery.js"></script>
+</body>
+</html>

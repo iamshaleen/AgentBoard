@@ -1,0 +1,17 @@
+/* Review harness only. Not part of the proposed product CSS.
+   Frames the "other states" blocks under each screen and the gallery pages. */
+.rv { border-top: 2px dashed var(--border-strong); background: var(--surface-2); padding: var(--sp-6) var(--gutter) var(--sp-8); }
+.has-tabbar .rv { margin-bottom: 0; }
+.rv-head { max-width: var(--page); margin: 0 auto var(--sp-5); }
+.rv-head h2 { font: 600 var(--fs-h2)/var(--lh-snug) var(--font-display); }
+.rv-head p { color: var(--text-muted); font-size: var(--fs-small); margin-top: var(--sp-1); }
+.rv-grid { max-width: var(--page); margin: 0 auto; display: grid; gap: var(--sp-5); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 60rem) { .rv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rv-state--wide { grid-column: 1 / -1; } }
+.rv-state { min-width: 0; display: grid; grid-template-rows: auto 1fr; border: 1px solid var(--border-strong); border-radius: var(--radius-md); overflow: hidden; background: var(--bg); }
+.rv-state > header { padding: var(--sp-3) var(--sp-4); background: var(--surface-2); border-bottom: 1px solid var(--border-strong); }
+.rv-state > header h3 { font: 700 var(--fs-small)/1.3 var(--font-body); }
+.rv-state > header p { font-size: var(--fs-label); line-height: 1.45; color: var(--text-muted); margin-top: 2px; letter-spacing: var(--track-label); }
+.rv-body { padding: var(--sp-4); min-width: 0; }
+.rv-body > * + * { margin-top: var(--sp-4); }
+.rv-body h1 { font-size: var(--fs-h1); }
+.rv-body .auth h1 { font-size: var(--fs-h1); letter-spacing: var(--track-h1); }

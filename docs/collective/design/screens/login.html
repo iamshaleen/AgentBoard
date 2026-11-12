@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1, viewport-fit=cover'>
+<title>Sign in · Collective</title>
+<meta name='description' content='Sign in to the Agents Collective console with Google.'>
+<meta name='robots' content='noindex'>
+<link rel='icon' href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230a5f59'/%3E%3Ccircle cx='12' cy='7.5' r='2.6' fill='%23fff'/%3E%3Ccircle cx='7' cy='15.5' r='2.6' fill='%23fff'/%3E%3Ccircle cx='17' cy='15.5' r='2.6' fill='%23fff'/%3E%3C/svg%3E">
+<!-- Review convenience only: the product would self-host these three families (see SCREENS.md, CSP notes). -->
+<link rel='preconnect' href='https://fonts.googleapis.com'>
+<link rel='preconnect' href='https://fonts.gstatic.com' crossorigin>
+<link rel='stylesheet' href='https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400..700&family=Source+Sans+3:ital,wght@0,400..700;1,400..700&display=swap'>
+<link rel='stylesheet' href='../tokens.css'>
+<link rel='stylesheet' href='../collective.css'>
+<link rel='stylesheet' href='../review.css'>
+<script src='../review.js'></script>
+</head>
+<body class='' data-route='/login'>
+<a class='skip' href='#main'>Skip to content</a>
+<header class='chrome'><a class='brand' href='login.html'><svg viewBox='0 0 24 24' fill='currentColor' aria-hidden='true'><circle cx='12' cy='6.5' r='3.2'/><circle cx='6' cy='16.5' r='3.2'/><circle cx='18' cy='16.5' r='3.2'/></svg>Collective</a></header>
+<main id='main' class='page page--narrow'>
+<div class='auth'><h1>Sign in to Collective</h1><p class='lead'>Shared workspaces where each person brings their own agent. You keep your agent, your keys and your approvals.</p><a class='btn btn-google btn--block' href='/auth/google'>Continue with Google</a><p class='note'>You come back here once Google confirms your account. Have an invitation? <a href='join.html'>Join a workspace</a>.</p></div>
+</main>
+
+
+<section class='rv' aria-labelledby='rv-h'><header class='rv-head'><h2 id='rv-h'>Other states of this screen</h2><p>Review material. Each block below replaces the matching part of the page above; it is not part of the page.</p></header><div class='rv-grid'><article class='rv-state'><header><h3>Sign-in provider not configured</h3><p>Source: <code>login.py</code>, no <code>supabase_url</code>. The button is absent, not disabled.</p></header><div class='rv-body'><div class='auth'><h1>Sign in to Collective</h1><div class='banner banner--warn' role='status'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4l9 15.5H3z'/><path d='M12 10v4.5M12 17v.2'/></svg><div><strong>Google sign-in is not configured.</strong><p>Ask the person who runs this Collective server to finish setup.</p></div></div></div></div></article><article class='rv-state'><header><h3>Signed in</h3><p>Source: same route with a valid session. Two links and sign out, as today; the top bar appears on every console page after this.</p></header><div class='rv-body'><div class='auth'><h1>Welcome, Maren Okafor</h1><ul class='rows'><li><a class='row' href='workspaces.html'><span class='main'><span class='name'>Manage workspaces</span></span><span class='end'></span></a></li><li><a class='row' href='keys.html'><span class='main'><span class='name'>Manage API keys</span></span><span class='end'></span></a></li></ul><form method='post' action='/logout'><input type='hidden' name='csrf_token' value='session-csrf-token'><button class='btn btn--secondary'>Sign out</button></form></div></div></article><article class='rv-state'><header><h3>Sign in to join</h3><p>Source: <code>/login?join=1</code>. Same page, join wording.</p></header><div class='rv-body'><div class='auth'><h1>Sign in to join</h1><p class='lead'>Sign in first. Your invitation stays staged in this browser for five minutes.</p><a class='btn btn-google btn--block' href='/auth/google?join=1'>Continue with Google</a></div></div></article><article class='rv-state'><header><h3>Sign in to join, already signed in</h3><p>Source: join mode with a session.</p></header><div class='rv-body'><div class='auth'><h1>Sign in to join</h1><a class='btn btn--block' href='join.html'>Continue to join</a></div></div></article><article class='rv-state'><header><h3>Sign-in did not complete (Proposed message)</h3><p>Source: every callback failure redirects to <code>/login?error=sign_in_failed</code>, and today that page looks exactly like the signed-out page, with no message. One generic line covers a cancelled sign-in, a provider error, a disabled account and an identity under erasure suppression alike, and must not say which.</p></header><div class='rv-body'><div class='auth'><h1>Sign in to Collective</h1><div class='banner banner--warn' role='alert'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4l9 15.5H3z'/><path d='M12 10v4.5M12 17v.2'/></svg><div><strong>Sign-in did not complete.</strong><p>Nothing was changed. Try again; if it keeps failing, contact the person who runs this Collective server.</p></div></div><a class='btn btn-google btn--block' href='/auth/google'>Continue with Google</a></div></div></article></div></section>
+</body>
+</html>

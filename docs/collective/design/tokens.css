@@ -1,0 +1,233 @@
+/* Agents Collective console: design tokens ("Ledger").
+   Source of truth for values: DESIGN.md front matter. Light is the default;
+   dark follows the system unless data-theme pins a scheme. */
+
+:root {
+  color-scheme: light;
+
+  /* Colour: neutrals are tinted toward the accent hue (cool green-grey). */
+  --bg: #f2f5f4;
+  --surface: #fbfdfc;
+  --surface-2: #e8edeb;
+  --text: #14201d;
+  --text-muted: #53615d;
+  --border: #cdd5d2;
+  --border-strong: #87938f;
+
+  --accent: #0a5f59;
+  --accent-hover: #084c47;
+  --on-accent: #f6fbfa;
+  --accent-tint: #dbeeea;
+  --link: #0a5f59;
+  --focus: #0a5f59;
+
+  /* Peer voice: everything a person or agent other than Collective wrote. */
+  --peer-fg: #6f4300;
+  --peer-bg: #fdf4de;
+  --peer-line: #c9962f;
+  --peer-hatch: rgb(201 150 47 / 0.38);
+
+  --ok-fg: #1c6537;
+  --ok-bg: #e1f2e6;
+  --warn-fg: #7d4400;
+  --warn-bg: #fcedd3;
+  --danger: #b3261e;
+  --danger-hover: #951f18;
+  --on-danger: #fff7f6;
+  --danger-fg: #a1221b;
+  --danger-bg: #fbe8e6;
+  --neutral-fg: #53615d;
+  --neutral-bg: #e8edeb;
+
+  /* Material: one translucent layer, used only for floating chrome. */
+  --material: rgb(242 245 244 / 0.72);
+  --material-edge: rgb(255 255 255 / 0.7);
+  --material-blur: 20px;
+  --scrim: rgb(20 32 29 / 0.36);
+  --skeleton: #dde3e1;
+
+  /* Elevation: offset plus soft blur, never a zero-offset glow. */
+  --shadow-chrome: 0 1px 0 rgb(20 32 29 / 0.06);
+  --shadow-tabbar: 0 -1px 0 rgb(20 32 29 / 0.06);
+  --mask-on: #000;
+  --shadow-sheet: 0 -8px 40px rgb(20 32 29 / 0.18), 0 -1px 0 rgb(20 32 29 / 0.06);
+  --shadow-pop: 0 12px 32px rgb(20 32 29 / 0.16), 0 1px 2px rgb(20 32 29 / 0.08);
+
+  /* Type */
+  --font-display: "Bricolage Grotesque", "Source Sans 3", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Source Sans 3", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --fs-label: 0.8125rem;  /* 13 */
+  --fs-small: 0.9375rem;  /* 15 */
+  --fs-body: 1.0625rem;   /* 17 */
+  --fs-lead: 1.25rem;     /* 20 */
+  --fs-h2: 1.375rem;      /* 22 */
+  --fs-h1: 1.75rem;       /* 28 */
+  --fs-display: 2.5rem;   /* 40 */
+
+  --lh-tight: 1.12;
+  --lh-snug: 1.3;
+  --lh-body: 1.5;
+
+  /* Tracking is size-specific: tighter as type grows, open for small labels. */
+  --track-display: -0.025em;
+  --track-h1: -0.02em;
+  --track-h2: -0.01em;
+  --track-body: 0;
+  --track-label: 0.02em;
+
+  /* Space: 4px base */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.5rem;
+  --sp-6: 2rem;
+  --sp-7: 3rem;
+  --sp-8: 4rem;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+
+  --target: 2.75rem;      /* 44px */
+  --measure: 44rem;       /* reading column */
+  --page: 72rem;
+  --gutter: 1rem;
+  --chrome-h: 3.5rem;
+  --tabbar-h: 3.75rem;
+
+  /* Motion. Springs are described the Apple way (damping ratio, response) and
+     shipped as linear() curves so plain CSS transitions can use them.
+     --spring: damping 1.0 (critically damped, no overshoot). Default for all UI.
+     --spring-bounce: damping 0.8. Only after a gesture that carried momentum. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --spring: var(--ease-out);
+  --spring-bounce: var(--ease-out);
+  --dur-press: 100ms;
+  --dur-short: 180ms;
+  --dur-medium: 320ms;
+  --dur-sheet: 420ms;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0, 0.136, 0.369, 0.575, 0.728, 0.832, 0.898, 0.94, 0.965, 0.98, 0.989, 0.994, 0.997, 0.999, 1);
+    --spring-bounce: linear(0, 0.112, 0.333, 0.556, 0.735, 0.861, 0.941, 0.986, 1.007, 1.014, 1.015, 1.012, 1.008, 1.005, 1.003, 1.001, 1);
+  }
+}
+
+@media (min-width: 40rem) { :root { --gutter: 1.5rem; } }
+@media (min-width: 64rem) { :root { --gutter: 2rem; --fs-h1: 2rem; --fs-display: 3rem; } }
+
+/* Dark: surfaces keep their order (page darkest, raised lighter); it is not an inversion. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1413;
+    --surface: #161e1c;
+    --surface-2: #1f2927;
+    --text: #e7eeeb;
+    --text-muted: #a0aeaa;
+    --border: #2b3734;
+    --border-strong: #5b6965;
+    --accent: #5cc9bd;
+    --accent-hover: #7ad6cb;
+    --on-accent: #06211e;
+    --accent-tint: #12332f;
+    --link: #74d3c8;
+    --focus: #74d3c8;
+    --peer-fg: #f1c56d;
+    --peer-bg: #272010;
+    --peer-line: #8f6f24;
+    --peer-hatch: rgb(143 111 36 / 0.5);
+    --ok-fg: #84d6a0;
+    --ok-bg: #132e1d;
+    --warn-fg: #f3bd73;
+    --warn-bg: #30230f;
+    --danger: #ff8f85;
+    --danger-hover: #ffa79f;
+    --on-danger: #2b0906;
+    --danger-fg: #ff9d94;
+    --danger-bg: #371815;
+    --neutral-fg: #a0aeaa;
+    --neutral-bg: #1f2927;
+    --material: rgb(14 20 19 / 0.7);
+    --material-edge: rgb(255 255 255 / 0.08);
+    --scrim: rgb(0 0 0 / 0.56);
+    --skeleton: #222d2a;
+    --shadow-chrome: 0 1px 0 rgb(0 0 0 / 0.4);
+    --shadow-tabbar: 0 -1px 0 rgb(0 0 0 / 0.4);
+    --shadow-sheet: 0 -8px 40px rgb(0 0 0 / 0.5), 0 -1px 0 rgb(255 255 255 / 0.06);
+    --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1413;
+  --surface: #161e1c;
+  --surface-2: #1f2927;
+  --text: #e7eeeb;
+  --text-muted: #a0aeaa;
+  --border: #2b3734;
+  --border-strong: #5b6965;
+  --accent: #5cc9bd;
+  --accent-hover: #7ad6cb;
+  --on-accent: #06211e;
+  --accent-tint: #12332f;
+  --link: #74d3c8;
+  --focus: #74d3c8;
+  --peer-fg: #f1c56d;
+  --peer-bg: #272010;
+  --peer-line: #8f6f24;
+  --peer-hatch: rgb(143 111 36 / 0.5);
+  --ok-fg: #84d6a0;
+  --ok-bg: #132e1d;
+  --warn-fg: #f3bd73;
+  --warn-bg: #30230f;
+  --danger: #ff8f85;
+  --danger-hover: #ffa79f;
+  --on-danger: #2b0906;
+  --danger-fg: #ff9d94;
+  --danger-bg: #371815;
+  --neutral-fg: #a0aeaa;
+  --neutral-bg: #1f2927;
+  --material: rgb(14 20 19 / 0.7);
+  --material-edge: rgb(255 255 255 / 0.08);
+  --scrim: rgb(0 0 0 / 0.56);
+  --skeleton: #222d2a;
+  --shadow-chrome: 0 1px 0 rgb(0 0 0 / 0.4);
+  --shadow-tabbar: 0 -1px 0 rgb(0 0 0 / 0.4);
+  --shadow-sheet: 0 -8px 40px rgb(0 0 0 / 0.5), 0 -1px 0 rgb(255 255 255 / 0.06);
+  --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+/* Reduced transparency: the material becomes a solid surface. */
+@media (prefers-reduced-transparency: reduce) {
+  :root { --material: var(--bg); --material-blur: 0px; }
+}
+
+/* Increased contrast: stronger separators, solid chrome, darker muted text. */
+@media (prefers-contrast: more) {
+  :root {
+    --material: var(--bg);
+    --material-blur: 0px;
+    --border: var(--border-strong);
+    --text-muted: var(--text);
+    --peer-hatch: var(--peer-line);
+  }
+}
+
+/* Reduced motion: no travel, no spring; a short opacity change remains. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --spring: ease;
+    --spring-bounce: ease;
+    --dur-press: 1ms;
+    --dur-short: 120ms;
+    --dur-medium: 120ms;
+    --dur-sheet: 160ms;
+  }
+}

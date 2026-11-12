@@ -563,6 +563,7 @@ HTTP_EXEMPT = frozenset(
         "/readyz",
         "/join/_forms.js",
         "/console/_workspace-restore.js",
+        "/console/_assets/{asset_name}",
         "/.well-known/agent-card.json",
         "/.well-known/oauth-authorization-server",
         "/.well-known/oauth-protected-resource/mcp",

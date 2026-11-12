@@ -5,11 +5,19 @@ from __future__ import annotations
 import html
 import json
 import re
+from datetime import UTC, datetime
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from agents_collective.api.console_ui import (
+    badge,
+    document,
+    mono,
+    privacy_href,
+    with_ui_assets,
+)
 from agents_collective.auth.api_keys import (
     issue_api_key,
     list_api_keys,
@@ -19,6 +27,7 @@ from agents_collective.auth.api_keys import (
 from agents_collective.auth.login import console_cookie_names
 from agents_collective.auth.principal import reject_query_credentials
 from agents_collective.auth.sessions import ConsolePrincipal, require_console_user
+from agents_collective.db import utcnow
 from agents_collective.errors import RateLimited, Unauthorized, ValidationFailed
 from agents_collective.security.buckets import RateLimitExceeded
 from agents_collective.security.csrf import require_csrf
@@ -121,12 +130,25 @@ def _csrf(request: Request, owner: ConsolePrincipal, data: dict[str, object]) ->
     )
 
 
-def _page(body: str, *, status_code: int = 200) -> HTMLResponse:
+def _page(
+    body: str,
+    *,
+    logout_csrf: str | None = None,
+    status_code: int = 200,
+    show_privacy: str | None = None,
+    title: str = "API keys",
+) -> HTMLResponse:
     return HTMLResponse(
-        "<!doctype html><html><head><meta charset='utf-8'><title>API keys</title></head>"
-        f"<body><main>{body}</main></body></html>",
+        document(
+            title=title, body=body, nav="keys", show_privacy=show_privacy, logout_csrf=logout_csrf
+        ),
         status_code=status_code,
-        headers=_HTML_HEADERS,
+        headers={
+            **_HTML_HEADERS,
+            "Content-Security-Policy": with_ui_assets(
+                _HTML_HEADERS["Content-Security-Policy"], logout_csrf=logout_csrf
+            ),
+        },
     )
 
 
@@ -142,23 +164,59 @@ async def keys_page(request: Request) -> Response:
     csrf = html.escape(owner.csrf_token, quote=True)
     hidden = f"<input type='hidden' name='csrf_token' value='{csrf}'>"
     rows = ""
+    now = utcnow()
     for key in keys:
         meta = key.as_dict()
-        description = html.escape(json.dumps(meta))
         key_id = html.escape(key.id, quote=True)
+        expires_at = datetime.fromisoformat(str(meta["expires_at"])).astimezone(UTC)
+        status = (
+            "Revoked"
+            if meta["revoked_at"] is not None
+            else "Expired"
+            if expires_at <= now
+            else "Active"
+        )
+        tone = "danger" if status == "Revoked" else "warn" if status == "Expired" else "ok"
+        last_used = (
+            "Never used"
+            if meta["last_used_at"] is None
+            else "Last used " + str(meta["last_used_at"])
+        )
         rows += (
-            f"<li><pre>{description}</pre><form method='post' "
+            "<li class='row-item'><div class='row row--stack'><div class='main'>"
+            "<strong class='mono'>"
+            + html.escape(str(meta["name"]))
+            + "</strong><div class='sub'>ID "
+            + mono(str(meta["id"]))
+            + " · Created "
+            + html.escape(str(meta["created_at"]))
+            + " · Expires "
+            + html.escape(str(meta["expires_at"]))
+            + "</div><div class='sub'>"
+            + html.escape(last_used)
+            + "</div></div><div class='end'>"
+            + badge(status, tone)
+            + f"</div><form method='post' "
             f"action='/console/api/api-keys/{key_id}/revoke'>"
-            f"{hidden}<button>Revoke</button></form></li>"
+            f"{hidden}<button class='btn btn--secondary btn--small'>Revoke</button>"
+            "</form></div></li>"
         )
     return _page(
-        "<h1>API keys</h1><a href='/login'>Account</a><ul>" + rows + "</ul>"
+        "<header class='title'><h1>API keys</h1></header><p><a href='/login'>Account</a></p>"
+        + (
+            "<ul class='rows'>" + rows + "</ul>"
+            if rows
+            else "<div class='empty'><p>No API keys.</p></div>"
+        )
+        + "<section class='section'><h2>Create an API key</h2>"
         "<form method='post' action='/console/api/api-keys'>"
         + hidden
-        + "<label>Name <input name='name' required maxlength='40'></label>"
-        "<label>Lifetime in days <input name='expires_in_days' type='number' min='1' "
+        + "<label class='field'>Name <input name='name' required maxlength='40'></label>"
+        "<label class='field'>Lifetime in days <input name='expires_in_days' type='number' min='1' "
         f"max='{request.app.state.settings.api_key_max_ttl_days}'></label>"
-        "<button>Create API key</button></form>"
+        "<button class='btn'>Create API key</button></form></section>",
+        logout_csrf=owner.csrf_token,
+        show_privacy=privacy_href(request.app.state.settings),
     )
 
 
@@ -186,14 +244,19 @@ async def create_key(request: Request) -> Response:
     request.state.collective_audited = True
     if form:
         return _page(
-            "<h1>API key created</h1><p>Copy this key now. It is shown once.</p><pre>"
+            "<h1>API key created</h1><p>Copy this key now. It is shown once.</p>"
+            "<div class='secret'><div class='label'><span>API key</span>"
+            "<span>Shown once</span></div><pre>"
             + html.escape(issued.full_key)
-            + "</pre><p>"
+            + "</pre></div><p>"
             + html.escape(issued.metadata.id)
             + " · "
             + html.escape(issued.metadata.expires_at.isoformat())
             + "</p><a href='/console/keys'>Manage API keys</a>",
             status_code=201,
+            logout_csrf=owner.csrf_token,
+            show_privacy=privacy_href(request.app.state.settings),
+            title="API key created",
         )
     return JSONResponse({**issued.metadata.as_dict(), "full_key": issued.full_key}, status_code=201)
 

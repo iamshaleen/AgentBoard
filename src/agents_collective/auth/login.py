@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agents_collective.api.console_ui import document, with_ui_assets
 from agents_collective.auth.sessions import (
     ConsolePrincipal,
     consume_pending,
@@ -109,44 +110,61 @@ async def login_page(request: Request, authenticated: str | None = None) -> HTML
         principal = await require_console_user(
             request.app.state.sessionmaker, settings, inputs.cookies.get(session_cookie)
         )
+    logout_csrf = principal.csrf_token if principal else None
     if join_mode:
         content = (
-            "<a href='/join'>Continue to join</a>"
+            "<a class='btn btn--block' href='/join'>Continue to join</a>"
             if principal
-            else "<a href='/auth/google?join=1'>Continue with Google</a>"
+            else (
+                "<a class='btn btn-google btn--block' href='/auth/google?join=1'>"
+                "Continue with Google</a>"
+            )
             if settings.supabase_url
             else "<p>Google sign-in is not configured.</p>"
         )
-        body = (
-            "<!doctype html><html><head><meta charset='utf-8'><title>Join workspace</title>"
-            "</head><body><main><h1>Sign in to join</h1>" + content + "</main></body></html>"
+        body = document(
+            title="Join workspace",
+            body="<section class='auth'><h1>Sign in to join</h1>" + content + "</section>",
+            narrow=True,
+            brand=True,
+            logout_csrf=logout_csrf,
         )
     elif principal:
         label = html.escape(principal.display_name or principal.email or "Signed in")
         csrf = html.escape(principal.csrf_token)
-        body = (
-            f"<!doctype html><html><head><meta charset='utf-8'><title>Collective</title></head>"
-            f"<body><main><h1>Welcome, {label}</h1><form method='post' action='/logout'>"
-            f"<input type='hidden' name='csrf_token' value='{csrf}'>"
-            "<button>Sign out</button></form><a href='/console/keys'>Manage API keys</a> "
-            "<a href='/console/workspaces'>Manage workspaces</a>"
-            "</main></body></html>"
+        body = document(
+            title="Account",
+            body=(
+                f"<section class='auth'><h1>Welcome, {label}</h1>"
+                "<form method='post' action='/logout'>"
+                f"<input type='hidden' name='csrf_token' value='{csrf}'>"
+                "<button class='btn btn--secondary'>Sign out</button></form>"
+                "<p><a href='/console/keys'>Manage API keys</a></p> "
+                "<p><a href='/console/workspaces'>Manage workspaces</a></p></section>"
+            ),
+            narrow=True,
+            brand=True,
+            logout_csrf=logout_csrf,
         )
     else:
         if settings.supabase_url:
-            content = "<a href='/auth/google'>Continue with Google</a>"
+            content = (
+                "<a class='btn btn-google btn--block' href='/auth/google'>Continue with Google</a>"
+            )
         else:
             content = "<p>Google sign-in is not configured.</p>"
-        body = (
-            "<!doctype html><html><head><meta charset='utf-8'><title>Sign in</title></head>"
-            f"<body><main><h1>Sign in to Collective</h1>{content}</main></body></html>"
+        body = document(
+            title="Sign in",
+            body=f"<section class='auth'><h1>Sign in to Agents Collective</h1>{content}</section>",
+            narrow=True,
+            brand=True,
         )
     response = HTMLResponse(
         body,
         headers={
-            "Content-Security-Policy": (
-                "default-src 'none'; style-src 'none'; form-action 'self'; "
-                "base-uri 'none'; frame-ancestors 'none'"
+            "Content-Security-Policy": with_ui_assets(
+                "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+                logout_csrf=logout_csrf,
             ),
             "Cache-Control": "no-store",
             # Native same-origin logout forms need a non-null Origin for strict CSRF.

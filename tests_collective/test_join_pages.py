@@ -140,17 +140,21 @@ async def test_mounted_console_create_is_once_only_and_pages_are_privacy_safe(  
         assert "email" not in listed.text and peer.user_id not in listed.text
         members_page = await client.get(f"/console/workspaces/{wid}/members")
         assert "data-kind='mutation'" in members_page.text
-        assert "<button>Save note</button>" in members_page.text
+        assert re.search(r"<button\b[^>]*>Save note</button>", members_page.text)
         page = await client.get(f"/console/workspaces/{wid}/invites")
         assert "rel='next'" in page.text
         assert payload["link"] not in page.text and payload["code"] not in page.text
-        next_match = re.search(r"href='([^']+)'", page.text)
+        next_match = re.search(r"rel='next' href='([^']+)'", page.text)
         assert next_match is not None
         next_url = html.unescape(next_match.group(1))
         next_page = await client.get(f"/console/workspaces/{wid}/invites{next_url}")
         assert next_page.status_code == 200
-        assert next_page.text.count("<li>") == 1
-        assert next_page.text.count("<li>") == 1
+        revoke_forms = re.findall(
+            rf"<form method='post' action='/console/api/workspaces/{wid}"
+            r"/invites/[0-9a-f-]{36}/revoke'",
+            next_page.text,
+        )
+        assert len(revoke_forms) == 1
         script = await client.get("/join/_forms.js")
         assert script.status_code == 200
         for contract in (
@@ -904,9 +908,9 @@ async def test_mounted_transfer_empty_candidates_explained_and_disabled(workspac
         client.cookies.set("ac_session", owner.credential)
         page = await client.get(f"/console/workspaces/{wid}/members")
         assert "No other active members are available for ownership transfer." in page.text
-        assert "<button disabled>Transfer ownership</button>" in page.text
+        assert re.search(r"<button\b[^>]*\bdisabled\b[^>]*>Transfer ownership</button>", page.text)
         assert "<input name='member_id'" not in page.text
-        assert not re.search(r"<option value='[^']+'>", page.text)
+        assert not re.search(r"<option value='[^']+'>", page.text.split("<main", 1)[1])
 
 
 @pytest.mark.parametrize(

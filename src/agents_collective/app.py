@@ -39,6 +39,8 @@ from agents_collective.api.console_erasure import router as console_erasure_rout
 from agents_collective.api.console_keys import router as console_keys_router
 from agents_collective.api.console_members import router as console_members_router
 from agents_collective.api.console_privacy import router as console_privacy_router
+from agents_collective.api.console_ui import router as console_ui_router
+from agents_collective.api.console_ui import with_ui_assets
 from agents_collective.api.console_workspaces import router as console_workspaces_router
 from agents_collective.api.join import router as join_router
 from agents_collective.api.schemas import TASK_SUBMIT_WIRE_BYTES
@@ -255,6 +257,7 @@ class SecurityHeadersMiddleware:
                 headers = MutableHeaders(scope=message)
                 apply_security_headers(headers, hsts=self.hsts)
                 path = scope.get("path", "")
+                is_html = headers.get("content-type", "").lower().startswith("text/html")
                 if (
                     path.startswith("/join/")
                     or path == "/join"
@@ -262,16 +265,22 @@ class SecurityHeadersMiddleware:
                 ):
                     headers["Cache-Control"] = "no-store"
                     headers["Referrer-Policy"] = "no-referrer"
-                    headers["Content-Security-Policy"] = (
+                    policy = (
                         "default-src 'none'; script-src 'self'; connect-src 'self'; "
                         "form-action 'self'; "
                         "base-uri 'none'; frame-ancestors 'none'"
                     )
+                    headers["Content-Security-Policy"] = (
+                        with_ui_assets(policy) if is_html else policy
+                    )
                 elif path.startswith("/console/workspaces/") and path.endswith("/invites"):
                     headers["Cache-Control"] = "no-store"
-                    headers["Content-Security-Policy"] = (
+                    policy = (
                         "default-src 'none'; script-src 'self'; connect-src 'self'; "
                         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+                    )
+                    headers["Content-Security-Policy"] = (
+                        with_ui_assets(policy) if is_html else policy
                     )
             await send(message)
 
@@ -762,6 +771,7 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.include_router(console_members_router)
     app.include_router(console_privacy_router)
     app.include_router(console_erasure_router)
+    app.include_router(console_ui_router)
     app.include_router(join_router)
     app.include_router(login_router)
     store = OAuthTokenStore(app.state.sessionmaker, resolved)

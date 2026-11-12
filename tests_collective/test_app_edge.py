@@ -729,6 +729,7 @@ async def test_oauth_integration_adds_only_reviewed_public_surface(
         ("/console/api/workspaces/{workspace_id}/transfer-owner", ("POST",)),
         ("/join/_forms.js", ("GET",)),
         ("/console/_workspace-restore.js", ("GET",)),
+        ("/console/_assets/{asset_name}", ("GET",)),
         ("/join", ("GET",)),
         ("/join", ("POST",)),
         ("/join/accept", ("POST",)),

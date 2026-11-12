@@ -5,15 +5,28 @@ from __future__ import annotations
 import html
 import json
 import re
-from base64 import b64encode
 from datetime import UTC, datetime
-from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from agents_collective.api.console_ui import (
+    badge,
+    crumbs,
+    document,
+    legend,
+    mono,
+    peer_block,
+    peer_inline,
+    privacy_href,
+    row_link,
+    sheet,
+    sheet_trigger,
+    with_ui_assets,
+    ws_nav,
+)
 from agents_collective.api.operations import run_console_operation
 from agents_collective.auth.principal import reject_query_credentials
 from agents_collective.errors import RateLimited, Unauthorized, ValidationFailed
@@ -32,21 +45,6 @@ _PAGE_HEADERS = {
     ),
 }
 _MAX_BODY_BYTES = 32768
-_HISTORY_STYLE = """
-.audit-history { max-inline-size: 48rem; margin-inline: auto; padding: 1rem; }
-.audit-timeline { padding-inline-start: 2rem; }
-.audit-timeline li {
-    border-inline-start: 1px solid GrayText;
-    padding-block: .15rem 1.15rem;
-    padding-inline-start: .85rem;
-    overflow-wrap: anywhere;
-}
-.audit-timeline li:last-child { padding-block-end: .15rem; }
-.audit-timeline li::marker { font-variant-numeric: tabular-nums; }
-.audit-timeline p { margin: .3rem 0 0; line-height: 1.45; }
-.audit-timeline time { font-variant-numeric: tabular-nums; }
-"""
-_HISTORY_STYLE_HASH = b64encode(sha256(_HISTORY_STYLE.encode()).digest()).decode("ascii")
 _RESTORE_SCRIPT_PATH = "/console/_workspace-restore.js"
 _RESTORE_SCRIPT = """
 window.addEventListener("pagehide", (event) => {
@@ -136,24 +134,29 @@ async def _body(request: Request, *, max_bytes: int = _MAX_BODY_BYTES) -> bytes:
 
 
 def _page(
-    body: str, *, status: int = 200, refresh_on_restore: bool = False, history: bool = False
+    body: str,
+    *,
+    logout_csrf: str | None = None,
+    status: int = 200,
+    refresh_on_restore: bool = False,
+    title: str = "Workspaces",
+    nav: str | None = "workspaces",
+    show_privacy: str | None = None,
 ) -> HTMLResponse:
     headers = _PAGE_HEADERS.copy()
-    script = ""
-    style = ""
-    main_class = ""
-    if history:
-        headers["Content-Security-Policy"] += f"; style-src 'sha256-{_HISTORY_STYLE_HASH}'"
-        style = f"<style>{_HISTORY_STYLE}</style>"
-        main_class = " class='audit-history'"
-    if refresh_on_restore:
-        headers["Content-Security-Policy"] += "; script-src 'self'"
-        script = f"<script src='{_RESTORE_SCRIPT_PATH}' defer></script>"
+    headers["Content-Security-Policy"] = with_ui_assets(
+        headers["Content-Security-Policy"], logout_csrf=logout_csrf
+    )
+    scripts = (_RESTORE_SCRIPT_PATH,) if refresh_on_restore else ()
     return HTMLResponse(
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>Workspaces</title>{style}</head><body>"
-        f"<main{main_class}>{body}</main>{script}</body></html>",
+        document(
+            title=title,
+            body=body,
+            nav=nav,
+            show_privacy=show_privacy,
+            scripts=scripts,
+            logout_csrf=logout_csrf,
+        ),
         status_code=status,
         headers=headers,
     )
@@ -167,32 +170,45 @@ async def workspace_restore_script() -> Response:
 def _list_html(data: dict[str, Any], csrf: str, limit: int = 20) -> str:
     items = data["items"]
     rows = "".join(
-        "<li><a href='/console/workspaces/"
-        + html.escape(item["id"], quote=True)
-        + "'>"
-        + html.escape(item["name"])
-        + "</a> · "
-        + html.escape(item["role"])
-        + (" · Content scan flagged" if item["secret_scan"] == "suspected" else "")  # noqa: S105
-        + "</li>"
+        row_link(
+            "/console/workspaces/" + item["id"],
+            peer_inline(item["name"]),
+            badge(item["role"])
+            + (
+                badge("Content scan flagged", "warn")
+                if item["secret_scan"] == "suspected"  # noqa: S105
+                else ""
+            ),
+        )
         for item in items
     )
+    if items:
+        listing = legend() + f"<ul class='rows'>{rows}</ul>"
+    else:
+        listing = (
+            "<div class='empty'><strong>You are not in any workspace yet</strong>"
+            "<p>Create one on this page, or join one with an invitation link or code.</p></div>"
+        )
     next_link = ""
     if data["next_cursor"] is not None:
         url = "/console/workspaces?" + urlencode({"cursor": data["next_cursor"], "limit": limit})
-        next_link = "<a rel='next' href='" + html.escape(url, quote=True) + "'>Next page</a>"
+        next_link = (
+            "<div class='pager'><a rel='next' href='"
+            + html.escape(url, quote=True)
+            + "'>Next page</a></div>"
+        )
     token = html.escape(csrf, quote=True)
     return (
-        "<h1>Your workspaces</h1><a href='/console/agents'>Your agents</a>"
-        "<p><a href='/join'>Join a workspace</a></p><ul>"
-        + rows
-        + "</ul>"
+        "<h1>Your workspaces</h1><div class='split'><div class='col'>"
+        + listing
         + next_link
-        + "<h2>Create workspace</h2><form method='post' action='/console/api/workspaces'>"
+        + "<p><a href='/join'>Join a workspace</a></p></div>"
+        "<aside class='rail'><section class='section'><h2>Create workspace</h2>"
+        "<div class='form--well'><form method='post' action='/console/api/workspaces'>"
         f"<input type='hidden' name='csrf_token' value='{token}'>"
-        "<label>Name <input name='name' required maxlength='80'></label>"
-        "<label>Brief <textarea name='brief' maxlength='8192'></textarea></label>"
-        "<button>Create workspace</button></form>"
+        "<label class='field'>Name <input name='name' required maxlength='80'></label>"
+        "<label class='field'>Brief <textarea name='brief' maxlength='8192'></textarea></label>"
+        "<button class='btn'>Create workspace</button></form></div></section></aside></div>"
     )
 
 
@@ -207,6 +223,8 @@ async def _html_list(request: Request) -> Response:
     return _page(
         _list_html(data, csrf, int(request.query_params.get("limit", "20"))),
         refresh_on_restore=True,
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
     )
 
 
@@ -227,37 +245,48 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
     except Unauthorized:
         return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
     warning = (
-        "<p role='status'>Content scan flagged</p>"
+        "<p role='status'>" + badge("Content scan flagged", "warn") + "</p>"
         if data["secret_scan"] == "suspected"  # noqa: S105
         else ""
     )
     workspace_root = f"/console/workspaces/{data['id']}"
-    delete_form = (
-        _delete_form(workspace_root + "/delete", csrf, "workspace", data["id"])
-        if data["role"] == "owner"
-        else ""
-    )
+    name_html = peer_inline(data["name"])
+    rail = ""
+    popup = ""
+    if data["role"] == "owner":
+        rail = (
+            "<aside class='rail'><section class='section'><h2>Delete workspace</h2>"
+            "<p class='note'>Only the owner can delete. Transfer ownership first if the group "
+            "should carry on without you.</p>"
+            + sheet_trigger("del-workspace", "Delete workspace")
+            + "</section></aside>"
+        )
+        popup = sheet(
+            "del-workspace",
+            "Delete this workspace?",
+            f"<p>Everyone loses access to <strong>{name_html}</strong>, its tasks and results.</p>"
+            "<p class='note'>This cannot be undone. As owner you keep a read-only deleted "
+            "history.</p>",
+            _delete_form(workspace_root + "/delete", csrf, "workspace", data["id"]),
+            "Keep workspace",
+        )
     return _page(
-        "<h1>"
-        + html.escape(data["name"])
-        + "</h1>"
+        crumbs(("/console/workspaces", "Workspaces"), (None, name_html))
+        + f"<header class='title'><h1>{name_html}</h1><div class='meta'><span>Your role</span>"
+        + badge(data["role"])
+        + "</div></header>"
         + warning
-        + "<p>Role: "
-        + html.escape(data["role"])
-        + "</p><nav aria-label='Workspace management'><a href='/console/workspaces/"
-        + html.escape(data["id"], quote=True)
-        + "/invites'>Invitations</a> · <a href='/console/workspaces/"
-        + html.escape(data["id"], quote=True)
-        + "/members'>Members</a> · <a href='/console/workspaces/"
-        + html.escape(data["id"], quote=True)
-        + "/tasks'>Tasks</a> · <a href='/console/agents'>Your agents</a>"
-        + f" · <a href='{workspace_root}/history'>History</a>"
-        + f" · <a href='{workspace_root}/deleted-history'>Deleted task history</a></nav>"
-        + delete_form
-        + "<h2>Brief</h2><pre>"
-        + html.escape(data["brief"])
-        + "</pre><a href='/console/workspaces'>Back to workspaces</a>",
+        + ws_nav(data["id"], "overview", show_invites=data["role"] in {"owner", "admin"})
+        + legend()
+        + "<div class='split'><div class='col'><section class='section'><h2>Brief</h2>"
+        + peer_block("Untrusted peer text · workspace brief", data["brief"])
+        + "</section></div>"
+        + rail
+        + "</div>"
+        + popup,
         refresh_on_restore=True,
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
     )
 
 
@@ -266,9 +295,17 @@ def _delete_form(action: str, csrf: str, resource: str, resource_id: str) -> str
         f"<form method='post' action='{html.escape(action, quote=True)}'>"
         f"<input type='hidden' name='csrf_token' value='{html.escape(csrf, quote=True)}'>"
         f"<input type='hidden' name='idempotency_key' value='delete:{resource_id}'>"
-        "<label><input type='checkbox' name='confirmed' value='true' required> "
-        f"Confirm {resource} deletion</label><button>Delete {resource}</button></form>"
+        "<label class='check check--danger'>"
+        "<input type='checkbox' name='confirmed' value='true' required> "
+        f"Confirm {resource} deletion</label>"
+        f"<button class='btn btn--danger'>Delete {resource}</button></form>"
     )
+
+
+_HISTORY_LABELS = {
+    "member.role_changed": "Member role changed",
+    "workspace.deleted": "Workspace deleted",
+}
 
 
 async def _history_page(
@@ -280,7 +317,7 @@ async def _history_page(
     security = await _security(request)
     if not security.credential:
         return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
-    data, _ = await run_console_operation(
+    data, csrf = await run_console_operation(
         request,
         name,
         security,
@@ -288,6 +325,21 @@ async def _history_page(
         target_id=task_id,
     )
     title = "Deleted history" if name.startswith("deleted_") else "Audit history"
+    current_nav = "deleted" if name.startswith("deleted_") else "history"
+    context = ""
+    if data["workspace_retired"]:
+        retained_name = data["retained_workspace_name"]
+        label = f"{peer_inline(retained_name)} " if retained_name else ""
+        context = f"<p>Workspace {label}{mono(workspace_id)}</p>"
+        root = f"/console/workspaces/{html.escape(workspace_id, quote=True)}"
+        nav = (
+            "<nav class='wsnav' aria-label='Workspace sections'><ul>"
+            "<li><a href='/console/workspaces'>Workspaces</a></li>"
+            f"<li><a href='{root}/deleted-history'>Deleted task history</a></li>"
+            "</ul></nav>"
+        )
+    else:
+        nav = ws_nav(workspace_id, current_nav)
     if not data["items"]:
         if name == "deleted_history" and not data["workspace_retired"]:
             empty = "No deleted tasks in this workspace."
@@ -295,16 +347,34 @@ async def _history_page(
             empty = "No history for this deleted task."
         else:
             empty = "No workspace history to show."
-        return _page(f"<h1>{title}</h1><p>{empty}</p>", history=True)
-    body = f"<h1>{title}</h1><ol class='audit-timeline'>"
+        return _page(
+            f"<h1>{title}</h1>{context}{nav}<div class='empty'><p>{empty}</p></div>",
+            refresh_on_restore=True,
+            title=title,
+            logout_csrf=csrf,
+            show_privacy=privacy_href(request.app.state.settings),
+        )
+    body = f"<h1>{title}</h1>{context}{nav}<ol class='timeline'>"
     for item in data["items"]:
         timestamp = datetime.fromisoformat(item["at"]).astimezone(UTC)
+        actor_class = {"Agent": "is-agent", "System": "is-system"}.get(item["actor"])
+        classes = [
+            value
+            for value in (actor_class, "is-delete" if item["action"].endswith(".deleted") else None)
+            if value
+        ]
+        class_attr = " class='" + " ".join(classes) + "'" if classes else ""
         body += (
-            f"<li><strong>{html.escape(item['action'])}</strong>"
-            f"<p>{html.escape(item['actor'])} · "
+            f"<li{class_attr}><div class='when'>{badge(item['actor'], 'outline')}"
             f"<time datetime='{html.escape(item['at'], quote=True)}'>"
-            f"{timestamp:%Y-%m-%d %H:%M:%S} UTC</time></p>"
+            f"{timestamp:%Y-%m-%d %H:%M:%S} UTC</time>"
+            f"<span class='code'>{html.escape(item['action'])}</span></div>"
         )
+        action_label = _HISTORY_LABELS.get(item["action"])
+        if action_label:
+            body += f"<strong>{action_label}</strong>"
+        if item["affected_member_id"]:
+            body += f"<p>Affected member {mono(item['affected_member_id'])}</p>"
         if name == "deleted_history" and item["task_id"] is not None:
             body += (
                 f" <a href='/console/workspaces/{html.escape(workspace_id, quote=True)}"
@@ -316,8 +386,14 @@ async def _history_page(
         page = urlencode(
             {"cursor": data["next_cursor"], "limit": request.query_params.get("limit", "20")}
         )
-        body += f"<a href='?{html.escape(page, quote=True)}'>Next</a>"
-    return _page(body, history=True)
+        body += f"<div class='pager'><a href='?{html.escape(page, quote=True)}'>Next</a></div>"
+    return _page(
+        body,
+        refresh_on_restore=True,
+        title=title,
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
+    )
 
 
 @router.get("/console/workspaces/{workspace_id}/history", response_model=None)

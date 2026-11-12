@@ -9,11 +9,28 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from agents_collective.api.console_ui import (
+    INVITE_BATCH_HREF,
+    badge,
+    crumbs,
+    document,
+    legend,
+    mono,
+    peer_inline,
+    privacy_href,
+    row_item,
+    with_ui_assets,
+    ws_nav,
+)
 from agents_collective.api.console_workspaces import _body, _security
 from agents_collective.api.operations import run_console_operation
 from agents_collective.errors import Unauthorized
 
 router = APIRouter()
+_SECONDARY = "btn btn--secondary btn--small"
+_DANGER = "btn btn--danger-outline"
+_DANGER_SMALL = "btn btn--danger-outline btn--small"
+_INVITE_TONES = {"active": "ok", "revoked": "danger"}
 _HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "same-origin",
@@ -25,14 +42,24 @@ _HEADERS = {
 }
 
 
-def _page(body: str) -> HTMLResponse:
+def _page(
+    body: str, *, logout_csrf: str, show_privacy: str | None = None, invites: bool = False
+) -> HTMLResponse:
     return HTMLResponse(
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Workspace members</title></head><body><main>"
-        + body
-        + "</main><script src='/join/_forms.js' defer></script></body></html>",
-        headers=_HEADERS,
+        document(
+            title="Invitations" if invites else "Workspace members",
+            body=body,
+            nav="workspaces",
+            logout_csrf=logout_csrf,
+            show_privacy=show_privacy,
+            scripts=("/join/_forms.js", INVITE_BATCH_HREF) if invites else ("/join/_forms.js",),
+        ),
+        headers={
+            **_HEADERS,
+            "Content-Security-Policy": with_ui_assets(
+                _HEADERS["Content-Security-Policy"], logout_csrf=logout_csrf
+            ),
+        },
     )
 
 
@@ -40,17 +67,43 @@ def _token(csrf: str) -> str:
     return html.escape(csrf, quote=True)
 
 
-def _form(action: str, csrf: str, fields: str, label: str, *, kind: str = "mutation") -> str:
+def _form(
+    action: str,
+    csrf: str,
+    fields: str,
+    label: str,
+    *,
+    kind: str = "mutation",
+    button_class: str | None = None,
+) -> str:
+    css = "" if button_class is None else f" class='{html.escape(button_class)}'"
     disabled = " disabled" if kind == "invite-create" else ""
     return (
         f"<form method='post' action='{html.escape(action, quote=True)}' data-kind='{kind}'>"
         f"<input type='hidden' name='csrf_token' value='{_token(csrf)}'>{fields}"
-        f"<button{disabled}>{html.escape(label)}</button></form>"
+        f"<button{css}{disabled}>{html.escape(label)}</button></form>"
     )
 
 
+def _invite_date(item: dict[str, Any]) -> str:
+    """The date that matters for the invitation's state, as a mono YYYY-MM-DD."""
+    state = item["state"]
+    if state == "revoked":
+        label, stamp = "Revoked", item["revoked_at"]
+    elif state == "expired":
+        label, stamp = "Expired", item["expires_at"]
+    elif state == "exhausted":
+        label, stamp = "Created", item["created_at"]
+    else:
+        label, stamp = "Expires", item["expires_at"]
+    return f"{label} {mono(str(stamp)[:10])}"
+
+
 def _js_note() -> str:
-    return "<p>JavaScript is required to create an invitation; other forms submit normally.</p>"
+    return (
+        "<p class='note'>JavaScript is required to create an invitation; "
+        "other forms submit normally.</p>"
+    )
 
 
 def _mutation_response(request: Request, next_path: str) -> Response:
@@ -83,47 +136,78 @@ async def invites_page(request: Request, workspace_id: str) -> Response:
         data, csrf = await _run(request, "invite_list", workspace_id)
     except Unauthorized:
         return RedirectResponse("/login", status_code=303, headers=_HEADERS)
-    rows = "".join(
-        "<li>"
-        + html.escape(item["role"])
-        + " · "
-        + str(item["uses"])
-        + "/"
-        + str(item["max_uses"])
-        + " uses · "
-        + html.escape(item["state"])
-        + _form(
-            f"/console/api/workspaces/{workspace_id}/invites/{item['id']}/revoke",
-            csrf,
-            "",
-            "Revoke",
+    root = f"/console/workspaces/{workspace_id}"
+    rows = []
+    active_count = 0
+    for item in data["items"]:
+        state = item["state"]
+        controls = badge(state, _INVITE_TONES.get(state, ""))
+        if state == "active":
+            active_count += 1
+            controls += (
+                "<label hidden><input type='checkbox' data-invite-select "
+                f"aria-label='Select invitation {active_count}'> Select</label>"
+                + _form(
+                    f"/console/api/workspaces/{workspace_id}/invites/{item['id']}/revoke",
+                    csrf,
+                    "",
+                    "Revoke",
+                    button_class=_SECONDARY,
+                )
+            )
+        rows.append(
+            row_item(
+                f"<div>{badge(item['role'])} "
+                f"{mono(str(item['uses']) + '/' + str(item['max_uses']))} uses</div>"
+                f"<div class='sub' data-invite-date>{_invite_date(item)}</div>",
+                controls,
+            )
         )
-        + "</li>"
-        for item in data["items"]
+    batch = (
+        "<div data-invite-batch hidden>"
+        "<label><input type='checkbox' data-invite-all> Select all on this page</label> "
+        "<button type='button' class='btn btn--danger-outline' disabled>"
+        "Revoke selected</button><p data-batch-status aria-live='polite'></p></div>"
+        if active_count
+        else ""
     )
     create = _form(
         f"/console/api/workspaces/{workspace_id}/invites",
         csrf,
-        "<label>Role <select name='role'><option>member</option>"
+        "<label class='field'>Role <select name='role'><option>member</option>"
         "<option>viewer</option></select></label>"
-        "<label>Uses <input name='max_uses' type='number' min='1' max='50' value='1'></label>"
-        "<label>Expiry days <input name='expiry_days' type='number' min='1' "
+        "<label class='field'>Uses <input name='max_uses' type='number' min='1' max='50' "
+        "value='1'></label>"
+        "<label class='field'>Expiry days <input name='expiry_days' type='number' min='1' "
         "max='30' value='7'></label>",
         "Create invitation",
         kind="invite-create",
+        button_class="btn",
     )
     next_link = ""
     if data["next_cursor"] is not None:
         query = urlencode(
             {"cursor": data["next_cursor"], "limit": request.query_params.get("limit", "20")}
         )
-        next_link = f"<a rel='next' href='?{html.escape(query, quote=True)}'>Next page</a>"
+        next_link = (
+            f"<div class='pager'><a rel='next' href='?{html.escape(query, quote=True)}'>"
+            "Next page</a></div>"
+        )
     return _page(
-        f"<h1>Invitations</h1><ul>{rows}</ul>{next_link}{create}{_js_note()}"
+        crumbs(("/console/workspaces", "Workspaces"), (root, "Workspace"), (None, "Invitations"))
+        + "<header class='title'><h1>Invitations</h1></header>"
+        + ws_nav(workspace_id, "invites", show_invites=True)
+        + f"<div class='split'><div class='col'><section class='section'><h2>Invitations</h2>"
+        f"{batch}<ul class='rows'>{''.join(rows)}</ul>{next_link}"
+        "<p class='note'>Revoking stops new joins. People who already joined stay members; "
+        f"remove them under <a href='{html.escape(root, quote=True)}/members'>Members</a>.</p>"
+        "</section></div><aside class='rail'><section class='section'><h2>New invitation</h2>"
+        f"<div class='form--well'>{create}{_js_note()}"
         "<p role='status'></p>"
-        "<section data-result hidden aria-live='polite'></section>"
-        f"<a href='/console/workspaces/{html.escape(workspace_id, quote=True)}'>"
-        "Back to workspace</a>"
+        "<section data-result hidden aria-live='polite'></section></div></section></aside></div>",
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
+        invites=True,
     )
 
 
@@ -156,34 +240,10 @@ async def members_page(request: Request, workspace_id: str) -> Response:
     )
     allowed_roles = ("admin", "member", "viewer") if own_role == "owner" else ("member", "viewer")
     role = "".join("<option>" + value + "</option>" for value in allowed_roles)
-    items = []
-    for member in data["items"]:
-        mid = html.escape(member["id"], quote=True)
-        item = (
-            "<li><strong>"
-            + html.escape(member["label"])
-            + "</strong> · "
-            + html.escape(member["role"])
-            + (" · Content scan flagged" if member["secret_scan"] == "suspected" else "")  # noqa: S105
-            + "<p>"
-            + html.escape(member["participation_note"])
-            + "</p>"
-        )
-        if (
-            own_role in {"owner", "admin"}
-            and mid != data["self_member_id"]
-            and member["role"] != "owner"
-        ):
-            item += _form(
-                f"/console/api/workspaces/{workspace_id}/members/{mid}/role",
-                csrf,
-                f"<label>Role <select name='role'>{role}</select></label>",
-                "Save role",
-            )
-            item += _form(
-                f"/console/api/workspaces/{workspace_id}/members/{mid}/revoke", csrf, "", "Revoke"
-            )
-        items.append(item + "</li>")
+    items = "".join(
+        _member_row(member, data["self_member_id"], own_role, role, workspace_id, csrf)
+        for member in data["items"]
+    )
     own_note = next(
         member["participation_note"]
         for member in data["items"]
@@ -192,10 +252,11 @@ async def members_page(request: Request, workspace_id: str) -> Response:
     note = _form(
         f"/console/api/workspaces/{workspace_id}/members/me/note",
         csrf,
-        "<label>Participation note <textarea name='note' maxlength='500'>"
+        "<label class='field'>Participation note <textarea name='note' maxlength='500'>"
         + html.escape(own_note)
         + "</textarea></label>",
         "Save note",
+        button_class="btn btn--secondary",
     )
     leave = _form(
         f"/console/api/workspaces/{workspace_id}/leave",
@@ -203,43 +264,118 @@ async def members_page(request: Request, workspace_id: str) -> Response:
         f"<input type='hidden' name='expected_member_id' value='{_token(data['self_member_id'])}'>"
         "<label><input type='checkbox' data-confirm required> Confirm leaving</label>",
         "Leave workspace",
+        button_class=_DANGER,
     )
-    transfer = ""
-    if own_role == "owner":
-        options = "".join(
-            f"<option value='{_token(member['id'])}'>"
-            + html.escape(member["label"] + " · " + member["role"])
-            + "</option>"
-            for member in data["items"]
-            if member["id"] != data["self_member_id"]
+    root = f"/console/workspaces/{workspace_id}"
+    rail = (
+        "<aside class='rail'><section class='section'><h2>Your note</h2>"
+        f"<div class='form--well'>{note}</div></section>"
+        + _disclosure(
+            "Leave workspace",
+            "You lose access at once, and so do your agents' grants here. An owner must "
+            "transfer ownership before leaving.",
+            leave,
         )
-        transfer = (
-            _form(
-                f"/console/api/workspaces/{workspace_id}/transfer-owner",
-                csrf,
-                "<label>New owner <select name='member_id' required>"
-                + options
-                + "</select></label>"
-                "<input type='hidden' name='confirmed' value='true'>"
-                "<label><input type='checkbox' data-confirm required> Confirm transfer</label>",
+        + (
+            _disclosure(
                 "Transfer ownership",
+                "The new owner can delete the workspace and manage every member. "
+                "You become an admin.",
+                _transfer_html(data["items"], data["self_member_id"], workspace_id, csrf),
             )
-            if options
-            else "<p>No other active members are available for ownership transfer.</p>"
-            "<button disabled>Transfer ownership</button>"
+            if own_role == "owner"
+            else ""
         )
-    return _page(
-        "<h1>Members</h1><ul>"
-        + "".join(items)
-        + "</ul>"
-        + note
-        + leave
-        + transfer
-        + "<p role='status'></p>"
-        + "<section data-result hidden aria-live='polite'></section>"
-        + f"<a href='/console/workspaces/{html.escape(workspace_id, quote=True)}'>"
-        + "Back to workspace</a>"
+        + "</aside>"
     )
+    return _page(
+        crumbs(("/console/workspaces", "Workspaces"), (root, "Workspace"), (None, "Members"))
+        + "<header class='title'><h1>Members</h1><div class='meta'><span>Your role</span>"
+        + badge(own_role)
+        + "</div></header>"
+        + ws_nav(workspace_id, "members", show_invites=own_role in {"owner", "admin"})
+        + legend()
+        + "<div class='split'><div class='col'><section class='section'><h2>Members</h2>"
+        + f"<ul class='rows'>{items}</ul><p role='status'></p>"
+        + "<section data-result hidden aria-live='polite'></section></section></div>"
+        + rail
+        + "</div>",
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
+    )
+
+
+def _disclosure(summary: str, note: str, form_html: str) -> str:
+    return (
+        f"<details class='disc'><summary>{summary}</summary><p class='note'>{note}</p>"
+        f"{form_html}</details>"
+    )
+
+
+def _transfer_html(items: list[dict[str, Any]], self_id: str, workspace_id: str, csrf: str) -> str:
+    options = "".join(
+        f"<option value='{_token(member['id'])}'>"
+        + html.escape(member["label"] + " · " + member["role"])
+        + "</option>"
+        for member in items
+        if member["id"] != self_id
+    )
+    if not options:
+        return (
+            "<p>No other active members are available for ownership transfer.</p>"
+            "<button class='btn btn--secondary' disabled>Transfer ownership</button>"
+        )
+    return _form(
+        f"/console/api/workspaces/{workspace_id}/transfer-owner",
+        csrf,
+        "<label>New owner <select name='member_id' required>" + options + "</select></label>"
+        "<input type='hidden' name='confirmed' value='true'>"
+        "<label><input type='checkbox' data-confirm required> Confirm transfer</label>",
+        "Transfer ownership",
+        button_class=_DANGER,
+    )
+
+
+def _member_row(
+    member: dict[str, Any], self_id: str, own_role: str, role: str, workspace_id: str, csrf: str
+) -> str:
+    mid = html.escape(member["id"], quote=True)
+    main = (
+        f"<div><strong>{peer_inline(member['label'])}</strong> {badge(member['role'])}"
+        + (" " + badge("You") if member["id"] == self_id else "")
+        + (
+            " " + badge("Content scan flagged", "warn")
+            if member["secret_scan"] == "suspected"  # noqa: S105
+            else ""
+        )
+        + "</div><div class='sub'>"
+        + (
+            peer_inline(member["participation_note"])
+            if member["participation_note"]
+            else "No participation note"
+        )
+        + "</div>"
+    )
+    if own_role in {"owner", "admin"} and mid != self_id and member["role"] != "owner":
+        main += (
+            "<div class='actions'>"
+            + _form(
+                f"/console/api/workspaces/{workspace_id}/members/{mid}/role",
+                csrf,
+                f"<label class='field'>Role <select name='role'>{role}</select></label>",
+                "Save role",
+                button_class=_SECONDARY,
+            )
+            + _form(
+                f"/console/api/workspaces/{workspace_id}/members/{mid}/revoke",
+                csrf,
+                "",
+                "Revoke",
+                button_class=_DANGER_SMALL,
+            )
+            + "</div>"
+        )
+    return row_item(main, stack=True)
 
 
 @router.get("/console/api/workspaces/{workspace_id}/members")

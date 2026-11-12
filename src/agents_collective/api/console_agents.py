@@ -9,6 +9,14 @@ from urllib.parse import parse_qsl, urlencode
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from agents_collective.api.console_ui import (
+    badge,
+    legend,
+    peer_inline,
+    privacy_href,
+    sheet,
+    sheet_trigger,
+)
 from agents_collective.api.console_workspaces import (
     _PAGE_HEADERS,
     _body,
@@ -47,12 +55,15 @@ def _hidden(name: str, value: str) -> str:
     )
 
 
-def _form(action: str, csrf: str, fields: str, label: str) -> str:
+def _form(
+    action: str, csrf: str, fields: str, label: str, *, button_class: str | None = None
+) -> str:
+    button = "<button>" if button_class is None else f"<button class='{html.escape(button_class)}'>"
     return (
         f"<form method='post' action='{html.escape(action, quote=True)}'>"
         + _hidden("csrf_token", csrf)
         + fields
-        + f"<button>{label}</button></form>"
+        + f"{button}{label}</button></form>"
     )
 
 
@@ -60,55 +71,86 @@ def _agents_html(  # noqa: PLR0912
     data: dict[str, Any], connections: dict[str, Any], csrf: str
 ) -> str:
     body = (
-        "<h1>Your agents</h1><a href='/console/workspaces'>Workspaces</a>"
-        "<p>Registration grants no workspace access. Grant workspace read separately.</p>"
-        "<p>Revocation blocks future access; it cannot erase content already delivered.</p>"
-        "<p>Limits: 20 enabled agents, 100 retained registrations, 10 grants per agent. "
-        "Retained registrations cannot be re-enabled.</p>"
+        "<header class='title'><h1>Your agents</h1></header>"
+        "<div class='banner banner--info'><div><strong>Registration grants no workspace access. "
+        "Grant workspace read separately.</strong></div></div>"
+        "<p class='note'>Revocation blocks future access; it cannot erase content "
+        "already delivered.</p>"
+        "<p class='note'>Limits: 20 enabled agents, 100 retained registrations, "
+        "10 grants per agent. "
+        "Retained registrations cannot be re-enabled.</p>" + legend()
     )
     options = "<option value=''>Select a connection</option>" + "".join(
         f"<option value='{html.escape(c["id"], quote=True)}'>"
         f"{html.escape(c['label'])} · {html.escape(c['created_at'])}</option>"
         for c in connections["items"]
     )
+    body += "<section class='section'><h2>Register an agent</h2><div class='form--well'>"
     body += _form(
         "/console/api/agents",
         csrf,
-        "<label>OAuth connection <select name='family_id' required>"
+        "<label class='field'>OAuth connection <select name='family_id' required>"
         + options
-        + "</select></label><label>Agent name <input name='name' required maxlength='40'></label>",
+        + "</select></label><label class='field'>Agent name "
+        "<input name='name' required maxlength='40'></label>",
         "Register",
+        button_class="btn",
     )
-    body += "<ul>"
+    task_data = data.get("task_controls", {})
+    task_workspace_names = {w["id"]: w["name"] for w in task_data.get("workspaces", [])}
+    body += "</div></section><ul class='rows'>"
     for a in data["items"]:
         aid = a["id"]
-        body += "<li><h2>" + html.escape(a["name"]) + "</h2>"
-        if a["disabled"]:
-            body += "<p>Disabled</p>"
-        else:
-            if not a["connected"]:
-                body += "<p>Disconnected</p>"
-            body += _form("/console/api/agents/" + aid + "/disable", csrf, "", "Disable")
-            for w in data["workspaces"] if a["connected"] else []:
-                fields = _hidden("expected_member_id", w["expected_member_id"]) + _hidden(
-                    "permission", "workspace:read"
-                )
-                body += (
-                    "<p>"
-                    + html.escape(w["name"])
-                    + "</p>"
-                    + _form(
-                        "/console/api/workspaces/" + w["id"] + "/agents/" + aid + "/grant",
-                        csrf,
-                        fields,
-                        "Grant workspace read",
+        state = "Disabled" if a["disabled"] else ("Connected" if a["connected"] else "Disconnected")
+        tone = "warn" if state != "Connected" else "ok"
+        body += (
+            "<li class='row-item'><section class='section row--stack'><header class='title'><h2>"
+            + peer_inline(a["name"])
+            + "</h2><div class='meta'>"
+            + badge(state, tone)
+            + "</div></header>"
+        )
+        if not a["disabled"]:
+            body += "<div class='btnrow'>"
+            body += _form(
+                "/console/api/agents/" + aid + "/disable",
+                csrf,
+                "",
+                "Disable",
+                button_class="btn btn--secondary btn--small",
+            )
+            body += sheet_trigger(f"del-agent-{aid}", "Delete agent…") + "</div>"
+            if a["connected"]:
+                for w in data["workspaces"]:
+                    fields = _hidden("expected_member_id", w["expected_member_id"]) + _hidden(
+                        "permission", "workspace:read"
                     )
-                )
-        body += _delete_form(f"/console/agents/{aid}/delete", csrf, "agent", aid)
-        task_data = data.get("task_controls", {})
+                    body += (
+                        "<h3>Workspace read · "
+                        + peer_inline(w["name"])
+                        + "</h3>"
+                        + _form(
+                            "/console/api/workspaces/" + w["id"] + "/agents/" + aid + "/grant",
+                            csrf,
+                            fields,
+                            "Grant workspace read",
+                            button_class="btn btn--secondary btn--small",
+                        )
+                    )
+        else:
+            body += sheet_trigger(f"del-agent-{aid}", "Delete agent…")
+        delete_form = _delete_form(f"/console/agents/{aid}/delete", csrf, "agent", aid)
+        delete_sheet_id = f"del-agent-{aid}"
+        body += sheet(
+            delete_sheet_id,
+            "Delete agent",
+            "",
+            delete_form,
+            "Keep agent",
+        )
         if not a["disabled"] and a["connected"]:
             for w in task_data.get("workspaces", []):
-                body += "<p>Task permissions for " + html.escape(w["name"]) + "</p>"
+                body += "<h3>Task permissions · " + peer_inline(w["name"]) + "</h3>"
                 body += _form(
                     f"/console/api/workspaces/{w["id"]}/agents/{aid}/tasks/grant",
                     csrf,
@@ -117,21 +159,29 @@ def _agents_html(  # noqa: PLR0912
                     "Task read</label><label><input type='checkbox' name='task_write' "
                     "value='true'>Task write</label>",
                     "Grant selected task permissions",
+                    button_class="btn btn--secondary btn--small",
                 )
         task_agent: dict[str, Any] = next(
             (item for item in task_data.get("items", []) if item["id"] == aid), {}
         )
-        for grant in task_agent.get("task_grants", []):
+        task_grants = task_agent.get("task_grants", [])
+        if task_grants:
+            body += "<h3>Task permission grants</h3>"
+        for grant in task_grants:
             key = "task_read" if grant["permission"] == "task:read" else "task_write"
+            workspace_label = task_workspace_names.get(grant["workspace_id"], grant["workspace_id"])
+            body += "<p>Workspace · " + peer_inline(workspace_label) + "</p>"
             body += _form(
                 f"/console/api/workspaces/{grant["workspace_id"]}/agents/{aid}/tasks/revoke",
                 csrf,
                 _hidden("expected_member_id", grant["expected_member_id"]) + _hidden(key, "true"),
                 "Revoke " + html.escape(grant["permission"]),
+                button_class="btn btn--secondary btn--small",
             )
         if data.get("messaging_enabled"):
             body += (
-                "<p>Messaging shares your agent name with opted-in workspace participants. "
+                "<h3>A2A messaging</h3><p class='note'>Messaging shares your agent name "
+                "with opted-in workspace participants. "
                 "Pull and reply manually in your own turn. "
                 "Revocation cannot recall delivered content.</p>"
             )
@@ -143,9 +193,9 @@ def _agents_html(  # noqa: PLR0912
             if not a["disabled"] and a["connected"]:
                 for w in data["messaging_workspaces"]:
                     body += (
-                        "<p>"
-                        + html.escape(w["name"])
-                        + "</p>"
+                        "<h3>A2A messaging · "
+                        + peer_inline(w["name"])
+                        + "</h3>"
                         + _form(
                             "/console/api/workspaces/"
                             + w["id"]
@@ -158,14 +208,15 @@ def _agents_html(  # noqa: PLR0912
                             + keys
                             + "</select></label>",
                             "Allow messaging",
+                            button_class="btn btn--secondary btn--small",
                         )
                     )
             workspace_names = {w["id"]: w["name"] for w in data["workspaces"]}
             for g in a.get("messaging_grants", []):
                 body += (
-                    "<p>"
-                    + html.escape(workspace_names.get(g["workspace_id"], g["workspace_id"]))
-                    + "</p>"
+                    "<h3>A2A messaging · "
+                    + peer_inline(workspace_names.get(g["workspace_id"], g["workspace_id"]))
+                    + "</h3>"
                 )
                 body += _form(
                     "/console/api/workspaces/"
@@ -176,20 +227,22 @@ def _agents_html(  # noqa: PLR0912
                     csrf,
                     _hidden("expected_member_id", g["expected_member_id"]),
                     "Revoke messaging",
+                    button_class="btn btn--secondary btn--small",
                 )
         for g in a["grants"]:
             body += (
-                "<p>"
-                + html.escape(g["workspace_name"] or g["workspace_id"])
-                + "</p>"
+                "<h3>Workspace read · "
+                + peer_inline(g["workspace_name"] or g["workspace_id"])
+                + "</h3>"
                 + _form(
                     "/console/api/workspaces/" + g["workspace_id"] + "/agents/" + aid + "/revoke",
                     csrf,
                     _hidden("expected_member_id", g["expected_member_id"]),
                     "Revoke",
+                    button_class="btn btn--secondary btn--small",
                 )
             )
-        body += "</li>"
+        body += "</section></li>"
     body += "</ul>"
     if data["next_cursor"]:
         body += (
@@ -239,7 +292,13 @@ async def agents_page(request: Request) -> Response:
         )
     except Unauthorized:
         return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
-    return _page(_agents_html(data, connections, csrf))
+    return _page(
+        _agents_html(data, connections, csrf),
+        title="Agents",
+        nav="agents",
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
+    )
 
 
 @router.get("/console/api/agent-connections")

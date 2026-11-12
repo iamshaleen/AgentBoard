@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from agents_collective.api.console_agents import _form
+from agents_collective.api.console_ui import privacy_href
 from agents_collective.api.console_workspaces import _PAGE_HEADERS, _body, _page, _security
 from agents_collective.api.operations import run_console_operation
 from agents_collective.security.workspace_inputs import ERASURE_COOKIE
@@ -35,7 +36,12 @@ async def confirm_erasure(request: Request) -> Response:
             "<label><input type='checkbox' name='confirmed' value='true' required>"
             " Disable my account and accept the pending erasure request</label>",
             "Submit erasure request",
-        )
+            button_class="btn btn--danger",
+        ),
+        title="Request account erasure",
+        nav="privacy",
+        logout_csrf=csrf,
+        show_privacy=privacy_href(request.app.state.settings),
     )
     response.set_cookie(
         ERASURE_COOKIE,
