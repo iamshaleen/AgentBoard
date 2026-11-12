@@ -249,11 +249,18 @@ async def test_standalone_task_controls_share_read_budget_and_preserve_revoke(
     assert removed.status_code == 200 and removed.json()["changed"] is True
 
 
-async def test_native_submit_review_forms_and_tombstones(workspace_app: Any) -> None:  # noqa: PLR0915
+@pytest.mark.parametrize("reviewer_owns_workspace", [False, True])
+async def test_native_submit_review_forms_and_tombstones(  # noqa: PLR0915
+    workspace_app: Any, reviewer_owns_workspace: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asyncio import gather
+
     import httpx
+    from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
     from agents_collective.db import utcnow
-    from agents_collective.models import ArtifactVersion, Review
+    from agents_collective.models import ArtifactVersion, Audit, Review
+    from agents_collective.services.audit_service import AuditAttempt
     from tests_collective.test_tasks import decision, submission
 
     app, (author, reviewer) = workspace_app
@@ -270,16 +277,17 @@ async def test_native_submit_review_forms_and_tombstones(workspace_app: Any) -> 
             cookies={"ac_session": reviewer.credential},
         ) as b,
     ):
-        workspace = await a.post(
+        owner_client, owner, admin = (
+            (b, reviewer, author) if reviewer_owns_workspace else (a, author, reviewer)
+        )
+        workspace = await owner_client.post(
             "/console/api/workspaces",
             headers=origin,
-            json={"name": "Shared", "csrf_token": author.csrf_token},
+            json={"name": "Shared", "csrf_token": owner.csrf_token},
         )
         wid = workspace.json()["id"]
         async with app.state.sessionmaker.begin() as db:
-            db.add(
-                Member(id=str(uuid4()), workspace_id=wid, user_id=reviewer.user_id, role="admin")
-            )
+            db.add(Member(id=str(uuid4()), workspace_id=wid, user_id=admin.user_id, role="admin"))
         root = f"/console/api/workspaces/{wid}/tasks"
         created = await a.post(
             root,
@@ -387,17 +395,110 @@ async def test_native_submit_review_forms_and_tombstones(workspace_app: Any) -> 
         assert feedback not in rendered and result not in rendered
         listing = await b.get(root)
         assert "latest_artifact" not in listing.text and feedback not in listing.text
+        redact_url = f"{page}/review-feedback/redact"
+        target = {"review_id": saved["id"]}
+        payload = target | {"csrf_token": reviewer.csrf_token}
+        assert "Remove review feedback" in rendered
+        assert "Remove review feedback" not in (await a.get(page)).text
+        assert (await b.post(redact_url, headers=origin, json=target)).status_code == 403
+        assert (
+            await a.post(
+                redact_url, headers=origin, json=target | {"csrf_token": author.csrf_token}
+            )
+        ).status_code == 403
+        other = await a.post(
+            root,
+            headers=origin,
+            json={"title": "Other", "idempotency_key": "other", "csrf_token": author.csrf_token},
+        )
+        other_page = f"/console/workspaces/{wid}/tasks/{other.json()['task_id']}"
+        assert (
+            await b.post(f"{other_page}/review-feedback/redact", headers=origin, json=payload)
+        ).status_code == 404
+
+        original_add = AuditAttempt.add
+
+        def fail_redaction_audit(audit: AuditAttempt, *args: Any, **kwargs: Any) -> str:
+            if (
+                audit.action == "task.review_feedback_redacted"
+                and kwargs.get("outcome") == "success"
+            ):
+                raise SQLAlchemyError("synthetic audit failure")
+            return original_add(audit, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AuditAttempt, "add", fail_redaction_audit)
+            failed = await b.post(redact_url, headers=origin, json=payload)
+        assert failed.status_code == 503 and feedback not in failed.text
+        async with app.state.sessionmaker() as db:
+            stored = await db.get(Review, saved["id"])
+            assert (
+                stored is not None and stored.feedback == feedback and stored.tombstoned_at is None
+            )
+
+        responses = await gather(
+            b.post(redact_url, headers=origin, json=payload),
+            b.post(redact_url, headers=origin, json=payload),
+        )
+        assert [response.status_code for response in responses] == [200, 200]
+        assert sorted(response.json()["changed"] for response in responses) == [False, True]
+        async with app.state.sessionmaker() as db:
+            stored = await db.get(Review, saved["id"])
+            assert stored is not None and stored.feedback is None
+            assert stored.tombstoned_at is not None and stored.decision == saved["decision"]
+            assert stored.reviewer_user_id == reviewer.user_id
+            removed_at = stored.tombstoned_at
+
+        repeat = await b.post(redact_url, headers=origin, data=payload)
+        assert repeat.status_code == 303 and repeat.headers["location"] == page
+        replay = await b.post(
+            f"{detail}/review",
+            headers=origin,
+            json=review | {"csrf_token": reviewer.csrf_token},
+        )
+        assert replay.status_code == 200 and replay.json()["review_id"] == saved["id"]
+        assert "feedback" not in replay.json()
+        async with app.state.sessionmaker() as db:
+            stored = await db.get(Review, saved["id"])
+            assert stored is not None and stored.tombstoned_at == removed_at
+            audits = (
+                await db.scalars(
+                    select(Audit).where(
+                        Audit.task_id == tid,
+                        Audit.action == "task.review_feedback_redacted",
+                    )
+                )
+            ).all()
+            assert sorted(row.outcome for row in audits) == [
+                "failed",
+                "no_change",
+                "no_change",
+                "success",
+            ]
+            assert all(
+                row.actor_user == reviewer.user_id
+                and row.detail is None
+                and row.origin == "console"
+                and (row.outcome == "failed" or row.target == saved["id"])
+                for row in audits
+            )
+        for values in (
+            {"feedback": "restore"},
+            {"tombstoned_at": None},
+            {"decision": "reject"},
+        ):
+            with pytest.raises(DBAPIError):
+                async with app.state.sessionmaker.begin() as db:
+                    await db.execute(
+                        update(Review).where(Review.id == saved["id"]).values(**values)
+                    )
+
         now = utcnow()
         async with app.state.sessionmaker.begin() as db:
             await db.execute(
                 update(ArtifactVersion)
                 .where(ArtifactVersion.id == artifact["id"])
                 .values(result=None, tombstoned_at=now)
-            )
-            await db.execute(
-                update(Review)
-                .where(Review.id == saved["id"])
-                .values(feedback=None, tombstoned_at=now)
             )
         data = (await b.get(detail)).json()
         assert data["latest_artifact"]["tombstoned"] and "result" not in data["latest_artifact"]
@@ -407,6 +508,7 @@ async def test_native_submit_review_forms_and_tombstones(workspace_app: Any) -> 
         rendered = (await b.get(page)).text
         assert "Result text removed" in rendered and "Review feedback removed" in rendered
         assert "peer result" not in rendered and "img src=x" not in rendered
+        assert "Remove review feedback" not in rendered
 
 
 async def test_console_submit_maximum_json_envelope(agent_world: Any) -> None:

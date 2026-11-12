@@ -178,8 +178,10 @@ async def test_root_login_callback_me_logout_and_two_browser_sessions(
             me = await first.get("/auth/me")
             assert me.status_code == 200
             content = me.json()
+            local_id = content["user"]["id"]
+            assert str(uuid.UUID(local_id)) == local_id and local_id != _USER_ID
             assert content["user"] == {
-                "id": _USER_ID,
+                "id": local_id,
                 "email": "person@example.test",
                 "display_name": "Test User",
             }
@@ -582,7 +584,9 @@ async def test_restart_key_rotation_csrf_form_tabs_and_disabled_session(
         assert (await browser.get("/auth/callback", params={"code": code})).headers[
             "location"
         ] == "/login?authenticated=1"
-        first_csrf = (await browser.get("/auth/me")).json()["csrf_token"]
+        signed_in = (await browser.get("/auth/me")).json()
+        first_csrf = signed_in["csrf_token"]
+        local_id = signed_in["user"]["id"]
         cookies = httpx.Cookies(browser.cookies)
     third_app = create_app(rotated)
     third_app.state.supabase_auth = SupabaseAuthClient(
@@ -606,7 +610,7 @@ async def test_restart_key_rotation_csrf_form_tabs_and_disabled_session(
         async with third_app.state.sessionmaker.begin() as db:
             await db.execute(
                 update(User)
-                .where(User.id == _USER_ID)
+                .where(User.id == local_id)
                 .values(display_name="<script>fixture</script>")
             )
         page = await browser.get("/login")
@@ -632,7 +636,7 @@ async def test_restart_key_rotation_csrf_form_tabs_and_disabled_session(
             )
             assert response.status_code == 403
         async with third_app.state.sessionmaker.begin() as db:
-            await db.execute(update(User).where(User.id == _USER_ID).values(disabled_at=utcnow()))
+            await db.execute(update(User).where(User.id == local_id).values(disabled_at=utcnow()))
         assert (await browser.get("/auth/me")).status_code == 401
         assert (
             await browser.post(

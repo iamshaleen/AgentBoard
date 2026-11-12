@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from agents_collective.models.agent import Agent, AgentWorkspace
 from agents_collective.models.api_keys import ApiKey
+from agents_collective.models.audit_integrity import (
+    AuditCheckpoint,
+    AuditCheckpointDelivery,
+    AuditIntent,
+    AuditTail,
+)
 from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPending
 from agents_collective.models.events import Audit, DeletionReceipt, Event
 from agents_collective.models.identity import Identity, User
@@ -17,6 +23,12 @@ from agents_collective.models.oauth import (
     OAuthPendingAuthorization,
     OAuthTokenFamily,
     OAuthTokenPair,
+)
+from agents_collective.models.privacy import (
+    ConsoleInteractiveAuth,
+    ErasureRequest,
+    IdentitySuppression,
+    PrivacyExport,
 )
 from agents_collective.models.task_grant import AgentTaskGrant
 from agents_collective.models.work import ArtifactVersion, Review, Task, TaskAttempt, TaskMutation
@@ -35,9 +47,17 @@ __all__ = [
     "AgentWorkspace",
     "ApiKey",
     "Audit",
+    "AuditCheckpoint",
+    "AuditCheckpointDelivery",
+    "AuditIntent",
+    "AuditTail",
     "DeletionReceipt",
     "AuthAdmission",
     "ConsoleSession",
+    "ConsoleInteractiveAuth",
+    "PrivacyExport",
+    "ErasureRequest",
+    "IdentitySuppression",
     "Identity",
     "Invite",
     "InviteRedemption",

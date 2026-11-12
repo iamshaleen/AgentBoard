@@ -5,6 +5,9 @@ from __future__ import annotations
 import html
 import json
 import re
+from base64 import b64encode
+from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
@@ -29,6 +32,30 @@ _PAGE_HEADERS = {
     ),
 }
 _MAX_BODY_BYTES = 32768
+_HISTORY_STYLE = """
+.audit-history { max-inline-size: 48rem; margin-inline: auto; padding: 1rem; }
+.audit-timeline { padding-inline-start: 2rem; }
+.audit-timeline li {
+    border-inline-start: 1px solid GrayText;
+    padding-block: .15rem 1.15rem;
+    padding-inline-start: .85rem;
+    overflow-wrap: anywhere;
+}
+.audit-timeline li:last-child { padding-block-end: .15rem; }
+.audit-timeline li::marker { font-variant-numeric: tabular-nums; }
+.audit-timeline p { margin: .3rem 0 0; line-height: 1.45; }
+.audit-timeline time { font-variant-numeric: tabular-nums; }
+"""
+_HISTORY_STYLE_HASH = b64encode(sha256(_HISTORY_STYLE.encode()).digest()).decode("ascii")
+_RESTORE_SCRIPT_PATH = "/console/_workspace-restore.js"
+_RESTORE_SCRIPT = """
+window.addEventListener("pagehide", (event) => {
+    if (event.persisted) document.querySelector("main").hidden = true;
+});
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) window.location.reload();
+});
+"""
 
 
 def _parse_create_input(
@@ -108,14 +135,33 @@ async def _body(request: Request, *, max_bytes: int = _MAX_BODY_BYTES) -> bytes:
     return b"".join(chunks)
 
 
-def _page(body: str, *, status: int = 200) -> HTMLResponse:
+def _page(
+    body: str, *, status: int = 200, refresh_on_restore: bool = False, history: bool = False
+) -> HTMLResponse:
+    headers = _PAGE_HEADERS.copy()
+    script = ""
+    style = ""
+    main_class = ""
+    if history:
+        headers["Content-Security-Policy"] += f"; style-src 'sha256-{_HISTORY_STYLE_HASH}'"
+        style = f"<style>{_HISTORY_STYLE}</style>"
+        main_class = " class='audit-history'"
+    if refresh_on_restore:
+        headers["Content-Security-Policy"] += "; script-src 'self'"
+        script = f"<script src='{_RESTORE_SCRIPT_PATH}' defer></script>"
     return HTMLResponse(
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Workspaces</title></head><body><main>" + body + "</main></body></html>",
+        f"<title>Workspaces</title>{style}</head><body>"
+        f"<main{main_class}>{body}</main>{script}</body></html>",
         status_code=status,
-        headers=_PAGE_HEADERS,
+        headers=headers,
     )
+
+
+@router.get(_RESTORE_SCRIPT_PATH)
+async def workspace_restore_script() -> Response:
+    return Response(_RESTORE_SCRIPT, media_type="application/javascript", headers=_PAGE_HEADERS)
 
 
 def _list_html(data: dict[str, Any], csrf: str, limit: int = 20) -> str:
@@ -158,7 +204,10 @@ async def _html_list(request: Request) -> Response:
         data, csrf = await run_console_operation(request, "workspace_list", security)
     except Unauthorized:
         return RedirectResponse("/login", status_code=303, headers=_PAGE_HEADERS)
-    return _page(_list_html(data, csrf, int(request.query_params.get("limit", "20"))))
+    return _page(
+        _list_html(data, csrf, int(request.query_params.get("limit", "20"))),
+        refresh_on_restore=True,
+    )
 
 
 @router.get("/console/workspaces", response_model=None)
@@ -203,11 +252,12 @@ async def workspace_page(request: Request, workspace_id: str) -> Response:
         + html.escape(data["id"], quote=True)
         + "/tasks'>Tasks</a> · <a href='/console/agents'>Your agents</a>"
         + f" · <a href='{workspace_root}/history'>History</a>"
-        + f" · <a href='{workspace_root}/deleted-history'>Deleted history</a></nav>"
+        + f" · <a href='{workspace_root}/deleted-history'>Deleted task history</a></nav>"
         + delete_form
         + "<h2>Brief</h2><pre>"
         + html.escape(data["brief"])
-        + "</pre><a href='/console/workspaces'>Back to workspaces</a>"
+        + "</pre><a href='/console/workspaces'>Back to workspaces</a>",
+        refresh_on_restore=True,
     )
 
 
@@ -238,15 +288,22 @@ async def _history_page(
         target_id=task_id,
     )
     title = "Deleted history" if name.startswith("deleted_") else "Audit history"
-    body = f"<h1>{title}</h1><ol>"
+    if not data["items"]:
+        if name == "deleted_history" and not data["workspace_retired"]:
+            empty = "No deleted tasks in this workspace."
+        elif name == "deleted_task_history":
+            empty = "No history for this deleted task."
+        else:
+            empty = "No workspace history to show."
+        return _page(f"<h1>{title}</h1><p>{empty}</p>", history=True)
+    body = f"<h1>{title}</h1><ol class='audit-timeline'>"
     for item in data["items"]:
+        timestamp = datetime.fromisoformat(item["at"]).astimezone(UTC)
         body += (
-            "<li>"
-            + html.escape(item["at"])
-            + " · "
-            + html.escape(item["actor"])
-            + " · "
-            + html.escape(item["action"])
+            f"<li><strong>{html.escape(item['action'])}</strong>"
+            f"<p>{html.escape(item['actor'])} · "
+            f"<time datetime='{html.escape(item['at'], quote=True)}'>"
+            f"{timestamp:%Y-%m-%d %H:%M:%S} UTC</time></p>"
         )
         if name == "deleted_history" and item["task_id"] is not None:
             body += (
@@ -260,7 +317,7 @@ async def _history_page(
             {"cursor": data["next_cursor"], "limit": request.query_params.get("limit", "20")}
         )
         body += f"<a href='?{html.escape(page, quote=True)}'>Next</a>"
-    return _page(body)
+    return _page(body, history=True)
 
 
 @router.get("/console/workspaces/{workspace_id}/history", response_model=None)

@@ -14,6 +14,7 @@ from sqlalchemy.engine import Connection
 
 import agents_collective.models  # noqa: F401  (registers the ac_* tables on Base.metadata)
 from agents_collective.db import Base, build_engine_from_url
+from agents_collective.db_posture import enter_migration_role, grant_runtime_access
 
 
 def do_run_migrations(connection: Connection) -> None:
@@ -24,7 +25,10 @@ def do_run_migrations(connection: Connection) -> None:
         render_as_batch=connection.dialect.name == "sqlite",
     )
     with context.begin_transaction():
+        managed = enter_migration_role(connection)
         context.run_migrations()
+        if managed:
+            grant_runtime_access(connection)
 
 
 async def _run_async() -> None:  # pragma: no cover - bare alembic CLI only

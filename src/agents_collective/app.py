@@ -20,6 +20,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from http import HTTPStatus
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -34,8 +35,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agents_collective.api.account import router as account_router
 from agents_collective.api.console_agents import router as console_agents_router
+from agents_collective.api.console_erasure import router as console_erasure_router
 from agents_collective.api.console_keys import router as console_keys_router
 from agents_collective.api.console_members import router as console_members_router
+from agents_collective.api.console_privacy import router as console_privacy_router
 from agents_collective.api.console_workspaces import router as console_workspaces_router
 from agents_collective.api.join import router as join_router
 from agents_collective.api.schemas import TASK_SUBMIT_WIRE_BYTES
@@ -45,6 +48,12 @@ from agents_collective.auth.routes import mount_auth, oauth_lifespan
 from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings, get_settings
 from agents_collective.db import build_engine
+from agents_collective.db_posture import (
+    AuditEnqueuePostureError,
+    DatabaseRoleError,
+    check_audit_enqueue_posture,
+    check_runtime_posture,
+)
 from agents_collective.errors import (
     CollectiveError,
     ErrorParts,
@@ -57,6 +66,7 @@ from agents_collective.mcp_server import mount as mount_mcp
 from agents_collective.migrations import check_revision
 from agents_collective.security.rate_limit import Limiter
 from agents_collective.services.audit_service import mount_http_audit
+from agents_collective.services.restore_service import verify_restore
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +215,26 @@ async def _send_too_large(scope: Scope, send: Send) -> None:
 # --------------------------------------------------------------------------------------
 # Pure ASGI middlewares
 # --------------------------------------------------------------------------------------
+
+
+class RestoreGateMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not getattr(
+            scope["app"].state, "restore_gate_passed", False
+        ):
+            await _send_json_error(
+                scope,
+                send,
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "restore_not_verified",
+                "Database restore has not been verified.",
+                extra_headers=((b"cache-control", b"no-store"),),
+            )
+            return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:
@@ -631,6 +661,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Refuse to start on a database that is not at head; dispose the engine on shutdown."""
     ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     stop = asyncio.Event()
+    app.state.restore_gate_passed = False
 
     async def own_resources() -> None:
         # SDK task-group cancel scopes must enter/exit in one task, including ASGI test hosts.
@@ -639,9 +670,17 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 stack.push_async_callback(app.state.engine.dispose)
                 stack.push_async_callback(app.state.supabase_auth.close)
                 await check_revision(app.state.engine)
+                await check_audit_enqueue_posture(
+                    app.state.engine, managed=app.state.settings.enforce_db_roles
+                )
+                if app.state.settings.enforce_db_roles:
+                    await check_runtime_posture(app.state.engine)
+                if app.state.settings.restore_gate_enabled:
+                    await verify_restore(app.state.engine, app.state.settings)
                 await stack.enter_async_context(oauth_lifespan(app.state.oauth_store))
                 sdk_app = app.state.mcp_sdk_app
                 await stack.enter_async_context(sdk_app.router.lifespan_context(sdk_app))
+                app.state.restore_gate_passed = True
                 ready.set_result(None)
                 await stop.wait()
         except BaseException as error:
@@ -654,8 +693,44 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.shield(ready)
         yield
     finally:
+        app.state.restore_gate_passed = False
         stop.set()
         await owner
+
+
+async def _readyz(request: Request) -> JSONResponse:
+    posture = None
+    try:
+        await check_revision(request.app.state.engine)
+        await check_audit_enqueue_posture(
+            request.app.state.engine, managed=request.app.state.settings.enforce_db_roles
+        )
+        if request.app.state.settings.enforce_db_roles:
+            posture = await check_runtime_posture(request.app.state.engine)
+    except SchemaNotAtHead:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "reason": "schema_not_at_head"},
+        )
+    except AuditEnqueuePostureError:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "reason": "audit_enqueue_invalid"},
+        )
+    except DatabaseRoleError:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "reason": "database_role_invalid"},
+        )
+    except (OSError, SQLAlchemyError):
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "reason": "database_unreachable"},
+        )
+    payload = {"status": "ready"}
+    if posture is not None:
+        payload["database_posture"] = posture
+    return JSONResponse(payload)
 
 
 def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
@@ -685,6 +760,8 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     app.include_router(console_tasks_router)
     app.include_router(console_agents_router)
     app.include_router(console_members_router)
+    app.include_router(console_privacy_router)
+    app.include_router(console_erasure_router)
     app.include_router(join_router)
     app.include_router(login_router)
     store = OAuthTokenStore(app.state.sessionmaker, resolved)
@@ -698,6 +775,8 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
 
     # Starlette wraps the last-added middleware outermost.
     app.add_middleware(BodyLimitMiddleware, max_bytes=resolved.max_request_body_bytes)
+    if resolved.restore_gate_enabled:
+        app.add_middleware(RestoreGateMiddleware)
     app.add_middleware(
         HostCheckMiddleware,
         allowed_hosts=resolved.allowed_hosts,
@@ -716,21 +795,7 @@ def create_app(settings: CollectiveSettings | None = None) -> FastAPI:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/readyz")
-    async def readyz(request: Request) -> JSONResponse:
-        try:
-            await check_revision(request.app.state.engine)
-        except SchemaNotAtHead:
-            return JSONResponse(
-                status_code=503,
-                content={"status": "not_ready", "reason": "schema_not_at_head"},
-            )
-        except (OSError, SQLAlchemyError):
-            return JSONResponse(
-                status_code=503,
-                content={"status": "not_ready", "reason": "database_unreachable"},
-            )
-        return JSONResponse({"status": "ready"})
+    app.get("/readyz")(_readyz)
 
     mount_http_audit(app)
     return app

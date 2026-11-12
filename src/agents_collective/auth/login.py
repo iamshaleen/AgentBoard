@@ -252,6 +252,7 @@ async def google_callback(  # noqa: PLR0915 (ordered provider continuation)
         if integration is not None and join_continuation is None:
             await integration.validate_login_return(return_path, inputs)
         user = await resolve_user(request.app.state.sessionmaker, settings, identity)
+        # This callback resolves identity but does not verify a fresh interactive challenge.
         previous_session = cookies.get(session_cookie)
         principal = await issue_session(
             request.app.state.sessionmaker,

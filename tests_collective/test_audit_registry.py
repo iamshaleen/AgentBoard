@@ -75,7 +75,10 @@ def test_a2a_dispatch_and_admin_commands_have_audit_policy() -> None:
         and node.args
         and isinstance(node.args[0], ast.Constant)
     }
-    assert commands == SYSTEM_ACTIONS.keys() - {"oauth_cleanup", "oauth_sweep"}
+    # Operator checkpoint commands must not grow the queue they drain.
+    assert commands - {"checkpoint-run", "checkpoint-status", "checkpoint-verify"} == (
+        SYSTEM_ACTIONS.keys() - {"oauth_cleanup", "oauth_sweep"}
+    )
 
 
 def test_background_job_declarations_have_audit_policy() -> None:
@@ -100,6 +103,22 @@ def test_background_job_declarations_have_audit_policy() -> None:
 @pytest.mark.parametrize(
     ("operation", "transport", "actor", "outcome", "label", "target"),
     [
+        (
+            "task_redact_review_feedback",
+            "rest",
+            "human",
+            "success",
+            "task.review_feedback_redacted",
+            None,
+        ),
+        (
+            "task_redact_review_feedback",
+            "console",
+            "agent",
+            "success",
+            "task.review_feedback_redacted",
+            None,
+        ),
         ("task_create", "a2a", "human", "success", "task.create", None),
         ("task_create", "mcp", "human", "success", "task.create", None),
         ("task_get", "console", "human", "replay", "task.get", None),
@@ -124,8 +143,10 @@ def test_policy_rejects_invalid_record(
     db = Mock()
     with pytest.raises(CredentialStoreUnavailable):
         audit = AuditAttempt.operation(operation, transport, str(uuid4()), None)
-        if actor == "human":
+        if actor in {"human", "agent"}:
             audit.actor_user = str(uuid4())
+        if actor == "agent":
+            audit.actor_agent = str(uuid4())
         audit.add(db, label, target, outcome=outcome)
     db.add.assert_not_called()
 

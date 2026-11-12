@@ -544,14 +544,14 @@ async def test_actual_cookie_login_native_consent_and_immutable_code(http_flow: 
         query = parse_qs(urlsplit(completion_target(response)).query)
         assert query["state"] == ["雪"] and query["x"] == ["1"] and len(query["code"][0]) == 43
         assert await h.counts() == (0, 1, 1)
+        local_id = (await browser.get("/auth/me")).json()["user"]["id"]
         async with h.factory() as db:
             code = (await db.scalars(select(OAuthAuthorizationCode))).one()
             consent = (await db.scalars(select(OAuthConsent))).one()
             assert code.code_hash != query["code"][0] and len(code.code_hash) == 64
             assert code.expires_at - code.created_at == timedelta(seconds=60)
-            assert (
-                code.code_challenge == _CHALLENGE and code.owner_user_id == _upstream_user()["id"]
-            )
+            assert code.code_challenge == _CHALLENGE and code.owner_user_id == local_id
+            assert local_id != _upstream_user()["id"]
             assert (
                 consent.lifecycle == "issued"
                 and consent.console_session_id == code.console_session_id

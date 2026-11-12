@@ -14,12 +14,15 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agents_collective.auth.identity_suppression import suppression_expiry
 from agents_collective.config import CollectiveSettings
 from agents_collective.db import utcnow
 from agents_collective.errors import CollectiveError, Unauthorized
 from agents_collective.models import (
     AuthAdmission,
+    ConsoleInteractiveAuth,
     ConsoleSession,
+    ErasureRequest,
     Identity,
     JoinPending,
     LoginPending,
@@ -58,6 +61,18 @@ class ConsolePrincipal:
     csrf_token: str
     credential: str
     csrf_hash: str
+
+
+INTERACTIVE_AUTH_MAX_AGE = timedelta(minutes=10)
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedInteractiveAuth:
+    """Internal evidence from a provider adapter that verified an interactive challenge."""
+
+    issuer: str
+    subject: str
+    verified_at: datetime
 
 
 def _pepper(settings: CollectiveSettings) -> str:
@@ -295,42 +310,45 @@ async def resolve_user(
     if not issuer or not subject:
         raise Unauthorized("Identity verification failed.")
     principal = f"{issuer}/{subject}"
-    if settings.allowed_principals and principal not in settings.allowed_principals:
-        raise CollectiveError("forbidden_role", 403, "This account is not allowed.")
-    now = utcnow()
     async with sessionmaker() as db, db.begin():
         await _lock_admission(db)
+        now = utcnow()
+        expiry = await suppression_expiry(db, settings, issuer, subject)
+        if expiry is not None and expiry > now:
+            raise Unauthorized("Account is unavailable.")
+        if settings.allowed_principals and principal not in settings.allowed_principals:
+            raise CollectiveError("forbidden_role", 403, "This account is not allowed.")
         existing = await db.scalar(
             select(Identity).where(Identity.issuer == issuer, Identity.subject == subject)
         )
-        user: User | None
-        if existing is None:
-            user = User(
-                id=subject,
-                email=identity["email"],
-                display_name=identity["display_name"],
-                created_at=now,
-            )
-            db.add(user)
-            db.add(
-                Identity(
-                    id=str(uuid.uuid4()),
-                    user_id=subject,
-                    issuer=issuer,
-                    subject=subject,
-                    provider="google",
-                    created_at=now,
-                )
-            )
-            await db.flush()
-        else:
-            user = await db.get(User, existing.user_id)
-            if user is None:
-                raise Unauthorized("Account is unavailable.")
-            user.email = identity["email"]
-            user.display_name = identity["display_name"]
-        if user.disabled_at is not None:
+        user = await db.get(User, existing.user_id, with_for_update=True) if existing else None
+        if existing is not None and user is None:
             raise Unauthorized("Account is unavailable.")
+        if user is not None and user.disabled_at is not None:
+            if expiry is None or not await db.scalar(
+                select(ErasureRequest.id).where(ErasureRequest.user_id == user.id)
+            ):
+                raise Unauthorized("Account is unavailable.")
+            user = None
+        if user is None:
+            user = User(id=str(uuid.uuid4()), created_at=now)
+            db.add(user)
+            await db.flush()
+            if existing is None:
+                db.add(
+                    Identity(
+                        id=str(uuid.uuid4()),
+                        user_id=user.id,
+                        issuer=issuer,
+                        subject=subject,
+                        provider="google",
+                        created_at=now,
+                    )
+                )
+            else:
+                existing.user_id = user.id
+        user.email = identity["email"]
+        user.display_name = identity["display_name"]
         from agents_collective.services.audit_service import AuditAttempt
 
         AuditAttempt("auth.login", "console", actor_user=user.id).add(
@@ -343,6 +361,30 @@ async def resolve_user(
         return UserSnapshot(user.id, user.email, user.display_name)
 
 
+async def _validated_interactive_auth(
+    db: AsyncSession,
+    user_id: str,
+    evidence: VerifiedInteractiveAuth | None,
+    now: datetime,
+) -> datetime | None:
+    if evidence is None:
+        return None
+    identity = await db.scalar(
+        select(Identity.id).where(
+            Identity.user_id == user_id,
+            Identity.issuer == evidence.issuer,
+            Identity.subject == evidence.subject,
+        )
+    )
+    if (
+        identity is None
+        or evidence.verified_at.utcoffset() is None
+        or not now - INTERACTIVE_AUTH_MAX_AGE < evidence.verified_at <= now
+    ):
+        raise Unauthorized("Interactive authentication is unavailable.")
+    return evidence.verified_at
+
+
 async def issue_session(
     sessionmaker: async_sessionmaker[AsyncSession],
     settings: CollectiveSettings,
@@ -351,6 +393,7 @@ async def issue_session(
     replaced_credential: str | None = None,
     join_continuation: JoinContinuation | None = None,
     join_browser_token: str | None = None,
+    verified_interactive_auth: VerifiedInteractiveAuth | None = None,
 ) -> ConsolePrincipal:
     generated = generate_token("acs", pepper=_pepper(settings))
     csrf = issue_csrf(generated.full_key, settings)
@@ -362,6 +405,7 @@ async def issue_session(
         user = await db.get(User, user_id)
         if user is None or user.disabled_at is not None:
             raise Unauthorized("Account is unavailable.")
+        verified_at = await _validated_interactive_auth(db, user_id, verified_interactive_auth, now)
         join_row = None
         if join_continuation is not None:
             from agents_collective.auth.api_keys import require_admitted_owner
@@ -419,9 +463,10 @@ async def issue_session(
             retired = active.pop(0)
             retired.revoked_at = now
             clear_join_selection(retired)
+        session_id = str(uuid.uuid4())
         db.add(
             ConsoleSession(
-                id=str(uuid.uuid4()),
+                id=session_id,
                 user_id=user_id,
                 token_prefix=generated.key_prefix,
                 token_hash=generated.key_hash,
@@ -440,6 +485,8 @@ async def issue_session(
             user_id,
         )
         await db.flush()
+        if verified_at is not None:
+            db.add(ConsoleInteractiveAuth(session_id=session_id, verified_at=verified_at))
         email, name = user.email, user.display_name
     return ConsolePrincipal(
         user_id, email, name, csrf, generated.full_key, hashlib.sha256(csrf.encode()).hexdigest()
@@ -459,27 +506,18 @@ async def require_console_user(
         return principal
 
 
-async def verify_console_session_in_transaction(
-    db: AsyncSession,
-    settings: CollectiveSettings,
-    credential: str | None,
-    *,
-    lock_user: bool = True,
-) -> tuple[ConsolePrincipal, ConsoleSession]:
-    """Verify real cookie credentials in the caller's transaction; no nested sessions."""
+async def _find_console_session(
+    db: AsyncSession, settings: CollectiveSettings, credential: str | None, *, lock: bool
+) -> ConsoleSession:
     if not credential or len(credential) > _MAX_BROWSER_TOKEN_LENGTH:
         raise Unauthorized()
     prefix = extract_prefix(credential, scheme="acs")
     if not prefix:
         raise Unauthorized()
-    rows = (
-        await db.scalars(
-            select(ConsoleSession)
-            .where(ConsoleSession.token_prefix == prefix)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).all()
+    query = select(ConsoleSession).where(ConsoleSession.token_prefix == prefix)
+    if lock:
+        query = query.with_for_update()
+    rows = (await db.scalars(query.execution_options(populate_existing=True))).all()
     session = next(
         (
             row
@@ -490,6 +528,27 @@ async def verify_console_session_in_transaction(
     )
     now = utcnow()
     if session is None or session.revoked_at is not None or session.expires_at <= now:
+        raise Unauthorized()
+    return session
+
+
+async def locate_console_session_user(
+    db: AsyncSession, settings: CollectiveSettings, credential: str | None
+) -> str:
+    """Locate a credential owner for lock planning. This does not authorize the account."""
+    return (await _find_console_session(db, settings, credential, lock=False)).user_id
+
+
+async def verify_console_session_in_transaction(
+    db: AsyncSession,
+    settings: CollectiveSettings,
+    credential: str | None,
+    *,
+    lock_user: bool = True,
+) -> tuple[ConsolePrincipal, ConsoleSession]:
+    """Verify real cookie credentials in the caller's transaction; no nested sessions."""
+    session = await _find_console_session(db, settings, credential, lock=True)
+    if credential is None:
         raise Unauthorized()
     query = select(User).where(User.id == session.user_id).execution_options(populate_existing=True)
     if lock_user:

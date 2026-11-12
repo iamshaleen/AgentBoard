@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,6 +25,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agents_collective.db import Base, utcnow
@@ -160,7 +162,7 @@ async def test_audit_survives_0002_downgrade_and_reupgrade(
                     at=utcnow(),
                     actor_user=None,
                     actor_agent=None,
-                    action="migration.test",
+                    action="system.db_check",
                     target=None,
                     ip_net=None,
                     detail=None,
@@ -184,7 +186,7 @@ async def test_audit_survives_0002_downgrade_and_reupgrade(
                 await conn.execute(
                     text("SELECT action FROM ac_audit WHERE id=:id"), {"id": audit_id}
                 )
-            ).scalar_one() == "migration.test"
+            ).scalar_one() == "system.db_check"
 
     await migrate("0008")
     await migrate("0001")
@@ -195,7 +197,7 @@ async def test_audit_survives_0002_downgrade_and_reupgrade(
         row = (
             await conn.execute(text("SELECT action FROM ac_audit WHERE id=:id"), {"id": audit_id})
         ).scalar_one()
-    assert row == "migration.test"
+    assert row == "system.db_check"
     assert await _drift(file_engine) == []
     async with file_engine.connect() as conn:
         assert (await conn.execute(text("SELECT id FROM ac_auth_admission"))).scalar_one() == 1
@@ -458,9 +460,14 @@ async def test_0004_preserves_p2b1_state(  # noqa: PLR0915 (one sequential prese
 
     before = await snapshot()
     tables_before = await tables()
-    assert head_revision() == "0015"
+    assert head_revision() == "0020"
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0015"]
+    assert script.get_heads() == ["0020"]
+    assert script.get_revision("0020").down_revision == "0019"
+    assert script.get_revision("0019").down_revision == "0018"
+    assert script.get_revision("0018").down_revision == "0017"
+    assert script.get_revision("0017").down_revision == "0016"
+    assert script.get_revision("0016").down_revision == "0015"
     assert script.get_revision("0015").down_revision == "0014"
     assert script.get_revision("0014").down_revision == "0013"
     assert script.get_revision("0013").down_revision == "0012"
@@ -746,7 +753,23 @@ async def _assert_historical_drift(engine: AsyncEngine, revision: str) -> None:
     missing.update({"ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"})
     missing.update({"ac_artifact_versions", "ac_reviews"})
     missing.update({"ac_agents", "ac_agent_workspaces", "ac_messaging_grants", "ac_a2a_tasks"})
-    missing.add("ac_deletion_receipts")
+    missing.update(
+        {
+            "ac_deletion_receipts",
+            "ac_console_interactive_auth",
+            "ac_privacy_exports",
+            "ac_erasure_requests",
+            "ac_identity_suppression",
+        }
+    )
+    missing.update(
+        {
+            "ac_audit_tail",
+            "ac_audit_intents",
+            "ac_audit_checkpoints",
+            "ac_audit_checkpoint_delivery",
+        }
+    )
     expected: list[Any] = [("add_index", index) for index in Audit.__table__.indexes]
     for name, columns in {
         "ac_console_sessions": {"pending_join_token_hash", "pending_join_expires_at"},
@@ -1490,7 +1513,7 @@ async def test_0008_populated_graph_roundtrip(isolated_auth_engine: AsyncEngine)
     await _revision(engine, "0009")
     assert await _graph_snapshot(engine, metadata) == before
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0015"
+    assert await current_revision(engine) == "0020"
     assert await _drift(engine) == []
     at_head = await _graph_snapshot(engine, metadata)
     assert at_head[0] == before[0]
@@ -1698,3 +1721,270 @@ async def test_0008_independent_connection_lock_release(isolated_auth_engine: As
     assert await _graph_snapshot(engine, metadata) == before
     await upgrade_to_head_async(engine)
     assert (await _graph_snapshot(engine, metadata))[0] == before[0]
+
+
+# Independent of ORM metadata. One entry per column in physical order.
+_M2_COLUMNS = {
+    "ac_audit_tail": "id:i epoch:36 last_sequence:b baseline_through:b",
+    "ac_audit_intents": (
+        "sequence:b audit_id:36 at:t enqueued_at:t action:64 origin:16? outcome:16?"
+    ),
+    "ac_audit_checkpoints": "first_sequence:b last_sequence:b digest:64 payload:x",
+    "ac_audit_checkpoint_delivery": (
+        "first_sequence:b state:24 attempts:i lease_token:36? lease_until:t? retry_at:t? "
+        "error_code:32? remote_version:64? retention_until:t? verified_at:t?"
+    ),
+    "ac_console_interactive_auth": "session_id:36 verified_at:t",
+    "ac_privacy_exports": "id:36 user_id:36 session_id:36 expires_at:t ciphertext:x",
+    "ac_erasure_requests": (
+        "id:36 user_id:36 accepted_at:t state:32 status_hash:64 status_expires_at:t"
+    ),
+    "ac_identity_suppression": "key_id:32 digest:64 expires_at:t",
+}
+_M2_FKS = {
+    "ac_audit_intents": {"audit_id": ("ac_audit", "RESTRICT")},
+    "ac_audit_checkpoint_delivery": {"first_sequence": ("ac_audit_checkpoints", "RESTRICT")},
+    "ac_console_interactive_auth": {"session_id": ("ac_console_sessions", "CASCADE")},
+    "ac_privacy_exports": {
+        "user_id": ("ac_users", "CASCADE"),
+        "session_id": ("ac_console_sessions", "CASCADE"),
+    },
+    "ac_erasure_requests": {"user_id": ("ac_users", "RESTRICT")},
+}
+_M2_UNIQUE = {
+    "ac_audit_intents": "audit_id",
+    "ac_audit_checkpoints": "last_sequence",
+    "ac_privacy_exports": "user_id",
+    "ac_erasure_requests": "user_id",
+}
+_M2_CHECKS = {
+    "ac_audit_tail": {
+        "singleton": "id=1",
+        "bounds": "last_sequence>=baseline_throughandbaseline_through>=0",
+    },
+    "ac_audit_checkpoints": {"bounds": "last_sequence>=first_sequence"},
+    "ac_audit_checkpoint_delivery": {
+        "state": "statein'pending','leased','published_unverified','verified','blocked'",
+        "attempts": "attempts>=0",
+    },
+    "ac_erasure_requests": {
+        "pending_only": "state='accepted_pending_erasure'",
+        "status_expiry": "status_expires_at>accepted_at",
+    },
+    "ac_identity_suppression": {
+        "key_id_length": "lengthkey_idbetween1and32",
+        "digest_length": "lengthdigest=64",
+    },
+}
+_M2_RECEIPT_REVISION = 20
+_M2_EXPIRY_REVISION = 18
+_M2_TABLE_REVISION = {
+    "ac_audit_tail": 16,
+    "ac_audit_intents": 16,
+    "ac_audit_checkpoints": 16,
+    "ac_audit_checkpoint_delivery": 16,
+    "ac_console_interactive_auth": 17,
+    "ac_privacy_exports": 17,
+    "ac_erasure_requests": 19,
+    "ac_identity_suppression": 19,
+}
+
+
+def _assert_m2_catalog(connection: Connection, revision: int) -> None:
+    catalog = inspect(connection)
+    dialect = connection.dialect
+    postgres = dialect.name == "postgresql"
+    types = {
+        "i": "INTEGER",
+        "b": "BIGINT",
+        "t": "TIMESTAMP WITH TIME ZONE" if postgres else "DATETIME",
+        "x": "BYTEA" if postgres else "BLOB",
+    }
+    actual_tables = set(catalog.get_table_names())
+    for table, added in _M2_TABLE_REVISION.items():
+        if revision < added:
+            assert table not in actual_tables
+            continue
+        columns = _M2_COLUMNS[table]
+        if table == "ac_audit_checkpoint_delivery" and revision == _M2_RECEIPT_REVISION:
+            columns = columns.replace("remote_version:64?", "remote_version:1024?")
+            columns += " sink_identity:80 retention_mode:16?"
+        expected = []
+        for entry in columns.split():
+            name, kind = entry.split(":")
+            base_type = kind.removesuffix("?")
+            default = "'test_file'" if name == "sink_identity" else None
+            expected.append(
+                (name, types.get(base_type, f"VARCHAR({base_type})"), kind.endswith("?"), default)
+            )
+        assert [
+            (
+                col["name"],
+                col["type"].compile(dialect=dialect),
+                col["nullable"],
+                (col["default"] or "").removesuffix("::character varying") or None,
+            )
+            for col in catalog.get_columns(table)
+        ] == expected
+        pk = catalog.get_pk_constraint(table)
+        assert pk["name"] == f"pk_{table}"
+        assert pk["constrained_columns"] == (
+            ["key_id", "digest"] if table == "ac_identity_suppression" else [expected[0][0]]
+        )
+        foreign_keys = _M2_FKS.get(table, {})
+        assert {
+            (
+                fk["name"],
+                tuple(fk["constrained_columns"]),
+                fk["referred_table"],
+                tuple(fk["referred_columns"]),
+                fk["options"].get("ondelete"),
+            )
+            for fk in catalog.get_foreign_keys(table)
+        } == {
+            (
+                "fk_ac_checkpoint_delivery_batch"
+                if target == "ac_audit_checkpoints"
+                else f"fk_{table}_{column}_{target}",
+                (column,),
+                target,
+                ("first_sequence" if target == "ac_audit_checkpoints" else "id",),
+                action,
+            )
+            for column, (target, action) in foreign_keys.items()
+        }
+        unique = _M2_UNIQUE.get(table)
+        assert {
+            (constraint["name"], tuple(constraint["column_names"]))
+            for constraint in catalog.get_unique_constraints(table)
+        } == ({(f"uq_{table}_{unique}", (unique,))} if unique else set())
+        checks = {}
+        for check in catalog.get_check_constraints(table):
+            # PostgreSQL deparses IN as ANY(array) and BETWEEN as paired comparisons.
+            sql = re.sub(r"::(?:character varying|text)(?:\[\])?", "", check["sqltext"])
+            sql = re.sub(r"[\s()\[\]]", "", sql.lower()).replace("=anyarray", "in")
+            if sql == "lengthkey_id>=1andlengthkey_id<=32":
+                sql = "lengthkey_idbetween1and32"
+            checks[check["name"]] = sql
+        assert checks == {
+            f"ck_{table}_{name}": sql for name, sql in _M2_CHECKS.get(table, {}).items()
+        }
+        assert {
+            (idx["name"], tuple(idx["column_names"]), bool(idx["unique"]))
+            for idx in catalog.get_indexes(table)
+            if not idx.get("duplicates_constraint")
+        } == (
+            {
+                ("ix_ac_privacy_exports_session_id", ("session_id",), False),
+                ("ix_ac_privacy_exports_expires_at", ("expires_at",), False),
+            }
+            if table == "ac_privacy_exports"
+            else set()
+        )
+    expiry = [
+        (idx["column_names"], idx["unique"])
+        for idx in catalog.get_indexes("ac_a2a_tasks")
+        if idx["name"] == "ix_ac_a2a_tasks_expiry_id"
+    ]
+    assert expiry == ([(["expires_at", "id"], False)] if revision >= _M2_EXPIRY_REVISION else [])
+
+
+async def test_m2_frozen_intermediate_catalog_and_actions(
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    def exercise(connection: Connection) -> None:
+        config = alembic_config()
+        config.attributes["connection"] = connection
+        actions = {
+            16: "task.get",
+            17: "privacy.view",
+            18: "system.retention_sweep",
+            19: "privacy.erasure_accepted",
+        }
+        for rev in range(16, 21):
+            command.upgrade(config, f"{rev:04}")
+            _assert_m2_catalog(connection, rev)
+            for introduced, action in actions.items():
+                insert_audit = text(
+                    "INSERT INTO ac_audit (id, at, action) VALUES (:id, CURRENT_TIMESTAMP, :action)"
+                )
+                params = {"id": f"historical-{rev}-{introduced}", "action": action}
+                if introduced > rev:
+                    with pytest.raises(IntegrityError), connection.begin_nested():
+                        connection.execute(insert_audit, params)
+                else:
+                    with connection.begin_nested() as sample:
+                        connection.execute(insert_audit, params)
+                        assert (
+                            connection.execute(
+                                text("SELECT action FROM ac_audit_intents WHERE audit_id = :id"),
+                                {"id": params["id"]},
+                            ).scalar_one()
+                            == action
+                        )
+                        sample.rollback()
+        for rev in range(19, 14, -1):
+            command.downgrade(config, f"{rev:04}")
+            _assert_m2_catalog(connection, rev)
+        assert MigrationContext.configure(connection).get_current_revision() == "0015"
+        if connection.dialect.name == "postgresql":
+            trigger_query = """
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgrelid = 'ac_audit'::regclass AND tgname = 'ac_audit_enqueue'
+            """
+        else:
+            trigger_query = """
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'trigger' AND tbl_name = 'ac_audit' AND name = 'ac_audit_enqueue'
+            """
+        assert connection.exec_driver_sql(trigger_query).first() is None
+
+        command.upgrade(config, "0020")
+        _assert_m2_catalog(connection, 20)
+        connection.exec_driver_sql(
+            "INSERT INTO ac_audit (id, at, action) "
+            "VALUES ('after-round-trip', CURRENT_TIMESTAMP, 'task.get')"
+        )
+        assert connection.exec_driver_sql(
+            "SELECT sequence, action FROM ac_audit_intents WHERE audit_id = 'after-round-trip'"
+        ).one() == (1, "task.get")
+
+    async with isolated_auth_engine.begin() as conn:
+        await conn.run_sync(exercise)
+
+
+@pytest.mark.parametrize(
+    ("revision", "action", "error"),
+    [
+        ("0016", "task.get", "populated audit integrity queue"),
+        ("0017", "privacy.view", "privacy audit vocabulary"),
+        ("0018", "system.retention_sweep", "retention audit vocabulary"),
+        ("0019", "privacy.erasure_accepted", "erasure audit vocabulary"),
+    ],
+)
+async def test_m2_historical_downgrade_keeps_populated_vocabulary(
+    isolated_auth_engine: AsyncEngine, revision: str, action: str, error: str
+) -> None:
+    def exercise(connection: Connection) -> None:
+        config = alembic_config()
+        config.attributes["connection"] = connection
+        command.upgrade(config, revision)
+        connection.execute(
+            text(
+                "INSERT INTO ac_audit (id, at, action) "
+                "VALUES ('historical', CURRENT_TIMESTAMP, :action)"
+            ),
+            {"action": action},
+        )
+        with pytest.raises(RuntimeError, match=error), connection.begin_nested():
+            command.downgrade(config, f"{int(revision) - 1:04}")
+        assert MigrationContext.configure(connection).get_current_revision() == revision
+        assert (
+            connection.execute(
+                text("SELECT action FROM ac_audit_intents WHERE audit_id = 'historical'")
+            ).scalar_one()
+            == action
+        )
+
+    async with isolated_auth_engine.begin() as conn:
+        await conn.run_sync(exercise)

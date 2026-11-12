@@ -40,6 +40,7 @@ class A2ATask(Base):
         Index("ix_ac_a2a_tasks_sender", "workspace_id", "sender_agent_id", "id"),
         Index("ix_ac_a2a_tasks_recipient", "workspace_id", "recipient_agent_id", "id"),
         Index("ix_ac_a2a_tasks_expiry", "workspace_id", "expires_at"),
+        Index("ix_ac_a2a_tasks_expiry_id", "expires_at", "id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

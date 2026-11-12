@@ -269,7 +269,7 @@ async def key_store(
     owners = []
     for _ in range(2):
         owner = str(uuid.uuid4())
-        await resolve_user(
+        user = await resolve_user(
             factory,
             key_settings,
             {
@@ -279,7 +279,7 @@ async def key_store(
                 "display_name": "Synthetic owner",
             },
         )
-        owners.append(owner)
+        owners.append(user.id)
     yield factory, key_settings, owners[0], owners[1]
 
 

@@ -21,6 +21,7 @@ from agents_collective.api.operations import run_console_operation
 from agents_collective.api.schemas import (
     TASK_SUBMIT_WIRE_BYTES,
     TaskDetail,
+    TaskRedactReviewFeedbackOut,
     TaskReviewOut,
     TaskSubmitOut,
 )
@@ -161,6 +162,13 @@ def _task_forms(item: TaskDetail, csrf: str) -> str:
             + "<textarea name='result' required maxlength='65536'></textarea></label>",
             "Submit result",
         )
+    if controls.redact_review_feedback and (artifact := item.latest_artifact) and artifact.review:
+        forms += _form(
+            f"/console/workspaces/{item.workspace_id}/tasks/{item.task_id}/review-feedback/redact",
+            csrf,
+            _hidden("review_id", artifact.review.id),
+            "Remove review feedback",
+        )
     if controls.review and (artifact := item.latest_artifact) is not None:
         forms += _form(
             f"{root}/review",
@@ -224,6 +232,8 @@ async def _mutate(
         data = TaskSubmitOut.model_validate(data).model_dump(mode="json")
     elif name == "task_review":
         data = TaskReviewOut.model_validate(data).model_dump(mode="json")
+    elif name == "task_redact_review_feedback":
+        data = TaskRedactReviewFeedbackOut.model_validate(data).model_dump(mode="json")
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
@@ -259,6 +269,14 @@ async def submit_task(request: Request, workspace_id: str, task_id: str) -> Resp
 )
 async def review_task(request: Request, workspace_id: str, task_id: str) -> Response:
     return await _mutate(request, "task_review", workspace_id, task_id)
+
+
+@router.post(
+    "/console/workspaces/{workspace_id}/tasks/{task_id}/review-feedback/redact",
+    response_model=TaskRedactReviewFeedbackOut,
+)
+async def redact_review_feedback(request: Request, workspace_id: str, task_id: str) -> Response:
+    return await _mutate(request, "task_redact_review_feedback", workspace_id, task_id)
 
 
 @router.get("/console/workspaces/{workspace_id}/tasks/{task_id}/history", response_model=None)

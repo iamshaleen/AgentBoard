@@ -199,6 +199,10 @@ async def get(
             and latest is not None
             and latest.author_user_id != actor.user_id
             and latest.brief_version == workspace.brief_version,
+            redact_review_feedback=writable
+            and (review := (data["latest_artifact"] or {}).get("review")) is not None
+            and review["reviewer_member_id"] == member.id
+            and "feedback" in review,
             cancel=writable and can_manage and task.state not in TASK_TERMINAL_STATES,
             delete=task.owner_user_id == actor.user_id,
         )
@@ -263,6 +267,43 @@ async def _artifact_detail(
             data["review"]["feedback"] = review.feedback
             markers.append("/latest_artifact/review/feedback")
     return data
+
+
+async def redact_review_feedback(
+    db: AsyncSession,
+    actor: Actor,
+    workspace_id: str,
+    task_id: str,
+    review_id: str,
+    *,
+    revalidate: Revalidate,
+) -> dict[str, Any]:
+    if not isinstance(actor, HumanActor):
+        raise ForbiddenRole()
+    workspace_id = member_service.canonical_id(workspace_id)
+    await revalidate()
+    _, member = await require_task_actor(db, actor, workspace_id, write=True)
+    task = await _task(db, workspace_id, task_id)
+    review = await db.scalar(
+        select(Review)
+        .where(
+            Review.id == member_service.canonical_id(review_id),
+            Review.workspace_id == workspace_id,
+            Review.task_id == task.id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    await revalidate()
+    if review is None:
+        raise WorkspaceNotFound()
+    if review.reviewer_user_id != actor.user_id or review.reviewer_member_id != member.id:
+        raise ForbiddenRole()
+    changed = review.feedback is not None
+    if changed:
+        review.tombstoned_at = max(await _now(db), review.created_at)
+        review.feedback = None
+    return dict(task_id=task.id, review_id=review.id, changed=changed)
 
 
 def _can_manage(task: Task, member: Member) -> bool:

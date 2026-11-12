@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import func, select
 
 from agents_collective.errors import ForbiddenRole, QuotaExceeded, WorkspaceNotFound
-from agents_collective.models import Event, Member, User, Workspace
+from agents_collective.models import Event, Identity, Member, User, Workspace
 from agents_collective.services import member_service as members
 from agents_collective.services.authz import HumanActor
 from tests_collective.test_invites import _invite, _preview, _redeem, _selection, _user, _workspace
@@ -62,8 +62,10 @@ async def test_transfer_refusal_keeps_owner_roles_and_events(key_store: Any, fai
         async with factory() as db:
             await members.leave(db, HumanActor(guest), wid, mid)
     elif failure == "unadmitted":
+        async with factory() as db:
+            identity = (await db.scalars(select(Identity).where(Identity.user_id == owner))).one()
         settings = settings.model_copy(
-            update={"allowed_principals": [settings.supabase_url + "/auth/v1/" + owner]}
+            update={"allowed_principals": [f"{identity.issuer}/{identity.subject}"]}
         )
     else:
         await _workspace(factory, settings, guest)

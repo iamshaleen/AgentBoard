@@ -662,6 +662,26 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                 {"Authorization": "Bearer synthetic-upstream-JWT"} if state == "bearer" else {}
             )
             for operation, method, path in (
+                ("erasure_confirm", "GET", "/console/privacy/erasure"),
+                ("erasure_accept", "POST", "/console/privacy/erasure"),
+                (
+                    "erasure_status",
+                    "GET",
+                    "/console/privacy/erasure/00000000-0000-0000-0000-000000000000/status",
+                ),
+                ("privacy_page", "GET", "/console/privacy"),
+                ("privacy_export_create", "POST", "/console/privacy/exports"),
+                (
+                    "privacy_export_download",
+                    "GET",
+                    "/console/privacy/exports/00000000-0000-0000-0000-000000000000",
+                ),
+                (
+                    "task_redact_review_feedback",
+                    "POST",
+                    "/console/workspaces/00000000-0000-0000-0000-000000000000/tasks/"
+                    "00000000-0000-0000-0000-000000000000/review-feedback/redact",
+                ),
                 ("task_grant_list", "GET", "/console/api/task-grants"),
                 (
                     "task_list",
@@ -791,7 +811,9 @@ async def test_operation_authority_matrix(workspace_app: Any) -> None:
                     **wire,
                 )
                 denied = state in ("unadmitted", "issuer", "provider", "subject")
-                if operation == "join_stage":
+                if operation == "erasure_status":
+                    expected = 401  # Status uses a distinct capability, absent in this matrix.
+                elif operation == "join_stage":
                     expected = 403 if denied else (404 if state in ("none", "bearer") else 401)
                 elif operation in {"invite_list", "member_list"}:
                     expected = 403 if denied else 303
@@ -939,7 +961,9 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
     from fastapi.routing import APIRoute
 
     from agents_collective.api.console_agents import router as agents_router
+    from agents_collective.api.console_erasure import router as erasure_router
     from agents_collective.api.console_members import router as members_router
+    from agents_collective.api.console_privacy import router as privacy_router
     from agents_collective.api.console_tasks import router as tasks_router
     from agents_collective.api.console_workspaces import router
     from agents_collective.api.join import router as join_router
@@ -969,6 +993,13 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
             for name in ("task_create", "task_claim", "task_release", "task_cancel", "task_submit")
         },
         "task_review": ("independent console reviewer", "member", True, "task-write"),
+        "task_redact_review_feedback": ("review author", "member", True, "task-write"),
+        "privacy_page": ("recent interactive human session", None, False, "read"),
+        "erasure_confirm": ("recent interactive human session", None, False, "read"),
+        "erasure_accept": ("recent interactive human session", None, True, "read"),
+        "erasure_status": ("one-request capability", None, False, "read"),
+        "privacy_export_create": ("recent interactive human session", None, True, "read"),
+        "privacy_export_download": ("recent interactive human session", None, False, "read"),
         "task_grant": ("own membership", "viewer", True, "agent-configure"),
         "task_revoke": ("owned stored task grant", None, True, "agent-revoke"),
         "task_grant_list": ("owned account", None, False, "agent-control-read"),
@@ -1011,11 +1042,20 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
             *join_router.routes,
             *agents_router.routes,
             *tasks_router.routes,
+            *privacy_router.routes,
+            *erasure_router.routes,
         ]
         if isinstance(route, APIRoute)
     } == {
         ("/console/workspaces/{workspace_id}/delete", ("POST",)),
         ("/console/workspaces/{workspace_id}/tasks/{task_id}/delete", ("POST",)),
+        ("/console/privacy", ("GET",)),
+        ("/console/privacy/erasure", ("GET",)),
+        ("/console/privacy/erasure", ("POST",)),
+        ("/console/privacy/erasure/{request_id}/status", ("GET",)),
+        ("/console/privacy/exports", ("POST",)),
+        ("/console/privacy/exports/{export_id}", ("GET",)),
+        ("/console/workspaces/{workspace_id}/tasks/{task_id}/review-feedback/redact", ("POST",)),
         ("/console/agents/{agent_id}/delete", ("POST",)),
         ("/console/workspaces/{workspace_id}/history", ("GET",)),
         ("/console/workspaces/{workspace_id}/tasks/{task_id}/history", ("GET",)),
@@ -1059,6 +1099,7 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         ("/console/api/workspaces/{workspace_id}/leave", ("POST",)),
         ("/console/api/workspaces/{workspace_id}/transfer-owner", ("POST",)),
         ("/join/_forms.js", ("GET",)),
+        ("/console/_workspace-restore.js", ("GET",)),
         ("/join", ("GET",)),
         ("/join", ("POST",)),
         ("/join/accept", ("POST",)),
@@ -1070,6 +1111,8 @@ def test_registry_routes_and_matrix_policy_parity() -> None:
         "src/agents_collective/api/console_workspaces.py",
         "src/agents_collective/api/console_agents.py",
         "src/agents_collective/api/console_tasks.py",
+        "src/agents_collective/api/console_privacy.py",
+        "src/agents_collective/api/console_erasure.py",
         "src/agents_collective/api/console_members.py",
         "src/agents_collective/api/join.py",
     ):
@@ -1346,6 +1389,13 @@ async def test_workspace_surface_and_html_auth_redirects(workspace_app: Any) -> 
         for path in ("/console/workspaces", "/console/workspaces/" + result.json()["id"]):
             page = await client.get(path)
             assert page.status_code == 200 and "Content scan flagged" in page.text
+            assert page.headers["cache-control"] == "no-store"
+            assert "script-src 'self'" in page.headers["content-security-policy"]
+            assert "<script src='/console/_workspace-restore.js' defer></script>" in page.text
+        script = await client.get("/console/_workspace-restore.js")
+        assert script.status_code == 200
+        assert script.headers["content-type"].startswith("application/javascript")
+        assert script.headers["x-content-type-options"] == "nosniff"
 
 
 async def test_real_api_key_and_oauth_bearers_cannot_mutate_any_console_domain(  # noqa: PLR0915 (credential verification and mounted authority)

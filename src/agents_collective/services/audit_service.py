@@ -78,6 +78,10 @@ _READ_OPERATIONS = frozenset(
         "deleted_history",
         "deleted_task_history",
         "join_stage",
+        "privacy_page",
+        "privacy_export_download",
+        "erasure_confirm",
+        "erasure_status",
     }
 )
 _LABELS = {
@@ -104,6 +108,13 @@ OPERATIONS = MappingProxyType(
             in {
                 "join_stage",
                 "task_delete",
+                "task_redact_review_feedback",
+                "privacy_page",
+                "privacy_export_create",
+                "privacy_export_download",
+                "erasure_confirm",
+                "erasure_accept",
+                "erasure_status",
                 "workspace_delete",
                 "agent_delete",
                 "workspace_history",
@@ -112,7 +123,11 @@ OPERATIONS = MappingProxyType(
                 "deleted_task_history",
             }
             else _HUMAN | ({"mcp"} if name in _MCP_OPERATIONS else set()),
-            frozenset({"anonymous", "human"}) if name == "join_stage" else frozenset({"human"}),
+            frozenset({"anonymous", "human"})
+            if name == "join_stage"
+            else frozenset({"anonymous"})
+            if name == "erasure_status"
+            else frozenset({"human"}),
             _READ_OUTCOMES if name in _READ_OPERATIONS else _MUTATION_OUTCOMES,
             frozenset(_LABELS.get(name, set())),
         )
@@ -120,6 +135,12 @@ OPERATIONS = MappingProxyType(
             (
                 "account",
                 {
+                    "privacy_page": "privacy.view",
+                    "erasure_confirm": "privacy.erasure_confirmation",
+                    "erasure_accept": "privacy.erasure_accepted",
+                    "erasure_status": "privacy.erasure_status",
+                    "privacy_export_create": "privacy.export_created",
+                    "privacy_export_download": "privacy.export_downloaded",
                     "workspace_list": "workspace.list",
                     "connection_list": "connection.list",
                     "agent_list": "agent.list",
@@ -170,6 +191,7 @@ OPERATIONS = MappingProxyType(
                     "task_cancel": "task.cancel",
                     "task_submit": "task.submit",
                     "task_review": "task.review",
+                    "task_redact_review_feedback": "task.review_feedback_redacted",
                     "task_delete": "task.deleted",
                     "task_history": "history.task",
                     "deleted_task_history": "history.deleted_task",
@@ -475,6 +497,12 @@ CONSOLE_ENDPOINTS = MappingProxyType(
         "deleted_workspace_history_page": "deleted_history",
         "deleted_task_history_page": "deleted_task_history",
         "delete_workspace": "workspace_delete",
+        "privacy_page": "privacy_page",
+        "confirm_erasure": "erasure_confirm",
+        "accept_erasure": "erasure_accept",
+        "erasure_status": "erasure_status",
+        "create_privacy_export": "privacy_export_create",
+        "download_privacy_export": "privacy_export_download",
         "delete_task": "task_delete",
         "delete_agent": "agent_delete",
         "tasks_page": "task_list",
@@ -487,6 +515,7 @@ CONSOLE_ENDPOINTS = MappingProxyType(
         "cancel_task": "task_cancel",
         "submit_task": "task_submit",
         "review_task": "task_review",
+        "redact_review_feedback": "task_redact_review_feedback",
         "agents_page": "agent_list",
         "list_connections": "connection_list",
         "list_agents": "agent_list",
@@ -533,6 +562,7 @@ HTTP_EXEMPT = frozenset(
         "/healthz",
         "/readyz",
         "/join/_forms.js",
+        "/console/_workspace-restore.js",
         "/.well-known/agent-card.json",
         "/.well-known/oauth-authorization-server",
         "/.well-known/oauth-protected-resource/mcp",
@@ -567,6 +597,7 @@ SYSTEM_ACTIONS = MappingProxyType(
         "oauth_cleanup": "system.oauth_cleanup",
         "db-upgrade": "system.db_upgrade",
         "db-check": "system.db_check",
+        "retention-sweep": "system.retention_sweep",
         "create-api-key": "credential.issued",
         "revoke-api-key": "credential.revoked",
     }
@@ -612,6 +643,7 @@ for _origin, _actors, _actions in (
         {"system"},
         {
             SYSTEM_ACTIONS["db-check"],
+            SYSTEM_ACTIONS["retention-sweep"],
             SYSTEM_ACTIONS["db-upgrade"],
             SYSTEM_ACTIONS["oauth_cleanup"],
             SYSTEM_ACTIONS["oauth_sweep"],

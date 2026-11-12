@@ -158,6 +158,8 @@ def mount_auth(app: FastAPI, store: OAuthTokenStore) -> None:
 
 
 async def _cleanup(store: OAuthTokenStore) -> None:
+    from agents_collective.services.privacy_service import cleanup_exports
+
     await store.sweep()
     # Separate service transactions retain admission-first ordering and bounded budgets.
     async with store.factory() as db, db.begin():
@@ -168,6 +170,7 @@ async def _cleanup(store: OAuthTokenStore) -> None:
         now = utcnow()
         await OAuthAuthorizationRequests.sweep_expired_pending_in_transaction(db, now)
         await OAuthClientRegistry.sweep_in_transaction(db, now)
+        await cleanup_exports(db, now)
         AuditAttempt(SYSTEM_ACTIONS["oauth_cleanup"], "system").success(db)
 
 

@@ -116,7 +116,7 @@ async def test_populated_0011_preserved(isolated_auth_engine: AsyncEngine) -> No
         )
         before = {name: (await conn.execute(query)).all() for name, query in preserved.items()}
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0015"
+    assert await current_revision(engine) == "0020"
     async with engine.connect() as conn:
         for name, query in preserved.items():
             assert (await conn.execute(query)).all() == before[name]

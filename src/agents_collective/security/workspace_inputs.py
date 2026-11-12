@@ -12,6 +12,9 @@ from agents_collective.auth.login import console_cookie_names
 from agents_collective.errors import CollectiveError, Unauthorized, ValidationFailed
 from agents_collective.security.tokens import extract_prefix
 
+ERASURE_COOKIE = "ac_erasure_status"
+MAX_ERASURE_COOKIE_BYTES = 1024
+
 _MAX_COOKIE_FIELDS = 4
 _MAX_COOKIE_BYTES = 8192
 _MAX_HEADER_VALUE = 256
@@ -30,6 +33,7 @@ class WorkspaceSecurityInputs:
     media_type: str | None
     media_valid: bool
     join_browser_token: str | None = field(default=None, repr=False)
+    erasure_cookie: str | None = field(default=None, repr=False)
 
 
 def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-security policy)
@@ -69,15 +73,24 @@ def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-securi
                 "ac_login_pending",
                 "ac_oauth_browser",
                 "ac_oauth_browser_stamp",
+                ERASURE_COOKIE,
             }:
                 if (
                     not value
-                    or len(value) > _MAX_HEADER_VALUE
+                    or len(value)
+                    > (
+                        MAX_ERASURE_COOKIE_BYTES
+                        if canonical == ERASURE_COOKIE
+                        else _MAX_HEADER_VALUE
+                    )
                     or any(ch in value for ch in '"\\, ')
                 ):
                     raise Unauthorized()
                 counts.setdefault(canonical, []).append((name, value))
     if any(len(values) != 1 for values in counts.values()):
+        raise Unauthorized()
+    erasure_values = counts.get(ERASURE_COOKIE, [])
+    if erasure_values and erasure_values[0][0] != ERASURE_COOKIE:
         raise Unauthorized()
     join_values = counts.get("ac_join_pending", [])
     if join_values:
@@ -152,5 +165,10 @@ def read_workspace_security_inputs(  # noqa: PLR0912,PLR0915 (ordered raw-securi
     if any(name.lower() in csrf_names for name, _ in headers):
         raise CollectiveError("csrf_failed", 403, "CSRF verification failed.")
     return WorkspaceSecurityInputs(
-        credential, origin, media, valid, join_values[0][1] if join_values else None
+        credential,
+        origin,
+        media,
+        valid,
+        join_values[0][1] if join_values else None,
+        erasure_values[0][1] if erasure_values else None,
     )

@@ -17,6 +17,7 @@ from agents_collective.api.schemas import (
     AgentGrantRevoke,
     AgentRegister,
     DeleteResource,
+    ErasureConfirmation,
     InviteCreate,
     InviteRedeem,
     InviteSelect,
@@ -27,6 +28,7 @@ from agents_collective.api.schemas import (
     TaskClaim,
     TaskCreate,
     TaskGrantInput,
+    TaskRedactReviewFeedback,
     TaskRelease,
     TaskReview,
     TaskSubmit,
@@ -57,6 +59,7 @@ from agents_collective.security.rate_limit import Limiter
 from agents_collective.security.workspace_inputs import WorkspaceSecurityInputs
 from agents_collective.services import (
     agent_service,
+    erasure_service,
     invite_service,
     member_service,
     workspace_service,
@@ -170,6 +173,9 @@ OPERATIONS.update(
         "task_review": OperationSpec(
             "task_review", True, "task-write", "independent console reviewer", "member"
         ),
+        "task_redact_review_feedback": OperationSpec(
+            "task_redact_review_feedback", True, "task-write", "review author", "member"
+        ),
         "task_grant": OperationSpec(
             "task_grant", True, "agent-configure", "own membership", "viewer"
         ),
@@ -181,6 +187,29 @@ OPERATIONS.update(
         ),
     }
 )
+_PRIVACY = {"privacy_page", "privacy_export_create", "privacy_export_download"}
+OPERATIONS.update(
+    {
+        name: OperationSpec(
+            name, name == "privacy_export_create", "read", "recent interactive human session"
+        )
+        for name in _PRIVACY
+    }
+)
+
+_ERASURE = {"erasure_confirm", "erasure_accept", "erasure_status"}
+OPERATIONS.update(
+    {
+        "erasure_confirm": OperationSpec(
+            "erasure_confirm", False, "read", "recent interactive human session"
+        ),
+        "erasure_accept": OperationSpec(
+            "erasure_accept", True, "read", "recent interactive human session"
+        ),
+        "erasure_status": OperationSpec("erasure_status", False, "read", "one-request capability"),
+    }
+)
+
 _DELETES = {"workspace_delete", "task_delete", "agent_delete"}
 _HISTORIES = {"workspace_history", "task_history", "deleted_history", "deleted_task_history"}
 OPERATIONS.update(
@@ -285,12 +314,14 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
 
     models: dict[str, type[BaseModel]] = {
         **dict.fromkeys(_DELETES, DeleteResource),
+        "erasure_accept": ErasureConfirmation,
         "task_create": TaskCreate,
         "task_claim": TaskClaim,
         "task_release": TaskRelease,
         "task_cancel": TaskCancel,
         "task_submit": TaskSubmit,
         "task_review": TaskReview,
+        "task_redact_review_feedback": TaskRedactReviewFeedback,
         "task_grant": TaskGrantInput,
         "task_revoke": TaskGrantInput,
         "messaging_grant": MessagingGrantInput,
@@ -342,7 +373,10 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
                 ):
                     raise ValidationFailed()
                 data[key] = int(raw)
-        if name in _DELETES | {"workspace_transfer_owner"} and data.get("confirmed") == "true":
+        if (
+            name in _DELETES | {"workspace_transfer_owner", "erasure_accept"}
+            and data.get("confirmed") == "true"
+        ):
             data["confirmed"] = True
     try:
         models.get(name, StrictInput).model_validate(data)
@@ -408,6 +442,24 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
             audit.recorded = False
             db.info["collective_audit"] = audit
             try:
+                if name == "erasure_status":
+                    _query(request, name)
+                    state = await erasure_service.read_status(
+                        db, settings, target_id or "", security.erasure_cookie
+                    )
+                    limiter.check_workspace_read("erasure-status:" + (target_id or ""))
+                    audit.success(db)
+                    await db.commit()
+                    return {"state": state}, ""
+                erasure_locks = None
+                if (
+                    name == "erasure_accept"
+                    and settings.erasure_acceptance_enabled
+                    and settings.env == "dev"
+                ):
+                    erasure_locks = await erasure_service.lock_acceptance_credentials(
+                        db, settings, security.credential
+                    )
                 if name == "agent_delete":
                     await _lock_admission(db)
                 if name in {"workspace_transfer_owner", "agent_delete"}:
@@ -421,6 +473,12 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                 await require_admitted_owner(db, settings, principal.user_id)
                 actor = HumanActor(principal.user_id)
                 audit.actor_user = actor.user_id
+                if name in _PRIVACY:
+                    from agents_collective.services.privacy_service import require_enabled
+
+                    require_enabled(settings)
+                if name in _ERASURE:
+                    erasure_service.require_enabled(settings)
 
                 async def revalidate() -> None:
                     fresh, current_session = await verify_console_session_in_transaction(
@@ -473,7 +531,41 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                     limiter.check_invite_preview(request, settings, actor.user_id)
                 elif name == "invite_redeem":
                     limiter.check_invite_guess(request, settings, actor.user_id)
-                if name in _DELETES:
+                if name == "erasure_confirm":
+                    prepared = await erasure_service.prepare_confirmation(db, settings, session)
+                    data: dict[str, Any] = {
+                        "challenge": prepared.cookie,
+                        "request_id": prepared.request_id,
+                    }
+                elif name == "erasure_accept":
+                    if erasure_locks is None:
+                        raise CredentialStoreUnavailable()
+                    request_id = await erasure_service.accept_erasure(
+                        db,
+                        settings,
+                        request.app.state.oauth_store,
+                        principal,
+                        session,
+                        erasure_locks,
+                        security.erasure_cookie,
+                    )
+                    data = {"request_id": request_id}
+                    audit.success(db)
+                elif name in _PRIVACY:
+                    from agents_collective.services import privacy_service
+
+                    expires_at = await privacy_service.require_recent_human(db, session)
+                    data = {}
+                    if name == "privacy_export_create":
+                        data["id"] = await privacy_service.build_personal_export(
+                            db, settings, principal, session, expires_at
+                        )
+                        audit.success(db)
+                    elif name == "privacy_export_download":
+                        data["payload"] = await privacy_service.open_export(
+                            db, settings, session, target_id or ""
+                        )
+                elif name in _DELETES:
                     from agents_collective.services import lifecycle_service
 
                     key = domain["idempotency_key"]
@@ -589,6 +681,22 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                                 cursor=args.get("cursor"),
                                 revalidate=revalidate,
                             )
+                        elif name == "task_redact_review_feedback":
+                            redaction = await task_service.redact_review_feedback(
+                                db,
+                                actor,
+                                path_id or "",
+                                target_id or "",
+                                domain["review_id"],
+                                revalidate=revalidate,
+                            )
+                            audit.add(
+                                db,
+                                audit.action,
+                                redaction["review_id"],
+                                outcome="success" if redaction["changed"] else "no_change",
+                            )
+                            data = redaction
                         elif name == "task_get":
                             data = await task_service.get(
                                 db,
@@ -902,7 +1010,7 @@ async def _retry_task(call: Callable[[], Awaitable[_T]], name: str) -> _T:
                 original, "sqlstate", None
             ) in {"40001", "40P01"}
             if (
-                (not name.startswith("task_") and name not in _DELETES)
+                (not name.startswith("task_") and name not in _DELETES | _PRIVACY | _ERASURE)
                 or not retryable
                 or attempt == _TASK_RETRIES - 1
             ):

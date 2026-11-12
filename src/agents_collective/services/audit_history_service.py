@@ -98,7 +98,7 @@ async def _history(  # noqa: PLR0912
         Audit.outcome == "success",
         ~Audit.action.startswith("history."),
     )
-    if task_id is not None:
+    if task_id is not None and not (view == "deleted" and retired):
         stmt = stmt.where(Audit.task_id == task_id)
     if view == "deleted":
         if not retired:
@@ -108,9 +108,7 @@ async def _history(  # noqa: PLR0912
             stmt = stmt.where(Audit.task_id.in_(deleted_tasks))
         elif task_id is not None:
             # Workspace retirement has one shared marker, with no per-task fan-out.
-            stmt = select(Audit).where(
-                Audit.workspace_id == workspace_id,
-                Audit.outcome == "success",
+            stmt = stmt.where(
                 or_(Audit.task_id == task_id, Audit.action == "workspace.deleted"),
             )
     elif view == "workspace":
@@ -140,7 +138,7 @@ async def _history(  # noqa: PLR0912
             + "."
             + workspace_service._b64(_signature(settings, scope, payload))
         )
-    return AuditHistoryPage(items=items, next_cursor=next_cursor)
+    return AuditHistoryPage(items=items, next_cursor=next_cursor, workspace_retired=retired)
 
 
 async def list_workspace_history(

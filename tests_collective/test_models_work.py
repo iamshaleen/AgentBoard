@@ -112,7 +112,7 @@ async def history_world(
             def stamp(sync: Any) -> None:
                 config = alembic_config()
                 config.attributes["connection"] = sync
-                command.stamp(config, "0015")
+                command.stamp(config, "0020")
 
             await conn.run_sync(stamp)
     flow = cast(Callable[..., AsyncIterator[Any]], inspect.unwrap(mounted_flow))
@@ -274,7 +274,7 @@ async def test_populated_history_downgrade_preserves_data_and_guards(
     before = await snapshot()
     with pytest.raises(RuntimeError, match="Cannot discard"):
         await migrate(w.h.app.state.engine, "0012", down=True)
-    assert await current_revision(w.h.app.state.engine) == "0015"
+    assert await current_revision(w.h.app.state.engine) == "0020"
     assert await snapshot() == before
     if retained == "consent":
         removed = await w.post(

@@ -74,11 +74,11 @@ def _key_cli_settings(
     )
     owner = str(uuid4())
 
-    async def seed() -> None:
+    async def seed() -> str:
         engine = build_engine_from_url(settings.database_url)
         try:
             await upgrade_to_head_async(engine)
-            await resolve_user(
+            user = await resolve_user(
                 async_sessionmaker(engine),
                 settings,
                 {
@@ -88,12 +88,13 @@ def _key_cli_settings(
                     "display_name": None,
                 },
             )
+            return user.id
         finally:
             await engine.dispose()
 
-    asyncio.run(seed())
+    user_id = asyncio.run(seed())
     monkeypatch.setattr(agents_collective.admin, "get_settings", lambda: settings)
-    return settings, owner
+    return settings, user_id
 
 
 def test_cli_issue_revoke_and_committed_one_time_output(

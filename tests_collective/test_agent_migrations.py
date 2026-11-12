@@ -18,11 +18,12 @@ from agents_collective.migrations import (
     head_revision,
     upgrade_to_head_async,
 )
-from agents_collective.models import Agent, AgentWorkspace, Audit, User
+from agents_collective.models import Agent, AgentWorkspace, Audit, AuditIntent, User
 
 
 async def test_populated_0010_additive_upgrade(isolated_auth_engine: AsyncEngine) -> None:
     engine = isolated_auth_engine
+    audit_at = utcnow()
     async with engine.begin() as conn:
 
         def old(c: Connection) -> None:
@@ -36,7 +37,7 @@ async def test_populated_0010_additive_upgrade(isolated_auth_engine: AsyncEngine
         )
         await conn.execute(
             insert(Audit).values(
-                id="preserved-audit", at=utcnow(), action="synthetic", actor_user="preserved"
+                id="preserved-audit", at=audit_at, action="auth.login", actor_user="preserved"
             )
         )
         before = (await conn.execute(select(User.__table__))).mappings().all()
@@ -44,7 +45,20 @@ async def test_populated_0010_additive_upgrade(isolated_auth_engine: AsyncEngine
     assert await current_revision(engine) == head_revision()
     async with engine.connect() as conn:
         assert (await conn.execute(select(User.__table__))).mappings().all() == before
-        assert (await conn.scalars(select(Audit.id))).all() == ["preserved-audit"]
+        assert (
+            await conn.execute(select(Audit.id, Audit.at, Audit.action, Audit.actor_user))
+        ).one() == ("preserved-audit", audit_at, "auth.login", "preserved")
+        assert (
+            await conn.execute(
+                select(
+                    AuditIntent.sequence,
+                    AuditIntent.audit_id,
+                    AuditIntent.action,
+                    AuditIntent.origin,
+                    AuditIntent.outcome,
+                )
+            )
+        ).one() == (1, "preserved-audit", "auth.login", None, None)
         assert (await conn.execute(select(Agent.id))).all() == []
         assert (await conn.execute(select(AgentWorkspace.agent_id))).all() == []
 

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents_collective.auth.api_keys import require_admitted_owner
@@ -29,6 +30,7 @@ _PARTICIPANT_CAP = 50
 _HISTORY_CAP = 2
 _TEXT_BYTES = 8192
 _TASK_CAP = 500
+_EXPIRY_BATCH = 50
 _PAIR_CAP = 20
 _PAGE_CAP = 20
 _CURSOR_BYTES = 2048
@@ -390,11 +392,44 @@ async def _visible_task(
     return row
 
 
+async def expire_a2a(
+    db: AsyncSession,
+    now: datetime,
+    *,
+    workspace_id: str | None = None,
+    preferred_request: tuple[str, str] | None = None,
+) -> int:
+    """Delete one bounded batch with the same inclusive cutoff used by send."""
+    from agents_collective.models import A2ATask
+
+    expired = select(A2ATask.id).where(A2ATask.expires_at <= now)
+    if workspace_id is not None:
+        expired = expired.where(A2ATask.workspace_id == workspace_id)
+    if preferred_request is not None:
+        sender_id, message_id = preferred_request
+        expired = expired.order_by(
+            case(
+                (
+                    (A2ATask.sender_agent_id == sender_id)
+                    & (A2ATask.request_message_id == message_id),
+                    0,
+                ),
+                else_=1,
+            )
+        )
+    expired = expired.order_by(A2ATask.expires_at, A2ATask.id).limit(_EXPIRY_BATCH)
+    removed = await db.scalars(
+        delete(A2ATask)
+        .where(A2ATask.id.in_(expired), A2ATask.expires_at <= now)
+        .returning(A2ATask.id)
+    )
+    return len(removed.all())
+
+
 async def send(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, params: Any) -> Any:
     from datetime import timedelta
 
     from a2a.utils.errors import InvalidParamsError
-    from sqlalchemy import case, delete
 
     from agents_collective.models import A2ATask
 
@@ -423,24 +458,12 @@ async def send(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, para
         row = await _visible_task(db, store, actor, params.tenant, existing.id)
         return _task_out(row, _history_length(params.configuration))
     now = utcnow()
-    expired = (
-        select(A2ATask.id)
-        .where(A2ATask.workspace_id == workspace_id, A2ATask.expires_at <= now)
-        .order_by(
-            case(
-                (
-                    (A2ATask.sender_agent_id == actor.agent_id)
-                    & (A2ATask.request_message_id == params.message.message_id),
-                    0,
-                ),
-                else_=1,
-            ),
-            A2ATask.expires_at,
-            A2ATask.id,
-        )
-        .limit(50)
+    await expire_a2a(
+        db,
+        now,
+        workspace_id=workspace_id,
+        preferred_request=(actor.agent_id, params.message.message_id),
     )
-    await db.execute(delete(A2ATask).where(A2ATask.id.in_(expired)))
     total = await db.scalar(
         select(func.count()).select_from(A2ATask).where(A2ATask.workspace_id == workspace_id)
     )

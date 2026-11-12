@@ -59,8 +59,8 @@ async def test_identity_reuse_and_email_is_never_an_account_key(memory_engine: A
     first = await resolve_user(factory, settings, _identity(subject, "same@example.test"))
     again = await resolve_user(factory, settings, _identity(subject, "changed@example.test"))
     separate = await resolve_user(factory, settings, _identity(email="same@example.test"))
-    assert first.id == again.id == subject
-    assert separate.id != subject
+    assert first.id == again.id and first.id != subject
+    assert separate.id not in {first.id, subject}
     async with factory() as db:
         assert (
             await db.scalar(select(Identity).where(Identity.issuer == _identity()["issuer"]))
@@ -165,11 +165,10 @@ async def test_first_login_race_creates_one_user_and_identity(file_engine: Async
     first, second = await asyncio.gather(
         resolve_user(factory, settings, identity), resolve_user(factory, settings, identity)
     )
-    assert first.id == second.id == identity["id"]
+    assert first.id == second.id and first.id != identity["id"]
     async with factory() as db:
         assert (
-            await db.scalar(select(func.count()).select_from(User).where(User.id == identity["id"]))
-            == 1
+            await db.scalar(select(func.count()).select_from(User).where(User.id == first.id)) == 1
         )
         assert (
             await db.scalar(
@@ -233,11 +232,10 @@ async def test_postgres_first_login_race_creates_one_identity(pg_engine: AsyncEn
     first, second = await asyncio.gather(
         resolve_user(factory, settings, identity), resolve_user(factory, settings, identity)
     )
-    assert first.id == second.id == identity["id"]
+    assert first.id == second.id and first.id != identity["id"]
     async with factory() as db:
         assert (
-            await db.scalar(select(func.count()).select_from(User).where(User.id == identity["id"]))
-            == 1
+            await db.scalar(select(func.count()).select_from(User).where(User.id == first.id)) == 1
         )
         assert (
             await db.scalar(

@@ -168,8 +168,10 @@ async def test_every_operation_rechecks_admission(key_store: Any, change: str) -
 
 async def test_readmission_and_wrong_pepper_do_not_revive_key(key_store: Any) -> None:
     factory, settings, owner, _ = key_store
+    async with factory() as db:
+        identity = (await db.scalars(select(Identity).where(Identity.user_id == owner))).one()
     admitted = settings.model_copy(
-        update={"allowed_principals": [f"{settings.supabase_url}/auth/v1/{owner}"]}
+        update={"allowed_principals": [f"{identity.issuer}/{identity.subject}"]}
     )
     issued = await issue_api_key(factory, admitted, owner, "admitted")
     with pytest.raises(Unauthorized):

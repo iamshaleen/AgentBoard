@@ -16,6 +16,62 @@ README and progress update are drafted. Publication of those docs is pending.
 
 [Standalone verification receipt](/private/tmp/collective-publication.zcexO9/final-candidate-receipt.md)
 
+## M2 independent review corrections
+
+The confirmation page now gives the browser the request status URL before erasure acceptance revokes the session. The dev restore gate requires the database audit tail to equal the independent pin and refuses a committed unpublished suffix. PostgreSQL startup and readiness verify the installed audit enqueue trigger and its function. Revisions 0016–0019 use frozen DDL and downgrade probes, with intermediate parity checks through 0020.
+
+The affected SQLite run passed 159 tests with 122 skips. The disposable PostgreSQL 17-backed matrix passed 228 tests with 9 skips. The earlier intermediate catalog and downgrade reruns passed 5 SQLite cases and 10 cases across both engines. Ruff and mypy passed for the changed source.
+
+The final targeted round trip `0020 → 0015 → 0020` passed on disposable SQLite and PostgreSQL 17 (1 passed, 58 deselected on each). At 0015 all four audit integrity tables and the enqueue trigger were absent. After re-upgrade a raw audit insert queued sequence 1.
+
+The runbooks now distinguish persisted checkpoint status from fresh verification and record the pending production maintenance credential and backup/key policy. The local plugin plan names the journal append points for send, reply and cancel. The Graphify snapshot is stale.
+
+## Schema 0020 versioned S3 checkpoint receipts
+
+Implemented the opt-in S3 Object Lock adapter and destination-bound receipts. The worker uses conditional creation, persists the exact version before read-back, and checks the signed bytes and actual COMPLIANCE retention for that version. Ambiguous writes reconcile through bounded discovery. Simulated receipts retain their provenance. The external verifier can validate a published head pin that binds the destination, object key, version and signed digest.
+
+AWS behavior was exercised through offline Stubber contracts. The full SQLite run passed 2,186 tests with 1,486 skips and one SQLite adapter deprecation warning. The final focused SQLite run passed 41 tests with 19 PostgreSQL-only skips. The migration, role, queue and checkpoint matrix with disposable PostgreSQL 17 passed 112 tests, followed by a 13-test focused rerun across both backends. Production provisioning, policy acceptance, activation and production restore are pending. See the [audit integrity runbook](AUDIT_INTEGRITY_RUNBOOK.md). The Graphify snapshot is stale.
+
+## Schema 0019 local erasure acceptance
+
+Implemented default-disabled, dev-only erasure acceptance. It requires a verified recent interactive session and transfer or retirement of every non-retired workspace the subject owns. Acceptance atomically disables the subject, revokes credentials, invalidates exports, and records pending status. A session-bound confirmation mints a capability limited to one request, and that capability remains usable after the session is revoked.
+
+Full SQLite coverage across four disjoint shards and targeted reruns accounted for 2,168 passing cases, 1,486 PostgreSQL-only skips and one SQLite adapter deprecation warning. Three fixture failures from the initial run were corrected and reverified. The disposable PostgreSQL 17 suite passed 230 tests, followed by five additional identity and ownership cases.
+
+Identity suppression checks the verified issuer and subject using a versioned HMAC. Current accounts keep their local UUIDs. New enrollment and permitted re-enrollment after suppression expiry use a fresh local UUID. Destructive scrubbing, provider-backed recent authentication, and independent suppression journal replay are pending. See the [erasure copy matrix and local workflow](ERASURE_COPY_MATRIX.md). The Graphify snapshot is stale.
+
+## Schema 0018 local expiry and restore verification
+
+A2A lazy expiry and the operator sweep share one bounded selector. The operator command also reuses existing export cleanup, with one UTC cutoff and bounded retries. Live A2A replay and generation checks retain their existing behavior.
+
+Disposable verification passed on SQLite (71 passed, 53 deselected) and PostgreSQL 17 (54 passed, 61 deselected). Tests covered exact expiry, sweep/replay concurrency, restore refusal and restart.
+
+The opt-in dev restore gate verifies the independently pinned audit head and digest-pinned suppression journal before OAuth startup or HTTP traffic. It blocks nonempty journals until reviewed suppression replay and identity refusal exist. The [local retention and restore runbook](LOCAL_RETENTION_RESTORE_RUNBOOK.md) describes the disposable workflow. The [erasure copy matrix](ERASURE_COPY_MATRIX.md) records proposed tombstone and reader contracts for further review. Audit-range purge and live activation remain pending. The Graphify snapshot is stale.
+
+## Schema 0017 personal export
+
+Implemented a bounded console-only personal export, encrypted artifact storage, same-session download with current visibility checks, and bounded cleanup. The server-side recent-authentication seam binds verified evidence to the resolved identity and the issued session. The existing Google/Supabase callback supplies no such evidence. Export defaults to disabled and production access is gated.
+
+Focused verification passed on disposable SQLite (117 passed, 70 deselected, one SQLite adapter deprecation warning) and PostgreSQL 17 (70 passed, 94 deselected). Coverage included controlled recent-auth evidence, scope and session binding, CSRF, audit, size limits, revocation and cleanup.
+
+See the [personal export runbook](PERSONAL_EXPORT_RUNBOOK.md). The [erasure copy matrix](ERASURE_COPY_MATRIX.md) proposes controlled re-registration refusal and is pending independent review. No erasure implementation or live activation was performed. The Graphify snapshot is stale.
+
+## Schema 0016 audit queue and simulated checkpoints
+
+Schema `0016` installs transactional audit intents and an exact-value projection that applies to raw audit inserts. The worker freezes bounded signed batches, retries the same bytes under a fenced lease, and verifies simulated object identity, bytes and retention before recording success. The independent verifier can check the simulated sink through a pinned head without database access. Verification with the database also recomputes roots from the approved projection.
+
+Focused verification passed on disposable SQLite (128 tests) and PostgreSQL 17 (55 tests), including managed-role permissions, audit and outbox ordering, restart and retry behavior, and independent pin verification. A separate SQLite OAuth, MCP and lifecycle regression run passed 17 tests.
+
+Checkpoint publication is disabled by default. The filesystem sink is test-only. Production checkpointing and live schema activation are pending. See the [audit integrity runbook](AUDIT_INTEGRITY_RUNBOOK.md). The Graphify snapshot is stale.
+
+## Reviewer feedback redaction and local plugin planning
+
+The human console allows a current reviewer to remove their own feedback from a task they can write to. The decision, reviewer and artifact link are preserved. A repeat leaves the original removal timestamp intact. The redaction and its success audit commit together using the existing schema `0015` guard. Task review replay receipts contain identifiers and state metadata. Task detail shows the removal marker after redaction.
+
+Focused tests passed on disposable SQLite and PostgreSQL 17. They cover reviewer-owner and reviewer-admin access, cross-account and cross-task denial, CSRF, concurrent retries, audit-failure rollback, receipt replay and database guard enforcement. Live verification is pending.
+
+The [local plugin plan](PLAN_LOCAL_PLUGINS.md) describes one bundle per host with the existing Collective MCP connection, a durable delivery prerequisite, and separate experiments for Claude Code Channels, the local Desktop monitor and Codex. Plugin code, installation and host acceptance are pending. The Graphify snapshot is stale.
+
 ## Current checkpoint — 2026-11-12 (Singapore) — Milestone #1 owner-only deletion and scoped audit history
 
 **Implemented, independently reviewed, and verified on disposable databases at schema `0015`.** The human console admits deletion only for the stored human owner of each workspace, task, or agent. Agent-created tasks retain their human owner. Workspace deletion retires contained work in place and revokes scoped access. Authority to delete a workspace confers no separate authority to delete another owner's task or agent. Agent deletion revokes credentials and scoped grants and leases while preserving the human member's ability to reclaim a request-changes reservation. Deletion records a tombstone. Physical erasure remains a separate roadmap item.

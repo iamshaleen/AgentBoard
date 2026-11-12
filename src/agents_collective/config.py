@@ -81,6 +81,18 @@ class CollectiveSettings(BaseSettings):
 
     env: Literal["dev", "prod"] = "dev"
     database_url: str = Field(default="sqlite+aiosqlite:///./agents_collective.db", repr=False)
+    enforce_db_roles: bool = False
+    personal_export_enabled: bool = False
+    erasure_acceptance_enabled: bool = False
+    erasure_suppression_key_id: str = ""
+    erasure_suppression_keys: dict[str, SecretStr] = Field(default_factory=dict, repr=False)
+    restore_gate_enabled: bool = False
+    restore_checkpoint_key_id: str = ""
+    restore_checkpoint_public_key_file: str = ""
+    restore_checkpoint_pin_file: str = ""
+    restore_checkpoint_test_dir: str = ""
+    restore_suppression_journal_file: str = ""
+    restore_suppression_journal_sha256: str = ""
     public_base_url: str = "http://127.0.0.1:8000"
     supabase_url: str = ""
     supabase_publishable_key: SecretStr = SecretStr("")

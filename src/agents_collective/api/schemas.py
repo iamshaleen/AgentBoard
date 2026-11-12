@@ -82,6 +82,17 @@ class StrictInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class ErasureConfirmation(StrictInput):
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def confirm_explicitly(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("confirmation is required")
+        return value
+
+
 class InviteCreate(StrictInput):
     role: Literal["member", "viewer"] = "member"
     max_uses: int = Field(default=1, ge=1, le=50)
@@ -339,6 +350,22 @@ class TaskReview(TaskKey):
         return value
 
 
+class TaskRedactReviewFeedback(StrictInput):
+    review_id: StrictStr
+
+    @field_validator("review_id")
+    @classmethod
+    def review_uuid(cls, value: str) -> str:
+        return WorkspaceLeave.canonical_member_id(value)
+
+
+class TaskRedactReviewFeedbackOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str
+    review_id: str
+    changed: bool
+
+
 class TaskGrantInput(WorkspaceLeave):
     permissions: list[Literal["task:read", "task:write"]] = Field(min_length=1, max_length=2)
 
@@ -421,6 +448,7 @@ class TaskArtifactDetail(BaseModel):
 
 class TaskConsoleActions(BaseModel):
     delete: bool = False
+    redact_review_feedback: bool = False
     model_config = ConfigDict(extra="forbid")
     claim: bool
     renew: bool
@@ -460,3 +488,4 @@ class AuditHistoryItem(BaseModel):
 class AuditHistoryPage(BaseModel):
     items: list[AuditHistoryItem]
     next_cursor: str | None
+    workspace_retired: bool
