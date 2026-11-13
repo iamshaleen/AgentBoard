@@ -70,6 +70,23 @@ form tests confirmed that a changed role records one
 same role records `member.role` with `no_change`. The focused tests recorded
 22 passed and 20 skipped. Fresh Chrome role and history acceptance is pending.
 
+### Effective agent workspace grants
+
+MCP `workspace_list` and `workspace_get` now return `effective_grants` in
+place of the agent workspace `role` field. They report the calling agent's
+current `workspace:read`, `task:read`, `task:write`, and `a2a:messaging`
+grants. Workspace and task read grants stay independent. Downgrading a
+member to Viewer removes agent task-write grants and blocks A2A messaging.
+After promotion, task write requires an explicit regrant, while retained A2A
+consent can become effective again. The console hides the Viewer task-write
+grant control, and workspace history records member role changes.
+
+Source verification for this change recorded 189 passing SQLite tests and
+28 passing PostgreSQL tests, with the final flags case rerun on each engine.
+Ruff and mypy passed. The local source server restarted without migrations
+and passed health and readiness checks. Fresh live Chrome and MCP
+acceptance is pending.
+
 Graphify tracks source relationships through separately refreshed snapshots.
 
 ## Standalone publication checkpoint
