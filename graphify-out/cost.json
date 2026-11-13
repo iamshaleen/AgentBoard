@@ -882,17 +882,105 @@
         "communities": 1398,
         "self_loops": 52
       }
+    },
+    {
+      "date": "2026-11-13T02:59:28.677584+00:00",
+      "mode": "incremental",
+      "model": null,
+      "files": 31,
+      "base_commit": "1dd9446844bf5a4cd8203721d476bfc19443bc14",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Inline host extraction exposed no exact token usage or cost.",
+      "structural": {
+        "source_files": 26,
+        "nodes": 683,
+        "edges": 2581,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 7,
+        "nodes": 225,
+        "edges": 212,
+        "hyperedges": 1,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "chunks": [
+          {
+            "files": 7,
+            "nodes": 225,
+            "edges": 212,
+            "hyperedges": 1,
+            "method": "inline semantic delta and unchanged line remapping"
+          }
+        ]
+      },
+      "artifact_output": {
+        "nodes": 17954,
+        "edges": 48227,
+        "hyperedges": 92,
+        "communities": 1401,
+        "self_loops": 55
+      }
+    },
+    {
+      "date": "2026-11-13T03:01:06.569498+00:00",
+      "mode": "incremental",
+      "model": null,
+      "files": 1,
+      "base_commit": "1dd9446844bf5a4cd8203721d476bfc19443bc14",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Inline host extraction exposed no exact token usage or cost.",
+      "structural": {
+        "source_files": 0,
+        "nodes": 0,
+        "edges": 0,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 1,
+        "nodes": 13,
+        "edges": 12,
+        "hyperedges": 0,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "chunks": [
+          {
+            "files": 1,
+            "nodes": 13,
+            "edges": 12,
+            "hyperedges": 0,
+            "method": "inline semantic delta and unchanged line remapping"
+          }
+        ]
+      },
+      "artifact_output": {
+        "nodes": 17957,
+        "edges": 48230,
+        "hyperedges": 92,
+        "communities": 1367,
+        "self_loops": 55
+      }
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 8,
+  "unreported_token_runs": 10,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Run 31 delegated semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
+  "current_run_usage_note": "Run 33 inline semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
 }

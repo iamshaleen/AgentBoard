@@ -40,6 +40,10 @@ async def test_mounted_routes_and_tools_have_audit_policy() -> None:
         ]
         assert uncovered == []
         assert OPERATIONS.keys() == AUDIT_OPERATIONS.keys()
+        policy = AUDIT_OPERATIONS["workspace_list"]
+        assert policy.action == "workspace.list" and policy.scope == "account"
+        assert policy.transports == {"console", "rest", "mcp"}
+        assert policy.outcomes == {"success", "denied", "failed"}
         assert set(CONSOLE_ENDPOINTS.values()) <= AUDIT_OPERATIONS.keys()
         assert {tool.name for tool in await app.state.mcp_server.list_tools()} == MCP_TOOLS
     finally:

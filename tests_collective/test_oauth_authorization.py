@@ -109,19 +109,22 @@ def _safe(error: BaseException) -> None:
     assert error.__cause__ is error.__context__ is None
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"])
-def test_redirect_exact_and_native_port_binding(host: str) -> None:
-    client = collective_client(_client(redirect_uris=[f"http://{host}:1234/cb?x=1"]))
-    uri = AnyUrl(f"http://{host}:54321/cb?x=1")
+@pytest.mark.parametrize(
+    ("host", "path"),
+    [("127.0.0.1", "/cb?x=1"), ("[::1]", "/cb?x=1"), ("localhost", "/custom/cb?x=1")],
+)
+def test_redirect_exact_and_native_port_binding(host: str, path: str) -> None:
+    client = collective_client(_client(redirect_uris=[f"http://{host}:1234{path}"]))
+    uri = AnyUrl(f"http://{host}:54321{path}")
     assert client.validate_redirect_uri(uri) == uri
     for bad in [
-        f"http://{host}:80/cb?x=1",
-        f"http://{host}/cb?x=1",
-        f"http://{host}:54321/cb?x=2",
+        f"http://{host}:80{path}",
+        f"http://{host}{path}",
+        f"http://{host}:54321{path.split('?')[0]}?x=2",
         f"http://{host}:54321/other?x=1",
-        "http://localhost:54321/cb?x=1",
-        f"http://user@{host}:54321/cb?x=1",
-        f"http://{host}:54321/cb?x=1#fragment",
+        f"http://{'localhost' if host != 'localhost' else '127.0.0.1'}:54321{path}",
+        f"http://user@{host}:54321{path}",
+        f"http://{host}:54321{path}#fragment",
     ]:
         with pytest.raises(InvalidRedirectUriError) as caught:
             client.validate_redirect_uri(AnyUrl(bad))

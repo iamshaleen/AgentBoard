@@ -680,11 +680,15 @@ async def show_consent(
             account = html.escape(principal.email or principal.display_name or principal.user_id)
             uri = html.escape(row.redirect_uri)
             resource = html.escape(row.resource)
-            loopback = (
-                "<p>Warning: literal loopback redirect.</p>"
-                if urlsplit(row.redirect_uri).hostname in ("127.0.0.1", "::1")
-                else ""
-            )
+            destination = urlsplit(row.redirect_uri)
+            loopback = ""
+            if destination.hostname == "localhost" and destination.scheme == "http":
+                loopback = (
+                    "<p>Warning: This app will receive the authorization "
+                    "response on your device.</p>"
+                )
+            elif destination.hostname in ("127.0.0.1", "::1"):
+                loopback = "<p>Warning: literal loopback redirect.</p>"
             csrf = html.escape(principal.csrf_token)
             body = (
                 f"<h1>Authorize untrusted client: {label}</h1><p>Account: {account}</p>"

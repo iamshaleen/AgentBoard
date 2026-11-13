@@ -47,6 +47,138 @@ async def read(
     )
 
 
+async def test_workspace_list_only_current_agent_grants(agent_world: Any) -> None:
+    from uuid import uuid4
+
+    from sqlalchemy import select, update
+
+    from agents_collective.db import utcnow
+    from agents_collective.models import AgentWorkspace, AuditIntent, Member, Workspace
+    from agents_collective.models.agent import WORKSPACE_GRANT_CAP
+    from tests_collective.test_task_mcp import grant as grant_task
+
+    w = agent_world
+
+    async def list_workspaces(
+        arguments: dict[str, Any], *, token: str | None = None
+    ) -> dict[str, Any]:
+        response = await w.b.post(
+            "/mcp",
+            headers={
+                "Authorization": "Bearer " + (token or w.pair["access_token"]),
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-11-25",
+                "Mcp-Method": "tools/call",
+                "Mcp-Name": "workspace_list",
+            },
+            json=rpc(
+                "tools/call",
+                params={"name": "workspace_list", "arguments": arguments},
+            ),
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["result"]
+
+    empty = {"items": [], "untrusted_fields": []}
+    before = await _policy_snapshot(w.h)
+    assert (await list_workspaces({}))["structuredContent"] == empty
+    after = await _policy_snapshot(w.h)
+    rows = _audit_delta(before, after)
+    assert len(rows) == 1
+    assert rows[0]["action"] == "workspace.list"
+    assert rows[0]["workspace_id"] is None
+    assert rows[0]["actor_agent"] == w.aid
+    assert rows[0]["actor_user"] == w.actor.user_id
+    success_id = rows[0]["id"]
+    assert (await list_workspaces({"workspace_id": w.wid}))["isError"]
+    rows = _audit_delta(after, await _policy_snapshot(w.h))
+    assert all(row["action"] != "workspace.list" for row in rows)
+
+    assert (await grant_task(w, ["task:read"])).status_code == 200
+    assert (await list_workspaces({}))["structuredContent"] == empty
+
+    other = await token_pair(w.h, w.b)
+    before_denial = await _policy_snapshot(w.h)
+    assert (await list_workspaces({}, token=other["access_token"]))["isError"]
+    (denial,) = _audit_delta(before_denial, await _policy_snapshot(w.h))
+    assert (denial["action"], denial["origin"], denial["outcome"]) == (
+        "workspace.list",
+        "mcp",
+        "denied",
+    )
+    assert all(
+        denial[field] is None
+        for field in ("actor_user", "actor_agent", "workspace_id", "target", "task_id")
+    )
+    async with w.h.factory() as db:
+        intents = await db.execute(
+            select(
+                AuditIntent.audit_id, AuditIntent.action, AuditIntent.origin, AuditIntent.outcome
+            )
+            .where(AuditIntent.audit_id.in_((success_id, denial["id"])))
+            .order_by(AuditIntent.sequence)
+        )
+        assert intents.all() == [
+            (success_id, "workspace.list", "mcp", "success"),
+            (denial["id"], "workspace.list", "mcp", "denied"),
+        ]
+    store = w.h.app.state.oauth_store
+    principal = await store.load_access(other["access_token"])
+    assert principal is not None and principal.claims
+    assert (
+        await w.post(
+            "/console/api/agents", family_id=principal.claims["family_id"], name="Other agent"
+        )
+    ).status_code == 201
+    assert (await grant(w)).status_code == 200
+    assert (await list_workspaces({}, token=other["access_token"]))["structuredContent"] == empty
+    data = (await list_workspaces({}))["structuredContent"]
+    assert data["untrusted_fields"] == ["/items/0/name"]
+    (item,) = data["items"]
+    assert set(item) == {"id", "name", "role", "state", "secret_scan", "created_at"}
+    assert (item["id"], item["role"], item["state"]) == (w.wid, "viewer", "active")
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Workspace).where(Workspace.id == w.wid).values(state="archived"))
+    assert (await list_workspaces({}))["structuredContent"]["items"][0]["state"] == "archived"
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Member).where(Member.id == w.mid).values(left_at=utcnow()))
+        db.add(Member(id=str(uuid4()), workspace_id=w.wid, user_id=w.actor.user_id, role="owner"))
+    assert (await list_workspaces({}))["structuredContent"] == empty
+
+    ids = [str(uuid4()) for _ in range(WORKSPACE_GRANT_CAP - 1)]
+    async with w.h.factory.begin() as db:
+        db.add_all(
+            Workspace(
+                id=wid,
+                name="x" * 80,
+                owner_user_id=w.actor.user_id,
+                state="deleting" if wid == ids[0] else "active",
+            )
+            for wid in ids
+        )
+        await db.flush()
+        members = [
+            Member(id=str(uuid4()), workspace_id=wid, user_id=w.actor.user_id, role="owner")
+            for wid in ids
+        ]
+        db.add_all(members)
+        await db.flush()
+        db.add_all(
+            AgentWorkspace(
+                agent_id=w.aid,
+                workspace_id=member.workspace_id,
+                member_id=member.id,
+                permission="workspace:read",
+            )
+            for member in members
+        )
+    result = await list_workspaces({})
+    data = result["structuredContent"]
+    assert [item["id"] for item in data["items"]] == sorted(ids[1:])
+    assert data["untrusted_fields"] == [f"/items/{i}/name" for i in range(len(ids) - 1)]
+    assert len(json.dumps(result).encode()) < 64 * 1024
+
+
 async def test_mounted_read_grant_refresh_and_revoke(agent_world: Any) -> None:
     w = agent_world
     denied = await read(w)
@@ -102,6 +234,7 @@ async def test_agent_runner_fences_operation_name(
             for name in OPERATIONS:
                 if name not in {
                     "workspace_get",
+                    "workspace_list",
                     "task_create",
                     "task_list",
                     "task_get",
@@ -114,7 +247,19 @@ async def test_agent_runner_fences_operation_name(
                         await run_agent_operation(
                             w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, name, w.wid
                         )
-        from agents_collective.errors import CollectiveError
+        from agents_collective.errors import CollectiveError, ValidationFailed
+
+        store = w.h.app.state.oauth_store
+        limiter = w.h.app.state.workspace_limiter
+        for workspace_id, kwargs in (
+            (w.wid, {}),
+            (None, {"task_id": w.wid}),
+            (None, {"payload": {"limit": 1}}),
+        ):
+            with pytest.raises(ValidationFailed):
+                await run_agent_operation(store, limiter, "workspace_list", workspace_id, **kwargs)
+        with pytest.raises(ValidationFailed):
+            await run_agent_operation(store, limiter, "workspace_get", None)
 
         for name in (
             "task_create",
@@ -393,6 +538,7 @@ async def test_workspace_get_profiles_schema_and_annotations(
     assert set(tools) == {
         "whoami",
         "workspace_get",
+        "workspace_list",
         "task_create",
         "task_list",
         "task_get",
@@ -401,6 +547,11 @@ async def test_workspace_get_profiles_schema_and_annotations(
         "task_cancel",
         "task_submit",
     }
+    list_tool = tools["workspace_list"]
+    assert list_tool["inputSchema"]["properties"] == {}
+    assert list_tool["inputSchema"]["additionalProperties"] is False
+    assert set(list_tool["outputSchema"]["properties"]) == {"items", "untrusted_fields"}
+    assert list_tool["annotations"] == tools["workspace_get"]["annotations"]
     tool = tools["workspace_get"]
     assert set(tool["inputSchema"]["properties"]) == {"workspace_id"}
     assert tool["inputSchema"]["required"] == ["workspace_id"]

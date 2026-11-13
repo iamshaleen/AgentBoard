@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
+from agents_collective.models.agent import WORKSPACE_GRANT_CAP
 from agents_collective.services.untrusted import peer_text
 
 _TASK_KEY_BYTES = 128
@@ -69,6 +70,12 @@ class WorkspaceListItem(BaseModel):
     role: Literal["owner", "admin", "member", "viewer"]
     secret_scan: Literal["clean", "suspected"]
     created_at: datetime
+
+
+class AgentWorkspaceListOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[WorkspaceListItem] = Field(max_length=WORKSPACE_GRANT_CAP)
+    untrusted_fields: list[str] = Field(max_length=WORKSPACE_GRANT_CAP)
 
 
 class WorkspacePage(BaseModel):

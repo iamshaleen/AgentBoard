@@ -1,0 +1,203 @@
+"""Static checks for the local Claude Code plugin package (no host, network, DB or subprocess)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from agents_collective.config import CollectiveSettings
+from agents_collective.security.secret_scan import ScanResult, scan
+from agents_collective.services.audit_service import MCP_TOOLS
+
+_ROOT = Path(__file__).resolve().parent.parent
+_PKG = _ROOT / "plugins" / "claude-code"
+_CODEX = _ROOT / "plugins" / "codex"
+
+_MAX_DESCRIPTION_CHARS = 1024
+_READ_TOOLS = (
+    "whoami",
+    "workspace_list",
+    "workspace_get",
+    "task_list",
+    "task_get",
+    "a2a_inbox",
+    "a2a_get",
+)
+_NOT_REFERENCED_TOOLS = (
+    "task_create",
+    "task_claim",
+    "task_release",
+    "task_submit",
+    "task_cancel",
+    "a2a_send",
+    "a2a_reply",
+    "a2a_cancel",
+    "a2a_participants",
+)
+_BANNED_PHRASES = [
+    "real-time",
+    "push notification",
+    "automatically delivered",
+    "delivered automatically to this session",
+    "listener",
+]
+_FORBIDDEN_KEYS = {
+    "headers",
+    "headershelper",
+    "oauth",
+    "clientid",
+    "clientsecret",
+    "client_secret",
+    "token",
+    "apikey",
+    "env",
+    "authorization",
+}
+_EXPECTED_FILES = [
+    ".claude-plugin/marketplace.json",
+    ".claude-plugin/plugin.json",
+    ".mcp.json",
+    "README.md",
+    "skills/collective/SKILL.md",
+]
+
+
+def _json(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict), f"{path} top level is not an object"
+    return data
+
+
+def _files() -> list[str]:
+    return sorted(
+        p.relative_to(_PKG).as_posix()
+        for p in _PKG.rglob("*")
+        if p.is_file() and p.name != ".DS_Store"
+    )
+
+
+def _walk_keys(obj: Any) -> list[str]:
+    keys: list[str] = []
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            keys.append(str(key))
+            keys.extend(_walk_keys(value))
+    elif isinstance(obj, list):
+        for item in obj:
+            keys.extend(_walk_keys(item))
+    return keys
+
+
+def _skill_parts() -> tuple[dict[str, str], str]:
+    text = (_PKG / "skills" / "collective" / "SKILL.md").read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "---", "SKILL.md must start with frontmatter"
+    end = lines.index("---", 1)
+    frontmatter: dict[str, str] = {}
+    for line in lines[1:end]:
+        key, _, value = line.partition(": ")
+        frontmatter[key] = value
+    body = "\n".join(lines[end + 1 :])
+    return frontmatter, body
+
+
+def test_package_inventory_is_exact() -> None:
+    assert _files() == _EXPECTED_FILES
+
+
+def test_manifest_metadata_only() -> None:
+    manifest = _json(_PKG / ".claude-plugin" / "plugin.json")
+    assert set(manifest) == {"name", "displayName", "version", "description", "author"}
+    name = manifest["name"]
+    assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+    assert not re.search(r"(^|-)(claude|anthropic)(-|$)", name)
+    assert manifest["author"]["name"]
+    codex = _json(_CODEX / "plugin.json")
+    assert manifest["name"] == codex["name"]
+    assert manifest["version"] == codex["version"]
+
+
+def test_mcp_config_bundles_existing_server() -> None:
+    assert _json(_PKG / ".mcp.json") == {
+        "mcpServers": {"collective": {"type": "http", "url": "http://127.0.0.1:8000/mcp"}}
+    }
+
+
+def test_mcp_url_matches_server_default_and_codex() -> None:
+    default = CollectiveSettings.model_fields["public_base_url"].default
+    claude_servers = _json(_PKG / ".mcp.json")["mcpServers"]
+    codex_servers = _json(_CODEX / "mcp.json")["mcpServers"]
+    assert claude_servers["collective"]["url"] == f"{default}/mcp"
+    assert claude_servers["collective"]["url"] == codex_servers["collective"]["url"]
+    assert set(claude_servers) == set(codex_servers)
+
+
+def test_no_credentials_in_package() -> None:
+    for rel in _files():
+        text = (_PKG / rel).read_text(encoding="utf-8")
+        assert scan(text) == ScanResult(block_ids=(), warn_ids=()), rel
+        if rel.endswith(".json"):
+            keys = {key.lower() for key in _walk_keys(_json(_PKG / rel))}
+            assert not keys & _FORBIDDEN_KEYS, rel
+    assert "${" not in (_PKG / ".mcp.json").read_text(encoding="utf-8")
+
+
+def test_marketplace_lists_this_plugin() -> None:
+    marketplace = _json(_PKG / ".claude-plugin" / "marketplace.json")
+    assert {"name", "owner", "plugins"} <= set(marketplace)
+    name = marketplace["name"]
+    assert name == "agents-collective-local"
+    assert not name.startswith(("claude", "anthropic", "claudeai-"))
+    manifest = _json(_PKG / ".claude-plugin" / "plugin.json")
+    plugins = marketplace["plugins"]
+    assert len(plugins) == 1
+    entry = plugins[0]
+    assert set(entry) == {"name", "source", "description"}
+    assert entry["name"] == manifest["name"]
+    assert entry["source"] == "./"
+    assert isinstance(entry["description"], str) and entry["description"]
+
+
+def test_skill_frontmatter_and_tools() -> None:
+    frontmatter, body = _skill_parts()
+    assert frontmatter["name"] == "collective"
+    assert frontmatter["description"]
+    assert len(frontmatter["description"]) <= _MAX_DESCRIPTION_CHARS
+    for tool in _READ_TOOLS:
+        assert f"`{tool}`" in body, tool
+        assert tool in MCP_TOOLS, tool
+
+
+def test_skill_is_read_only_and_marks_untrusted() -> None:
+    _, body = _skill_parts()
+    assert "untrusted" in body
+    assert "explicitly asks" in body
+    for tool in _NOT_REFERENCED_TOOLS:
+        assert tool not in body, tool
+    assert set(_NOT_REFERENCED_TOOLS) | set(_READ_TOOLS) == set(MCP_TOOLS)
+
+
+def test_readme_is_honest_about_status() -> None:
+    readme = (_PKG / "README.md").read_text(encoding="utf-8")
+    required = [
+        "http://127.0.0.1:8000/mcp",
+        "--plugin-dir ./plugins/claude-code",
+        "agents-collective@agents-collective-local",
+        "/.well-known/oauth-protected-resource/mcp",
+        "COLLECTIVE_A2A_ENABLED",
+        "/console/agents",
+        "invalid_client_metadata",
+        "expected to fail at registration",
+        "unverified",
+        "Automatic delivery awaits the reviewed durable-delivery prerequisite.",
+    ]
+    for text in required:
+        assert text in readme, text
+    assert "invalid_redirect_uri" not in readme
+    skill_text = (_PKG / "skills" / "collective" / "SKILL.md").read_text(encoding="utf-8")
+    for source in (readme, skill_text):
+        lowered = source.lower()
+        for phrase in _BANNED_PHRASES:
+            assert phrase not in lowered, phrase

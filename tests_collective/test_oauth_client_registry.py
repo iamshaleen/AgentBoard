@@ -228,7 +228,7 @@ def test_redirect_registration_policy_accepts(uri: str, app: str) -> None:
 
 _BAD_REDIRECTS = [
     "http://127.0.0.1:1234/cb",  # web is separately rejected below
-    "http://localhost:1234/cb",
+    "http://localhost.:1234/cb",
     "http://127.0.0.2:1234/cb",
     "http://10.0.0.1:1234/cb",
     "http://example.test:1234/cb",
@@ -580,7 +580,7 @@ def test_unrelated_sqlite_integrity_is_not_duplicate() -> None:
         ({"token_endpoint_auth_method": None}, 400),
         ({"token_endpoint_auth_method": "client_secret_post"}, 400),
         ({"scope": "other"}, 400),
-        ({"redirect_uris": ["http://localhost:1234/cb"]}, 400),
+        ({"redirect_uris": ["http://localhost.:1234/cb"]}, 400),
     ],
 )
 async def test_sdk_registration_handler_public_client(

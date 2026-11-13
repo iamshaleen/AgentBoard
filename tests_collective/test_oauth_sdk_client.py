@@ -87,6 +87,7 @@ async def test_sdk_discovery_pkce_transport_refresh_revoke(mounted_flow: Harness
                 assert {tool.name for tool in tools.tools} == {
                     "whoami",
                     "workspace_get",
+                    "workspace_list",
                     "task_create",
                     "task_list",
                     "task_get",

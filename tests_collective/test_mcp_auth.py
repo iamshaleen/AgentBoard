@@ -126,6 +126,7 @@ async def test_canonical_post_schema_capabilities(
         assert set(tools) == {
             "whoami",
             "workspace_get",
+            "workspace_list",
             "task_create",
             "task_list",
             "task_get",

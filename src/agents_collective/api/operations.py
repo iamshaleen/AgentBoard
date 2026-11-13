@@ -918,7 +918,7 @@ async def _run_agent_operation(  # noqa: PLR0912, PLR0915
     store: OAuthTokenStore,
     limiter: Limiter,
     name: str,
-    workspace_id: str,
+    workspace_id: str | None,
     *,
     task_id: str | None = None,
     payload: dict[str, Any] | None = None,
@@ -945,7 +945,14 @@ async def _run_agent_operation(  # noqa: PLR0912, PLR0915
                         raise Unauthorized()
 
                 limiter.check_agent_read(actor.user_id, actor.family_id, store.settings)
-                if name == "workspace_get":
+                if name == "workspace_list":
+                    if workspace_id is not None or task_id is not None or payload:
+                        raise ValidationFailed()
+                    data = await agent_service.list_workspaces(db, actor)
+                    await revalidate()
+                elif workspace_id is None:
+                    raise ValidationFailed()
+                elif name == "workspace_get":
                     data = await agent_service.get_workspace(db, actor, workspace_id)
                 else:
                     from agents_collective.services import task_service
@@ -1069,6 +1076,7 @@ async def run_console_operation(
 _AGENT_OPERATIONS = frozenset(
     {
         "workspace_get",
+        "workspace_list",
         "task_create",
         "task_list",
         "task_get",
@@ -1084,7 +1092,7 @@ async def run_agent_operation(
     store: OAuthTokenStore,
     limiter: Limiter,
     name: str,
-    workspace_id: str,
+    workspace_id: str | None,
     *,
     task_id: str | None = None,
     payload: dict[str, Any] | None = None,

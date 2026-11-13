@@ -396,7 +396,7 @@ async def test_members_and_invites_pages(workspace_app: Any) -> None:
                     "<form method='post' "
                     "action='/console/api/workspaces/{ID}/members/{ID}/role' "
                     "data-kind='mutation'>",
-                    (CSRF, "<select name='role'>", "<option>", "<option>", "<option>"),
+                    (CSRF, "<select name='role'>", "<option>", "<option selected>", "<option>"),
                     (("Save role", False),),
                 ),
                 (
@@ -423,11 +423,15 @@ async def test_members_and_invites_pages(workspace_app: Any) -> None:
             ],
         )
         assert forms[-1].transfer_options == ["Synthetic owner · member"]
+        assert "<option selected>member</option>" in members
         assert "<label>New owner <select name='member_id' required>" in members
         assert "<input type='checkbox' data-confirm required> Confirm transfer" in members
         assert "<input type='checkbox' data-confirm required> Confirm leaving" in members
         # The members page offers the roles it allows, as bare options.
-        assert "<option>admin</option><option>member</option><option>viewer</option>" in members
+        assert (
+            "<option>admin</option><option selected>member</option><option>viewer</option>"
+            in members
+        )
 
         # The invitation used for joining is exhausted. Only the fresh row gets a revoke form.
         active_invite = await _invite(factory, settings, owner.user_id, wid)

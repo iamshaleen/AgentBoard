@@ -23,6 +23,7 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
     assert names == {
         "whoami",
         "workspace_get",
+        "workspace_list",
         "task_create",
         "task_list",
         "task_get",
@@ -45,6 +46,7 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
     assert {tool.name for tool in await disabled.list_tools()} == {
         "whoami",
         "workspace_get",
+        "workspace_list",
         "task_create",
         "task_list",
         "task_get",

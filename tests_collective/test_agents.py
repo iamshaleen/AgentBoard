@@ -409,7 +409,7 @@ async def test_caps_and_invalid_inputs_preserve_state(
     w = agent_world
     if cap == "grants":
         # Lower the service constant only to exercise its actual count/transaction boundary.
-        monkeypatch.setattr(agent_service, "_GRANT_CAP", 0)
+        monkeypatch.setattr(agent_service, "WORKSPACE_GRANT_CAP", 0)
         before = await counts(w)
         response = await grant(w)
     else:
@@ -561,8 +561,13 @@ async def test_concurrent_cap_bound_registration_and_grants(agent_world: Any) ->
         )
 
 
-@pytest.mark.parametrize("mutation", ["grant_revoke", "member_revoke", "transfer", "oauth_revoke"])
-async def test_concurrent_authority_changes_and_reads(agent_world: Any, mutation: str) -> None:
+@pytest.mark.parametrize("read_tool", ["workspace_get", "workspace_list"])
+@pytest.mark.parametrize(
+    "mutation", ["grant_revoke", "member_revoke", "transfer", "oauth_revoke", "disable"]
+)
+async def test_concurrent_authority_changes_and_reads(
+    agent_world: Any, mutation: str, read_tool: str
+) -> None:
     from mcp.server.auth.middleware.auth_context import auth_context_var
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
@@ -599,8 +604,16 @@ async def test_concurrent_authority_changes_and_reads(agent_world: Any, mutation
         try:
             try:
                 result = await run_agent_operation(
-                    store, w.h.app.state.workspace_limiter, "workspace_get", w.wid
+                    store,
+                    w.h.app.state.workspace_limiter,
+                    read_tool,
+                    w.wid if read_tool == "workspace_get" else None,
                 )
+                if read_tool == "workspace_list":
+                    assert all(
+                        item["id"] == w.wid and item["role"] == "viewer" for item in result["items"]
+                    )
+                    return bool(result["items"])
                 assert result["role"] == "viewer"
                 return True
             except CollectiveError:
@@ -616,6 +629,8 @@ async def test_concurrent_authority_changes_and_reads(agent_world: Any, mutation
         async with w.h.factory.begin() as db:
             if mutation == "grant_revoke":
                 await agent_service.revoke_workspace(db, w.actor, w.h.settings, w.wid, w.aid, w.mid)
+            elif mutation == "disable":
+                await agent_service.disable(db, w.actor, w.h.settings, w.aid)
             elif mutation == "member_revoke":
                 await member_service.revoke(db, HumanActor(peer), w.wid, w.mid)
             else:
@@ -628,6 +643,102 @@ async def test_concurrent_authority_changes_and_reads(agent_world: Any, mutation
     outcomes = await asyncio.wait_for(asyncio.gather(*tasks), 10)
     assert type(outcomes[0]) is bool
     assert await read_one() is (mutation == "transfer")
+
+
+@pytest.mark.postgres
+async def test_workspace_list_waits_for_membership_revocation(
+    agent_world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from sqlalchemy import event, text
+
+    from agents_collective.api.operations import run_agent_operation
+    from tests_collective.test_invites import _user
+
+    w = agent_world
+    engine = w.h.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Requires PostgreSQL row locks")
+    peer = await _user(w.h.factory, w.h.settings)
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Member).where(Member.id == w.mid).values(role="viewer"))
+        await db.execute(update(Workspace).where(Workspace.id == w.wid).values(owner_user_id=peer))
+        db.add(Member(id=str(uuid4()), workspace_id=w.wid, user_id=peer, role="owner"))
+    assert (await grant(w)).status_code == 200
+
+    store = w.h.app.state.oauth_store
+    token = await store.load_access(w.pair["access_token"])
+    assert token is not None
+    staged = asyncio.Event()
+    workspace_lock_started = asyncio.Event()
+    release = asyncio.Event()
+    writer_pid: int | None = None
+    commit = member_service.commit_with_events
+
+    async def pause_commit(db: AsyncSession, events: Any) -> None:
+        nonlocal writer_pid
+        await db.flush()
+        writer_pid = await db.scalar(text("select pg_backend_pid()"))
+        staged.set()
+        await release.wait()
+        await commit(db, events)
+
+    async def revoke() -> None:
+        async with w.h.factory() as db:
+            result = await member_service.revoke(db, HumanActor(peer), w.wid, w.mid)
+            assert result["changed"] is True
+
+    async def list_workspaces() -> dict[str, Any]:
+        marker = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            return await run_agent_operation(
+                store, w.h.app.state.workspace_limiter, "workspace_list", None
+            )
+        finally:
+            auth_context_var.reset(marker)
+
+    def observe(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if (
+            staged.is_set()
+            and "from ac_workspaces" in statement.lower()
+            and "for update" in statement.lower()
+        ):
+            workspace_lock_started.set()
+
+    event.listen(engine.sync_engine, "before_cursor_execute", observe)
+    monkeypatch.setattr(member_service, "commit_with_events", pause_commit)
+    writer = asyncio.create_task(revoke())
+    reader = None
+    try:
+        await asyncio.wait_for(staged.wait(), 5)
+        assert writer_pid is not None
+        reader = asyncio.create_task(list_workspaces())
+        await asyncio.wait_for(workspace_lock_started.wait(), 5)
+        async with engine.connect() as probe, asyncio.timeout(5):
+            while True:
+                await probe.execute(text("select pg_stat_clear_snapshot()"))
+                blocked = await probe.scalar(
+                    text(
+                        "select exists (select 1 from pg_stat_activity "
+                        "where :pid = any(pg_blocking_pids(pid)))"
+                    ),
+                    {"pid": writer_pid},
+                )
+                if blocked:
+                    break
+                await asyncio.sleep(0.01)
+        assert not reader.done()
+        release.set()
+        await asyncio.wait_for(writer, 5)
+        assert await asyncio.wait_for(reader, 5) == {"items": [], "untrusted_fields": []}
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", observe)
+        tasks = [writer] if reader is None else [writer, reader]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def test_grant_races_leave_rejoin_never_rebinds(agent_world: Any) -> None:

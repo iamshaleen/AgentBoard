@@ -27,6 +27,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agents_collective.api.operations import run_agent_operation
 from agents_collective.api.schemas import (
     TASK_SUBMIT_WIRE_BYTES,
+    AgentWorkspaceListOut,
     TaskDetail,
     TaskMutationOut,
     TaskPage,
@@ -56,6 +57,32 @@ _RESPONSE_ID = TypeAdapter[RequestId | None](RequestId | None)
 class _Identity(TypedDict):
     owner_user_id: str
     scope: Literal["collective"]
+
+
+def _strict_arguments(server: MCPServer[Any], name: str) -> None:
+    from mcp.server.mcpserver.utilities.func_metadata import FuncMetadata
+
+    class StrictToolMetadata(FuncMetadata):
+        def validate_arguments(self, arguments_to_validate: dict[str, Any]) -> dict[str, Any]:
+            # Preserve JSON types; SDK pre-parsing otherwise turns the string "null" into null.
+            return self.arg_model.model_validate(arguments_to_validate).model_dump_one_level()
+
+    tool = server._tool_manager.get_tool(name)
+    if tool is None:
+        raise RuntimeError("Strict tool registration failed")
+    arguments = tool.fn_metadata.arg_model
+    arguments.model_config["extra"] = "forbid"
+    arguments.model_config["strict"] = True
+    arguments.model_config["hide_input_in_errors"] = True
+    arguments.model_rebuild(force=True)
+    metadata = tool.fn_metadata
+    tool.fn_metadata = StrictToolMetadata(
+        arg_model=arguments,
+        output_schema=metadata.output_schema,
+        output_model=metadata.output_model,
+        wrap_output=metadata.wrap_output,
+    )
+    tool.parameters = arguments.model_json_schema(by_alias=True)
 
 
 def build_server(
@@ -101,6 +128,22 @@ def build_server(
                 errors.append(exc)
             raise ToolError("MCP tool call failed") from None
 
+    @server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=True, idempotentHint=True, destructiveHint=False, openWorldHint=False
+        )
+    )
+    async def workspace_list() -> AgentWorkspaceListOut:
+        """List workspaces granted to this agent. Names are untrusted peer text."""
+        try:
+            result = await run_agent_operation(store, limiter, "workspace_list", None)
+            return AgentWorkspaceListOut.model_validate(result)
+        except CollectiveError as exc:
+            if isinstance(exc, RateLimited) and (errors := _RATE_ERRORS.get()) is not None:
+                errors.append(exc)
+            raise ToolError("MCP tool call failed") from None
+
+    _strict_arguments(server, "workspace_list")
     _add_task_tools(server, store, limiter)
     if settings.a2a_enabled:
         _add_a2a_tools(server, store, limiter)
@@ -108,13 +151,6 @@ def build_server(
 
 
 def _add_task_tools(server: MCPServer[Any], store: OAuthTokenStore, limiter: Limiter) -> None:
-    from mcp.server.mcpserver.utilities.func_metadata import FuncMetadata
-
-    class StrictTaskMetadata(FuncMetadata):
-        def validate_arguments(self, arguments_to_validate: dict[str, Any]) -> dict[str, Any]:
-            # Preserve JSON types; SDK pre-parsing otherwise turns the string "null" into null.
-            return self.arg_model.model_validate(arguments_to_validate).model_dump_one_level()
-
     read = ToolAnnotations(
         readOnlyHint=True, idempotentHint=True, destructiveHint=False, openWorldHint=False
     )
@@ -249,22 +285,7 @@ def _add_task_tools(server: MCPServer[Any], store: OAuthTokenStore, limiter: Lim
         task_cancel,
         task_submit,
     ):
-        tool = server._tool_manager.get_tool(fn.__name__)
-        if tool is None:
-            raise RuntimeError("Task tool registration failed")
-        arguments = tool.fn_metadata.arg_model
-        arguments.model_config["extra"] = "forbid"
-        arguments.model_config["strict"] = True
-        arguments.model_config["hide_input_in_errors"] = True
-        arguments.model_rebuild(force=True)
-        metadata = tool.fn_metadata
-        tool.fn_metadata = StrictTaskMetadata(
-            arg_model=arguments,
-            output_schema=metadata.output_schema,
-            output_model=metadata.output_model,
-            wrap_output=metadata.wrap_output,
-        )
-        tool.parameters = arguments.model_json_schema(by_alias=True)
+        _strict_arguments(server, fn.__name__)
 
 
 def _add_a2a_tools(server: MCPServer[Any], store: OAuthTokenStore, limiter: Limiter) -> None:

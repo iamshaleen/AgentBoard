@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,32 @@ class AgentActor:
     user_id: str
     agent_id: str
     family_id: str
+
+
+def agent_workspace_query[Row: tuple[Any, ...]](
+    statement: Select[Row], actor: AgentActor
+) -> Select[Row]:
+    return (
+        statement.select_from(Workspace)
+        .join(AgentWorkspace, AgentWorkspace.workspace_id == Workspace.id)
+        .join(Agent, Agent.id == AgentWorkspace.agent_id)
+        .join(Member, Member.id == AgentWorkspace.member_id)
+        .join(User, User.id == Agent.user_id)
+        .where(
+            Workspace.state.in_(("active", "archived")),
+            Agent.id == actor.agent_id,
+            Agent.user_id == actor.user_id,
+            Agent.oauth_family_id == actor.family_id,
+            Agent.disabled_at.is_(None),
+            User.disabled_at.is_(None),
+            AgentWorkspace.permission == "workspace:read",
+            Member.workspace_id == Workspace.id,
+            Member.user_id == actor.user_id,
+            Member.role.in_(tuple(ROLE_ORDER)),
+            Member.left_at.is_(None),
+            Member.revoked_at.is_(None),
+        )
+    )
 
 
 async def require_agent_workspace(
@@ -50,24 +77,8 @@ async def require_agent_workspace(
         raise WorkspaceNotFound()
     row = (
         await db.execute(
-            select(Workspace, Member)
-            .join(AgentWorkspace, AgentWorkspace.workspace_id == Workspace.id)
-            .join(Agent, Agent.id == AgentWorkspace.agent_id)
-            .join(Member, Member.id == AgentWorkspace.member_id)
-            .where(
-                Workspace.id == workspace_id,
-                Workspace.state.in_(("active", "archived")),
-                Agent.id == actor.agent_id,
-                Agent.user_id == actor.user_id,
-                Agent.oauth_family_id == actor.family_id,
-                Agent.disabled_at.is_(None),
-                AgentWorkspace.permission == permission,
-                Member.workspace_id == Workspace.id,
-                Member.user_id == actor.user_id,
-                Member.role.in_(tuple(ROLE_ORDER)),
-                Member.left_at.is_(None),
-                Member.revoked_at.is_(None),
-            )
+            agent_workspace_query(select(Workspace, Member), actor)
+            .where(Workspace.id == workspace_id)
             .execution_options(populate_existing=True)
         )
     ).first()

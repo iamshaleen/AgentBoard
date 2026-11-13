@@ -15,7 +15,11 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from agents_collective.auth.authorization_http import _redirect_shape
-from agents_collective.auth.client_info import MAX_METADATA_BYTES, validate_registration_client
+from agents_collective.auth.client_info import (
+    MAX_METADATA_BYTES,
+    is_localhost_callback,
+    validate_registration_client,
+)
 from agents_collective.auth.oauth_provider import CollectiveOAuthProvider
 from agents_collective.auth.oauth_token_http import _error
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
@@ -47,6 +51,15 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _nonfinite(value: str) -> None:
     raise ValueError
+
+
+def _validate_metadata_fields(value: dict[str, Any]) -> OAuthClientInformationFull:
+    client = OAuthClientInformationFull.model_validate({**value, "client_id": "raw-validation"})
+    # Reject SDK extra loss/type coercion even for optional presentation fields.
+    full = client.model_dump(mode="json")
+    if any(key not in full or full[key] != item for key, item in value.items()):
+        raise ValueError
+    return client
 
 
 async def registration_endpoint(request: Request, store: OAuthTokenStore) -> Response:  # noqa: PLR0911, PLR0912 (one bounded raw boundary)
@@ -83,13 +96,25 @@ async def registration_endpoint(request: Request, store: OAuthTokenStore) -> Res
             if type(uri) is not str or str(AnyUrl(uri)) != uri:
                 raise ValueError
             _redirect_shape(uri)
-        client = OAuthClientInformationFull.model_validate({**value, "client_id": "raw-validation"})
+        client = _validate_metadata_fields(value)
+        sdk_body = bytes(body)
+        if (
+            "application_type" not in value
+            and len(redirects) == 1
+            and is_localhost_callback(redirects[0])
+            and value.get("grant_types")
+            in (["authorization_code", "refresh_token"], ["refresh_token", "authorization_code"])
+            and value.get("response_types") == ["code"]
+        ):
+            value["application_type"] = "native"
+            client = _validate_metadata_fields(value)
+            sdk_body = json.dumps(
+                value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode("utf-8")
+            if len(sdk_body) > MAX_METADATA_BYTES:
+                return _error("invalid_client_metadata", 413)
         validate_registration_client(client)
-        # Reject SDK extra loss/type coercion even for optional presentation fields.
-        full = client.model_dump(mode="json")
-        if any(key not in full or full[key] != item for key, item in value.items()):
-            raise ValueError
-        request._body = bytes(body)
+        request._body = sdk_body
     except Exception:
         return _error("invalid_client_metadata")
     failed = False

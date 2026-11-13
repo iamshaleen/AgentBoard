@@ -308,6 +308,126 @@ async def test_member_history_projects_only_eligible_targets_before_paging(
         assert "Member role changed" in history.text and mid not in history.text
 
 
+async def test_member_role_form_selects_current_role_and_audits_replay(workspace_app: Any) -> None:
+    import httpx
+
+    from agents_collective.models import Member
+    from agents_collective.services import workspace_service
+    from agents_collective.services.authz import HumanActor
+
+    app, (owner, peer) = workspace_app
+    async with app.state.sessionmaker() as db:
+        wid = (
+            await workspace_service.create(
+                db, HumanActor(owner.user_id), app.state.settings, "Members"
+            )
+        )["id"]
+    mid = str(uuid4())
+    async with app.state.sessionmaker.begin() as db:
+        db.add(Member(id=mid, workspace_id=wid, user_id=peer.user_id, role="member"))
+    route = f"/console/workspaces/{wid}/members"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=app.state.settings.public_base_url,
+        cookies={"ac_session": owner.credential},
+    ) as client:
+        page = await client.get(route)
+        match = re.search(
+            rf"<form method='post' action='([^']*members/{mid}/role)'.*?"
+            rf"<input type='hidden' name='csrf_token' value='([^']+)'.*?"
+            r"<select name='role'>(.*?)</select>",
+            page.text,
+        )
+        assert match is not None
+        action, csrf, options = match.groups()
+        assert re.search(r"<option selected>member</option>", options)
+        headers = {"Origin": app.state.settings.public_base_url}
+        changed = await client.post(
+            action, data={"role": "viewer", "csrf_token": csrf}, headers=headers
+        )
+        assert changed.status_code == 303
+        result = await client.get(route)
+        assert "selected>viewer</option>" in result.text
+        history = await client.get(route.replace("/members", "/history"))
+        assert history.text.count("Member role changed") == 1
+        replay = await client.post(
+            action, data={"role": "viewer", "csrf_token": csrf}, headers=headers
+        )
+        assert replay.status_code == 303
+        async with app.state.sessionmaker() as db:
+            attempts = list(
+                await db.execute(
+                    select(Audit.action, Audit.outcome)
+                    .where(
+                        Audit.workspace_id == wid,
+                        Audit.action.in_(("member.role_changed", "member.role")),
+                    )
+                    .order_by(Audit.action, Audit.outcome)
+                )
+            )
+        assert attempts == [("member.role", "no_change"), ("member.role_changed", "success")]
+        history = await client.get(route.replace("/members", "/history"))
+        assert history.text.count("Member role changed") == 1
+
+
+async def test_member_role_controls_respect_admin_target(workspace_app: Any) -> None:
+    import httpx
+
+    from agents_collective.models import Member, User
+    from agents_collective.services import workspace_service
+    from agents_collective.services.authz import HumanActor
+
+    app, (owner, admin) = workspace_app
+    async with app.state.sessionmaker() as db:
+        wid = (
+            await workspace_service.create(
+                db, HumanActor(owner.user_id), app.state.settings, "Member controls"
+            )
+        )["id"]
+    admin_id, target_admin_id, viewer_id = (str(uuid4()) for _ in range(3))
+    async with app.state.sessionmaker.begin() as db:
+        db.add_all(
+            [
+                User(id=target_admin_id, email=None, display_name="Other admin"),
+                User(id=viewer_id, email=None, display_name="Eligible viewer"),
+            ]
+        )
+        db.add_all(
+            [
+                Member(id=admin_id, workspace_id=wid, user_id=admin.user_id, role="admin"),
+                Member(
+                    id=target_admin_id,
+                    workspace_id=wid,
+                    user_id=target_admin_id,
+                    role="admin",
+                ),
+                Member(id=viewer_id, workspace_id=wid, user_id=viewer_id, role="viewer"),
+            ]
+        )
+    route = f"/console/workspaces/{wid}/members"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=app.state.settings.public_base_url
+    ) as client:
+        for principal, expected_ids in (
+            (owner, sorted((admin_id, target_admin_id, viewer_id))),
+            (admin, [viewer_id]),
+        ):
+            client.cookies.set("ac_session", principal.credential)
+            page = await client.get(route)
+            role_ids = sorted(
+                re.findall(
+                    rf"action='/console/api/workspaces/{wid}/members/([^/]+)/role'", page.text
+                )
+            )
+            revoke_ids = sorted(
+                re.findall(
+                    rf"action='/console/api/workspaces/{wid}/members/([^/]+)/revoke'", page.text
+                )
+            )
+            assert role_ids == expected_ids
+            assert revoke_ids == expected_ids
+
+
 async def test_legacy_task_history_uses_exact_shape_and_resolved_scope(agent_world: Any) -> None:
     from uuid import UUID
 

@@ -51,6 +51,7 @@ _READ_OUTCOMES = frozenset({"success", "denied", "failed"})
 _EDGE_OUTCOMES = frozenset({"denied", "failed"})
 _MCP_OPERATIONS = frozenset(
     {
+        "workspace_list",
         "workspace_get",
         "task_list",
         "task_get",
@@ -576,6 +577,7 @@ HTTP_EXEMPT = frozenset(
 MCP_TOOLS = frozenset(
     {
         "whoami",
+        "workspace_list",
         "workspace_get",
         "task_create",
         "task_list",

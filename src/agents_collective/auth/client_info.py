@@ -21,6 +21,7 @@ _ASCII_DEL = 127
 _MAX_PORT = 65535
 _METADATA_ERROR = "Invalid OAuth client metadata."
 _REDIRECT_ERROR = "Invalid OAuth redirect URI."
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
 def _valid_client_id(value: object) -> bool:
@@ -32,6 +33,17 @@ def _valid_client_id(value: object) -> bool:
         )
     except UnicodeError:
         return False
+
+
+def is_localhost_callback(uri: str) -> bool:
+    """Match the literal callback without accepting URL parser normalization."""
+    try:
+        port = urlsplit(uri).port
+    except ValueError:
+        return False
+    return (
+        port is not None and 1 <= port <= _MAX_PORT and uri == (f"http://localhost:{port}/callback")
+    )
 
 
 def _validate_redirect_uri(uri: str, application_type: str) -> None:
@@ -54,8 +66,8 @@ def _validate_redirect_uri(uri: str, application_type: str) -> None:
                 or (
                     parsed.scheme == "http"
                     and application_type == "native"
-                    and host in ("127.0.0.1", "::1")
                     and port is not None
+                    and host in LOOPBACK_HOSTS
                 )
             )
         )
@@ -127,7 +139,7 @@ class CollectiveClientInformation(OAuthClientInformationFull):
                         self.application_type == "native"
                         and requested.scheme == stored.scheme == "http"
                         and requested.hostname == stored.hostname
-                        and requested.hostname in ("127.0.0.1", "::1")
+                        and requested.hostname in LOOPBACK_HOSTS
                         and requested.path == stored.path
                         and requested.query == stored.query
                     ):

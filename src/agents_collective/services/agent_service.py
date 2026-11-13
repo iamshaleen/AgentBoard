@@ -21,14 +21,19 @@ from agents_collective.models import (
     OAuthTokenFamily,
     Workspace,
 )
+from agents_collective.models.agent import WORKSPACE_GRANT_CAP
 from agents_collective.security.secret_scan import require_clean
 from agents_collective.services import member_service, workspace_service
-from agents_collective.services.authz import AgentActor, HumanActor, require_member
+from agents_collective.services.authz import (
+    AgentActor,
+    HumanActor,
+    agent_workspace_query,
+    require_member,
+)
 from agents_collective.services.events import EventDraft, commit_with_events
 from agents_collective.services.untrusted import peer_text
 
 _RETAINED_CAP = 100
-_GRANT_CAP = 10
 _MAX_PAGE_SIZE = 50
 _MAX_RAW_NAME = 1024
 _MAX_NAME = 40
@@ -308,7 +313,7 @@ async def grant_workspace(
             .select_from(AgentWorkspace)
             .where(AgentWorkspace.agent_id == agent.id)
         )
-        if (count or 0) >= _GRANT_CAP:
+        if (count or 0) >= WORKSPACE_GRANT_CAP:
             raise QuotaExceeded()
         grant = AgentWorkspace(
             agent_id=agent.id,
@@ -371,3 +376,54 @@ async def revoke_workspace(
 
 async def get_workspace(db: AsyncSession, actor: AgentActor, workspace_id: str) -> dict[str, Any]:
     return await workspace_service.get(db, actor, workspace_id)
+
+
+async def list_workspaces(db: AsyncSession, actor: AgentActor) -> dict[str, Any]:
+    # The runner already holds the owner lock. Match the grant mutation lock order.
+    candidates = (
+        await db.scalars(
+            select(AgentWorkspace.workspace_id)
+            .where(AgentWorkspace.agent_id == actor.agent_id)
+            .order_by(AgentWorkspace.workspace_id)
+            .limit(WORKSPACE_GRANT_CAP)
+        )
+    ).all()
+    await db.execute(
+        select(Workspace.id)
+        .where(Workspace.id.in_(candidates))
+        .order_by(Workspace.id)
+        .with_for_update()
+    )
+    await db.execute(select(Agent.id).where(Agent.id == actor.agent_id).with_for_update())
+    await db.execute(
+        select(AgentWorkspace.workspace_id)
+        .where(
+            AgentWorkspace.agent_id == actor.agent_id,
+            AgentWorkspace.workspace_id.in_(candidates),
+        )
+        .order_by(AgentWorkspace.workspace_id)
+        .with_for_update()
+    )
+    summaries = select(
+        Workspace.id, Workspace.name, Workspace.state, Workspace.secret_scan, Workspace.created_at
+    )
+    rows = await db.execute(
+        agent_workspace_query(summaries, actor)
+        .where(Workspace.id.in_(candidates))
+        .order_by(Workspace.id)
+    )
+    items = [
+        {
+            "id": wid,
+            "name": name,
+            "state": state,
+            "role": "viewer",
+            "secret_scan": scan,
+            "created_at": workspace_service._iso(created),
+        }
+        for wid, name, state, scan, created in rows
+    ]
+    return {
+        "items": items,
+        "untrusted_fields": [f"/items/{index}/name" for index in range(len(items))],
+    }

@@ -18,6 +18,7 @@ from mcp.shared.auth import OAuthClientInformationFull
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agents_collective import app as app_module
+from agents_collective.auth.client_registry import OAuthClientRegistry
 from agents_collective.auth.supabase import SupabaseAuthClient
 from agents_collective.config import CollectiveSettings
 from agents_collective.migrations import upgrade_to_head_async
@@ -101,7 +102,7 @@ async def mounted_flow(
                 "/register",
                 json={
                     "token_endpoint_auth_method": "none",
-                    "application_type": "native",
+                    "application_type": "web",
                     "redirect_uris": ["https://client.example/cb?x=1"],
                     "scope": "collective",
                     "grant_types": ["authorization_code", "refresh_token"],
@@ -271,3 +272,132 @@ async def test_authorize_rejects_ambiguous_content_type_before_sdk(mounted_flow:
         )
         assert response.status_code == 400
         assert await h.counts() == (0, 0, 0)
+
+
+_CLAUDE_REDIRECT = "http://localhost:3118/callback"
+_CLAUDE_REGISTRATION = {
+    "redirect_uris": [_CLAUDE_REDIRECT],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+    "scope": "collective",
+}
+
+
+async def test_claude_localhost_registration_and_exact_token_binding(
+    mounted_flow: Harness,
+) -> None:
+    h = mounted_flow
+    async with h.browser() as b:
+        registration = await b.post("/register", json=_CLAUDE_REGISTRATION)
+        assert registration.status_code == 201, registration.text
+        registered = registration.json()
+        assert registered["application_type"] == "native"
+        client_id = registered["client_id"]
+        stored = await OAuthClientRegistry(h.factory).get_client(client_id)
+        assert stored is not None
+        assert stored.application_type == "native"
+        assert [str(uri) for uri in stored.redirect_uris or []] == [_CLAUDE_REDIRECT]
+        h.client = stored
+        redirect = "http://localhost:43118/callback"
+        locator, fields = await h.shown(b, redirect_uri=redirect)
+        page = await b.get(locator)
+        assert f"<p>Redirect: {redirect}</p>" in page.text
+        assert (
+            "<p>Warning: This app will receive the authorization response on your device.</p>"
+            in page.text
+        )
+        decision = await h.decide(b, fields)
+        target = completion_target(decision)
+        assert target.startswith(redirect + "?")
+        code = parse_qs(urlsplit(target).query)["code"][0]
+        form = {
+            "grant_type": "authorization_code",
+            "client_id": client_id,
+            "code": code,
+            "code_verifier": _VERIFIER,
+            "resource": h.settings.public_base_url + "/mcp",
+        }
+        for wrong in ({}, {"redirect_uri": _CLAUDE_REDIRECT}):
+            response = await b.post("/token", data={**form, **wrong})
+            assert response.status_code == 400, response.text
+            assert response.json()["error"] == "invalid_grant"
+        response = await b.post("/token", data={**form, "redirect_uri": redirect})
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("port", [1, 43118, 65535])
+async def test_claude_registration_accepts_canonical_callback_ports(
+    mounted_flow: Harness, port: int
+) -> None:
+    redirects = [f"http://localhost:{port}/callback"]
+    async with mounted_flow.browser() as b:
+        response = await b.post(
+            "/register", json={**_CLAUDE_REGISTRATION, "redirect_uris": redirects}
+        )
+    assert response.status_code == 201, response.text
+    assert response.json()["application_type"] == "native"
+    assert response.json()["redirect_uris"] == redirects
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"application_type": None},
+        {"application_type": "web"},
+        {"redirect_uris": ["http://localhost/callback"]},
+        {"redirect_uris": ["http://localhost:0/callback"]},
+        {"redirect_uris": ["http://localhost:65536/callback"]},
+        {"redirect_uris": ["http://localhost:03118/callback"]},
+        {"redirect_uris": ["http://LOCALHOST:3118/callback"]},
+        {"redirect_uris": ["http://localhost.:3118/callback"]},
+        {"redirect_uris": ["http://user@localhost:3118/callback"]},
+        {"redirect_uris": ["http://localhost:3118/%63allback"]},
+        {"redirect_uris": ["http://localhost:3118/other-callback"]},
+        {"redirect_uris": [_CLAUDE_REDIRECT + "?"]},
+        {"redirect_uris": [_CLAUDE_REDIRECT + "?x=1"]},
+        {"redirect_uris": [_CLAUDE_REDIRECT + "#"]},
+        {"redirect_uris": [_CLAUDE_REDIRECT, "http://localhost:3119/callback"]},
+        {"redirect_uris": ["http://127.0.0.1:3118/callback"]},
+        {"redirect_uris": ["https://client.example/callback"]},
+        {"token_endpoint_auth_method": None},
+        {"grant_types": ["authorization_code"]},
+        {"grant_types": ["authorization_code", "refresh_token", "refresh_token"]},
+        {"response_types": None},
+        {"response_types": ["code", "code"]},
+        {"client_secret": None},
+        {"client_name": 42},
+        {"unknown": None},
+    ],
+)
+async def test_claude_registration_rejects_out_of_policy_shapes(
+    mounted_flow: Harness, changes: dict[str, object]
+) -> None:
+    async with mounted_flow.browser() as b:
+        response = await b.post("/register", json={**_CLAUDE_REGISTRATION, **changes})
+        assert response.status_code == 400, response.text
+        assert response.json()["error"] == "invalid_client_metadata"
+
+
+async def test_explicit_native_localhost_registration_keeps_path_and_query(
+    mounted_flow: Harness,
+) -> None:
+    h = mounted_flow
+    redirect = "http://localhost:3118/custom/cb?x=1"
+    async with h.browser() as b:
+        payload = {
+            **_CLAUDE_REGISTRATION,
+            "application_type": "native",
+            "redirect_uris": [redirect],
+        }
+        for alias in (
+            "http://LOCALHOST:3118/custom/cb?x=1",
+            "http://localhost.:3118/custom/cb?x=1",
+            "http://localhost:03118/custom/cb?x=1",
+        ):
+            rejected = await b.post("/register", json={**payload, "redirect_uris": [alias]})
+            assert rejected.status_code == 400, rejected.text
+        registered = await b.post("/register", json=payload)
+        assert registered.status_code == 201, registered.text
+        h.client = OAuthClientInformationFull.model_validate(registered.json())
+        await h.intent(b, redirect_uri=redirect.replace(":3118", ":43118"))

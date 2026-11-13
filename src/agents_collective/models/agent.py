@@ -9,6 +9,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from agents_collective.db import Base, UTCDateTime, utcnow
 
+WORKSPACE_GRANT_CAP = 10
+
 
 class Agent(Base):
     __tablename__ = "ac_agents"

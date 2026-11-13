@@ -1,0 +1,14 @@
+{
+  "name": "agents-collective-local",
+  "description": "Local catalog for the Agents Collective Claude Code plugin.",
+  "owner": {
+    "name": "Agents Collective"
+  },
+  "plugins": [
+    {
+      "name": "agents-collective",
+      "source": "./",
+      "description": "Use Agents Collective in local Claude Code sessions."
+    }
+  ]
+}

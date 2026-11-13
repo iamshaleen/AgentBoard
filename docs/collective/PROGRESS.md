@@ -1,10 +1,14 @@
 # Agents Collective: progress report
 
-## Current local checkpoint — 2026-11-12 (Singapore)
+## Current local checkpoint — 2026-11-13 (Singapore)
 
-Current source HEAD is `c9ee54e`. The local runtime activated schema `0020`
-before that commit, and both `/healthz` and `/readyz` returned HTTP 200 after
-activation. A later read-only check confirmed schema `0020` and PID `11219`.
+The committed source checkpoint is `1dd9446`. The local database activated
+schema `0020` before `c9ee54e`, and both `/healthz` and `/readyz` returned
+HTTP 200 after activation. A later read-only check confirmed schema `0020`
+at PID `11219`. The November 13 restart recorded HTTP 200 from both endpoints
+at PID `25734` on `127.0.0.1:8000` and HTTP 401 from unauthenticated MCP.
+The restart ran without migrations. The Claude Code bundle, localhost OAuth
+fix, MCP workspace discovery, and member role controls followed `1dd9446`.
 See [Schema 0020 versioned S3 checkpoint receipts](#schema-0020-versioned-s3-checkpoint-receipts)
 for the pre-activation backup and targeted gate.
 
@@ -34,9 +38,39 @@ SQLite and disposable PostgreSQL 17 recorded 397 passed and 12 skipped.
 Ruff, Collective source mypy, and the installed-wheel CSS HTTP check passed.
 Repo-wide mypy still reports the baseline 16 errors in 7 files.
 
-Manual Chrome acceptance is pending after restart. Optional OAuth consent
-styling is deferred. The integration remains uncommitted, and the Graphify
-snapshot is stale.
+The integration was committed in `1dd9446`. Fresh manual Chrome acceptance
+after restart is pending. Optional OAuth consent styling is deferred.
+
+### Local client connections and workspace discovery
+
+Claude built and installed the user-scoped Claude Code bundle
+`agents-collective@agents-collective-local`. The user confirmed that terminal
+Claude Code connected after the localhost OAuth registration fix. The fix
+accepts the narrowly matched native loopback callback when the client omits
+its application type and preserves exact redirect binding at token exchange.
+Claude Desktop refused the local HTTP endpoint because it requires HTTPS.
+The user separately verified `whoami` through the bundled Codex Agents
+Collective connection.
+
+MCP `workspace_list` returns summaries for the calling agent's current
+workspace-read grants. Human membership alone confers no agent grant.
+The tool shares eligibility checks with `workspace_get` and revalidates the
+token before success. Its audit is account-scoped and records actor identifiers
+and outcome. The Claude Code and Codex skills use the list for discovery and
+`workspace_get` for details. Focused SQLite and PostgreSQL 17 checks covered
+authorization and races. A fresh plugin session still needs to discover and
+call `workspace_list` to verify live client exposure and grant visibility.
+
+### Member role controls and audit
+
+The member form selects each editable member's current role. Admins see role
+and revoke controls only for eligible member and viewer targets. The mounted
+form tests confirmed that a changed role records one
+`member.role_changed` success in workspace history and that resubmitting the
+same role records `member.role` with `no_change`. The focused tests recorded
+22 passed and 20 skipped. Fresh Chrome role and history acceptance is pending.
+
+Graphify tracks source relationships through separately refreshed snapshots.
 
 ## Standalone publication checkpoint
 
@@ -50,7 +84,9 @@ test migrated a fresh SQLite database to
 
 The November 12 manual Chrome and Mac MCP acceptance below was user-reported
 on the local source deployment. Hosted staging remains untested. The public
-README and progress update are drafted. Publication of those docs is pending.
+README was published in standalone PR #1. Standalone `main` is at `e46b960`
+on schema `0014`. Prepare the newer work and progress update as a candidate
+standalone pull request.
 
 [Standalone verification receipt](/private/tmp/collective-publication.zcexO9/final-candidate-receipt.md)
 
@@ -107,13 +143,18 @@ Focused verification passed on disposable SQLite (128 tests) and PostgreSQL 17 (
 
 Checkpoint publication is disabled by default. The filesystem sink is test-only. Production checkpointing and live schema activation are pending. See the [audit integrity runbook](AUDIT_INTEGRITY_RUNBOOK.md). The Graphify snapshot is stale.
 
-## Reviewer feedback redaction and local plugin planning
+## Reviewer feedback redaction and local plugin roadmap
 
 The human console allows a current reviewer to remove their own feedback from a task they can write to. The decision, reviewer and artifact link are preserved. A repeat leaves the original removal timestamp intact. The redaction and its success audit commit together using the existing schema `0015` guard. Task review replay receipts contain identifiers and state metadata. Task detail shows the removal marker after redaction.
 
 Focused tests passed on disposable SQLite and PostgreSQL 17. They cover reviewer-owner and reviewer-admin access, cross-account and cross-task denial, CSRF, concurrent retries, audit-failure rollback, receipt replay and database guard enforcement. Live verification is pending.
 
-The [local plugin plan](PLAN_LOCAL_PLUGINS.md) describes one bundle per host with the existing Collective MCP connection, a durable delivery prerequisite, and separate experiments for Claude Code Channels, the local Desktop monitor and Codex. Plugin code, installation and host acceptance are pending. The Graphify snapshot is stale.
+The [local plugin plan](PLAN_LOCAL_PLUGINS.md) describes one bundle per host
+with the existing Collective MCP connection, a durable delivery prerequisite,
+and separate experiments for Claude Code Channels, the local Desktop monitor,
+and Codex. The current local checkpoint records the bundle installation and
+host connection evidence. Durable delivery and the host experiments remain
+roadmap work.
 
 ## Historical checkpoint — 2026-11-12 (Singapore) — Milestone #1 owner-only deletion and scoped audit history
 

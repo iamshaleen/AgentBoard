@@ -239,9 +239,8 @@ async def members_page(request: Request, workspace_id: str) -> Response:
         member["role"] for member in data["items"] if member["id"] == data["self_member_id"]
     )
     allowed_roles = ("admin", "member", "viewer") if own_role == "owner" else ("member", "viewer")
-    role = "".join("<option>" + value + "</option>" for value in allowed_roles)
     items = "".join(
-        _member_row(member, data["self_member_id"], own_role, role, workspace_id, csrf)
+        _member_row(member, data["self_member_id"], own_role, allowed_roles, workspace_id, csrf)
         for member in data["items"]
     )
     own_note = next(
@@ -337,7 +336,12 @@ def _transfer_html(items: list[dict[str, Any]], self_id: str, workspace_id: str,
 
 
 def _member_row(
-    member: dict[str, Any], self_id: str, own_role: str, role: str, workspace_id: str, csrf: str
+    member: dict[str, Any],
+    self_id: str,
+    own_role: str,
+    allowed_roles: tuple[str, ...],
+    workspace_id: str,
+    csrf: str,
 ) -> str:
     mid = html.escape(member["id"], quote=True)
     main = (
@@ -356,7 +360,16 @@ def _member_row(
         )
         + "</div>"
     )
-    if own_role in {"owner", "admin"} and mid != self_id and member["role"] != "owner":
+    if (
+        own_role in {"owner", "admin"}
+        and mid != self_id
+        and member["role"] != "owner"
+        and (own_role == "owner" or member["role"] != "admin")
+    ):
+        role = "".join(
+            f"<option{' selected' if value == member['role'] else ''}>{value}</option>"
+            for value in allowed_roles
+        )
         main += (
             "<div class='actions'>"
             + _form(
