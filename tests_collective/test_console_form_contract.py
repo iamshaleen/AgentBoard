@@ -673,7 +673,7 @@ def test_agent_task_revoke_labels_use_escaped_workspace_names_and_fallback() -> 
     page = _agents_html(data, {"items": [], "next_cursor": None}, "csrf")
     for wid, label in (("listed", "Research &lt;notes&gt;"), ("unlisted", "unlisted")):
         assert (
-            f"{label}</span></p><form method='post' "
+            f"{label}</span> · Granted task:read</p><form method='post' "
             f"action='/console/api/workspaces/{wid}/agents/agent/tasks/revoke'>"
         ) in page
 

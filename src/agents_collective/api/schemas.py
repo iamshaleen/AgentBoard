@@ -72,9 +72,32 @@ class WorkspaceListItem(BaseModel):
     created_at: datetime
 
 
+class AgentWorkspaceOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    brief: str
+    brief_version: int = Field(gt=0)
+    state: Literal["active", "archived"]
+    effective_grants: list[Literal["workspace:read", "task:read", "task:write", "a2a:messaging"]]
+    secret_scan: Literal["clean", "suspected"]
+    created_at: datetime
+    untrusted_fields: list[Literal["/name", "/brief"]]
+
+
+class AgentWorkspaceListItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    state: Literal["active", "archived"]
+    effective_grants: list[Literal["workspace:read", "task:read", "task:write", "a2a:messaging"]]
+    secret_scan: Literal["clean", "suspected"]
+    created_at: datetime
+
+
 class AgentWorkspaceListOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    items: list[WorkspaceListItem] = Field(max_length=WORKSPACE_GRANT_CAP)
+    items: list[AgentWorkspaceListItem] = Field(max_length=WORKSPACE_GRANT_CAP)
     untrusted_fields: list[str] = Field(max_length=WORKSPACE_GRANT_CAP)
 
 

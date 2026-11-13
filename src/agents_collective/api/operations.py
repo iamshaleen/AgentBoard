@@ -922,6 +922,7 @@ async def _run_agent_operation(  # noqa: PLR0912, PLR0915
     *,
     task_id: str | None = None,
     payload: dict[str, Any] | None = None,
+    a2a_tools_exposed: bool = False,
     audit: AuditAttempt,
 ) -> dict[str, Any]:
     from mcp.server.auth.middleware.auth_context import get_access_token
@@ -948,12 +949,22 @@ async def _run_agent_operation(  # noqa: PLR0912, PLR0915
                 if name == "workspace_list":
                     if workspace_id is not None or task_id is not None or payload:
                         raise ValidationFailed()
-                    data = await agent_service.list_workspaces(db, actor)
+                    data = await agent_service.list_workspaces(
+                        db,
+                        actor,
+                        a2a_enabled=a2a_tools_exposed and store.settings.a2a_enabled,
+                    )
                     await revalidate()
                 elif workspace_id is None:
                     raise ValidationFailed()
                 elif name == "workspace_get":
-                    data = await agent_service.get_workspace(db, actor, workspace_id)
+                    data = await agent_service.get_workspace(
+                        db,
+                        actor,
+                        workspace_id,
+                        a2a_enabled=a2a_tools_exposed and store.settings.a2a_enabled,
+                    )
+                    await revalidate()
                 else:
                     from agents_collective.services import task_service
 
@@ -1096,6 +1107,7 @@ async def run_agent_operation(
     *,
     task_id: str | None = None,
     payload: dict[str, Any] | None = None,
+    a2a_tools_exposed: bool = False,
 ) -> dict[str, Any]:
     if name not in _AGENT_OPERATIONS:
         raise ForbiddenRole()
@@ -1110,6 +1122,7 @@ async def run_agent_operation(
                 workspace_id,
                 task_id=task_id,
                 payload=payload,
+                a2a_tools_exposed=a2a_tools_exposed,
                 audit=audit,
             ),
             name,

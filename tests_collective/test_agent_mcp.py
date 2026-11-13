@@ -132,14 +132,23 @@ async def test_workspace_list_only_current_agent_grants(agent_world: Any) -> Non
     ).status_code == 201
     assert (await grant(w)).status_code == 200
     assert (await list_workspaces({}, token=other["access_token"]))["structuredContent"] == empty
+    assert (await grant_task(w, ["task:read", "task:write"])).status_code == 200
+    async with w.h.factory.begin() as db:
+        await db.execute(update(Member).where(Member.id == w.mid).values(role="viewer"))
     data = (await list_workspaces({}))["structuredContent"]
     assert data["untrusted_fields"] == ["/items/0/name"]
     (item,) = data["items"]
-    assert set(item) == {"id", "name", "role", "state", "secret_scan", "created_at"}
-    assert (item["id"], item["role"], item["state"]) == (w.wid, "viewer", "active")
+    assert set(item) == {"id", "name", "effective_grants", "state", "secret_scan", "created_at"}
+    assert (item["id"], item["state"]) == (w.wid, "active")
+    assert item["effective_grants"] == ["workspace:read", "task:read"]
+    detail = (await read(w)).json()["result"]["structuredContent"]
+    assert detail["effective_grants"] == item["effective_grants"]
+    assert "role" not in detail
     async with w.h.factory.begin() as db:
         await db.execute(update(Workspace).where(Workspace.id == w.wid).values(state="archived"))
-    assert (await list_workspaces({}))["structuredContent"]["items"][0]["state"] == "archived"
+    archived = (await list_workspaces({}))["structuredContent"]["items"][0]
+    assert archived["state"] == "archived"
+    assert archived["effective_grants"] == ["workspace:read", "task:read"]
     async with w.h.factory.begin() as db:
         await db.execute(update(Member).where(Member.id == w.mid).values(left_at=utcnow()))
         db.add(Member(id=str(uuid4()), workspace_id=w.wid, user_id=w.actor.user_id, role="owner"))
@@ -187,7 +196,9 @@ async def test_mounted_read_grant_refresh_and_revoke(agent_world: Any) -> None:
     result = await read(w)
     assert result.status_code == 200 and not result.json()["result"].get("isError"), result.text
     data = result.json()["result"]["structuredContent"]
-    assert data["role"] == "viewer" and data["untrusted_fields"] == ["/name", "/brief"]
+    assert data["effective_grants"] == ["workspace:read"]
+    assert "role" not in data
+    assert data["untrusted_fields"] == ["/name", "/brief"]
     assert w.actor.user_id not in result.text and w.family not in result.text
     other = await token_pair(w.h, w.b)
     assert (await read(w, token=other["access_token"])).json()["result"]["isError"]
@@ -279,7 +290,7 @@ async def test_agent_runner_fences_operation_name(
             await run_agent_operation(
                 w.h.app.state.oauth_store, w.h.app.state.workspace_limiter, "workspace_get", w.wid
             )
-        )["role"] == "viewer"
+        )["effective_grants"] == ["workspace:read"]
     finally:
         auth_context_var.reset(marker)
 
@@ -551,6 +562,14 @@ async def test_workspace_get_profiles_schema_and_annotations(
     assert list_tool["inputSchema"]["properties"] == {}
     assert list_tool["inputSchema"]["additionalProperties"] is False
     assert set(list_tool["outputSchema"]["properties"]) == {"items", "untrusted_fields"}
+    assert set(list_tool["outputSchema"]["$defs"]["AgentWorkspaceListItem"]["properties"]) == {
+        "id",
+        "name",
+        "state",
+        "effective_grants",
+        "secret_scan",
+        "created_at",
+    }
     assert list_tool["annotations"] == tools["workspace_get"]["annotations"]
     tool = tools["workspace_get"]
     assert set(tool["inputSchema"]["properties"]) == {"workspace_id"}
@@ -562,7 +581,7 @@ async def test_workspace_get_profiles_schema_and_annotations(
         "brief",
         "brief_version",
         "state",
-        "role",
+        "effective_grants",
         "secret_scan",
         "created_at",
         "untrusted_fields",
@@ -586,7 +605,8 @@ async def test_workspace_get_profiles_schema_and_annotations(
     assert response.status_code == 200 and not response.json()["result"].get(
         "isError"
     ), response.text
-    assert response.json()["result"]["structuredContent"]["role"] == "viewer"
+    assert response.json()["result"]["structuredContent"]["effective_grants"] == ["workspace:read"]
+    assert "role" not in response.json()["result"]["structuredContent"]
     assert response.json()["result"]["structuredContent"]["untrusted_fields"] == ["/name", "/brief"]
     assert (
         "mcp-session-id" not in response.headers

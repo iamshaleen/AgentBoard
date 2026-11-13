@@ -57,6 +57,92 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
     }
 
 
+async def test_workspace_effective_messaging_requires_both_flags(agent_world: Any) -> None:
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    from agents_collective.api.operations import run_agent_operation
+    from tests_collective.test_task_mcp import grant as grant_task
+
+    w = agent_world
+    assert (
+        await w.post(
+            f"/console/api/workspaces/{w.wid}/agents/{w.aid}/grant",
+            expected_member_id=w.mid,
+            permission="workspace:read",
+        )
+    ).status_code == 200
+    assert (await grant_task(w, ["task:read", "task:write"])).status_code == 200
+    w.h.settings.a2a_enabled = True
+    assert (
+        await w.post(
+            f"/console/api/workspaces/{w.wid}/agents/{w.aid}/messaging/grant",
+            expected_member_id=w.mid,
+        )
+    ).status_code == 200
+    from tests_collective.test_mcp_auth import rpc
+
+    headers = {
+        "Authorization": "Bearer " + w.pair["access_token"],
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+        "Mcp-Method": "tools/list",
+    }
+    listed = await w.b.post("/mcp", headers=headers, json=rpc("tools/list"))
+    assert listed.status_code == 200
+    assert not any(tool["name"].startswith("a2a_") for tool in listed.json()["result"]["tools"])
+    mounted_list = await w.b.post(
+        "/mcp",
+        headers={**headers, "Mcp-Method": "tools/call", "Mcp-Name": "workspace_list"},
+        json=rpc("tools/call", params={"name": "workspace_list", "arguments": {}}),
+    )
+    assert mounted_list.status_code == 200
+    mounted_grants = mounted_list.json()["result"]["structuredContent"]["items"][0][
+        "effective_grants"
+    ]
+    assert "a2a:messaging" not in mounted_grants
+    token = await w.h.app.state.oauth_store.load_access(w.pair["access_token"])
+    assert token is not None
+    marker = auth_context_var.set(AuthenticatedUser(token))
+    store = w.h.app.state.oauth_store
+    try:
+        data = await run_agent_operation(
+            store,
+            w.h.app.state.workspace_limiter,
+            "workspace_list",
+            None,
+            a2a_tools_exposed=False,
+        )
+        assert "a2a:messaging" not in data["items"][0]["effective_grants"]
+
+        w.h.settings.a2a_enabled = False
+        data = await run_agent_operation(
+            store,
+            w.h.app.state.workspace_limiter,
+            "workspace_list",
+            None,
+            a2a_tools_exposed=True,
+        )
+        assert "a2a:messaging" not in data["items"][0]["effective_grants"]
+
+        w.h.settings.a2a_enabled = True
+        data = await run_agent_operation(
+            store,
+            w.h.app.state.workspace_limiter,
+            "workspace_list",
+            None,
+            a2a_tools_exposed=True,
+        )
+        assert data["items"][0]["effective_grants"] == [
+            "workspace:read",
+            "task:read",
+            "task:write",
+            "a2a:messaging",
+        ]
+    finally:
+        auth_context_var.reset(marker)
+
+
 @pytest.mark.parametrize("text", ["MCP text", "é" * 4096], ids=["ascii", "max-utf8"])
 async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, text: str) -> None:
     from uuid import uuid4

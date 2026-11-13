@@ -107,6 +107,23 @@ async def test_viewer_read_only_and_archived_grant_refusal(agent_world: Any) -> 
     assert not (await call(w, "task_list")).json()["result"].get("isError")
 
 
+async def test_viewer_console_hides_task_write_but_keeps_grant_revoke(agent_world: Any) -> None:
+    w = agent_world
+    owner = await delegated_workspace(w)
+    assert (await grant(w, ["task:read", "task:write"])).status_code == 200
+    async with w.h.factory() as db:
+        await member_service.set_role(db, owner, w.wid, w.mid, "viewer")
+    page = await w.b.get("/console/agents")
+    assert page.status_code == 200
+    grant_form = page.text.split(
+        f"action='/console/api/workspaces/{w.wid}/agents/{w.aid}/tasks/grant'", 1
+    )[1].split("</form>", 1)[0]
+    assert "name='task_read'" in grant_form
+    assert "name='task_write'" not in grant_form
+    assert "Granted task:read" in page.text
+    assert "Revoke task:read" in page.text
+
+
 async def test_task_workspace_cap_and_unconditional_removal(agent_world: Any) -> None:
     w = agent_world
     first = None

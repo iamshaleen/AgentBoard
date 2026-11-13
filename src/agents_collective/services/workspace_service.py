@@ -200,9 +200,25 @@ async def create(
     return result
 
 
-async def get(
-    db: AsyncSession, actor: HumanActor | AgentActor, workspace_id: str
-) -> dict[str, Any]:
+async def get(db: AsyncSession, actor: HumanActor, workspace_id: str) -> dict[str, Any]:
+    workspace_id = _canonical_workspace_id(workspace_id)
+    workspace, member = await require_member(db, actor, workspace_id)
+    _require_readable(workspace)
+    return _workspace_detail(workspace, member.role)
+
+
+async def get_agent_workspace(
+    db: AsyncSession, actor: AgentActor, workspace_id: str
+) -> tuple[dict[str, Any], Member]:
+    workspace_id = _canonical_workspace_id(workspace_id)
+    workspace, member = await require_agent_workspace(
+        db, actor, workspace_id, permission="workspace:read"
+    )
+    _require_readable(workspace)
+    return _workspace_detail(workspace), member
+
+
+def _canonical_workspace_id(workspace_id: str) -> str:
     try:
         canonical = str(uuid.UUID(workspace_id)) == workspace_id
     except (ValueError, AttributeError):
@@ -211,28 +227,30 @@ async def get(
         from agents_collective.errors import WorkspaceNotFound
 
         raise WorkspaceNotFound()
-    if isinstance(actor, AgentActor):
-        workspace, member = await require_agent_workspace(
-            db, actor, workspace_id, permission="workspace:read"
-        )
-    else:
-        workspace, member = await require_member(db, actor, workspace_id)
+
+    return workspace_id
+
+
+def _require_readable(workspace: Workspace) -> None:
     if workspace.state not in {"active", "archived"}:
         from agents_collective.errors import WorkspaceNotFound
 
         raise WorkspaceNotFound()
-    return response_with_markers(
-        {
-            "id": workspace.id,
-            "name": workspace.name,
-            "brief": workspace.brief,
-            "brief_version": workspace.brief_version,
-            "state": workspace.state,
-            "role": "viewer" if isinstance(actor, AgentActor) else member.role,
-            "secret_scan": workspace.secret_scan,
-            "created_at": _iso(workspace.created_at),
-        }
-    )
+
+
+def _workspace_detail(workspace: Workspace, role: str | None = None) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "id": workspace.id,
+        "name": workspace.name,
+        "brief": workspace.brief,
+        "brief_version": workspace.brief_version,
+        "state": workspace.state,
+        "secret_scan": workspace.secret_scan,
+        "created_at": _iso(workspace.created_at),
+    }
+    if role is not None:
+        fields["role"] = role
+    return response_with_markers(fields)
 
 
 async def list_for_user(

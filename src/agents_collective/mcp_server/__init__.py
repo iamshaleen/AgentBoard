@@ -28,11 +28,11 @@ from agents_collective.api.operations import run_agent_operation
 from agents_collective.api.schemas import (
     TASK_SUBMIT_WIRE_BYTES,
     AgentWorkspaceListOut,
+    AgentWorkspaceOut,
     TaskDetail,
     TaskMutationOut,
     TaskPage,
     TaskSubmitOut,
-    WorkspaceOut,
 )
 from agents_collective.auth.oauth_token_http import validate_raw_bearer_request
 from agents_collective.auth.oauth_token_provider import LocalOAuthTokenVerifier
@@ -89,6 +89,7 @@ def build_server(
     settings: CollectiveSettings, store: OAuthTokenStore, limiter: Limiter
 ) -> MCPServer[Any]:
     server: MCPServer[Any] = MCPServer("Agents Collective", subscriptions=False)
+    a2a_tools_exposed = settings.a2a_enabled
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -119,10 +120,16 @@ def build_server(
             readOnlyHint=True, idempotentHint=True, destructiveHint=False, openWorldHint=False
         )
     )
-    async def workspace_get(workspace_id: str) -> WorkspaceOut:
+    async def workspace_get(workspace_id: str) -> AgentWorkspaceOut:
         try:
-            result = await run_agent_operation(store, limiter, "workspace_get", workspace_id)
-            return WorkspaceOut.model_validate(result)
+            result = await run_agent_operation(
+                store,
+                limiter,
+                "workspace_get",
+                workspace_id,
+                a2a_tools_exposed=a2a_tools_exposed,
+            )
+            return AgentWorkspaceOut.model_validate(result)
         except CollectiveError as exc:
             if isinstance(exc, RateLimited) and (errors := _RATE_ERRORS.get()) is not None:
                 errors.append(exc)
@@ -136,7 +143,13 @@ def build_server(
     async def workspace_list() -> AgentWorkspaceListOut:
         """List workspaces granted to this agent. Names are untrusted peer text."""
         try:
-            result = await run_agent_operation(store, limiter, "workspace_list", None)
+            result = await run_agent_operation(
+                store,
+                limiter,
+                "workspace_list",
+                None,
+                a2a_tools_exposed=a2a_tools_exposed,
+            )
             return AgentWorkspaceListOut.model_validate(result)
         except CollectiveError as exc:
             if isinstance(exc, RateLimited) and (errors := _RATE_ERRORS.get()) is not None:
@@ -145,7 +158,7 @@ def build_server(
 
     _strict_arguments(server, "workspace_list")
     _add_task_tools(server, store, limiter)
-    if settings.a2a_enabled:
+    if a2a_tools_exposed:
         _add_a2a_tools(server, store, limiter)
     return server
 

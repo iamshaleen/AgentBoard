@@ -15,8 +15,10 @@ from agents_collective.db import utcnow
 from agents_collective.errors import AgentNotFound, CollectiveError, QuotaExceeded, ValidationFailed
 from agents_collective.models import (
     Agent,
+    AgentTaskGrant,
     AgentWorkspace,
     Member,
+    MessagingGrant,
     OAuthClient,
     OAuthTokenFamily,
     Workspace,
@@ -164,7 +166,13 @@ async def list_for_user(
     # Batch only currently visible workspace names; stale grants retain opaque removal IDs.
     options = (
         await db.execute(
-            select(Workspace.id, Workspace.name, Member.id.label("member_id"), Workspace.state)
+            select(
+                Workspace.id,
+                Workspace.name,
+                Member.id.label("member_id"),
+                Member.role,
+                Workspace.state,
+            )
             .join(Member, Member.workspace_id == Workspace.id)
             .where(
                 Member.user_id == actor.user_id,
@@ -192,7 +200,12 @@ async def list_for_user(
         "items": items,
         "next_cursor": rows[limit - 1].id if len(rows) > limit else None,
         "workspaces": [
-            {"id": r.id, "name": r.name, "expected_member_id": r.member_id}
+            {
+                "id": r.id,
+                "name": r.name,
+                "expected_member_id": r.member_id,
+                "task_write_allowed": r.role != "viewer",
+            }
             for r in options
             if r.state == "active"
         ],
@@ -374,11 +387,102 @@ async def revoke_workspace(
     return await _finish_grant(db, actor, grant, "agent.workspace_revoked", None)
 
 
-async def get_workspace(db: AsyncSession, actor: AgentActor, workspace_id: str) -> dict[str, Any]:
-    return await workspace_service.get(db, actor, workspace_id)
+def _grant_names(
+    task_grants: list[str],
+    has_messaging_grant: bool,
+    member_role: str,
+    workspace_state: str,
+    *,
+    a2a_enabled: bool,
+) -> list[str]:
+    permissions = ["workspace:read"]
+    if "task:read" in task_grants:
+        permissions.append("task:read")
+    if (
+        "task:write" in task_grants
+        and workspace_state == "active"
+        and member_role in {"owner", "admin", "member"}
+    ):
+        permissions.append("task:write")
+    if (
+        a2a_enabled
+        and has_messaging_grant
+        and workspace_state == "active"
+        and member_role in {"owner", "admin", "member"}
+    ):
+        permissions.append("a2a:messaging")
+    return permissions
 
 
-async def list_workspaces(db: AsyncSession, actor: AgentActor) -> dict[str, Any]:
+async def project_effective_grants(
+    db: AsyncSession,
+    actor: AgentActor,
+    workspaces: list[tuple[str, str, str, str]],
+    *,
+    a2a_enabled: bool,
+) -> list[list[str]]:
+    workspace_ids = [workspace_id for workspace_id, *_ in workspaces]
+    if not workspace_ids:
+        return []
+    task_rows = (
+        await db.execute(
+            select(
+                AgentTaskGrant.workspace_id,
+                AgentTaskGrant.member_id,
+                AgentTaskGrant.permission,
+            ).where(
+                AgentTaskGrant.agent_id == actor.agent_id,
+                AgentTaskGrant.workspace_id.in_(workspace_ids),
+                AgentTaskGrant.oauth_family_id == actor.family_id,
+            )
+        )
+    ).all()
+    messaging_rows = (
+        await db.execute(
+            select(MessagingGrant.workspace_id, MessagingGrant.member_id).where(
+                MessagingGrant.agent_id == actor.agent_id,
+                MessagingGrant.workspace_id.in_(workspace_ids),
+            )
+        )
+    ).all()
+    tasks_by_workspace: dict[str, list[tuple[str, str]]] = {}
+    for workspace_id, member_id, permission in task_rows:
+        tasks_by_workspace.setdefault(workspace_id, []).append((member_id, permission))
+    messaging_by_workspace = {workspace_id: member_id for workspace_id, member_id in messaging_rows}
+    return [
+        _grant_names(
+            [
+                permission
+                for grant_member, permission in tasks_by_workspace.get(workspace_id, [])
+                if grant_member == member_id
+            ],
+            messaging_by_workspace.get(workspace_id) == member_id,
+            member_role,
+            workspace_state,
+            a2a_enabled=a2a_enabled,
+        )
+        for workspace_id, workspace_state, member_id, member_role in workspaces
+    ]
+
+
+async def get_workspace(
+    db: AsyncSession, actor: AgentActor, workspace_id: str, *, a2a_enabled: bool
+) -> dict[str, Any]:
+    result, member = await workspace_service.get_agent_workspace(db, actor, workspace_id)
+    result["effective_grants"] = (
+        await project_effective_grants(
+            db,
+            actor,
+            [(result["id"], result["state"], member.id, member.role)],
+            a2a_enabled=a2a_enabled,
+        )
+    )[0]
+    return result
+
+
+async def list_workspaces(
+    db: AsyncSession, actor: AgentActor, *, a2a_enabled: bool
+) -> dict[str, Any]:
     # The runner already holds the owner lock. Match the grant mutation lock order.
     candidates = (
         await db.scalars(
@@ -405,24 +509,42 @@ async def list_workspaces(db: AsyncSession, actor: AgentActor) -> dict[str, Any]
         .with_for_update()
     )
     summaries = select(
-        Workspace.id, Workspace.name, Workspace.state, Workspace.secret_scan, Workspace.created_at
+        Workspace.id,
+        Workspace.name,
+        Workspace.state,
+        Workspace.secret_scan,
+        Workspace.created_at,
+        Member.id,
+        Member.role,
     )
-    rows = await db.execute(
-        agent_workspace_query(summaries, actor)
-        .where(Workspace.id.in_(candidates))
-        .order_by(Workspace.id)
-    )
+    rows = (
+        await db.execute(
+            agent_workspace_query(summaries, actor)
+            .where(Workspace.id.in_(candidates))
+            .order_by(Workspace.id)
+        )
+    ).all()
     items = [
         {
             "id": wid,
             "name": name,
             "state": state,
-            "role": "viewer",
             "secret_scan": scan,
             "created_at": workspace_service._iso(created),
         }
-        for wid, name, state, scan, created in rows
+        for wid, name, state, scan, created, member_id, member_role in rows
     ]
+    effective_grants = await project_effective_grants(
+        db,
+        actor,
+        [
+            (wid, state, member_id, member_role)
+            for wid, _name, state, _scan, _created, member_id, member_role in rows
+        ],
+        a2a_enabled=a2a_enabled,
+    )
+    for item, grants in zip(items, effective_grants, strict=True):
+        item["effective_grants"] = grants
     return {
         "items": items,
         "untrusted_fields": [f"/items/{index}/name" for index in range(len(items))],

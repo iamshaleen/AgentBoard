@@ -156,8 +156,13 @@ def _agents_html(  # noqa: PLR0912
                     csrf,
                     _hidden("expected_member_id", w["expected_member_id"])
                     + "<label><input type='checkbox' name='task_read' value='true'>"
-                    "Task read</label><label><input type='checkbox' name='task_write' "
-                    "value='true'>Task write</label>",
+                    "Task read</label>"
+                    + (
+                        "<label><input type='checkbox' name='task_write' value='true'>"
+                        "Task write</label>"
+                        if w["task_write_allowed"]
+                        else ""
+                    ),
                     "Grant selected task permissions",
                     button_class="btn btn--secondary btn--small",
                 )
@@ -170,7 +175,13 @@ def _agents_html(  # noqa: PLR0912
         for grant in task_grants:
             key = "task_read" if grant["permission"] == "task:read" else "task_write"
             workspace_label = task_workspace_names.get(grant["workspace_id"], grant["workspace_id"])
-            body += "<p>Workspace · " + peer_inline(workspace_label) + "</p>"
+            body += (
+                "<p>Workspace · "
+                + peer_inline(workspace_label)
+                + " · Granted "
+                + html.escape(grant["permission"])
+                + "</p>"
+            )
             body += _form(
                 f"/console/api/workspaces/{grant["workspace_id"]}/agents/{aid}/tasks/revoke",
                 csrf,

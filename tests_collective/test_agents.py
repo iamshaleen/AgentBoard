@@ -113,14 +113,15 @@ async def test_registration_grant_revoke_disable_and_privacy(agent_world: Any) -
     assert await counts(w) == before
     async with w.h.factory() as db:
         with pytest.raises(WorkspaceNotFound):
-            await workspace_service.get(db, w.agent, w.wid)
+            await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False)
     assert (await grant(w)).status_code == 200
     before = await counts(w)
     assert (await grant(w)).json()["changed"] is False
     assert await counts(w) == before
     async with w.h.factory() as db:
-        result = await workspace_service.get(db, w.agent, w.wid)
-        assert result["role"] == "viewer" and result["untrusted_fields"] == ["/name", "/brief"]
+        result = await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False)
+        assert result["effective_grants"] == ["workspace:read"]
+        assert result["untrusted_fields"] == ["/name", "/brief"]
     page = await w.b.get("/console/agents")
     assert (
         page.status_code == 200
@@ -135,7 +136,7 @@ async def test_registration_grant_revoke_disable_and_privacy(agent_world: Any) -
     ).status_code == 200
     async with w.h.factory() as db:
         with pytest.raises(WorkspaceNotFound):
-            await workspace_service.get(db, w.agent, w.wid)
+            await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False)
     assert (await grant(w)).status_code == 200
     assert (await w.post(f"/console/api/agents/{w.aid}/disable")).json()["changed"] is True
     before = await counts(w)
@@ -173,7 +174,9 @@ async def test_workspace_read_agent_cannot_read_member_roster(agent_world: Any) 
             await member_service.list_active(db, cast(Any, w.agent), w.wid)
         with pytest.raises(ForbiddenRole):
             await require_agent_workspace(db, w.agent, w.wid, permission="member:read")
-        assert (await workspace_service.get(db, w.agent, w.wid))["role"] == "viewer"
+        assert (await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False))[
+            "effective_grants"
+        ] == ["workspace:read"]
         assert (await member_service.list_active(db, w.actor, w.wid))["self_member_id"] == w.mid
 
 
@@ -186,7 +189,7 @@ async def test_generation_rejoin_stale_forms_archive_and_deleting(agent_world: A
         db.add(Member(id=new_mid, workspace_id=w.wid, user_id=w.actor.user_id, role="viewer"))
     async with w.h.factory() as db:
         with pytest.raises(WorkspaceNotFound):
-            await workspace_service.get(db, w.agent, w.wid)
+            await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False)
     assert (await grant(w)).status_code == 404
     old_mid, w.mid = w.mid, new_mid
     assert (await grant(w)).status_code == 200
@@ -201,13 +204,15 @@ async def test_generation_rejoin_stale_forms_archive_and_deleting(agent_world: A
     async with w.h.factory.begin() as db:
         await db.execute(update(Workspace).where(Workspace.id == w.wid).values(state="archived"))
     async with w.h.factory() as db:
-        assert (await workspace_service.get(db, w.agent, w.wid))["state"] == "archived"
+        assert (await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False))[
+            "state"
+        ] == "archived"
     assert (await grant(w)).status_code == 404
     async with w.h.factory.begin() as db:
         await db.execute(update(Workspace).where(Workspace.id == w.wid).values(state="deleting"))
     async with w.h.factory() as db:
         with pytest.raises(WorkspaceNotFound):
-            await workspace_service.get(db, w.agent, w.wid)
+            await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False)
 
 
 async def test_control_and_revocation_budgets_remain_bounded(
@@ -319,7 +324,7 @@ async def test_concurrent_registration_and_disable_reads(agent_world: Any) -> No
         async with w.h.factory.begin() as db:
             with pytest.raises(WorkspaceNotFound):
                 actor = await principal_from_access_token(db, w.h.app.state.oauth_store, token)
-                await workspace_service.get(db, actor, w.wid)
+                await agent_service.get_workspace(db, actor, w.wid, a2a_enabled=False)
 
     await asyncio.wait_for(asyncio.gather(disable_first(), read_after()), 10)
 
@@ -611,10 +616,11 @@ async def test_concurrent_authority_changes_and_reads(
                 )
                 if read_tool == "workspace_list":
                     assert all(
-                        item["id"] == w.wid and item["role"] == "viewer" for item in result["items"]
+                        item["id"] == w.wid and item["effective_grants"] == ["workspace:read"]
+                        for item in result["items"]
                     )
                     return bool(result["items"])
-                assert result["role"] == "viewer"
+                assert result["effective_grants"] == ["workspace:read"]
                 return True
             except CollectiveError:
                 return False
@@ -779,7 +785,7 @@ async def test_grant_races_leave_rejoin_never_rebinds(agent_world: Any) -> None:
         db.add(Member(id=new_mid, workspace_id=w.wid, user_id=w.actor.user_id, role="viewer"))
     async with w.h.factory() as db:
         with pytest.raises(WorkspaceNotFound):
-            await workspace_service.get(db, w.agent, w.wid)
+            await agent_service.get_workspace(db, w.agent, w.wid, a2a_enabled=False)
     old_mid, w.mid = w.mid, new_mid
     assert (await grant(w)).status_code == 200
     before = await counts(w)
