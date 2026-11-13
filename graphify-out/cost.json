@@ -970,6 +970,42 @@
         "communities": 1367,
         "self_loops": 55
       }
+    },
+    {
+      "date": "2026-11-13T03:04:19.840111+00:00",
+      "mode": "incremental",
+      "model": null,
+      "files": 1,
+      "base_commit": "b086651161cbf5532c7208bab7398d579ce8d796",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost": 0,
+      "usage_status": "MEASURED",
+      "usage_note": "AST only, no model calls.",
+      "structural": {
+        "source_files": 1,
+        "nodes": 17,
+        "edges": 37,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 0,
+        "nodes": 0,
+        "edges": 0,
+        "hyperedges": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost": 0,
+        "chunks": []
+      },
+      "artifact_output": {
+        "nodes": 17959,
+        "edges": 48230,
+        "hyperedges": 92,
+        "communities": 1348,
+        "self_loops": 55
+      }
     }
   ],
   "total_input_tokens": 0,
@@ -982,5 +1018,5 @@
     18,
     19
   ],
-  "current_run_usage_note": "Run 33 inline semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
+  "current_run_usage_note": "Single-file AST refresh used 0 model tokens. Historical totals retain prior unknown runs."
 }

@@ -189,8 +189,8 @@ def test_readme_is_honest_about_status() -> None:
         "COLLECTIVE_A2A_ENABLED",
         "/console/agents",
         "invalid_client_metadata",
-        "expected to fail at registration",
-        "unverified",
+        "terminal Claude Code connected",
+        "`workspace_list` in a fresh plugin session remains pending",
         "Automatic delivery awaits the reviewed durable-delivery prerequisite.",
     ]
     for text in required:

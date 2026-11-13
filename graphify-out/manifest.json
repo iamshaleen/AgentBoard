@@ -7578,9 +7578,9 @@
     "semantic_hash": "80e05c2d0798cadfafa89b2ff9e42345"
   },
   "tests_collective/test_claude_code_plugin.py": {
-    "mtime": 1794529774.9934623,
-    "seen": 1794538768.63204,
-    "ast_hash": "855108f2f0be9c304c4525e0d9880bfd",
-    "semantic_hash": "855108f2f0be9c304c4525e0d9880bfd"
+    "mtime": 1794539006.5870848,
+    "seen": 1794539059.799188,
+    "ast_hash": "b0312e3edc404e1c0ea325be8e2da189",
+    "semantic_hash": "b0312e3edc404e1c0ea325be8e2da189"
   }
 }
