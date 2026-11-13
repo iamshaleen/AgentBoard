@@ -148,6 +148,7 @@ async def test_send_pull_reply_retry_history_and_revoke(exchange: Any) -> None:
     assert (await x.handler.on_message_send(req, x.a)).id == sent.id
     inbox = await x.handler.on_list_tasks(ListTasksRequest(tenant=x.tenant), x.bcontext)
     assert len(inbox.tasks) == inbox.total_size == 1
+    assert not hasattr(inbox.tasks[0], "sender")
     reply = response(x, sent)
     completed = await x.handler.on_message_send(reply, x.bcontext)
     assert completed.artifacts[0].parts[0].text == "Actual stored reply"
@@ -155,6 +156,7 @@ async def test_send_pull_reply_retry_history_and_revoke(exchange: Any) -> None:
     got = await x.handler.on_get_task(
         GetTaskRequest(tenant=x.tenant, id=sent.id, history_length=0), x.a
     )
+    assert not hasattr(got, "sender")
     assert len(got.history) == 0 and got.status.message.parts[0].text == "Actual stored reply"
     async with x.w.h.factory() as db:
         after = [

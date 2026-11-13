@@ -59,6 +59,7 @@ async def test_workspace_list_only_current_agent_grants(agent_world: Any) -> Non
 
     w = agent_world
 
+
     async def list_workspaces(
         arguments: dict[str, Any], *, token: str | None = None
     ) -> dict[str, Any]:

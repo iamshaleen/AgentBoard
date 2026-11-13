@@ -1050,17 +1050,61 @@
         "communities": 1393,
         "self_loops": 55
       }
+    },
+    {
+      "date": "2026-11-13T05:16:37.629404+00:00",
+      "mode": "incremental",
+      "model": null,
+      "files": 14,
+      "base_commit": "6c01e46e9615cfac6f39a754edee43c8a126bf75",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Inline host extraction exposed no exact token usage or cost.",
+      "structural": {
+        "source_files": 11,
+        "nodes": 263,
+        "edges": 1032,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 3,
+        "nodes": 220,
+        "edges": 209,
+        "hyperedges": 1,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "chunks": [
+          {
+            "files": 3,
+            "nodes": 220,
+            "edges": 209,
+            "hyperedges": 1,
+            "method": "inline extraction of both skills and new PROGRESS sections, with unchanged PROGRESS fragments retained and relocated"
+          }
+        ]
+      },
+      "artifact_output": {
+        "nodes": 18001,
+        "edges": 48360,
+        "hyperedges": 92,
+        "communities": 1369,
+        "self_loops": 55
+      }
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 11,
+  "unreported_token_runs": 12,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Run 35 inline semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
+  "current_run_usage_note": "Run 36 inline semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
 }

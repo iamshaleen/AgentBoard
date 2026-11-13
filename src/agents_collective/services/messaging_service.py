@@ -34,6 +34,7 @@ _EXPIRY_BATCH = 50
 _PAIR_CAP = 20
 _PAGE_CAP = 20
 _CURSOR_BYTES = 2048
+PeerCollector = dict[str, dict[str, dict[str, str]]]
 
 
 def _enabled(settings: CollectiveSettings) -> None:
@@ -254,7 +255,11 @@ async def list_participants(
         items.append(
             {"tenant": workspace_id + "/" + agent.id, "name": peer_text(agent.name, name=True)}
         )
-    return {"items": items, "untrusted_fields": [f"/items/{i}/name" for i in range(len(items))]}
+    return {
+        "items": items,
+        "untrusted_fields": [f"/items/{i}/name" for i in range(len(items))],
+        "self_tenant": workspace_id + "/" + own.id,
+    }
 
 
 def tenant_parts(tenant: str) -> tuple[str, str]:
@@ -361,7 +366,12 @@ def _task_out(row: Any, history_length: int = 2, *, include_artifacts: bool = Tr
 
 
 async def _visible_task(
-    db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, tenant: str, task_id: str
+    db: AsyncSession,
+    store: OAuthTokenStore,
+    actor: AgentActor,
+    tenant: str,
+    task_id: str,
+    collector: PeerCollector | None = None,
 ) -> Any:
     from a2a.utils.errors import TaskNotFoundError
 
@@ -379,16 +389,28 @@ async def _visible_task(
         or target_id != row.recipient_agent_id
     ):
         raise TaskNotFoundError()
-    for aid, mid, generation in [
-        (row.sender_agent_id, row.sender_member_id, row.sender_generation),
-        (row.recipient_agent_id, row.recipient_member_id, row.recipient_generation),
+    verified_agents: dict[str, Agent] = {}
+    for side, aid, mid, generation in [
+        ("sender", row.sender_agent_id, row.sender_member_id, row.sender_generation),
+        ("recipient", row.recipient_agent_id, row.recipient_member_id, row.recipient_generation),
     ]:
         try:
-            _, grant_row = await require_participant(db, store, workspace_id, aid)
+            agent, grant_row = await require_participant(db, store, workspace_id, aid)
         except CollectiveError:
             raise TaskNotFoundError() from None
         if (grant_row.member_id, grant_row.generation_id) != (mid, generation):
             raise TaskNotFoundError()
+        if collector is not None:
+            verified_agents[side] = agent
+    if collector is not None:
+        collector[row.id] = {
+            side: {
+                "agent_id": agent.id,
+                "tenant": workspace_id + "/" + agent.id,
+                "name": peer_text(agent.name, name=True),
+            }
+            for side, agent in verified_agents.items()
+        }
     return row
 
 
@@ -506,9 +528,16 @@ async def send(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, para
     return result
 
 
-async def get(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, params: Any) -> Any:
+async def get(
+    db: AsyncSession,
+    store: OAuthTokenStore,
+    actor: AgentActor,
+    params: Any,
+    collector: PeerCollector | None = None,
+) -> Any:
     return _task_out(
-        await _visible_task(db, store, actor, params.tenant, params.id), _history_length(params)
+        await _visible_task(db, store, actor, params.tenant, params.id, collector),
+        _history_length(params),
     )
 
 
@@ -565,7 +594,13 @@ async def cancel(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, pa
     return result
 
 
-async def pull(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, params: Any) -> Any:  # noqa: PLR0915
+async def pull(  # noqa: PLR0912, PLR0915
+    db: AsyncSession,
+    store: OAuthTokenStore,
+    actor: AgentActor,
+    params: Any,
+    collector: PeerCollector | None = None,
+) -> Any:
     import hmac
     import json
     from datetime import UTC
@@ -628,9 +663,20 @@ async def pull(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, para
         )
     rows = (await db.scalars(query.order_by(A2ATask.id).limit(500))).all()
     visible = []
+    page_candidates = 0
     for row in rows:
         try:
-            visible.append(await _visible_task(db, store, actor, params.tenant, row.id))
+            row_collector = (
+                collector
+                if collector is not None and row.id > after and page_candidates < size
+                else None
+            )
+            visible_row = await _visible_task(
+                db, store, actor, params.tenant, row.id, row_collector
+            )
+            visible.append(visible_row)
+            if row.id > after and page_candidates < size:
+                page_candidates += 1
         except TaskNotFoundError:
             continue
     page = [row for row in visible if row.id > after][: size + 1]

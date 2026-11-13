@@ -177,6 +177,8 @@ async def test_full_mounted_flow(mounted_flow: Harness) -> None:
         assert response.status_code == 200, response.text
         value = response.json()["result"]["structuredContent"]
         assert value["scope"] == "collective" and value["owner_user_id"] != h.client.client_id
+        assert value["agent_id"] is None and value["agent_name"] is None
+        assert value["untrusted_fields"] == []
         rotated = await b.post(
             "/token",
             data={

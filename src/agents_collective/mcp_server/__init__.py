@@ -37,14 +37,16 @@ from agents_collective.api.schemas import (
 from agents_collective.auth.oauth_token_http import validate_raw_bearer_request
 from agents_collective.auth.oauth_token_provider import LocalOAuthTokenVerifier
 from agents_collective.auth.oauth_tokens import OAuthTokenStore
+from agents_collective.auth.principal import resolve_active_owned_agent
 from agents_collective.config import CollectiveSettings
-from agents_collective.errors import CollectiveError, RateLimited
+from agents_collective.errors import CollectiveError, ForbiddenRole, RateLimited, Unauthorized
 from agents_collective.security.rate_limit import Limiter
 from agents_collective.services.audit_service import (
     MCP_AUDIT_DISPATCH,
     AuditAttempt,
     mark_mcp_dispatch,
 )
+from agents_collective.services.untrusted import peer_text
 
 _RATE_ERRORS: ContextVar[list[RateLimited] | None] = ContextVar(
     "agent_read_rate_errors", default=None
@@ -57,6 +59,9 @@ _RESPONSE_ID = TypeAdapter[RequestId | None](RequestId | None)
 class _Identity(TypedDict):
     owner_user_id: str
     scope: Literal["collective"]
+    agent_id: str | None
+    agent_name: str | None
+    untrusted_fields: list[str]
 
 
 def _strict_arguments(server: MCPServer[Any], name: str) -> None:
@@ -111,9 +116,23 @@ def build_server(
                 store.factory, denied=True, required=False
             )
             raise ValueError("Verified identity required.")
-        async with store.factory() as db, db.begin():
-            AuditAttempt("mcp.whoami", "mcp", actor_user=token.subject).success(db)
-        return {"owner_user_id": token.subject, "scope": "collective"}
+        try:
+            async with store.factory() as db, db.begin():
+                agent, _family_id = await resolve_active_owned_agent(db, store, token)
+                identity: _Identity = {
+                    "owner_user_id": token.subject,
+                    "scope": "collective",
+                    "agent_id": agent.id if agent else None,
+                    "agent_name": peer_text(agent.name, name=True) if agent else None,
+                    "untrusted_fields": ["/agent_name"] if agent else [],
+                }
+                AuditAttempt("mcp.whoami", "mcp", actor_user=token.subject).success(db)
+        except (ForbiddenRole, Unauthorized):
+            await AuditAttempt("mcp.whoami", "mcp").failed(
+                store.factory, denied=True, required=False
+            )
+            raise ValueError("Verified identity required.") from None
+        return identity
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -331,8 +350,12 @@ def _add_a2a_tools(server: MCPServer[Any], store: OAuthTokenStore, limiter: Limi
 
     async def call(operation: str, params: Any) -> CallToolResult:
         try:
+            peers: dict[str, dict[str, dict[str, str]]] = {}
             result = await handler._run(
-                operation, params, ServerCallContext(state={"mcp_token": get_access_token()})
+                operation,
+                params,
+                ServerCallContext(state={"mcp_token": get_access_token()}),
+                peers if operation in {"get", "list"} else None,
             )
             if operation == "participants":
                 return CallToolResult(
@@ -345,6 +368,27 @@ def _add_a2a_tools(server: MCPServer[Any], store: OAuthTokenStore, limiter: Limi
                 else MessageToDict(result)
             )
             tasks = value.get("tasks", []) if operation == "list" else [value]
+            peer_fields = []
+            transcript_fields = []
+            for index, task in enumerate(tasks):
+                prefix = f"/result/tasks/{index}" if operation == "list" else "/result"
+                transcript_fields.extend(
+                    [
+                        f"{prefix}/history",
+                        f"{prefix}/status/message",
+                        f"{prefix}/artifacts",
+                    ]
+                )
+                task_peers = peers.get(task.get("id"))
+                if task_peers is None:
+                    continue
+                for side, peer in task_peers.items():
+                    task[side] = peer
+                    peer_fields.append(
+                        f"/result/tasks/{index}/{side}/name"
+                        if operation == "list"
+                        else f"/result/{side}/name"
+                    )
             for task in tasks:
                 if task.get("artifacts"):
                     task.get("status", {}).pop("message", None)
@@ -352,10 +396,8 @@ def _add_a2a_tools(server: MCPServer[Any], store: OAuthTokenStore, limiter: Limi
             adapted = {
                 "result": value,
                 "untrusted_fields": [
-                    "/result/history",
-                    "/result/status/message",
-                    "/result/artifacts",
-                    "/result/tasks",
+                    *transcript_fields,
+                    *peer_fields,
                 ],
             }
             if len(json.dumps(adapted, ensure_ascii=False).encode("utf-8")) > 60 * 1024:

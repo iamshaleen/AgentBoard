@@ -71,9 +71,9 @@ async def principal_from_request(request: Request) -> ApiPrincipal:
     return ApiPrincipal(verified.user_id, verified.credential_id, verified.credential_name)
 
 
-async def principal_from_access_token(
+async def resolve_active_owned_agent(
     db: AsyncSession, store: OAuthTokenStore, token: AccessToken | None
-) -> AgentActor:
+) -> tuple[Agent | None, str]:
     """SDK context is a locator; only a second store check after the owner lock authorizes."""
     if token is None or not token.subject:
         raise Unauthorized()
@@ -107,6 +107,13 @@ async def principal_from_access_token(
         )
         .execution_options(populate_existing=True)
     )
+    return agent, family_id
+
+
+async def principal_from_access_token(
+    db: AsyncSession, store: OAuthTokenStore, token: AccessToken | None
+) -> AgentActor:
+    agent, family_id = await resolve_active_owned_agent(db, store, token)
     if agent is None:
         raise WorkspaceNotFound()
     return AgentActor(agent.user_id, agent.id, family_id)

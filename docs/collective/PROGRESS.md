@@ -12,6 +12,20 @@ fix, MCP workspace discovery, and member role controls followed `1dd9446`.
 See [Schema 0020 versioned S3 checkpoint receipts](#schema-0020-versioned-s3-checkpoint-receipts)
 for the pre-activation backup and targeted gate.
 
+### MCP message sender attribution
+
+MCP `whoami` exposes nullable `agent_id` and `agent_name` for the verified
+registration. Participant discovery returns the caller's `self_tenant`.
+MCP message get and list return sender and recipient agent IDs, tenant handles,
+and sanitized names after the existing visibility and membership-generation
+checks. Responses flag display names as untrusted. This change required no
+schema migration.
+
+The user confirmed that the existing message in Claude now showed **Codex Agent**
+as its sender. This record omits live message content, identifiers, and hostnames.
+Prior targeted checks recorded 58 passing SQLite tests and 46 passing PostgreSQL
+tests.
+
 ### Timeline and history verification
 
 Workspace, task, and deleted history now render a newest-first timeline with

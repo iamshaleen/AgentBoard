@@ -35,6 +35,7 @@ async def test_explicit_consent_revoke_and_no_events(agent_world: Any) -> None:
             db, w.h.app.state.oauth_store, w.agent, w.wid
         )
         assert result["items"] == [{"tenant": w.wid + "/" + w.aid, "name": "My agent"}]
+        assert result["self_tenant"] == w.wid + "/" + w.aid
         assert await db.get(AgentWorkspace, (w.aid, w.wid)) is None
         first = (await db.get(MessagingGrant, (w.aid, w.wid))).generation_id
         assert await db.scalar(select(func.count()).select_from(Event)) == before

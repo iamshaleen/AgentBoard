@@ -33,7 +33,13 @@ class CollectiveRequestHandler(RequestHandler):
     def __init__(self, store: OAuthTokenStore, limiter: Limiter) -> None:
         self.store, self.limiter = store, limiter
 
-    async def _run(self, operation: str, params: Any, context: ServerCallContext) -> Any:  # noqa: PLR0915
+    async def _run(  # noqa: PLR0915
+        self,
+        operation: str,
+        params: Any,
+        context: ServerCallContext,
+        collector: messaging_service.PeerCollector | None = None,
+    ) -> Any:
         if "mcp_token" in context.state:
             mark_mcp_dispatch()
         elif "audit_dispatch" in context.state:
@@ -43,6 +49,8 @@ class CollectiveRequestHandler(RequestHandler):
         )
 
         async def work() -> Any:  # noqa: PLR0912, PLR0915
+            if collector is not None:
+                collector.clear()
             async with self.store.factory() as db:
                 await db.begin()
                 audit.recorded = False
@@ -174,11 +182,17 @@ class CollectiveRequestHandler(RequestHandler):
                             from agents_collective.a2a.card import extended_card
 
                             result = extended_card(self.store.settings, result)
+                    elif operation == "get":
+                        result = await messaging_service.get(
+                            db, self.store, actor, params, collector
+                        )
+                    elif operation == "list":
+                        result = await messaging_service.pull(
+                            db, self.store, actor, params, collector
+                        )
                     else:
                         result = await {
                             "send": messaging_service.send,
-                            "get": messaging_service.get,
-                            "list": messaging_service.pull,
                             "cancel": messaging_service.cancel,
                         }[operation](db, self.store, actor, params)
                     if operation in {"send", "cancel"}:

@@ -143,8 +143,65 @@ async def test_workspace_effective_messaging_requires_both_flags(agent_world: An
         auth_context_var.reset(marker)
 
 
+async def test_mcp_whoami_returns_active_owned_agent(exchange: Any) -> None:
+    x = exchange
+    response = await x.w.b.post(
+        "/mcp",
+        headers={
+            "Authorization": "Bearer " + x.w.pair["access_token"],
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "whoami",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "whoami", "arguments": {}},
+        },
+    )
+    assert response.status_code == 200, response.text
+    identity = response.json()["result"]["structuredContent"]
+    assert identity["agent_id"] == x.w.aid and identity["agent_name"] == "My agent"
+    assert identity["untrusted_fields"] == ["/agent_name"]
+
+
+async def test_mcp_participants_identify_both_callers_without_changing_card(exchange: Any) -> None:
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    from agents_collective.a2a.card import extended_card
+
+    x = exchange
+    server = build_server(
+        x.w.h.settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter
+    )
+
+    async def call(pair: Any) -> dict[str, Any]:
+        token = await x.w.h.app.state.oauth_store.load_access(pair["access_token"])
+        assert token is not None
+        marker = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            result = await server.call_tool("a2a_participants", {"workspace_id": x.w.wid})
+            assert not result.is_error
+            return result.structured_content
+        finally:
+            auth_context_var.reset(marker)
+
+    peers = await call(x.w.pair)
+    other_peers = await call(x.bpair)
+    assert peers["self_tenant"] == x.w.wid + "/" + x.w.aid
+    assert other_peers["self_tenant"] == x.tenant
+    assert peers["items"] == other_peers["items"]
+    without_self = {key: value for key, value in peers.items() if key != "self_tenant"}
+    assert extended_card(x.w.h.settings, peers) == extended_card(x.w.h.settings, without_self)
+
+
 @pytest.mark.parametrize("text", ["MCP text", "é" * 4096], ids=["ascii", "max-utf8"])
-async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, text: str) -> None:
+async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(  # noqa: PLR0915
+    exchange: Any, text: str
+) -> None:
     from uuid import uuid4
 
     from mcp.server.auth.middleware.auth_context import auth_context_var
@@ -154,6 +211,7 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
     from agents_collective.mcp_server import _RESPONSE_LIMIT
 
     x = exchange
+
     server = build_server(
         x.w.h.settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter
     )
@@ -199,8 +257,8 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
         finally:
             auth_context_var.reset(marker)
 
-    peers = await call(x.w.pair, "a2a_participants", workspace_id=x.w.wid)
-    assert {i["tenant"] for i in peers["items"]} == {x.tenant, x.w.wid + "/" + x.w.aid}
+    empty = await call(x.bpair, "a2a_inbox", tenant=x.tenant)
+    assert empty["result"]["tasks"] == [] and not empty["untrusted_fields"]
     request_id, reply_id = str(uuid4()), str(uuid4())
     sent = await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text)
     assert (await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text))[
@@ -208,6 +266,19 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
     ]["id"] == sent["result"]["id"]
     inbox = await call(x.bpair, "a2a_inbox", tenant=x.tenant)
     assert inbox["result"]["tasks"][0]["id"] == sent["result"]["id"]
+    inbox_task = inbox["result"]["tasks"][0]
+    assert inbox_task["sender"] == {
+        "agent_id": x.w.aid,
+        "tenant": x.w.wid + "/" + x.w.aid,
+        "name": "My agent",
+    }
+    assert inbox_task["recipient"] == {
+        "agent_id": x.bid,
+        "tenant": x.tenant,
+        "name": "Recipient",
+    }
+    assert "/result/tasks/0/sender/name" in inbox["untrusted_fields"]
+    assert "/result/tasks/0/recipient/name" in inbox["untrusted_fields"]
     replied = await call(
         x.bpair,
         "a2a_reply",
@@ -234,6 +305,10 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
     got = await call(x.w.pair, "a2a_get", tenant=x.tenant, task_id=sent["result"]["id"])
     assert got["result"]["artifacts"][0]["parts"][0]["text"] == text
     assert got["untrusted_fields"]
+    assert got["result"]["sender"]["name"] == "My agent"
+    assert got["result"]["recipient"]["name"] == "Recipient"
+    assert "/result/sender/name" in got["untrusted_fields"]
+    assert "/result/recipient/name" in got["untrusted_fields"]
     assert [m["parts"][0]["text"] for m in got["result"]["history"]] == [text, text]
     assert (await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=request_id, text=text))[
         "result"
@@ -252,6 +327,20 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(exchange: Any, tex
             and row.detail is None
             for row in observed
         )
+    await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=str(uuid4()), text="Next")
+    first_page = await call(x.bpair, "a2a_inbox", tenant=x.tenant, limit=1)
+    assert len(first_page["result"]["tasks"]) == 1
+    assert first_page["result"]["nextPageToken"]
+    assert "/result/tasks/0/sender/name" in first_page["untrusted_fields"]
+    second_page = await call(
+        x.bpair,
+        "a2a_inbox",
+        tenant=x.tenant,
+        limit=1,
+        cursor=first_page["result"]["nextPageToken"],
+    )
+    assert len(second_page["result"]["tasks"]) == 1
+    assert "/result/tasks/0/recipient/name" in second_page["untrusted_fields"]
 
 
 async def test_truly_oversized_mcp_result_still_rejected(
@@ -267,7 +356,13 @@ async def test_truly_oversized_mcp_result_still_rejected(
         x.w.h.settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter
     )
 
-    async def oversized(self: Any, operation: str, params: Any, context: Any) -> Task:
+    async def oversized(
+        self: Any,
+        operation: str,
+        params: Any,
+        context: Any,
+        collector: Any = None,
+    ) -> Task:
         # Fault-inject an oversized SDK result; real service input limits stay unchanged.
         return Task(history=[Message(parts=[Part(text="é" * (32 * 1024))])])
 

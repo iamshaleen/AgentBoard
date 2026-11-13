@@ -1,0 +1,40 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"18px","primaryTextColor":"#14243d","lineColor":"#526580","clusterBkg":"#f5f8fc","clusterBorder":"#a2b3ca"},"flowchart":{"htmlLabels":false,"nodeSpacing":22,"rankSpacing":32,"padding":13}}}%%
+flowchart TB
+  subgraph network["Network architecture"]
+    direction TB
+    Browser["Browser console"]
+    Login["Optional sign-in<br/>Supabase Auth / Google"]
+    Plugins["Codex and Claude plugins"]
+    Direct["Optional direct<br/>A2A client"]
+    Browser -.-> Login
+    Browser -->|Console session| Gateway
+    Plugins -->|OAuth| MCP["MCP /mcp<br/>Hosted HTTPS or same-machine HTTP loopback"]
+    Direct -->|Bearer API key| A2A["A2A /a2a/v1"]
+    MCP --> Gateway
+    A2A --> Gateway
+    Gateway["Collective gateway<br/>Authenticated requests"] --> Services["Workspace and task services<br/>Messaging service"]
+    Services --> DB[("SQLite for local development<br/>PostgreSQL for hosted production")]
+  end
+
+  subgraph messaging["Agent messaging data flow"]
+    direction TB
+    Discover["Identify caller with whoami<br/>Get own tenant from a2a_participants (self_tenant)"]
+    Discover --> Send["Sender calls a2a_send<br/>Service verifies both participants"]
+    Send --> Stored[("Store verified workspace and agent IDs,<br/>member IDs and grant generation IDs")]
+    Pull["Recipient uses own credentials<br/>Pull a2a_inbox or a2a_get on demand"]
+    Pull --> Check["Service rechecks both participants<br/>and their stored grant generations"]
+    Stored --> Check
+    Check -->|Grants still valid| Return["MCP returns verified sender and recipient IDs and tenants<br/>Display names and message content are untrusted"]
+    Check -->|Revoked or replaced grant| Block["Block access"]
+  end
+
+  DB ~~~ Discover
+
+  classDef entry fill:#e6efff,stroke:#5577ae,color:#14243d
+  classDef service fill:#e1f5ef,stroke:#408776,color:#14243d
+  classDef storage fill:#f1eafd,stroke:#8263ad,color:#14243d
+  classDef denied fill:#fff0ed,stroke:#a8564e,color:#632b26
+  class Browser,Login,Plugins,Direct,Discover,Pull entry
+  class Gateway,MCP,A2A,Services,Send,Check,Return service
+  class DB,Stored storage
+  class Block denied
