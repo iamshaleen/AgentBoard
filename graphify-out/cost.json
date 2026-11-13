@@ -1006,17 +1006,61 @@
         "communities": 1348,
         "self_loops": 55
       }
+    },
+    {
+      "date": "2026-11-13T03:53:58.956246+00:00",
+      "mode": "incremental",
+      "model": null,
+      "files": 13,
+      "base_commit": "4c69b3ad5e49c7eaf9c05e430ad15e9be8464017",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Inline host extraction exposed no exact token usage or cost.",
+      "structural": {
+        "source_files": 11,
+        "nodes": 366,
+        "edges": 1521,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 2,
+        "nodes": 14,
+        "edges": 12,
+        "hyperedges": 0,
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost": null,
+        "chunks": [
+          {
+            "files": 2,
+            "nodes": 14,
+            "edges": 12,
+            "hyperedges": 0,
+            "method": "fresh inline extraction of both plugin skills"
+          }
+        ]
+      },
+      "artifact_output": {
+        "nodes": 17973,
+        "edges": 48323,
+        "hyperedges": 92,
+        "communities": 1393,
+        "self_loops": 55
+      }
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 10,
+  "unreported_token_runs": 11,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Single-file AST refresh used 0 model tokens. Historical totals retain prior unknown runs."
+  "current_run_usage_note": "Run 35 inline semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
 }
