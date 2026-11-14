@@ -1094,17 +1094,45 @@
         "communities": 1369,
         "self_loops": 55
       }
+    },
+    {
+      "date": "2026-11-14T05:41:22.794208+00:00",
+      "input_tokens": null,
+      "output_tokens": null,
+      "files": 96,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Codex semantic extraction agents do not expose exact usage.",
+      "structural": {
+        "source_files": 61,
+        "nodes": 1207,
+        "edges": 3818,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 35,
+        "nodes": 104,
+        "edges": 67,
+        "hyperedges": 0
+      },
+      "artifact_output": {
+        "nodes": 18730,
+        "edges": 49849,
+        "communities": 1447,
+        "hyperedges": 92
+      }
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 12,
+  "unreported_token_runs": 13,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
     18,
     19
   ],
-  "current_run_usage_note": "Run 36 inline semantic usage/cost UNKNOWN/null. Historical numeric subtotals exclude this run."
+  "current_run_usage_note": "Exact semantic agent usage unavailable. Historical numeric subtotals exclude this run."
 }
