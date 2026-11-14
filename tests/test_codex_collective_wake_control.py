@@ -74,6 +74,7 @@ def test_worker_ignores_previous_marker_and_publishes_readiness(controller, monk
 
     def run(_client, _path, state, host, stopped, report):
         assert state["tenant"] == TENANT
+        assert host.workspace == TENANT.split("/")[0]
         assert not stopped()
         report(host.ready_message)
         assert controller.read_record(tmp_path / "managed-status.json")["phase"] == "ready"

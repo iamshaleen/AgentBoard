@@ -91,7 +91,8 @@ def worker(directory, thread, tenant, run_id, owner):
                 raise Refused("Expected an owner-issued listener credential.")
             client = A2AClient(credential.strip().decode())
             with open_wake_state(directory, tenant, thread) as (path, state):
-                run_wake(client, path, state, NativeQueue(CODEX, thread, stopped), stopped, report)
+                host = NativeQueue(CODEX, thread, tenant, stopped)
+                run_wake(client, path, state, host, stopped, report)
         except (OSError, Refused, ValueError, TypeError, RecursionError):
             publish("failed")
         else:

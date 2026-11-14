@@ -1497,6 +1497,42 @@ def test_installed_desktop_hook_inert_without_opt_in(tmp_path):
     assert not (tmp_path / "data").exists()
 
 
+@pytest.mark.parametrize("mode", ["referenced", "legacy", "invalid_workspace"])
+def test_installed_desktop_wake_frame(tmp_path, monkeypatch, mode):
+    path = _ROOT / "plugins/claude-code/scripts/receiver.py"
+    installed = _load(path)
+    monkeypatch.syspath_prepend(str(path.parent))
+    store = installed.ensure_store(tmp_path, SID)
+    state = installed.default_state()
+    workspace = "00000000-0000-0000-0000-000000000001"
+    agent = "00000000-0000-0000-0000-000000000002"
+    tenant = f"{workspace}/{agent}" if mode != "invalid_workspace" else SENTINEL
+    state.update(state="armed", live={"tenant": tenant})
+    store.save(state)
+    monkeypatch.setattr(installed.os, "getppid", lambda: 2)
+    monkeypatch.setattr(installed, "pid_alive", lambda _: True)
+    outputs = []
+    event_id = "evt_" + "1" * 32
+    reference = "A" * 98 + "=="
+    live = installed.LiveDelivery()
+    live.params = {"tenant": tenant}
+    live.reference = None if mode == "legacy" else reference
+    monkeypatch.setattr(live, "step", lambda *_args: event_id)
+    monkeypatch.setattr(installed, "emit_wake", lambda _stream, data: outputs.append(data) or True)
+
+    assert installed._wait_loop(store, 0, 2, float("inf"), live) == 2
+    assert len(outputs) == 1 and len(outputs[0]) <= 512
+    notice = outputs[0].decode()
+    marker = f"AGENTS_COLLECTIVE_EVENT {event_id}"
+    if mode == "referenced":
+        assert notice.splitlines()[0] == f"{marker} workspace={workspace} reference={reference}"
+        assert "a2a_fetch_delivery" in notice
+        assert "AGENTS_COLLECTIVE_TURN" in notice
+    else:
+        assert notice == f"{marker}\n"
+    assert agent not in notice and SENTINEL not in notice
+
+
 @pytest.mark.parametrize("acquire_succeeded", [False, True])
 def test_installed_stop_during_handoff(tmp_path, monkeypatch, acquire_succeeded):
     installed = _load(_ROOT / "plugins/claude-code/scripts/receiver.py")

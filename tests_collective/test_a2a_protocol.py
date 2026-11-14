@@ -498,9 +498,10 @@ async def test_listener_credential_scope_and_fencing(exchange: Any) -> None:
     replay = await _listener_rpc(x, credential, _REPLAY, fence=fence)
     assert replay.status_code == 200, replay.text
     cursor = replay.json()["result"]["cursor"]
-    await x.handler.on_message_send(request(x), x.a)
+    first = await x.handler.on_message_send(request(x), x.a)
+    second = await x.handler.on_message_send(request(x, text="Second distinct request"), x.a)
     replay = await _listener_rpc(x, credential, _REPLAY, fence=fence, cursor=cursor)
-    assert replay.json()["result"]["events"][0]["sequence"] == "1"
+    assert [event["sequence"] for event in replay.json()["result"]["events"]] == ["1", "2"]
     fetched = await _listener_rpc(x, credential, _FETCH, fence=fence, sequence="1")
     assert fetched.json()["result"]["available"]
     from a2a.utils.errors import InvalidParamsError
@@ -509,6 +510,9 @@ async def test_listener_credential_scope_and_fencing(exchange: Any) -> None:
 
     reference = fetched.json()["result"]["reference"]
     assert len(reference) == 100
+    fetched_second = await _listener_rpc(x, credential, _FETCH, fence=fence, sequence="2")
+    second_reference = fetched_second.json()["result"]["reference"]
+    assert second_reference != reference
     with pytest.raises(InvalidParamsError):
         DeliveryScope(x.w.wid, x.w.aid, "wrong").reference_sequence(
             x.w.h.app.state.oauth_store, reference
@@ -532,17 +536,51 @@ async def test_listener_credential_scope_and_fencing(exchange: Any) -> None:
     marker = auth_context_var.set(AuthenticatedUser(access))
     try:
         server = build_server(x.w.h.settings, store, x.w.h.app.state.workspace_limiter)
+        second_redemption = await server.call_tool(
+            "a2a_fetch_delivery", {"tenant": x.w.wid, "reference": second_reference}
+        )
+        second_task = second_redemption.structured_content["result"]["task"]
+        assert second_task["id"] == second.id
+        assert second_task["history"][0]["parts"][0]["text"] == "Second distinct request"
         for tenant in (x.tenant, x.w.wid):
             redemption = await server.call_tool(
                 "a2a_fetch_delivery", {"tenant": tenant, "reference": reference}
             )
             assert redemption.structured_content["result"]["available"]
             assert "/result/task/history" in redemption.structured_content["untrusted_fields"]
+            first_task = redemption.structured_content["result"]["task"]
+            assert first_task["id"] == first.id
+            assert first_task["history"][0]["parts"][0]["text"] == "Harmless request"
         for tenant in (f"{x.w.wid}/{x.w.aid}", str(uuid4()), "not-a-workspace"):
             with pytest.raises(ToolError, match="MCP tool call failed"):
                 await server.call_tool(
                     "a2a_fetch_delivery", {"tenant": tenant, "reference": reference}
                 )
+        routing = await server.call_tool(
+            "a2a_get", {"tenant": x.w.wid, "task_id": second_task["id"], "history_length": 0}
+        )
+        recipient_tenant = routing.structured_content["result"]["recipient"]["tenant"]
+        assert recipient_tenant == x.tenant
+        approved_text = "Reply approved for the second request"
+        await server.call_tool(
+            "a2a_reply",
+            {
+                "tenant": recipient_tenant,
+                "task_id": second_task["id"],
+                "message_id": str(uuid4()),
+                "text": approved_text,
+            },
+        )
+        completed = await x.handler.on_get_task(GetTaskRequest(tenant=x.tenant, id=second.id), x.a)
+        assert completed.artifacts[0].parts[0].text == approved_text
+        unanswered = await server.call_tool(
+            "a2a_fetch_delivery", {"tenant": x.w.wid, "reference": reference}
+        )
+        assert unanswered.structured_content["result"]["task"]["id"] == first.id
+        answered = await server.call_tool(
+            "a2a_fetch_delivery", {"tenant": x.w.wid, "reference": second_reference}
+        )
+        assert answered.structured_content["result"] == {"available": False}
     finally:
         auth_context_var.reset(marker)
     with pytest.raises(ToolError, match="MCP tool call failed"):

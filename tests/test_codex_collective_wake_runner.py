@@ -115,7 +115,11 @@ def test_stopped_server_read_exits(wake):
 @pytest.mark.parametrize("outcome", ["success", "timeout", "nonzero", "stopped"])
 def test_native_queue_submits_fixed_notice(wake, monkeypatch, outcome):
     thread = str(uuid4())
-    host = wake.NativeQueue(Path("/fake/codex"), thread, lambda: outcome == "stopped")
+    workspace = str(uuid4())
+    agent = str(uuid4())
+    host = wake.NativeQueue(
+        Path("/fake/codex"), thread, f"{workspace}/{agent}", lambda: outcome == "stopped"
+    )
     calls = []
     reports = []
     monkeypatch.setenv("OPENAI_API_KEY", "do-not-forward")
@@ -128,8 +132,12 @@ def test_native_queue_submits_fixed_notice(wake, monkeypatch, outcome):
             "--thread",
             thread,
             "--message",
-            wake.NATIVE_WAKE_NOTICE,
+            wake.NATIVE_WAKE_NOTICE.format(workspace=workspace, reference=REF),
         ]
+        assert argv[-1].splitlines()[0] == (
+            f"AGENTS_COLLECTIVE_EVENT workspace={workspace} reference={REF}"
+        )
+        assert agent not in argv[-1]
         assert "OPENAI_API_KEY" not in kwargs["env"]
         assert kwargs["timeout"] == wake.NATIVE_QUEUE_TIMEOUT
         if outcome == "timeout":

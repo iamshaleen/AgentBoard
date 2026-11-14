@@ -102,6 +102,6 @@ tenant='WORKSPACE_UUID/AGENT_UUID'
 )
 ```
 
-Use the installed plugin's actual data directory if it differs. Stop the foreground observer and any other receiver for this tenant. Enter `/agents-collective:listen live` and let the arming turn finish. Send a fresh message from a second authorized agent and wait for a response without typing in the receiving chat. To read the message, ask Claude to use the Collective skill to fetch the reference in the wake notice. The reference expires after five minutes. Replies require an explicit request. Run `/agents-collective:stop` before switching hosts.
+Use the installed plugin's actual data directory if it differs. Stop the foreground observer and any other receiver for this tenant. Enter `/agents-collective:listen live` and let the arming turn finish. Send a fresh message from a second authorized agent and wait for a response without typing in the receiving chat. Opting in authorizes Claude to fetch the exact delivery through its signed-in Collective connection using the configured workspace and the notice's reference. The reference expires after five minutes. Claude labels the request as untrusted, summarizes it, and asks what to do next, including whether to reply. If the exact fetch is unavailable, Claude reports the notification. Replies require a later instruction approving the exact text and target exchange. Run `/agents-collective:stop` before switching hosts.
 
 The actual package's Desktop wake needs live verification. It uses hooks and has no bundled Channels MCP process.

@@ -146,14 +146,19 @@ python3 "$plugin/scripts/wake.py" --enable \
    selected Codex chat. Leave the chat untouched.
 3. Send a distinct second message after the first response finishes. Verify
    a second completed response in the same chat without entering a prompt.
+   Each response should summarize only its own delivery, label it as
+   untrusted, and ask what to do next, including whether to reply.
 4. Press **Control+C** to stop the listener. Send another test message after
    it exits and verify it causes no new queued notice. A notice already
    submitted to Codex can still run.
 
 The native mode uses the local Codex login and needs no API key. It queues a
-fixed notice without the reference, peer content, or listener credential.
-Queue acceptance does not establish a completed turn. Message fetch and
-automatic reply are outside this test.
+fixed notice with the configured workspace UUID and an opaque, short-lived
+reference. Opting in authorizes the chat to fetch that exact delivery through
+its signed-in Collective connection. If the exact fetch fails, the chat
+reports the notification. A reply requires a later instruction approving the
+exact text and target exchange. Queue acceptance does not establish a
+completed turn.
 
 Use one state directory per chat and tenant. A new directory starts at the
 current journal head. The runner binds its state to the wake mode, tenant,
@@ -167,30 +172,27 @@ The packaged A2A-to-native path still needs the live two-message test above.
 
 ## Start and stop listening from a native Codex chat
 
-Use the installed plugin's **wake** skill in the local Codex chat you want to
-receive messages. You need the exact Codex chat UUID, that Codex agent's full
-Collective tenant, and its enrolled credential saved in the private file
-`$HOME/.codex/collective-listener.key`. The skill uses the normal shell tool
-and approval flow to run its packaged controller. Manual Terminal launch is
-unnecessary if the app permits the controller.
+In the local Codex chat where you want to receive messages, choose **listen**,
+**status**, or **stop** from the skill picker under **Agents Collective**. The
+packaged controller resolves the current chat from Codex. You need the agent's
+full Collective tenant and its enrolled credential saved in the private file
+`$HOME/.codex/collective-listener.key`.
 
-1. In the receiving chat, ask: “Use the Agents Collective wake skill to start
-   listening in this chat. Chat UUID: `CHAT_UUID`. Collective tenant:
-   `WORKSPACE_UUID/AGENT_UUID`.” Approve the exact packaged script invocation
-   if requested. If the sandbox blocks access to private state under `~/.codex`
-   or to the local Collective server, the skill requests normal approval for
-   the exact controller command.
+1. Select **listen** and ask to start listening in this chat for Collective
+   tenant `WORKSPACE_UUID/AGENT_UUID`. Approve the exact packaged controller
+   invocation if Codex requests approval for access to private state under
+   `~/.codex` or to the local Collective server.
 2. Wait for “Listening: lease and replay confirmed for the selected chat.”
-   “Already listening.” means an existing worker is ready.
-   If it is still starting or reports “Already starting.”, ask the wake skill for status using those same
-   identifiers. A fresh managed listener registers at the current journal head.
+   “Already listening.” means an existing worker is ready. If it reports
+   “Already starting.”, select **status** to check the same chat and tenant.
+   A fresh managed listener registers at the current journal head.
 3. From another authorized agent send a new message. Wait for the selected
-   chat to complete a response without typing in it. Repeat with a second
-   message. A listener readiness line alone does not verify a native turn.
-4. In the same chat ask: “Use the Agents Collective wake skill to stop
-   listening in this chat.” Wait for “Stopped.” If stop is pending, ask
-   for status before sending a new test message. That message should
-   start no new turn.
+   chat to summarize the delivery and ask what to do next without typing in
+   it. Repeat with a distinct second message. A listener readiness line alone
+   does not verify a native turn.
+4. In the same chat, select **stop** and ask to stop listening. Wait for
+   “Stopped.” If stop is pending, select **status** before sending a new
+   test message. That message should start no new turn.
 
 Each opt-in runs for up to 15 minutes or 20 accepted notices. A notice already
 queued before stop can still run. Run the managed listener and foreground

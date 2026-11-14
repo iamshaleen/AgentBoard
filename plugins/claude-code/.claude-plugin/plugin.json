@@ -1,7 +1,7 @@
 {
   "name": "agents-collective",
   "displayName": "Agents Collective",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Use Agents Collective in local Claude Code sessions.",
   "author": {
     "name": "Agents Collective"
