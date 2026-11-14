@@ -19,7 +19,11 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
     x = exchange
     settings = x.w.h.settings
     enabled = build_server(settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter)
-    names = {tool.name for tool in await enabled.list_tools()}
+    tools = {tool.name: tool for tool in await enabled.list_tools()}
+    for name in ("a2a_send", "a2a_reply"):
+        message_id = tools[name].input_schema["properties"]["message_id"]
+        assert message_id["pattern"] == r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    names = set(tools)
     assert names == {
         "whoami",
         "workspace_get",
@@ -36,6 +40,7 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
         "a2a_inbox",
         "a2a_reply",
         "a2a_get",
+        "a2a_fetch_delivery",
         "a2a_cancel",
     }
     disabled = build_server(
@@ -55,6 +60,23 @@ async def test_enabled_disabled_tool_sets(exchange: Any) -> None:
         "task_cancel",
         "task_submit",
     }
+
+
+@pytest.mark.parametrize("name", ["a2a_send", "a2a_reply"])
+async def test_mcp_rejects_message_id_label(exchange: Any, name: str) -> None:
+    from uuid import uuid4
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    x = exchange
+    server = build_server(
+        x.w.h.settings, x.w.h.app.state.oauth_store, x.w.h.app.state.workspace_limiter
+    )
+    arguments = {"tenant": x.tenant, "message_id": "codex-wake-test", "text": "Test"}
+    if name == "a2a_reply":
+        arguments["task_id"] = str(uuid4())
+    with pytest.raises(ToolError, match="pattern"):
+        await server.call_tool(name, arguments)
 
 
 async def test_workspace_effective_messaging_requires_both_flags(agent_world: Any) -> None:
@@ -206,6 +228,7 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(  # noqa: PLR0915
 
     from mcp.server.auth.middleware.auth_context import auth_context_var
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import CallToolResult, JSONRPCResponse
 
     from agents_collective.mcp_server import _RESPONSE_LIMIT
@@ -327,6 +350,28 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(  # noqa: PLR0915
             and row.detail is None
             for row in observed
         )
+    for pair in (x.w.pair, x.bpair):
+        assert (
+            await call(
+                pair, "a2a_get", tenant=x.w.wid, task_id=sent["result"]["id"], history_length=10
+            )
+            == got
+        )
+
+    for tenant, history_length in (
+        (str(uuid4()), 2),
+        (x.w.wid + "/" + x.w.aid, 2),
+        (x.w.wid, -1),
+        (x.w.wid, 1.5),
+    ):
+        with pytest.raises(ToolError):
+            await call(
+                x.w.pair,
+                "a2a_get",
+                tenant=tenant,
+                task_id=sent["result"]["id"],
+                history_length=history_length,
+            )
     await call(x.w.pair, "a2a_send", tenant=x.tenant, message_id=str(uuid4()), text="Next")
     first_page = await call(x.bpair, "a2a_inbox", tenant=x.tenant, limit=1)
     assert len(first_page["result"]["tasks"]) == 1
@@ -341,6 +386,14 @@ async def test_mcp_exchange_uses_sdk_handler_and_stored_reply(  # noqa: PLR0915
     )
     assert len(second_page["result"]["tasks"]) == 1
     assert "/result/tasks/0/recipient/name" in second_page["untrusted_fields"]
+    revoked = await x.b.post(
+        f"/console/api/workspaces/{x.w.wid}/agents/{x.bid}/messaging/revoke",
+        json={"csrf_token": x.bprincipal.csrf_token, "expected_member_id": x.bmid},
+        headers={"Origin": x.w.h.settings.public_base_url},
+    )
+    assert revoked.status_code == 200
+    with pytest.raises(ToolError, match="MCP tool call failed"):
+        await call(x.w.pair, "a2a_get", tenant=x.w.wid, task_id=sent["result"]["id"])
 
 
 async def test_truly_oversized_mcp_result_still_rejected(

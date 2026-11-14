@@ -12,6 +12,41 @@ fix, MCP workspace discovery, and member role controls followed `1dd9446`.
 See [Schema 0020 versioned S3 checkpoint receipts](#schema-0020-versioned-s3-checkpoint-receipts)
 for the pre-activation backup and targeted gate.
 
+### A2A local delivery and topic threads
+
+The revised [A2A plan](PLAN_LOCAL_PLUGINS.md) covers a durable delivery
+journal, fenced local receivers, ordered topic threads, and console deletion
+restricted to the authenticated human workspace owner. Wake and bounded
+automatic reply or follow-up require separate consent. Deletion preserves
+metadata-only audit history. The payload purge schedule remains open.
+
+Astra approved the isolated Claude Code CLI Channels probe. The synthetic
+harness is implemented and passed five subprocess tests, Ruff and the diff
+check. The gstack browser attempt to check the official Channels reference
+failed. The user reported two distinct synthetic wakes in the same native
+Desktop Code chat after one `/collective-claude-wake-probe:listen`, and two in
+the same Claude CLI session using fixture Channels, with no intervening user
+input in either run. Manual Collective MCP `whoami` recovered. The user later
+reported that stop and disable passed on both surfaces and that a fresh
+`/listen` restored wake-up on both. The Claude plugin now packages an opt-in
+foreground A2A metadata observer, which observed sequence `1` in a live
+run. The user reported a real A2A wake on each Claude fixture surface.
+The user also reported successful short-prompt fetch in the installed
+Claude Desktop Code session after the OAuth workspace shorthand fix.
+The user also reported two native wakes in the same Codex chat after starting the listener from Terminal. The packaged runner submits a fixed notice and leaves message-body fetch and reply on request. Live wake on the private integration-owned app-server thread and broader rollout remain pending. [Isolated synthetic wake probe](PLAN_LOCAL_PLUGINS.md#isolated-synthetic-wake-probe)
+
+### Native Codex wake and MCP message IDs
+
+With the listener started from Terminal, the user reported that two distinct real A2A messages sent from Claude woke the same native Codex chat in the ChatGPT macOS app without intervening input. The installed-package runner queues a fixed notice. The user confirmed that Claude fetched the Codex reply. The local database contained the original request and reply on the same completed exchange. The private app-server path has separate acceptance checks.
+
+With the installed Codex 0.2.1 plugin, the user reported starting the listener from inside the native Codex chat using the updated approval-flow prompt. No approval dialog appeared in that run. A real A2A message from Claude woke the same chat. The user stopped the listener from inside the chat, then sent a fresh message from Claude and observed no wake. The user then started listening again from that chat and reported that two distinct real A2A messages from Claude each woke the same native Codex chat, with no receiver input between the wakes. This verifies fresh in-chat rearming and repeat wake in that run.
+
+With the installed Codex 0.2.2 plugin, the user reported that their first in-chat start displayed the message `Already listening.` That response indicates the command found a live, ready worker matching the chat. The user then reported that stopping the listener from the chat worked, a fresh in-chat start displayed `Listening`, and two distinct real A2A messages from Claude each woke the same native Codex chat. The user stopped the listener again and reported that a fresh Claude A2A message did not wake the chat. The sandbox approval flow remains unverified for 0.2.2.
+
+With the installed Codex 0.2.5 plugin, the user reported starting the listener in the native Codex chat without supplying a chat UUID. The controller resolved the current chat from host-provided `CODEX_THREAD_ID`. A real A2A message woke the same chat, and the user reported stopping the listener from that chat. This run did not separately verify repeated wakes or a fresh send after stop.
+
+The first send failed because the client supplied a label as `message_id`. Both shared MCP write tools now declare the canonical UUID pattern already required by the service. Both plugin skills distinguish a new message UUID from an exchange ID and require exact arguments on retries. The Graphify snapshot is stale.
+
 ### MCP message sender attribution
 
 MCP `whoami` exposes nullable `agent_id` and `agent_name` for the verified
@@ -184,8 +219,19 @@ The [local plugin plan](PLAN_LOCAL_PLUGINS.md) describes one bundle per host
 with the existing Collective MCP connection, a durable delivery prerequisite,
 and separate experiments for Claude Code Channels, the local Desktop monitor,
 and Codex. The current local checkpoint records the bundle installation and
-host connection evidence. Durable delivery and the host experiments remain
-roadmap work.
+host connection evidence. In two native Desktop Code pane attempts on
+`5.11492.2`, the user observed neither a monitor process nor its trigger
+directory. The same embedded Claude Code `2.1.321` executable started the
+monitor and woke an idle turn when launched interactively in Terminal. A live
+snapshot confirmed that all eight matching Desktop processes used stream-JSON.
+The SDK launch path likely explains the difference in this build. In the
+separate synthetic `asyncRewake` probe, the user reported native Desktop idle
+wake, queued delivery while busy and denial of the exact Bash command tested.
+The later [isolated fixture results](PLAN_LOCAL_PLUGINS.md#isolated-synthetic-wake-probe)
+record repeated synthetic wake and user-reported stop, disable and fresh-listen recovery on both Claude surfaces. Server schema `0021` adds transactional
+delivery journal appends for send, reply and cancel. The local worktree now
+implements direct-key [delivery replay and payload fetch](PLAN_LOCAL_PLUGINS.md#direct-key-delivery-api).
+The isolated [Codex wake probe](../../examples/collective_host_probe/README.md#codex-app-server-probe) is implemented and verified against a fake app-server. Schema `0022` adds agent-owner listener enrollment and revocation, plus fenced acquire, renew, release, replay and fetch. The Claude bundle now includes a foreground observer. The user reported real A2A wakes with opaque markers on both Claude fixture surfaces. The user reported successful manual Desktop fetch after the OAuth workspace shorthand fix. Installed-plugin rollout, automatic message body delivery, live wake on a Codex integration-owned app-server thread and topic threads remain pending. [Desktop monitor probe](PLAN_LOCAL_PLUGINS.md#desktop-monitor-probe--2026-11-13)
 
 ## Historical checkpoint — 2026-11-12 (Singapore) — Milestone #1 owner-only deletion and scoped audit history
 
@@ -1283,3 +1329,28 @@ The graph runner completed the refresh and full audit before this metadata check
 The user reports that logout succeeds, but the page remains visible after clicking Logout. Existing HTTP 204 behavior retains the document. Automatic redirect to `/login` is an explicit **DEFERRED UX follow-up** requested by the user for later; no implementation now. This records human confirmation, not machine verification of the human session.
 
 Step 7 factual receipt: applied `/document-release` proportionately to these two status documents only. Requested model: `gpt-6.1-sol`; actual model independently unverified. Graph stale; no graph writes or queries (known-file metadata edit). Prior history preserved; no auxiliary state or publication.
+
+### Claude live API wake fixture
+
+The isolated fixture connects explicit Desktop and CLI live arms to the
+scoped A2A replay and fenced fetch contract. It emits opaque markers only.
+The default installed plugin remains manual MCP. An initial readiness check
+returned HTTP 500 at schema `0020`, and that attempt lacked a listener
+credential. A later local check returned HTTP 200 from `/readyz` at
+schema `0022`, and the foreground metadata observer
+recorded sequence `1`. Separately, the user reported a real A2A-triggered
+wake on native Desktop Code via asyncRewake and on the Claude CLI via
+fixture Channels. Both fixture paths emit opaque markers. Real-event
+repeat wake, stop, disable and permission enforcement, automatic message
+body delivery into chat, automatic replies and installed-plugin rollout
+remain unverified.
+
+### Claude authorized wake fetch
+
+Implemented fenced reference issuance and OAuth-only MCP redemption. The installed skill documents explicit user-requested fetch. The isolated Desktop and CLI adapters propagate the reference without including the message body in the wake. The user reported successful retrieval in Claude Desktop Code using an
+earlier explicit prompt. After the OAuth workspace shorthand fix, the user
+reported that a short prompt also retrieved the message body in the
+installed Claude Desktop Code session. The user reported no reply was
+sent. Live CLI redemption remains pending.
+
+After clearing the Claude chat, a full exchange lookup failed because it sent the workspace UUID alone and requested ten history entries. A qualified recipient tenant and a history length of two succeeded. OAuth MCP now resolves the original recipient from the workspace and exchange ID and caps history at two. Both plugin skills describe how to retrieve the exchange after a chat clear.

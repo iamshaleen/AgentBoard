@@ -177,6 +177,8 @@ OPERATIONS = MappingProxyType(
                     "agent_revoke_grant": "agent.revoke",
                     "messaging_grant": "messaging.granted",
                     "messaging_revoke": "messaging.revoked",
+                    "listener_issue": "listener.issued",
+                    "listener_revoke": "listener.revoked",
                     "task_grant": "task_grant.grant",
                     "task_revoke": "task_grant.revoke",
                     "task_list": "task.list",
@@ -212,6 +214,9 @@ A2A_ACTIONS = MappingProxyType(
         "participants": "a2a.participants",
         "card": "a2a.card",
         "unsupported": "a2a.unsupported",
+        "listener_acquire": "a2a.listener_acquire",
+        "listener_renew": "a2a.listener_renew",
+        "listener_release": "a2a.listener_release",
     }
 )
 
@@ -234,7 +239,7 @@ _STANDALONE = {
     action: ActionPolicy(
         "workspace",
         action,
-        frozenset({"mcp", "a2a"}),
+        frozenset({"a2a"} if action.startswith("a2a.listener_") else {"mcp", "a2a"}),
         frozenset({"agent"}),
         _EDGE_OUTCOMES if action == "a2a.unsupported" else _MUTATION_OUTCOMES,
         frozenset(_A2A_LABELS.get(action, set())),
@@ -526,6 +531,8 @@ CONSOLE_ENDPOINTS = MappingProxyType(
         "revoke_agent_workspace": "agent_revoke_grant",
         "grant_messaging": "messaging_grant",
         "revoke_messaging": "messaging_revoke",
+        "issue_listener": "listener_issue",
+        "revoke_listener": "listener_revoke",
         "list_task_grants": "task_grant_list",
         "grant_tasks": "task_grant",
         "revoke_tasks": "task_revoke",

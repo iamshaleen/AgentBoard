@@ -28,8 +28,8 @@ _REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 
 REDACTED: Final = "[REDACTED]"
 
-# Collective token kinds `ac_`, `aco_`, `acr_`, `acs_`, `aci_`: prefix, 8-char id, 20+ char secret.
-_TOKEN = re.compile(r"\bac[osri]?_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{20,}")
+# Collective tokens use a scheme, an 8-character prefix, and a 20+ character secret.
+_TOKEN = re.compile(r"\bac[osril]?_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{20,}")
 _AUTH_HEADER = re.compile(
     r"(?i)((?:authorization|cookie|set-cookie|apikey|location)\s*:\s*)[^\r\n]+"
 )

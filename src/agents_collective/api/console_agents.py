@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from agents_collective.api.console_ui import (
     badge,
@@ -240,6 +240,22 @@ def _agents_html(  # noqa: PLR0912
                     "Revoke messaging",
                     button_class="btn btn--secondary btn--small",
                 )
+                for action, label in (
+                    ("issue", "Issue or rotate listener credential"),
+                    ("revoke", "Revoke listener credential"),
+                ):
+                    body += _form(
+                        "/console/api/workspaces/"
+                        + g["workspace_id"]
+                        + "/agents/"
+                        + aid
+                        + "/messaging/listener/"
+                        + action,
+                        csrf,
+                        _hidden("expected_member_id", g["expected_member_id"]),
+                        label,
+                        button_class="btn btn--secondary btn--small",
+                    )
         for g in a["grants"]:
             body += (
                 "<h3>Workspace read · "
@@ -331,13 +347,32 @@ async def _mutate(
 ) -> Response:
     security = await (
         _control_security(request, write=True)
-        if name in {"agent_disable", "agent_revoke_grant", "messaging_revoke", "task_revoke"}
+        if name
+        in {
+            "agent_disable",
+            "agent_revoke_grant",
+            "messaging_revoke",
+            "task_revoke",
+            "listener_revoke",
+            "listener_issue",
+        }
         else _security(request, write=True)
     )
     data, _ = await run_console_operation(
         request, name, security, raw_body=await _body(request), path_id=path_id, target_id=target_id
     )
     if security.media_type and security.media_type.startswith("application/x-www-form-urlencoded"):
+        if name == "listener_issue":
+            return HTMLResponse(
+                "<!doctype html><title>Listener credential</title>"
+                "<h1>Listener credential</h1><p>Copy this credential now. "
+                "It is shown only once.</p><pre>"
+                + html.escape(data["credential"])
+                + "</pre><p>Expires "
+                + html.escape(data["expiresAt"])
+                + "</p><a href='/console/agents'>Back to agents</a>",
+                headers={**_PAGE_HEADERS, "Cache-Control": "no-store"},
+            )
         return RedirectResponse("/console/agents", status_code=303, headers=_PAGE_HEADERS)
     return JSONResponse(
         data,
@@ -378,6 +413,22 @@ async def grant_messaging(request: Request, workspace_id: str, agent_id: str) ->
 )
 async def revoke_messaging(request: Request, workspace_id: str, agent_id: str) -> Response:
     return await _mutate(request, "messaging_revoke", workspace_id, agent_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/agents/{agent_id}/messaging/listener/issue",
+    response_model=None,
+)
+async def issue_listener(request: Request, workspace_id: str, agent_id: str) -> Response:
+    return await _mutate(request, "listener_issue", workspace_id, agent_id)
+
+
+@router.post(
+    "/console/api/workspaces/{workspace_id}/agents/{agent_id}/messaging/listener/revoke",
+    response_model=None,
+)
+async def revoke_listener(request: Request, workspace_id: str, agent_id: str) -> Response:
+    return await _mutate(request, "listener_revoke", workspace_id, agent_id)
 
 
 @router.get("/console/api/task-grants")

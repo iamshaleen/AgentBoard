@@ -14,7 +14,13 @@ from agents_collective.models.auth import AuthAdmission, ConsoleSession, LoginPe
 from agents_collective.models.events import Audit, DeletionReceipt, Event
 from agents_collective.models.identity import Identity, User
 from agents_collective.models.invite import Invite, InviteRedemption, JoinPending
-from agents_collective.models.messaging import A2ATask, MessagingGrant
+from agents_collective.models.messaging import (
+    A2ADeliveryEvent,
+    A2ADeliveryHead,
+    A2AListener,
+    A2ATask,
+    MessagingGrant,
+)
 from agents_collective.models.oauth import (
     OAuthAuthorizationCode,
     OAuthClient,
@@ -41,6 +47,9 @@ __all__ = [
     "TaskAttempt",
     "TaskMutation",
     "AgentTaskGrant",
+    "A2ADeliveryEvent",
+    "A2ADeliveryHead",
+    "A2AListener",
     "A2ATask",
     "MessagingGrant",
     "Agent",

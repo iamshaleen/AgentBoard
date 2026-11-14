@@ -60,6 +60,7 @@ required-imports = ["from __future__ import annotations"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"] # assert allowed in tests
 "tests_collective/**" = ["S101"] # assert allowed in tests
+"plugins/claude-code/scripts/*.py" = ["UP017", "B905", "UP007", "UP038"] # runs on system python3 (3.9): no datetime.UTC, zip(strict=), X | Y at runtime
 
 [tool.ruff.format]
 quote-style = "double"

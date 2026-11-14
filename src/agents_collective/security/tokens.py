@@ -22,7 +22,7 @@ CREDENTIAL_QUERY_NAMES: Final = frozenset(
     {"api_key", "apikey", "key", "token", "access_token", "refresh_token", "full_key", "key_hash"}
 )
 
-SCHEMES: Final = frozenset({"ac", "aco", "acr", "acs", "aci"})
+SCHEMES: Final = frozenset({"ac", "aco", "acr", "acs", "aci", "acl"})
 
 _PREFIX_BYTES = 6
 _PREFIX_LENGTH = 8

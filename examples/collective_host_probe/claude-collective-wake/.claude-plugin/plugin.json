@@ -1,0 +1,15 @@
+{
+  "name": "collective-claude-wake-probe",
+  "displayName": "Collective synthetic wake probe",
+  "version": "0.1.0",
+  "description": "Test synthetic wake events in disposable Claude Code sessions.",
+  "author": {
+    "name": "Agents Collective"
+  },
+  "channels": [
+    {
+      "server": "events",
+      "displayName": "Agents Collective synthetic events"
+    }
+  ]
+}

@@ -152,6 +152,12 @@ OPERATIONS.update(
 )
 OPERATIONS.update(
     {
+        "listener_issue": OperationSpec(
+            "listener_issue", True, "agent-configure", "own messaging grant", "member"
+        ),
+        "listener_revoke": OperationSpec(
+            "listener_revoke", True, "agent-revoke", "owned stored messaging grant"
+        ),
         "messaging_grant": OperationSpec(
             "messaging_grant", True, "agent-configure", "own membership", "member"
         ),
@@ -222,7 +228,13 @@ OPERATIONS.update(
     }
 )
 _AGENT_CONTROL_LISTS = {"connection_list", "agent_list", "task_grant_list"}
-_AGENT_REVOKES = {"agent_disable", "agent_revoke_grant", "messaging_revoke", "task_revoke"}
+_AGENT_REVOKES = {
+    "agent_disable",
+    "agent_revoke_grant",
+    "messaging_revoke",
+    "task_revoke",
+    "listener_revoke",
+}
 
 
 def operation(name: str) -> OperationSpec:
@@ -326,6 +338,8 @@ def _domain(name: str, envelope: dict[str, Any], form: bool) -> dict[str, Any]:
         "task_revoke": TaskGrantInput,
         "messaging_grant": MessagingGrantInput,
         "messaging_revoke": MessagingRevokeInput,
+        "listener_issue": MessagingRevokeInput,
+        "listener_revoke": MessagingRevokeInput,
         "agent_register": AgentRegister,
         "agent_grant": AgentGrant,
         "agent_revoke_grant": AgentGrantRevoke,
@@ -515,6 +529,7 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                     "agent_register",
                     "agent_grant",
                     "messaging_grant",
+                    "listener_issue",
                     "task_grant",
                 }:
                     limiter.check_agent_mutation(actor.user_id, revoking=name in _AGENT_REVOKES)
@@ -740,6 +755,20 @@ async def _run_console_operation(  # noqa: PLR0912, PLR0915
                             from agents_collective.services import messaging_service
 
                             await messaging_service.list_controls(db, actor, settings, data)
+                elif name in {"listener_issue", "listener_revoke"}:
+                    from agents_collective.services import listener_service
+
+                    data = await listener_service.control(
+                        db,
+                        actor,
+                        request.app.state.oauth_store,
+                        path_id or "",
+                        target_id or "",
+                        issue=name == "listener_issue",
+                        **domain,
+                    )
+                    if data["changed"]:
+                        audit.success(db)
                 elif name in {"messaging_grant", "messaging_revoke"}:
                     from agents_collective.services import messaging_service
 

@@ -16,6 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from agents_collective.db import Base, utcnow
 from agents_collective.migrations import alembic_config, current_revision, upgrade_to_head_async
 from agents_collective.models import (
+    A2ADeliveryEvent,
+    A2ADeliveryHead,
+    A2AListener,
     A2ATask,
     Agent,
     AgentWorkspace,
@@ -116,7 +119,7 @@ async def test_populated_0011_preserved(isolated_auth_engine: AsyncEngine) -> No
         )
         before = {name: (await conn.execute(query)).all() for name, query in preserved.items()}
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0020"
+    assert await current_revision(engine) == "0022"
     async with engine.connect() as conn:
         for name, query in preserved.items():
             assert (await conn.execute(query)).all() == before[name]
@@ -129,3 +132,82 @@ async def test_populated_0011_preserved(isolated_auth_engine: AsyncEngine) -> No
             return cast(list[Any], compare_metadata(MigrationContext.configure(c), Base.metadata))
 
         assert await conn.run_sync(drift) == []
+
+    # Exercise 0021 separately against an existing exchange, with no synthetic backfill.
+    async with engine.begin() as conn:
+
+        def before_journal(c: Connection) -> None:
+            cfg = alembic_config()
+            cfg.attributes["connection"] = c
+            command.downgrade(cfg, "0020")
+
+        await conn.run_sync(before_journal)
+        task_id = str(uuid4())
+        await conn.execute(
+            insert(A2ATask).values(
+                id=task_id,
+                context_id=str(uuid4()),
+                workspace_id=wid,
+                sender_agent_id=aid,
+                recipient_agent_id=aid,
+                sender_member_id=mid,
+                recipient_member_id=mid,
+                sender_generation=str(uuid4()),
+                recipient_generation=str(uuid4()),
+                created_at=now,
+                updated_at=now,
+                expires_at=now + timedelta(days=14),
+                state="submitted",
+                request_message_id=str(uuid4()),
+                request_hash="a" * 64,
+                request_payload={"text": "preserved"},
+            )
+        )
+        task_query = select(A2ATask.__table__)
+        task_snapshot = (await conn.execute(task_query)).one()
+
+    await upgrade_to_head_async(engine)
+    async with engine.connect() as conn:
+        assert (await conn.execute(task_query)).one() == task_snapshot
+        assert (await conn.execute(select(A2ADeliveryHead.sequence))).all() == []
+        assert (await conn.execute(select(A2ADeliveryEvent.sequence))).all() == []
+        assert (await conn.execute(select(A2AListener.agent_id))).all() == []
+        assert await conn.run_sync(drift) == []
+
+
+async def test_listener_migration_preserves_journal_and_retained_audit(
+    isolated_auth_engine: AsyncEngine,
+) -> None:
+    import pytest
+
+    from agents_collective.models import Audit
+
+    engine = isolated_auth_engine
+
+    def migrate(conn: Connection, target: str, *, up: bool) -> None:
+        cfg = alembic_config()
+        cfg.attributes["connection"] = conn
+        (command.upgrade if up else command.downgrade)(cfg, target)
+
+    async with engine.begin() as conn:
+        await conn.run_sync(migrate, "0021", up=True)
+    await upgrade_to_head_async(engine)
+    async with engine.begin() as conn:
+        assert (await conn.execute(select(A2AListener.agent_id))).all() == []
+        await conn.run_sync(migrate, "0021", up=False)
+    assert await current_revision(engine) == "0021"
+    await upgrade_to_head_async(engine)
+    async with engine.begin() as conn:
+        await conn.execute(
+            insert(Audit).values(
+                id=str(uuid4()),
+                at=utcnow(),
+                action="a2a.listener_acquire",
+                origin="a2a",
+                outcome="denied",
+            )
+        )
+    with pytest.raises(RuntimeError, match="Cannot discard listener audit vocabulary"):
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate, "0021", up=False)
+    assert await current_revision(engine) == "0022"

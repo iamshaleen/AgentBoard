@@ -7,6 +7,8 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import case, delete, func, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents_collective.auth.api_keys import require_admitted_owner
@@ -19,7 +21,16 @@ from agents_collective.errors import (
     QuotaExceeded,
     WorkspaceNotFound,
 )
-from agents_collective.models import Agent, ApiKey, Member, MessagingGrant, Workspace
+from agents_collective.models import (
+    A2ADeliveryEvent,
+    A2ADeliveryHead,
+    A2ATask,
+    Agent,
+    ApiKey,
+    Member,
+    MessagingGrant,
+    Workspace,
+)
 from agents_collective.services import agent_service, member_service
 from agents_collective.services.authz import AgentActor, HumanActor, require_member
 from agents_collective.services.events import commit_with_events
@@ -198,7 +209,12 @@ async def list_controls(
 
 
 async def require_participant(
-    db: AsyncSession, store: OAuthTokenStore, workspace_id: str, agent_id: str
+    db: AsyncSession,
+    store: OAuthTokenStore,
+    workspace_id: str,
+    agent_id: str,
+    *,
+    listener_transport: bool = False,
 ) -> tuple[Agent, MessagingGrant]:
     _enabled(store.settings)
     workspace = await db.get(Workspace, workspace_id, populate_existing=True)
@@ -225,7 +241,16 @@ async def require_participant(
         raise WorkspaceNotFound()
     try:
         await require_admitted_owner(db, store.settings, agent.user_id)
-        await agent_service._connection(db, store, agent.user_id, agent.oauth_family_id)
+        if listener_transport:
+            family = await store.admitted_family_in_transaction(db, agent.oauth_family_id)
+            if (
+                agent.deleted_at is not None
+                or family is None
+                or family.owner_user_id != agent.user_id
+            ):
+                raise WorkspaceNotFound()
+        else:
+            await agent_service._connection(db, store, agent.user_id, agent.oauth_family_id)
     except CollectiveError:
         raise WorkspaceNotFound() from None
     return agent, row
@@ -372,21 +397,29 @@ async def _visible_task(
     tenant: str,
     task_id: str,
     collector: PeerCollector | None = None,
+    *,
+    listener_transport: bool = False,
+    workspace_lookup: str | None = None,
 ) -> Any:
     from a2a.utils.errors import TaskNotFoundError
 
-    from agents_collective.models import A2ATask
-
-    workspace_id, target_id = tenant_parts(tenant)
-    row = await db.get(
-        A2ATask, member_service.canonical_id(task_id), populate_existing=True, with_for_update=True
+    workspace_id, target_id = (
+        tenant_parts(tenant) if workspace_lookup is None else (workspace_lookup, None)
+    )
+    row = await db.scalar(
+        select(A2ATask)
+        .where(
+            A2ATask.id == member_service.canonical_id(task_id), A2ATask.workspace_id == workspace_id
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if (
         row is None
         or row.workspace_id != workspace_id
         or row.expires_at <= utcnow()
         or actor.agent_id not in (row.sender_agent_id, row.recipient_agent_id)
-        or target_id != row.recipient_agent_id
+        or (target_id is not None and target_id != row.recipient_agent_id)
     ):
         raise TaskNotFoundError()
     verified_agents: dict[str, Agent] = {}
@@ -395,7 +428,9 @@ async def _visible_task(
         ("recipient", row.recipient_agent_id, row.recipient_member_id, row.recipient_generation),
     ]:
         try:
-            agent, grant_row = await require_participant(db, store, workspace_id, aid)
+            agent, grant_row = await require_participant(
+                db, store, workspace_id, aid, listener_transport=listener_transport
+            )
         except CollectiveError:
             raise TaskNotFoundError() from None
         if (grant_row.member_id, grant_row.generation_id) != (mid, generation):
@@ -422,8 +457,6 @@ async def expire_a2a(
     preferred_request: tuple[str, str] | None = None,
 ) -> int:
     """Delete one bounded batch with the same inclusive cutoff used by send."""
-    from agents_collective.models import A2ATask
-
     expired = select(A2ATask.id).where(A2ATask.expires_at <= now)
     if workspace_id is not None:
         expired = expired.where(A2ATask.workspace_id == workspace_id)
@@ -448,12 +481,42 @@ async def expire_a2a(
     return len(removed.all())
 
 
+async def _append_delivery(
+    db: AsyncSession,
+    task: A2ATask,
+    recipient_agent_id: str,
+    recipient_generation: str,
+) -> None:
+    await db.flush()
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgresql_insert
+    # The upsert holds the head lock until commit, so sequence order follows visibility.
+    statement = (
+        insert(A2ADeliveryHead)
+        .values(workspace_id=task.workspace_id, recipient_agent_id=recipient_agent_id, sequence=1)
+        .on_conflict_do_update(
+            index_elements=[A2ADeliveryHead.workspace_id, A2ADeliveryHead.recipient_agent_id],
+            set_={"sequence": A2ADeliveryHead.sequence + 1},
+        )
+        .returning(A2ADeliveryHead.sequence)
+    )
+    sequence = (await db.execute(statement)).scalar_one()
+    db.add(
+        A2ADeliveryEvent(
+            workspace_id=task.workspace_id,
+            recipient_agent_id=recipient_agent_id,
+            sequence=sequence,
+            task_id=task.id,
+            kind=task.state,
+            version=1,
+            recipient_generation=recipient_generation,
+        )
+    )
+
+
 async def send(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, params: Any) -> Any:
     from datetime import timedelta
 
     from a2a.utils.errors import InvalidParamsError
-
-    from agents_collective.models import A2ATask
 
     if params.message.task_id:
         return await reply(db, store, actor, params)
@@ -523,6 +586,7 @@ async def send(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, para
     )
     db.add(row)
     member_service.audit(db, HumanActor(actor.user_id), "a2a.submitted", row.id)
+    await _append_delivery(db, row, row.recipient_agent_id, row.recipient_generation)
     result = _task_out(row, _history_length(params.configuration))
     await commit_with_events(db, [])
     return result
@@ -534,17 +598,19 @@ async def get(
     actor: AgentActor,
     params: Any,
     collector: PeerCollector | None = None,
+    *,
+    workspace_lookup: str | None = None,
 ) -> Any:
     return _task_out(
-        await _visible_task(db, store, actor, params.tenant, params.id, collector),
+        await _visible_task(
+            db, store, actor, params.tenant, params.id, collector, workspace_lookup=workspace_lookup
+        ),
         _history_length(params),
     )
 
 
 async def reply(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, params: Any) -> Any:
     from a2a.utils.errors import InvalidParamsError
-
-    from agents_collective.models import A2ATask
 
     payload, digest = _message(params, reply=True)
     row = await _visible_task(db, store, actor, params.tenant, params.message.task_id)
@@ -572,6 +638,7 @@ async def reply(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, par
     )
     row.state, row.updated_at = "completed", utcnow()
     member_service.audit(db, HumanActor(actor.user_id), "a2a.completed", row.id)
+    await _append_delivery(db, row, row.sender_agent_id, row.sender_generation)
     result = _task_out(row, _history_length(params.configuration))
     await commit_with_events(db, [])
     return result
@@ -589,6 +656,7 @@ async def cancel(db: AsyncSession, store: OAuthTokenStore, actor: AgentActor, pa
         return _task_out(row)
     row.state, row.updated_at = "canceled", utcnow()
     member_service.audit(db, HumanActor(actor.user_id), "a2a.canceled", row.id)
+    await _append_delivery(db, row, row.recipient_agent_id, row.recipient_generation)
     result = _task_out(row)
     await commit_with_events(db, [])
     return result
@@ -610,7 +678,6 @@ async def pull(  # noqa: PLR0912, PLR0915
     from google.protobuf.json_format import MessageToDict
     from sqlalchemy import or_
 
-    from agents_collective.models import A2ATask
     from agents_collective.services.workspace_service import _b64, _unb64
 
     workspace_id, target_id = tenant_parts(params.tenant)

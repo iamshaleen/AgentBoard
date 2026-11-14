@@ -63,7 +63,11 @@ def test_a2a_dispatch_and_admin_commands_have_audit_policy() -> None:
         and node.args
         and isinstance(node.args[0], ast.Constant)
     }
-    assert dispatched == A2A_ACTIONS.keys() - {"participants", "unsupported"}
+    from agents_collective.a2a import _DELIVERY_METHODS
+
+    extensions = {operation for operation, _ in _DELIVERY_METHODS.values()}
+    assert extensions - {"replay_delivery", "fetch_delivery"} <= A2A_ACTIONS.keys()
+    assert dispatched == A2A_ACTIONS.keys() - extensions - {"participants", "unsupported"}
     assert {
         node.name
         for node in ast.walk(a2a)
@@ -100,6 +104,12 @@ def test_background_job_declarations_have_audit_policy() -> None:
                 continue
             name = next((kw.value for kw in node.keywords if kw.arg == "name"), None)
             assert isinstance(name, ast.Constant) and isinstance(name.value, str), path
+            if path == root / "a2a/__init__.py" and name.value in {
+                "a2a_delivery_request",
+                "a2a_delivery_disconnect",
+            }:
+                # These tasks are joined within a single audited HTTP request.
+                continue
             jobs.add(name.value)
     assert jobs == SYSTEM_JOBS.keys()
 

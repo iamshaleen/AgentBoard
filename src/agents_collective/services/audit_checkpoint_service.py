@@ -36,6 +36,7 @@ from agents_collective.models import (
 from agents_collective.models.audit_projection_v1 import (
     ACTIONS,
     ERASURE_ACTIONS,
+    LISTENER_ACTIONS,
     ORIGINS,
     OUTCOMES,
     PRIVACY_ACTIONS,
@@ -215,7 +216,10 @@ async def _root(db: AsyncSession, first: int, last: int) -> str:
             intent.sequence != first + offset
             or (intent.at, intent.action, intent.origin, intent.outcome)
             != (at, action, origin, outcome)
-            or action not in ACTIONS | PRIVACY_ACTIONS | RETENTION_ACTIONS | ERASURE_ACTIONS
+            or action
+            not in (
+                ACTIONS | PRIVACY_ACTIONS | RETENTION_ACTIONS | ERASURE_ACTIONS | LISTENER_ACTIONS
+            )
             or (origin is not None and origin not in ORIGINS)
             or (outcome is not None and outcome not in OUTCOMES)
         ):

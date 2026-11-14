@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from agents_collective.models.audit_integrity_guards import postgres_enqueue_body_v1
 from agents_collective.models.audit_projection_v1 import (
     ERASURE_ACTIONS,
+    LISTENER_ACTIONS,
     PRIVACY_ACTIONS,
     RETENTION_ACTIONS,
 )
@@ -19,6 +20,8 @@ MIGRATOR_ROLE = "collective_migrator"
 _RUNTIME_TABLES = frozenset(
     {
         "ac_a2a_tasks",
+        "ac_a2a_delivery_heads",
+        "ac_a2a_delivery_events",
         "ac_agent_task_grants",
         "ac_agent_workspaces",
         "ac_agents",
@@ -38,6 +41,7 @@ _RUNTIME_TABLES = frozenset(
         "ac_login_pending",
         "ac_members",
         "ac_messaging_grants",
+        "ac_a2a_listeners",
         "ac_oauth_authorization_codes",
         "ac_oauth_client_activity",
         "ac_oauth_clients",
@@ -260,7 +264,7 @@ async def check_audit_enqueue_posture(engine: AsyncEngine, *, managed: bool) -> 
             schema, owner, body = row
             quoted = connection.dialect.identifier_preparer.quote_identifier(schema) + "."
             expected = postgres_enqueue_body_v1(
-                quoted, PRIVACY_ACTIONS | RETENTION_ACTIONS | ERASURE_ACTIONS
+                quoted, PRIVACY_ACTIONS | RETENTION_ACTIONS | ERASURE_ACTIONS | LISTENER_ACTIONS
             )
             if (not managed or owner == OWNER_ROLE) and body.strip() == expected.strip():
                 return

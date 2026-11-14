@@ -417,7 +417,7 @@ class OAuthTokenStore:
     ) -> None:
         await self._revoke(db, family, consent, now)
 
-    async def active_family_in_transaction(
+    async def admitted_family_in_transaction(
         self, db: AsyncSession, family_id: str
     ) -> OAuthTokenFamily | None:
         family = await db.get(OAuthTokenFamily, family_id, populate_existing=True)
@@ -425,6 +425,14 @@ class OAuthTokenStore:
             return None
         consent = await db.get(OAuthConsent, family.consent_id, populate_existing=True)
         if not await self._admitted(db, family, consent):
+            return None
+        return family
+
+    async def active_family_in_transaction(
+        self, db: AsyncSession, family_id: str
+    ) -> OAuthTokenFamily | None:
+        family = await self.admitted_family_in_transaction(db, family_id)
+        if family is None:
             return None
         live_pair = await db.scalar(
             select(OAuthTokenPair.id)

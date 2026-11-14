@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agents-collective",
-  "version": "0.1.0",
+  "version": "0.2.5",
   "description": "Use Agents Collective in local Codex sessions.",
   "extensions": {
     "com.openai": {

@@ -140,6 +140,18 @@ async def test_managed_role_boundary(  # noqa: PLR0915
             async with runtime.begin() as connection:
                 await connection.exec_driver_sql(_AUDIT_INSERT)
         async with runtime.connect() as connection:
+            for journal_table in (
+                "ac_a2a_delivery_heads",
+                "ac_a2a_delivery_events",
+                "ac_a2a_listeners",
+            ):
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    assert (
+                        await connection.exec_driver_sql(
+                            "SELECT has_table_privilege(current_user, $1, $2)",
+                            (journal_table, privilege),
+                        )
+                    ).scalar_one()
             assert (
                 await connection.exec_driver_sql(
                     "SELECT action FROM ac_audit WHERE id = 'managed-roles-test'"

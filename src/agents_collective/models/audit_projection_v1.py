@@ -70,3 +70,16 @@ ERASURE_ACTIONS = frozenset(
         "erasure_status.refused",
     }
 )
+
+
+LISTENER_ACTIONS = frozenset(
+    {
+        "listener.issued",
+        "listener.revoked",
+        "listener_issue.refused",
+        "listener_revoke.refused",
+        "a2a.listener_acquire",
+        "a2a.listener_renew",
+        "a2a.listener_release",
+    }
+)

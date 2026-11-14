@@ -1,0 +1,15 @@
+{
+  "name": "collective-desktop-monitor-probe",
+  "description": "Synthetic Claude Code Desktop monitor probe.",
+  "version": "0.1.0",
+  "experimental": {
+    "monitors": [
+      {
+        "name": "synthetic-monitor",
+        "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/monitor.py\"",
+        "description": "Emit a fixed marker when a local sentinel is created.",
+        "when": "on-skill-invoke:start"
+      }
+    ]
+  }
+}

@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, CheckConstraint, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agents_collective.db import Base, UTCDateTime, utcnow
@@ -64,3 +73,56 @@ class A2ATask(Base):
     reply_message_id: Mapped[str | None] = mapped_column(String(36))
     reply_hash: Mapped[str | None] = mapped_column(String(64))
     reply_payload: Mapped[dict[str, object] | None] = mapped_column(JSON)
+
+
+class A2ADeliveryHead(Base):
+    __tablename__ = "ac_a2a_delivery_heads"
+
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    recipient_agent_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_agents.id", ondelete="CASCADE"), primary_key=True
+    )
+    sequence: Mapped[int] = mapped_column(BigInteger)
+
+
+class A2ADeliveryEvent(Base):
+    __tablename__ = "ac_a2a_delivery_events"
+    __table_args__ = (
+        CheckConstraint("kind IN ('submitted','completed','canceled')", name="kind"),
+        UniqueConstraint("task_id", "kind"),
+    )
+
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    recipient_agent_id: Mapped[str] = mapped_column(
+        ForeignKey("ac_agents.id", ondelete="CASCADE"), primary_key=True
+    )
+    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("ac_a2a_tasks.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column()
+    recipient_generation: Mapped[str] = mapped_column(String(36))
+
+
+class A2AListener(Base):
+    __tablename__ = "ac_a2a_listeners"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["agent_id", "workspace_id"],
+            ["ac_messaging_grants.agent_id", "ac_messaging_grants.workspace_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("(fence IS NULL) = (lease_expires_at IS NULL)", name="lease_pair"),
+    )
+
+    agent_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    generation_id: Mapped[str] = mapped_column(String(36))
+    key_prefix: Mapped[str] = mapped_column(String(8), unique=True)
+    key_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    fence: Mapped[str | None] = mapped_column(String(36))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

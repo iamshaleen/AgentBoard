@@ -24,6 +24,7 @@ from agents_collective.models.audit_integrity_guards import (
 )
 from agents_collective.models.audit_projection_v1 import (
     ERASURE_ACTIONS,
+    LISTENER_ACTIONS,
     PRIVACY_ACTIONS,
     RETENTION_ACTIONS,
 )
@@ -101,7 +102,8 @@ class AuditCheckpointDelivery(Base):
 def _install_guards(_metadata: MetaData, connection: Connection, **kwargs: Any) -> None:
     if AuditIntent.__table__ in kwargs.get("tables", ()):
         install_audit_integrity_guards(
-            connection, extra_actions=PRIVACY_ACTIONS | RETENTION_ACTIONS | ERASURE_ACTIONS
+            connection,
+            extra_actions=PRIVACY_ACTIONS | RETENTION_ACTIONS | ERASURE_ACTIONS | LISTENER_ACTIONS,
         )
 
 

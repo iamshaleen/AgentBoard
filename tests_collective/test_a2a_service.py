@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -22,13 +23,21 @@ from a2a.types import (
     SendMessageRequest,
 )
 from a2a.utils.errors import InvalidParamsError, TaskNotCancelableError, TaskNotFoundError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from agents_collective.a2a import mount_a2a
 from agents_collective.a2a.handler import CollectiveRequestHandler
 from agents_collective.auth.api_keys import issue_api_key
 from agents_collective.auth.sessions import verify_console_session_in_transaction
-from agents_collective.models import A2ATask, Audit, Event, Member
+from agents_collective.db import utcnow
+from agents_collective.models import (
+    A2ADeliveryEvent,
+    A2ADeliveryHead,
+    A2ATask,
+    Audit,
+    Event,
+    Member,
+)
 from agents_collective.services import messaging_service
 from tests_collective.test_agents import agent_world  # noqa: F401
 from tests_collective.test_oauth_flow import mounted_flow, token_pair  # noqa: F401
@@ -357,6 +366,8 @@ async def test_atomic_audit_and_task_rollback(
             or 0
             for m in (A2ATask, Audit, Event)
         ] == [before[0], before[1] + 1, before[2]]
+        assert await db.scalar(select(func.count()).select_from(A2ADeliveryEvent)) == 0
+        assert await db.scalar(select(func.count()).select_from(A2ADeliveryHead)) == 0
         failed = await db.scalar(
             select(Audit).where(Audit.action == "a2a.send", Audit.outcome == "failed")
         )
@@ -433,3 +444,103 @@ async def test_key_verifier_refreshes_locator_identity_map(exchange: Any) -> Non
         )
         with pytest.raises(Unauthorized):
             await verify_api_key_in_transaction(db, x.w.h.settings, x.keys[0])
+
+
+async def test_delivery_journal_routes_transitions_and_preserves_head_after_expiry(
+    exchange: Any,
+) -> None:
+    x = exchange
+    req = request(x)
+    completed = await x.handler.on_message_send(req, x.a)
+    await x.handler.on_message_send(req, x.a)
+    reply = response(x, completed)
+    await x.handler.on_message_send(reply, x.bcontext)
+    await x.handler.on_message_send(reply, x.bcontext)
+    canceled = await x.handler.on_message_send(request(x), x.a)
+    cancel = CancelTaskRequest(tenant=x.tenant, id=canceled.id)
+    await x.handler.on_cancel_task(cancel, x.a)
+    await x.handler.on_cancel_task(cancel, x.a)
+    async with x.w.h.factory.begin() as db:
+        task = await db.get(A2ATask, completed.id)
+        assert task is not None
+        events = (await db.scalars(select(A2ADeliveryEvent))).all()
+        assert {
+            (
+                event.task_id,
+                event.kind,
+                event.recipient_agent_id,
+                event.sequence,
+                event.recipient_generation,
+            )
+            for event in events
+        } == {
+            (completed.id, "submitted", x.bid, 1, task.recipient_generation),
+            (completed.id, "completed", x.w.aid, 1, task.sender_generation),
+            (canceled.id, "submitted", x.bid, 2, task.recipient_generation),
+            (canceled.id, "canceled", x.bid, 3, task.recipient_generation),
+        }
+        assert len(events) == 4
+        assert all(event.workspace_id == x.w.wid and event.version == 1 for event in events)
+        assert await messaging_service.expire_a2a(db, utcnow() + timedelta(days=15)) == 2
+    async with x.w.h.factory() as db:
+        assert await db.scalar(select(func.count()).select_from(A2ADeliveryEvent)) == 0
+        head = await db.get(A2ADeliveryHead, (x.w.wid, x.bid))
+        assert head is not None and head.sequence == 3
+    new = await x.handler.on_message_send(request(x), x.a)
+    async with x.w.h.factory() as db:
+        event = await db.scalar(select(A2ADeliveryEvent).where(A2ADeliveryEvent.task_id == new.id))
+        assert event is not None and event.sequence == 4
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("commit_first", [True, False])
+async def test_delivery_head_orders_independent_transactions(
+    exchange: Any, commit_first: bool
+) -> None:
+    x = exchange
+    if x.w.h.app.state.engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL row-level locks")
+    tasks = [await x.handler.on_message_send(request(x), x.a) for _ in range(2)]
+    factory = x.w.h.factory
+
+    async def append(db: Any, task_id: str) -> None:
+        task = await db.get(A2ATask, task_id)
+        assert task is not None
+        task.state = "canceled"
+        await messaging_service._append_delivery(db, task, x.bid, task.recipient_generation)
+        await db.flush()
+
+    def canceled_sequences() -> Any:
+        return select(A2ADeliveryEvent.sequence).where(A2ADeliveryEvent.kind == "canceled")
+
+    async with factory() as first, factory() as second, factory() as reader:
+        await append(first, tasks[0].id)
+        first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+        second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+
+        async def wait_for_lock() -> None:
+            blockers = text("SELECT pg_blocking_pids(:pid)")
+            while first_pid not in await reader.scalar(blockers, {"pid": second_pid}):
+                assert not competing.done()
+                await asyncio.sleep(0.01)
+
+        competing = asyncio.create_task(append(second, tasks[1].id))
+        try:
+            assert not (await reader.scalars(canceled_sequences())).all()
+            await asyncio.wait_for(wait_for_lock(), timeout=5)
+            if commit_first:
+                await first.commit()
+            else:
+                await first.rollback()
+            await asyncio.wait_for(competing, timeout=5)
+            assert (await reader.scalars(canceled_sequences())).all() == (
+                [3] if commit_first else []
+            )
+            await second.commit()
+            assert sorted((await reader.scalars(canceled_sequences())).all()) == (
+                [3, 4] if commit_first else [3]
+            )
+        finally:
+            if not competing.done():
+                competing.cancel()
+                await asyncio.gather(competing, return_exceptions=True)

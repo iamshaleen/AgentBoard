@@ -44,7 +44,7 @@ async def test_0012_preserved_empty_downgrade_and_parity(isolated_auth_engine: A
         )
         before = (await conn.execute(text("SELECT id, display_name FROM ac_users"))).all()
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0020"
+    assert await current_revision(engine) == "0022"
     async with engine.connect() as conn:
         assert (await conn.execute(text("SELECT id, display_name FROM ac_users"))).all() == before
         for table in ("ac_tasks", "ac_task_attempts", "ac_task_mutations", "ac_agent_task_grants"):
@@ -58,7 +58,7 @@ async def test_0012_preserved_empty_downgrade_and_parity(isolated_auth_engine: A
     await migrate(engine, "0012", down=True)
     assert await current_revision(engine) == "0012"
     await upgrade_to_head_async(engine)
-    assert await current_revision(engine) == "0020"
+    assert await current_revision(engine) == "0022"
 
 
 async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> None:
@@ -104,7 +104,7 @@ async def test_populated_task_downgrade_refused(isolated_auth_engine: Any) -> No
         )
     with pytest.raises(RuntimeError, match="Cannot discard"):
         await migrate(engine, "0012", down=True)
-    assert await current_revision(engine) == "0020"
+    assert await current_revision(engine) == "0022"
 
 
 async def test_metadata_drop_recreate_preserves_guards_and_foreign_key(
