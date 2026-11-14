@@ -1122,12 +1122,46 @@
         "communities": 1447,
         "hyperedges": 92
       }
+    },
+    {
+      "date": "2026-11-14T06:57:20.022511+00:00",
+      "mode": "incremental",
+      "files": 20,
+      "base_commit": "244608bffa60c9d1d89cc7881c6cddf81d91e55d",
+      "worktree_changes": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost": null,
+      "usage_status": "UNKNOWN",
+      "usage_note": "Codex semantic extraction agent did not expose exact usage.",
+      "structural": {
+        "source_files": 11,
+        "nodes": 372,
+        "edges": 1146,
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      "semantic": {
+        "source_files": 9,
+        "nodes": 55,
+        "edges": 54,
+        "hyperedges": 0,
+        "unverified_shrink": {},
+        "method": "One Codex extraction agent, with uniquely cited unchanged prior text relocated and retained."
+      },
+      "artifact_output": {
+        "nodes": 18702,
+        "edges": 49817,
+        "communities": 1430,
+        "hyperedges": 92,
+        "self_loops": 57
+      }
     }
   ],
   "total_input_tokens": 0,
   "total_output_tokens": 0,
   "totals_incomplete": true,
-  "unreported_token_runs": 13,
+  "unreported_token_runs": 14,
   "totals_complete": false,
   "totals_note": "Historical numeric totals exclude unmeasured runs; schema zeros are placeholders.",
   "p2b1_unmeasured_run_numbers": [
