@@ -140,7 +140,11 @@ async def test_canonical_post_schema_capabilities(
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["destructiveHint"] is False
         assert set(tool["outputSchema"]["properties"]) == {
-            "owner_user_id", "scope", "agent_id", "agent_name", "untrusted_fields"
+            "owner_user_id",
+            "scope",
+            "agent_id",
+            "agent_name",
+            "untrusted_fields",
         }
         who = await b.post(
             "/mcp",
@@ -150,7 +154,11 @@ async def test_canonical_post_schema_capabilities(
         assert who.status_code == 200 and not who.json()["result"].get("isError"), who.text
         identity = who.json()["result"]["structuredContent"]
         assert set(identity) == {
-            "owner_user_id", "scope", "agent_id", "agent_name", "untrusted_fields"
+            "owner_user_id",
+            "scope",
+            "agent_id",
+            "agent_name",
+            "untrusted_fields",
         }
         assert identity["agent_id"] is None and identity["agent_name"] is None
         assert identity["untrusted_fields"] == []

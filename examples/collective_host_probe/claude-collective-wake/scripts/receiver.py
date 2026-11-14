@@ -277,7 +277,8 @@ def lease_live(lease: object, now: float) -> bool:
     if not isinstance(pid, int) or not pid_alive(pid):
         return False
     heartbeat = lease.get("heartbeat_at")
-    if not isinstance(heartbeat, (int, float)) or now - heartbeat > LEASE_STALE_SECONDS:
+    # Python 3.9 requires a tuple of types here.
+    if not isinstance(heartbeat, (int, float)) or now - heartbeat > LEASE_STALE_SECONDS:  # noqa: UP038
         return False
     start = lease.get("start")
     current = process_start(pid)
@@ -353,7 +354,8 @@ def merge_state(st: dict, raw: dict) -> None:
 def _numbers(value: object) -> list[float]:
     if not isinstance(value, list):
         return []
-    return [item for item in value if isinstance(item, (int, float))]
+    # Python 3.9 requires a tuple of types here.
+    return [item for item in value if isinstance(item, (int, float))]  # noqa: UP038
 
 
 def remember_seen(st: dict, event_id: str) -> None:
